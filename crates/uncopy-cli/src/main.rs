@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use uncopy_core::{ScanReport, scan_exact};
+use uncopy_core::{FileSelection, ScanReport, scan};
 
 #[derive(Parser)]
 #[command(name = "uncopy", version, about = "Find duplicate media files")]
@@ -16,14 +16,24 @@ struct Cli {
 enum Command {
     /// Find exact matches in local folders or among explicitly named files.
     Scan {
+        /// Include every regular file in scanned directories.
+        #[arg(long)]
+        all_files: bool,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
 }
 
 fn main() -> ExitCode {
-    let Command::Scan { paths } = Cli::parse().command;
-    let report = scan_exact(paths);
+    let Command::Scan { paths, all_files } = Cli::parse().command;
+    let report = scan(
+        paths,
+        if all_files {
+            FileSelection::All
+        } else {
+            FileSelection::Media
+        },
+    );
     for issue in &report.issues {
         eprintln!("uncopy: {:?}: {}", issue.path, issue.error);
     }

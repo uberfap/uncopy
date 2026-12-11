@@ -2,4 +2,4 @@
 
 mod exact;
 
-pub use exact::{DuplicateGroup, ScanIssue, ScanReport, scan_exact};
+pub use exact::{DuplicateGroup, FileSelection, ScanIssue, ScanReport, scan, scan_exact};

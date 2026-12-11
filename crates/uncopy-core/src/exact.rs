@@ -39,12 +39,27 @@ impl ScanReport {
 /// common media extensions and skip symbolic links. Recoverable errors are
 /// returned alongside matches from the parts of the scan that succeeded.
 pub fn scan_exact(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> ScanReport {
+    scan(roots, FileSelection::Media)
+}
+
+/// Controls which regular files a directory scan includes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileSelection {
+    Media,
+    All,
+}
+
+/// Run an exact scan with a directory file selection policy.
+pub fn scan(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    selection: FileSelection,
+) -> ScanReport {
     let mut report = ScanReport::default();
     let mut paths = BTreeSet::new();
     for root in roots {
         let root = root.as_ref();
         match root.canonicalize() {
-            Ok(path) => collect_paths(path, &mut paths, &mut report),
+            Ok(path) => collect_paths(path, selection, &mut paths, &mut report),
             Err(error) => report.record_issue(root.to_owned(), error),
         }
     }
@@ -103,7 +118,12 @@ pub fn scan_exact(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> ScanRepo
     report
 }
 
-fn collect_paths(root: PathBuf, paths: &mut BTreeSet<PathBuf>, report: &mut ScanReport) {
+fn collect_paths(
+    root: PathBuf,
+    selection: FileSelection,
+    paths: &mut BTreeSet<PathBuf>,
+    report: &mut ScanReport,
+) {
     match root.metadata() {
         Ok(metadata) if metadata.is_file() => {
             paths.insert(root);
@@ -111,7 +131,10 @@ fn collect_paths(root: PathBuf, paths: &mut BTreeSet<PathBuf>, report: &mut Scan
         Ok(metadata) if metadata.is_dir() => {
             for entry in WalkDir::new(&root).min_depth(1) {
                 match entry {
-                    Ok(entry) if entry.file_type().is_file() && is_media(entry.path()) => {
+                    Ok(entry)
+                        if entry.file_type().is_file()
+                            && (selection == FileSelection::All || is_media(entry.path())) =>
+                    {
                         paths.insert(entry.into_path());
                     }
                     Ok(_) => {}

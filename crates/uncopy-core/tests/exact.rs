@@ -57,3 +57,15 @@ fn distinguishes_hard_links_from_independent_copies() -> std::io::Result<()> {
     assert_eq!(report.groups[0].distinct_files, Some(2));
     Ok(())
 }
+
+#[test]
+fn all_files_includes_extensionless_files_in_directories() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("original"), b"media")?;
+    fs::write(dir.path().join("copy.mp4"), b"media")?;
+    assert!(scan_exact([dir.path()]).groups.is_empty());
+    let report = uncopy_core::scan([dir.path()], uncopy_core::FileSelection::All);
+    assert!(report.issues.is_empty());
+    assert_eq!(report.groups.len(), 1);
+    Ok(())
+}
