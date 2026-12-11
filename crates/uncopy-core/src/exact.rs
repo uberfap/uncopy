@@ -1,0 +1,165 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{self, BufReader};
+use std::path::{Path, PathBuf};
+
+use walkdir::WalkDir;
+
+/// Paths with the same length and BLAKE3 content hash.
+#[derive(Debug)]
+pub struct DuplicateGroup {
+    pub size_bytes: u64,
+    pub paths: Vec<PathBuf>,
+}
+
+/// A path the scanner could not inspect or hash.
+#[derive(Debug)]
+pub struct ScanIssue {
+    pub path: PathBuf,
+    pub error: io::Error,
+}
+
+#[derive(Debug, Default)]
+pub struct ScanReport {
+    pub groups: Vec<DuplicateGroup>,
+    pub issues: Vec<ScanIssue>,
+}
+
+impl ScanReport {
+    fn record_issue(&mut self, path: PathBuf, error: io::Error) {
+        self.issues.push(ScanIssue { path, error });
+    }
+}
+
+/// Find exact content matches under local files and directories.
+///
+/// Explicit files are scanned regardless of extension. Directory scans select
+/// common media extensions and skip symbolic links. Recoverable errors are
+/// returned alongside matches from the parts of the scan that succeeded.
+pub fn scan_exact(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> ScanReport {
+    let mut report = ScanReport::default();
+    let mut paths = BTreeSet::new();
+    for root in roots {
+        let root = root.as_ref();
+        match root.canonicalize() {
+            Ok(path) => collect_paths(path, &mut paths, &mut report),
+            Err(error) => report.record_issue(root.to_owned(), error),
+        }
+    }
+
+    // Only files with another candidate of the same size need to be read.
+    let mut by_size = BTreeMap::<u64, Vec<PathBuf>>::new();
+    for path in paths {
+        match path.metadata() {
+            Ok(metadata) if metadata.is_file() => {
+                by_size.entry(metadata.len()).or_default().push(path);
+            }
+            Ok(_) => report.record_issue(path, io::Error::other("expected a regular file")),
+            Err(error) => report.record_issue(path, error),
+        }
+    }
+
+    for (size_bytes, candidates) in by_size {
+        if candidates.len() < 2 {
+            continue;
+        }
+
+        let mut by_hash = BTreeMap::<[u8; 32], Vec<PathBuf>>::new();
+        for path in candidates {
+            match hash_file(&path, size_bytes) {
+                Ok(hash) => by_hash.entry(*hash.as_bytes()).or_default().push(path),
+                Err(error) => report.record_issue(path, error),
+            }
+        }
+
+        report.groups.extend(
+            by_hash
+                .into_values()
+                .filter(|paths| paths.len() > 1)
+                .map(|paths| DuplicateGroup { size_bytes, paths }),
+        );
+    }
+
+    report.groups.sort_unstable_by(|a, b| a.paths.cmp(&b.paths));
+    report.issues.sort_by(|a, b| a.path.cmp(&b.path));
+    report
+}
+
+fn collect_paths(root: PathBuf, paths: &mut BTreeSet<PathBuf>, report: &mut ScanReport) {
+    match root.metadata() {
+        Ok(metadata) if metadata.is_file() => {
+            paths.insert(root);
+        }
+        Ok(metadata) if metadata.is_dir() => {
+            for entry in WalkDir::new(&root).min_depth(1) {
+                match entry {
+                    Ok(entry) if entry.file_type().is_file() && is_media(entry.path()) => {
+                        paths.insert(entry.into_path());
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        let path = error.path().unwrap_or(&root).to_owned();
+                        report.record_issue(path, error.into());
+                    }
+                }
+            }
+        }
+        Ok(_) => report.record_issue(root, io::Error::other("expected a file or directory")),
+        Err(error) => report.record_issue(root, error),
+    }
+}
+
+fn is_media(path: &Path) -> bool {
+    let Some(extension) = path.extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "mp4"
+            | "mkv"
+            | "mov"
+            | "avi"
+            | "webm"
+            | "m4v"
+            | "mpg"
+            | "mpeg"
+            | "ts"
+            | "mts"
+            | "mp3"
+            | "wav"
+            | "flac"
+            | "m4a"
+            | "aac"
+            | "ogg"
+            | "opus"
+            | "aiff"
+            | "alac"
+            | "jpg"
+            | "jpeg"
+            | "png"
+            | "webp"
+            | "gif"
+            | "tif"
+            | "tiff"
+            | "heic"
+            | "avif"
+    )
+}
+
+fn hash_file(path: &Path, expected_size: u64) -> io::Result<blake3::Hash> {
+    let file = File::open(path)?;
+    let before = file.metadata()?;
+    if !before.is_file() || before.len() != expected_size {
+        return Err(io::Error::other("file changed before hashing"));
+    }
+
+    let mut hasher = blake3::Hasher::new();
+    let mut reader = BufReader::new(file);
+    hasher.update_reader(&mut reader)?;
+
+    let after = reader.get_ref().metadata()?;
+    if after.len() != expected_size || before.modified()? != after.modified()? {
+        return Err(io::Error::other("file changed during hashing"));
+    }
+    Ok(hasher.finalize())
+}
