@@ -186,10 +186,10 @@ fn decode(path: PathBuf) -> io::Result<Clip> {
     }
     let samples = times
         .into_iter()
-        .zip(output.stdout.chunks_exact(BYTES))
+        .zip(output.stdout.as_chunks::<BYTES>().0)
         .map(|(time, bytes)| Sample {
             time,
-            frame: bytes.try_into().expect("fixed frame size"),
+            frame: *bytes,
         })
         .collect();
     Ok(Clip {
