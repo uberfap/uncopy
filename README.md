@@ -453,3 +453,29 @@ or failed export may leave a partial file. Terminal interval punctuation
 uses ASCII to avoid common Windows code-page mojibake; file paths may
 still contain Unicode. No persistent index or evidence acceptance
 change is introduced.
+
+### Incomplete inputs and alignment review
+
+The decoder now reports the specific failure (missing or invalid timestamp,
+non-increasing timestamp, RGB-grid count mismatch, or FFmpeg exit failure).
+By default an invalid decode still fails. Use `--recover-partial` to retain
+the monotonic prefix when the number of timestamp slots exactly equals the
+number of complete raw RGB grids, with no trailing bytes and at least eight
+valid samples. Recovery stops at the first invalid timestamp; it does not
+guess the mapping when the counts differ, repair the source, or recover
+later segments. Recovered data is explicitly incomplete, is never saved
+as a complete fingerprint cache entry, and the scan still exits nonzero.
+Full valid cache entries remain compatible and reusable. The JSON report
+lists incomplete inputs under `partial_videos`.
+
+Each retained interval includes signed spatial-cell motion disagreement at
+adjacent samples and at approximate 0.5 s and 1 s separations (mean of the
+two aligned timelines, within 25% of target lag). Missing longer-lag
+observations are not negative evidence. Review rank uses supported seconds
+multiplied by the mean available motion agreement, downweighted by
+change/(change + 2). A score is a heuristic review priority, not a
+probability of duplication. Equal scores share rank within a direct pair.
+A flag indicates overlap greater than 0.25 s on either side with a strictly
+higher-scored alternative; no alignments are deleted or reclassified by
+ranking. Coverage still includes all retained evidence, including ambiguous
+alternatives. No deletion safety is implied.

@@ -34,17 +34,15 @@ pub(super) fn summary(report: &ExcerptReport) {
         let a = union_seconds(matches.iter().map(|m| m.left_interval).collect());
         let b = union_seconds(matches.iter().map(|m| m.right_interval).collect());
         let ambiguous = matches.iter().filter(|m| m.ambiguous).count();
-        let best = matches
+        let higher_scored = matches
             .iter()
-            .max_by(|a, b| {
-                let support =
-                    |m: &IntervalMatch| m.aligned_positions.len() as f64 / f64::from(m.sampling_hz);
-                support(a)
-                    .total_cmp(&support(b))
-                    .then_with(|| b.mean_rgb_error.total_cmp(&a.mean_rgb_error))
-            })
-            .unwrap();
+            .filter(|m| m.review.higher_scored_overlap)
+            .count();
+        let best = matches.iter().min_by_key(|m| m.review.pair_rank).unwrap();
         println!("{} and {}", display_path(left), display_path(right));
+        if report.partial_videos.contains_key(left) || report.partial_videos.contains_key(right) {
+            println!("  Incomplete source decode; only recovered samples were compared.");
+        }
         println!(
             "  {} intervals; {} ambiguous; union coverage: left {:.2}s ({:.1}%), right {:.2}s ({:.1}%)",
             matches.len(),
@@ -55,7 +53,10 @@ pub(super) fn summary(report: &ExcerptReport) {
             100.0 * b / report.video_durations[right]
         );
         println!(
-            "  Longest supported candidate: {:?}, {:?}, left {:.2}-{:.2}s, right {:.2}-{:.2}s; RGB error {:.2}/255; {}",
+            "  {higher_scored} candidates overlap a higher-scored alternative (not discarded)"
+        );
+        println!(
+            "  Highest-ranked review candidate: {:?}, {:?}, left {:.2}-{:.2}s, right {:.2}-{:.2}s; RGB error {:.2}/255; {}",
             best.relationship,
             best.transform,
             best.left_interval.start_seconds,
@@ -65,18 +66,46 @@ pub(super) fn summary(report: &ExcerptReport) {
             best.mean_rgb_error,
             motion_text(best)
         );
+        println!("  {}", review_text(best));
     }
     println!("Union coverage includes ambiguous candidates, not confirmed unique correspondences.");
+    println!(
+        "Review scores are heuristic, not confidence probabilities. No candidate has been discarded by ranking."
+    );
+}
+
+fn residual_text(residual: Option<f64>) -> String {
+    residual.map_or_else(|| "unavailable".to_owned(), |v| format!("{v:.3}"))
 }
 
 pub(super) fn motion_text(m: &IntervalMatch) -> String {
-    let residual = m
-        .motion
-        .relative_error
-        .map_or_else(|| "unavailable".to_owned(), |v| format!("{v:.3}"));
     format!(
-        "motion change {:.2}/255, relative error {residual} ({} transitions)",
-        m.motion.mean_change, m.motion.transitions
+        "motion change {:.2}/255; relative error adjacent {}, 0.5s {}, 1s {} ({} / {} / {} transitions)",
+        m.motion.mean_change,
+        residual_text(m.motion.relative_error),
+        residual_text(m.motion.half_second.relative_error),
+        residual_text(m.motion.one_second.relative_error),
+        m.motion.transitions,
+        m.motion.half_second.transitions,
+        m.motion.one_second.transitions
+    )
+}
+
+pub(super) fn review_text(m: &IntervalMatch) -> String {
+    format!(
+        "Review rank #{}; heuristic score {:.3}; higher-scored overlapping alternative: {}",
+        m.review.pair_rank, m.review.score, m.review.higher_scored_overlap
+    )
+}
+
+fn scale_json(scale: uncopy_core::MotionScaleEvidence) -> String {
+    format!(
+        "{{\"transitions\":{},\"mean_change\":{},\"relative_error\":{}}}",
+        scale.transitions,
+        number(scale.mean_change),
+        scale
+            .relative_error
+            .map_or_else(|| "null".to_owned(), number)
     )
 }
 
@@ -153,6 +182,21 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
             number(*duration)
         )?;
     }
+    writeln!(out, "],\"partial_videos\":[")?;
+    for (i, (path, partial)) in report.partial_videos.iter().enumerate() {
+        if i > 0 {
+            write!(out, ",")?;
+        }
+        write!(
+            out,
+            "{{\"path\":{},\"samples\":{},\"first_seconds\":{},\"last_seconds\":{},\"reason\":{}}}",
+            json_path(path),
+            partial.samples,
+            number(partial.first_seconds),
+            number(partial.last_seconds),
+            quoted(&partial.reason)
+        )?;
+    }
     writeln!(out, "],\"matches\":[")?;
     for (i, m) in report.matches.iter().enumerate() {
         if i > 0 {
@@ -160,7 +204,7 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
         }
         write!(
             out,
-            "{{\"left\":{},\"right\":{},\"relationship\":{},\"transform\":{},\"spatial_match\":{},\"sampling_hz\":{},\"rate\":{},\"offset_seconds\":{},\"left_interval\":{},\"right_interval\":{},\"left_region\":{},\"right_region\":{},\"mean_rgb_error\":{},\"ambiguous\":{},\"motion\":{{\"transitions\":{},\"mean_change\":{},\"relative_error\":{}}},\"overlay\":",
+            "{{\"left\":{},\"right\":{},\"relationship\":{},\"transform\":{},\"spatial_match\":{},\"sampling_hz\":{},\"rate\":{},\"offset_seconds\":{},\"left_interval\":{},\"right_interval\":{},\"left_region\":{},\"right_region\":{},\"mean_rgb_error\":{},\"ambiguous\":{},\"motion\":{{\"transitions\":{},\"mean_change\":{},\"relative_error\":{},\"half_second\":{},\"one_second\":{}}},\"review\":{{\"score\":{},\"pair_rank\":{},\"higher_scored_overlap\":{}}},\"overlay\":",
             json_path(&m.left),
             json_path(&m.right),
             quoted(&format!("{:?}", m.relationship)),
@@ -179,7 +223,12 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
             number(m.motion.mean_change),
             m.motion
                 .relative_error
-                .map_or_else(|| "null".to_owned(), number)
+                .map_or_else(|| "null".to_owned(), number),
+            scale_json(m.motion.half_second),
+            scale_json(m.motion.one_second),
+            number(m.review.score),
+            m.review.pair_rank,
+            m.review.higher_scored_overlap
         )?;
         if let Some(overlay) = m.overlay {
             write!(

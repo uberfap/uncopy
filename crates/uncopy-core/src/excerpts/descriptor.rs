@@ -104,16 +104,59 @@ unsafe fn bound_avx2(a: &[u16; 48], b: &[u16; 48]) -> u32 {
     lanes.into_iter().sum()
 }
 
-/// Coarse signed temporal change evidence, not a probability or a filter.
+/// Signed cell-change evidence at a particular temporal scale.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MotionScaleEvidence {
+    pub transitions: usize,
+    pub mean_change: f64,
+    pub relative_error: Option<f64>,
+}
+
+/// Adjacent and longer-lag signed changes, not a probability or a filter.
 /// Static/low-motion scenes can have little discriminating evidence.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MotionEvidence {
     pub transitions: usize,
     /// Mean absolute change of cell-average RGB, in channel units.
     pub mean_change: f64,
-    /// Sum of mismatched signed changes divided by total absolute changes.
     /// 0 is perfect agreement; 1 is maximally inconsistent. None if static.
     pub relative_error: Option<f64>,
+    /// Approximately 0.5 s apart on the mean of the two timelines.
+    pub half_second: MotionScaleEvidence,
+    /// Approximately 1 s apart; absent support is not negative evidence.
+    pub one_second: MotionScaleEvidence,
+}
+
+#[derive(Default)]
+struct ChangeStats {
+    activity: u64,
+    residual: u64,
+    transitions: usize,
+}
+
+impl ChangeStats {
+    fn add(&mut self, a: Blocks, b: Blocks, c: Blocks, d: Blocks) {
+        for n in 0..48 {
+            let da = i32::from(b.0[n]) - i32::from(a.0[n]);
+            let db = i32::from(d.0[n]) - i32::from(c.0[n]);
+            self.activity += u64::from(da.unsigned_abs()) + u64::from(db.unsigned_abs());
+            self.residual += u64::from((da - db).unsigned_abs());
+        }
+        self.transitions += 1;
+    }
+
+    fn finish(self) -> MotionScaleEvidence {
+        MotionScaleEvidence {
+            transitions: self.transitions,
+            mean_change: if self.transitions == 0 {
+                0.0
+            } else {
+                self.activity as f64 / (self.transitions as f64 * 2.0 * BYTES as f64)
+            },
+            relative_error: (self.activity != 0)
+                .then(|| self.residual as f64 / self.activity as f64),
+        }
+    }
 }
 
 pub(super) fn motion(
@@ -122,31 +165,42 @@ pub(super) fn motion(
     transform: VisualTransform,
     run: &[(usize, usize)],
 ) -> MotionEvidence {
-    let mut activity = 0_u64;
-    let mut residual = 0_u64;
-    for pair in run.windows(2) {
-        let (i, j) = pair[0];
-        let (k, l) = pair[1];
-        let a = left.blocks[i].oriented(transform).0;
-        let b = left.blocks[k].oriented(transform).0;
-        let c = right.blocks[j].0;
-        let d = right.blocks[l].0;
-        for n in 0..48 {
-            let da = i32::from(b[n]) - i32::from(a[n]);
-            let db = i32::from(d[n]) - i32::from(c[n]);
-            activity += u64::from(da.unsigned_abs()) + u64::from(db.unsigned_abs());
-            residual += u64::from((da - db).unsigned_abs());
-        }
+    // Prepare each orientation once, even when comparing multiple lags.
+    let points: Vec<_> = run
+        .iter()
+        .map(|&(i, j)| {
+            let time = (left.samples[i].time + right.samples[j].time) * 0.5;
+            (time, left.blocks[i].oriented(transform), right.blocks[j])
+        })
+        .collect();
+    let mut adjacent = ChangeStats::default();
+    for pair in points.windows(2) {
+        adjacent.add(pair[0].1, pair[1].1, pair[0].2, pair[1].2);
     }
-    let transitions = run.len().saturating_sub(1);
+    let at_lag = |lag: f64| {
+        let mut stats = ChangeStats::default();
+        for (i, &(time, a, c)) in points.iter().enumerate() {
+            let rest = &points[i + 1..];
+            let j = rest.partition_point(|p| p.0 - time < lag);
+            let best = [j.checked_sub(1).and_then(|k| rest.get(k)), rest.get(j)]
+                .into_iter()
+                .flatten()
+                .min_by(|x, y| ((x.0 - time - lag).abs()).total_cmp(&(y.0 - time - lag).abs()));
+            if let Some(&(t, b, d)) = best
+                && (t - time - lag).abs() <= lag * 0.25
+            {
+                stats.add(a, b, c, d);
+            }
+        }
+        stats.finish()
+    };
+    let adjacent = adjacent.finish();
     MotionEvidence {
-        transitions,
-        mean_change: if transitions == 0 {
-            0.0
-        } else {
-            activity as f64 / (transitions as f64 * 2.0 * BYTES as f64)
-        },
-        relative_error: (activity != 0).then(|| residual as f64 / activity as f64),
+        transitions: adjacent.transitions,
+        mean_change: adjacent.mean_change,
+        relative_error: adjacent.relative_error,
+        half_second: at_lag(0.5),
+        one_second: at_lag(1.0),
     }
 }
 
@@ -216,6 +270,9 @@ mod tests {
         let same = motion(&a, &b, VisualTransform::Identity, &run);
         assert_eq!(same.mean_change, 20.0);
         assert_eq!(same.relative_error, Some(0.0));
+        assert_eq!(same.half_second.relative_error, Some(0.0));
+        assert_eq!(same.half_second.transitions, 1);
+        assert_eq!(same.one_second.transitions, 0);
         assert_eq!(
             motion(&a, &c, VisualTransform::Identity, &run).relative_error,
             Some(1.0)

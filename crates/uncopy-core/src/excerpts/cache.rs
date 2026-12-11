@@ -138,6 +138,7 @@ impl Store {
                     self.record(path, identity, duration, stats);
                 }
                 return Ok(Decoded {
+                    partial: None,
                     clips,
                     crop_source: None,
                 });
@@ -170,6 +171,10 @@ impl Store {
             return Err(io::Error::other(
                 "source changed during fingerprint generation",
             ));
+        }
+        // A partial prefix must never masquerade as a complete fingerprint.
+        if decoded.partial.is_some() {
+            return Ok(decoded);
         }
         match write_entry(&self.dir, &entry, key, hz, &decoded.clips) {
             Ok(()) => stats.writes += 1,

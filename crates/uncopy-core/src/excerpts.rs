@@ -20,16 +20,18 @@ mod execution;
 mod matching;
 mod overlays;
 mod rates;
+mod review;
 mod simd;
 pub use cache::{CacheValidation, FingerprintCacheStats};
 use decoder::DecodeContext;
-pub use decoder::{DecodeOptions, HardwareAcceleration};
+pub use decoder::{DecodeOptions, HardwareAcceleration, PartialDecode};
 use descriptor::Blocks;
-pub use descriptor::MotionEvidence;
+pub use descriptor::{MotionEvidence, MotionScaleEvidence};
 pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming};
 use execution::{Stage, parallel_map};
 pub use matching::MatchingStats;
 pub use overlays::OverlayEvidence;
+pub use review::AlignmentReview;
 use simd::distance;
 
 const SIDE: usize = 16;
@@ -170,6 +172,7 @@ pub struct IntervalMatch {
     /// A matching error measurement, not a calibrated probability.
     pub mean_rgb_error: f64,
     pub motion: MotionEvidence,
+    pub review: AlignmentReview,
     /// Localized differences, if an overlay-tolerant match was retained.
     pub overlay: Option<OverlayEvidence>,
     pub left_interval: VisualInterval,
@@ -231,9 +234,11 @@ pub struct ExcerptReport {
     pub sampling_hz: u32,
     pub metrics: ScanMetrics,
     pub matches: Vec<IntervalMatch>,
-    /// Container durations of successfully decoded inputs, including files
-    /// with no matching intervals. Failed decodes never enter this map.
+    /// Container durations of complete decodes and explicitly recovered
+    /// prefixes, including files with no matching intervals.
     pub video_durations: BTreeMap<PathBuf, f64>,
+    /// Incomplete inputs with a safely paired prefix. Also reported as scan issues.
+    pub partial_videos: BTreeMap<PathBuf, PartialDecode>,
     /// Present only when a persistent cache was requested.
     pub cache: Option<FingerprintCacheStats>,
     pub issues: Vec<ScanIssue>,
@@ -320,6 +325,7 @@ fn probe_duration(path: &Path) -> io::Result<f64> {
 }
 
 struct Decoded {
+    partial: Option<PartialDecode>,
     clips: Vec<Clip>,
     crop_source: Option<crops::CropSource>,
 }
@@ -392,22 +398,14 @@ fn decode(
         let _ = child.kill();
     }
     let status = child.wait()?;
-    let (times, diagnostics) = collected?;
-    if !status.success() {
-        return Err(io::Error::other(format!("FFmpeg {status}: {diagnostics}")));
-    }
-    let expected_bytes = (times.len() as u64)
-        .checked_mul(GRID_BYTES as u64)
-        .ok_or_else(|| io::Error::other("decoded frame size overflow"))?;
-    if times.is_empty()
-        || spool.metadata()?.len() != expected_bytes
-        || times.iter().any(|t| !t.is_finite() || *t < 0.0)
-        || times.windows(2).any(|w| w[0] >= w[1])
-    {
-        return Err(io::Error::other(
-            "invalid decoded frame timestamps or sizes",
-        ));
-    }
+    let (mut times, diagnostics) = collected?;
+    let failure = (!status.success()).then(|| format!("FFmpeg {status}: {diagnostics}"));
+    let partial = decoder::validate_samples(
+        &mut times,
+        spool.metadata()?.len(),
+        failure,
+        context.options.recover_partial,
+    )?;
     let mut reader = BufReader::new(spool);
     reader.seek(SeekFrom::Start(0))?;
     let mut detector = BorderDetector::new();
@@ -455,7 +453,11 @@ fn decode(
         times,
         raw: file.into_temp_path(),
     });
-    Ok(Decoded { clips, crop_source })
+    Ok(Decoded {
+        clips,
+        crop_source,
+        partial,
+    })
 }
 
 fn informative(frame: &Frame) -> bool {
@@ -723,7 +725,11 @@ pub fn scan_excerpts_with_decoder(
                     }
                     decode(path.clone(), duration, hz, options.crop_search, &context)
                 };
-                fingerprints.video_complete(&path, duration, result.is_ok());
+                fingerprints.video_complete(
+                    &path,
+                    duration,
+                    result.as_ref().is_ok_and(|d| d.partial.is_none()),
+                );
                 fingerprints.complete(&path);
                 (path, duration, result, stats)
             })
@@ -742,6 +748,19 @@ pub fn scan_excerpts_with_decoder(
         }
         match result {
             Ok(decoded) => {
+                if let Some(partial) = decoded.partial {
+                    report.issues.push(ScanIssue {
+                        path: path.clone(),
+                        error: io::Error::other(format!(
+                            "partial decode: retained {} samples ({:.3}-{:.3}s); {}",
+                            partial.samples,
+                            partial.first_seconds,
+                            partial.last_seconds,
+                            partial.reason
+                        )),
+                    });
+                    report.partial_videos.insert(path.clone(), partial);
+                }
                 report.video_durations.insert(path, duration);
                 clips.extend(decoded.clips);
                 crop_sources.extend(decoded.crop_source);
@@ -833,6 +852,9 @@ pub fn scan_excerpts_with_decoder(
     }
     let stage = Stage::new("Consolidate matches", 0, execution.progress);
     report.matches = coalesce(std::mem::take(&mut report.matches));
+    report.metrics.stages.push(stage.finish());
+    let stage = Stage::new("Rank alignment evidence", 0, execution.progress);
+    review::rank(&mut report.matches);
     report.metrics.stages.push(stage.finish());
     report.metrics.elapsed = started.elapsed();
     report
@@ -1109,6 +1131,7 @@ fn build_match(
             .sum::<f64>()
             / (run.len() * BYTES) as f64,
         motion: descriptor::motion(left, right, transform, run),
+        review: AlignmentReview::default(),
         overlay,
         left_interval,
         right_interval,

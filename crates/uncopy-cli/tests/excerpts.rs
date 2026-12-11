@@ -2158,6 +2158,11 @@ fn parallel_scan_preserves_evidence_and_cache_reuse() {
     assert!(data.contains("\"aligned_positions\":["));
     assert!(data.contains("\"relative_error\":"));
     assert!(data.contains("\"lower_bound_rejections\":"));
+    assert!(data.contains("\"partial_videos\":["));
+    assert!(data.contains("\"half_second\":"));
+    assert!(data.contains("\"one_second\":"));
+    assert!(data.contains("\"pair_rank\":1"));
+    assert!(data.contains("\"higher_scored_overlap\":false"));
 }
 
 #[test]
@@ -2220,7 +2225,12 @@ fn decoder_profiles_isolate_cache_and_report_timestamp_progress() {
     let warm = scan(scaled);
     assert_eq!(warm.cache.as_ref().unwrap().hits, 2);
     assert_eq!(warm.metrics.decoded_video_seconds, 0.0);
-    let original = scan(DecodeOptions::default());
+    let original = scan(DecodeOptions {
+        recover_partial: true,
+        ..Default::default()
+    });
+    assert!(original.partial_videos.is_empty());
+    assert!(original.issues.is_empty());
     assert_eq!(original.cache.as_ref().unwrap().hits, 2);
     assert_eq!(
         format!("{:?}", original.matches),
@@ -2249,4 +2259,93 @@ fn decoder_profiles_isolate_cache_and_report_timestamp_progress() {
     assert!(output.status.success(), "{:?}", output);
     assert!(String::from_utf8_lossy(&output.stdout).contains("scale_first: true"));
     assert!(String::from_utf8_lossy(&output.stderr).contains("100.0% footage"));
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn partial_decode_is_reported_but_never_cached_as_complete() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    rate_fixture_source(root, &[(98171, 48)]);
+    let source = root.join("a-source.mp4");
+    let copy = root.join("b-copy.mp4");
+    std::fs::copy(&source, &copy).unwrap();
+    let cache = root.join("cache");
+    let wrapper = root.join("ffmpeg");
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+if [ "$1" = "-version" ]; then
+    exec "$UNCOPY_TEST_FFMPEG" "$@"
+fi
+"$UNCOPY_TEST_FFMPEG" "$@" || exit $?
+echo "injected decoder failure after output" >&2
+exit 1
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ffmpeg = Command::new("sh")
+        .args(["-c", "command -v ffmpeg"])
+        .output()
+        .unwrap();
+    assert!(ffmpeg.status.success());
+    let ffmpeg = String::from_utf8(ffmpeg.stdout).unwrap();
+    let old_path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(root.to_path_buf()).chain(std::env::split_paths(&old_path)),
+    )
+    .unwrap();
+    let json = root.join("partial.json");
+    let result = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args([
+            "find-excerpts",
+            "--sampling",
+            "dense",
+            "--recover-partial",
+            "--summary",
+            "--cache-dir",
+        ])
+        .arg(&cache)
+        .arg("--json-report")
+        .arg(&json)
+        .args([&source, &copy])
+        .env("PATH", path)
+        .env("UNCOPY_TEST_FFMPEG", ffmpeg.trim())
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        stdout.contains("0 successfully analyzed, 1 interval matches"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Partial decodes: 2"), "{stdout}");
+    assert!(stdout.contains("0 writes"), "{stdout}");
+    let evidence = std::fs::read_to_string(json).unwrap();
+    assert!(evidence.contains("\"partial_videos\":["));
+    assert!(evidence.contains("injected decoder failure after output"));
+    assert!(!std::fs::read_dir(&cache).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .path()
+            .extension()
+            .is_some_and(|ext| ext == "ucfp")
+    }));
+    let complete = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args(["find-excerpts", "--sampling", "dense", "--cache-dir"])
+        .arg(&cache)
+        .args([&source, &copy])
+        .output()
+        .unwrap();
+    assert!(complete.status.success(), "{complete:?}");
+    let stdout = String::from_utf8_lossy(&complete.stdout);
+    assert!(
+        stdout.contains("2 successfully analyzed, 1 interval matches"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("1 writes"), "{stdout}");
 }

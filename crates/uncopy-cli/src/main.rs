@@ -117,6 +117,9 @@ struct ExecutionArgs {
     /// Experimental FFmpeg hardware acceleration request (not guaranteed).
     #[arg(long, value_enum, default_value = "software")]
     hwaccel: HardwareArg,
+    /// Retain a safely paired prefix of incomplete decodes (never cache it).
+    #[arg(long)]
+    recover_partial: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -147,6 +150,7 @@ impl ExecutionArgs {
         DecodeOptions {
             scale_first: self.scale_first,
             hardware: self.hwaccel.into(),
+            recover_partial: self.recover_partial,
         }
     }
 
@@ -383,6 +387,11 @@ fn print_intervals(report: &uncopy_core::ExcerptReport) {
             pair.relationship
         );
         println!("  Transform left to right: {:?}", pair.transform);
+        if report.partial_videos.contains_key(&pair.left)
+            || report.partial_videos.contains_key(&pair.right)
+        {
+            println!("  Incomplete source decode: evidence applies only to recovered samples.");
+        }
         println!(
             "  Time map: right = {:.4} * left {:+.3}s",
             pair.temporal.rate, pair.temporal.offset_seconds
@@ -430,6 +439,7 @@ fn print_intervals(report: &uncopy_core::ExcerptReport) {
         );
         println!("  Mean RGB error: {:.2}/255", pair.mean_rgb_error);
         println!("  {}", reporting::motion_text(pair));
+        println!("  {}", reporting::review_text(pair));
         if let Some(evidence) = pair.overlay {
             println!(
                 "  Localized visual differences: {:.1}% of matched rectangle retained; retained RGB error {:.2}/255",
@@ -471,9 +481,15 @@ fn print_intervals(report: &uncopy_core::ExcerptReport) {
 fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
     print_metrics(
         &report.metrics,
-        report.video_durations.len(),
+        report.video_durations.len() - report.partial_videos.len(),
         report.matches.len(),
     );
+    if !report.partial_videos.is_empty() {
+        println!(
+            "Partial decodes: {} (additional incomplete inputs; not cached; scan is incomplete)",
+            report.partial_videos.len()
+        );
+    }
     if let Some(cache) = &report.cache {
         println!(
             "Fingerprint cache: {} hits, {} misses, {} decode attempts, {} writes, {} bypassed",
@@ -573,6 +589,14 @@ fn compare_timelines(
             "{:?} and {:?}: {:?}",
             pair.left.path, pair.right.path, pair.order
         );
+        if report.evidence.partial_videos.contains_key(&pair.left.path)
+            || report
+                .evidence
+                .partial_videos
+                .contains_key(&pair.right.path)
+        {
+            println!("  Incomplete source decode: unmatched spans may include unread footage.");
+        }
         if pair.has_ambiguity {
             println!("  Ambiguous correspondence(s) retained");
         }
