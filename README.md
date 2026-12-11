@@ -103,7 +103,11 @@ The scanner also considers persistent near-black borders (letterboxing,
 pillarboxing, or both). It measures opposing, approximately symmetric
 strips on a 64×64 grid of displayed pixels across the sampled video, then
 compares a normalized content thumbnail as an additional hypothesis. The
-full-frame fingerprint is retained. Results identify the region used on
+full-frame fingerprint is retained. The larger analysis samples are spooled
+to an automatically removed temporary file, so their working memory does
+not grow with video duration. Temporary disk usage is about 48 KiB/s at
+4 Hz or 96 KiB/s at 8 Hz for the current video; the library still retains
+compact thumbnails and index entries in memory. Results identify the region used on
 each side, before applying the orientation, and its fraction of the
 displayed frame. Spatial area is separate from temporal coverage. Regions
 are approximate and excluded pixels have not been compared; a dark scene

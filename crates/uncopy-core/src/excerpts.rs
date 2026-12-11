@@ -3,13 +3,13 @@
 use crate::{
     ScanIssue, ScanReport,
     exact::discover,
-    spatial::{GRID_BYTES, GridFrame, VisualRegion, black_border_region, thumbnail},
+    spatial::{BorderDetector, GRID_BYTES, VisualRegion, thumbnail},
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    io,
+    io::{self, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 const SIDE: usize = 16;
@@ -218,6 +218,10 @@ fn decode(path: PathBuf, duration: f64, sampling_hz: u32) -> io::Result<Vec<Clip
     // FFmpeg applies display metadata once, before the filter graph.
     // Convert to RGB before resizing to avoid orientation-dependent chroma
     // resampling in subsampled YUV formats.
+    // Keep the 64x64 analysis frames in an anonymous temporary file rather
+    // than collecting a potentially multi-gigabyte stdout buffer. The
+    // decoder still runs only once per input.
+    let spool = tempfile::tempfile()?;
     let output = Command::new("ffmpeg")
         .args([
             "-hide_banner",
@@ -248,6 +252,7 @@ fn decode(path: PathBuf, duration: f64, sampling_hz: u32) -> io::Result<Vec<Clip
             "rawvideo",
             "pipe:1",
         ])
+        .stdout(Stdio::from(spool.try_clone()?))
         .output()?;
     if !output.status.success() {
         return Err(io::Error::other(
@@ -260,8 +265,11 @@ fn decode(path: PathBuf, duration: f64, sampling_hz: u32) -> io::Result<Vec<Clip
         .filter_map(|line| line.split_once("pts_time:"))
         .filter_map(|(_, tail)| tail.split_whitespace().next()?.parse().ok())
         .collect();
+    let expected_bytes = (times.len() as u64)
+        .checked_mul(GRID_BYTES as u64)
+        .ok_or_else(|| io::Error::other("decoded frame size overflow"))?;
     if times.is_empty()
-        || output.stdout.len() != times.len() * GRID_BYTES
+        || spool.metadata()?.len() != expected_bytes
         || times.iter().any(|t| !t.is_finite() || *t < 0.0)
         || times.windows(2).any(|w| w[0] >= w[1])
     {
@@ -269,29 +277,45 @@ fn decode(path: PathBuf, duration: f64, sampling_hz: u32) -> io::Result<Vec<Clip
             "invalid decoded frame timestamps or sizes",
         ));
     }
-    let frames: &[GridFrame] = output.stdout.as_chunks::<GRID_BYTES>().0;
-    let mut regions = vec![VisualRegion::FULL];
-    if let Some(region) = black_border_region(frames) {
-        regions.push(region);
+    let mut reader = BufReader::new(spool);
+    reader.seek(SeekFrom::Start(0))?;
+    let mut detector = BorderDetector::new();
+    let mut grid = [0; GRID_BYTES];
+    let mut samples = Vec::with_capacity(times.len());
+    for &time in &times {
+        reader.read_exact(&mut grid)?;
+        detector.observe(&grid);
+        samples.push(Sample {
+            time,
+            frame: thumbnail(&grid, VisualRegion::FULL),
+        });
     }
-    // Always retain the original spatial evidence. Border normalization is
-    // an additional hypothesis, never an irreversible edit to a fingerprint.
-    Ok(regions
-        .into_iter()
-        .map(|region| Clip {
-            path: path.clone(),
+    // Always retain the original spatial evidence. Only reread the
+    // temporary samples if a stable border hypothesis survived.
+    let mut clips = vec![Clip {
+        path: path.clone(),
+        duration,
+        region: VisualRegion::FULL,
+        samples,
+    }];
+    if let Some(region) = detector.region() {
+        reader.seek(SeekFrom::Start(0))?;
+        let mut samples = Vec::with_capacity(times.len());
+        for time in times {
+            reader.read_exact(&mut grid)?;
+            samples.push(Sample {
+                time,
+                frame: thumbnail(&grid, region),
+            });
+        }
+        clips.push(Clip {
+            path,
             duration,
             region,
-            samples: times
-                .iter()
-                .zip(frames)
-                .map(|(&time, frame)| Sample {
-                    time,
-                    frame: thumbnail(frame, region),
-                })
-                .collect(),
-        })
-        .collect())
+            samples,
+        });
+    }
+    Ok(clips)
 }
 
 fn distance(a: &Frame, b: &Frame) -> u32 {

@@ -42,41 +42,54 @@ impl VisualRegion {
 /// Require a stable, nearly black strip on opposing edges across every
 /// sampled frame. A single bright sample invalidates that edge cell.
 /// Ignore one-cell borders (too close to the downsampling uncertainty).
-/// No more than 37.5% may be removed from either edge.
-pub(crate) fn black_border_region(frames: &[GridFrame]) -> Option<VisualRegion> {
-    if frames.len() < 8 {
-        return None;
+/// No more than 37.5% may be removed from either edge. The aggregate needs
+/// constant memory regardless of video duration.
+pub(crate) struct BorderDetector {
+    occupied: [bool; GRID * GRID],
+    frames: usize,
+    informative_frames: usize,
+}
+
+impl BorderDetector {
+    pub(crate) fn new() -> Self {
+        Self {
+            occupied: [false; GRID * GRID],
+            frames: 0,
+            informative_frames: 0,
+        }
     }
-    let mut occupied = [false; GRID * GRID];
-    let mut informative_frames = 0;
-    for frame in frames {
+
+    pub(crate) fn observe(&mut self, frame: &GridFrame) {
+        self.frames += 1;
         let mut bright = 0;
         for (i, pixel) in frame.as_chunks::<3>().0.iter().enumerate() {
             if pixel.iter().any(|&v| v > 24) {
-                occupied[i] = true;
+                self.occupied[i] = true;
                 bright += 1;
             }
         }
         // Do not infer geometry from a sequence dominated by black screens.
         if bright >= GRID * GRID / 16 {
-            informative_frames += 1;
+            self.informative_frames += 1;
         }
     }
-    if informative_frames < 8 || informative_frames * 2 < frames.len() {
-        return None;
-    }
 
-    let rows = |y: usize| (0..GRID).all(|x| !occupied[y * GRID + x]);
-    let cols = |x: usize| (0..GRID).all(|y| !occupied[y * GRID + x]);
-    let (top, bottom) = opposing_edges(rows);
-    let (left, right) = opposing_edges(cols);
-    let region = VisualRegion {
-        x: left as u8,
-        y: top as u8,
-        width: (GRID - left - right) as u8,
-        height: (GRID - top - bottom) as u8,
-    };
-    (!region.is_full_frame()).then_some(region)
+    pub(crate) fn region(&self) -> Option<VisualRegion> {
+        if self.informative_frames < 8 || self.informative_frames < self.frames.div_ceil(2) {
+            return None;
+        }
+        let rows = |y: usize| (0..GRID).all(|x| !self.occupied[y * GRID + x]);
+        let cols = |x: usize| (0..GRID).all(|y| !self.occupied[y * GRID + x]);
+        let (top, bottom) = opposing_edges(rows);
+        let (left, right) = opposing_edges(cols);
+        let region = VisualRegion {
+            x: left as u8,
+            y: top as u8,
+            width: (GRID - left - right) as u8,
+            height: (GRID - top - bottom) as u8,
+        };
+        (!region.is_full_frame()).then_some(region)
+    }
 }
 
 fn opposing_edges(is_black: impl Fn(usize) -> bool) -> (usize, usize) {
@@ -127,6 +140,14 @@ pub(crate) fn thumbnail(frame: &GridFrame, region: VisualRegion) -> Thumbnail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn black_border_region(frames: &[GridFrame]) -> Option<VisualRegion> {
+        let mut detector = BorderDetector::new();
+        for frame in frames {
+            detector.observe(frame);
+        }
+        detector.region()
+    }
 
     fn frame(region: VisualRegion, value: u8) -> GridFrame {
         let mut frame = [0; GRID_BYTES];
