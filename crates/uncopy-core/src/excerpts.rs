@@ -17,7 +17,7 @@ mod crops;
 mod execution;
 pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming};
 use execution::{Stage, parallel_map};
-pub use cache::{CacheValidation, FingerprintCacheStats};
+
 mod overlays;
 mod rates;
 pub use overlays::OverlayEvidence;
@@ -519,7 +519,13 @@ pub fn scan_excerpts_with_options(
     roots: impl IntoIterator<Item = impl AsRef<Path>>,
     options: ExcerptOptions,
 ) -> ExcerptReport {
-    scan_excerpts_with_execution(roots, options, None, CacheValidation::Strict, ScanExecution::default())
+    scan_excerpts_with_execution(
+        roots,
+        options,
+        None,
+        CacheValidation::Strict,
+        ScanExecution::default(),
+    )
 }
 
 /// Reuse content-addressed fingerprints from a persistent directory.
@@ -540,7 +546,13 @@ pub fn scan_excerpts_cached_with_validation(
     cache_dir: impl AsRef<Path>,
     validation: CacheValidation,
 ) -> ExcerptReport {
-    scan_excerpts_with_execution(roots, options, Some(cache_dir.as_ref()), validation, ScanExecution::default())
+    scan_excerpts_with_execution(
+        roots,
+        options,
+        Some(cache_dir.as_ref()),
+        validation,
+        ScanExecution::default(),
+    )
 }
 
 /// Discover intervals with bounded workers and optional structured progress.
@@ -589,9 +601,13 @@ pub fn scan_excerpts_with_execution(
     let cache_requested = report.cache.is_some();
     let inspected = parallel_map(paths.into_iter().collect(), jobs, |path| {
         inspection.start(&path);
-        let mut stats = FingerprintCacheStats { validation, ..Default::default() };
+        let mut stats = FingerprintCacheStats {
+            validation,
+            ..Default::default()
+        };
         let result = if let Some(store) = &cache {
-            store.inspect(&path, &mut stats)
+            store
+                .inspect(&path, &mut stats)
                 .map(|(identity, duration, reused)| (duration, Some((identity, reused))))
         } else {
             stats.duration_probes += 1;
@@ -639,22 +655,31 @@ pub fn scan_excerpts_with_execution(
         }
     }
     let mut decoded: Vec<_> = parallel_map(groups, jobs, |group| {
-        group.into_iter().map(|(path, duration, identity)| {
-            fingerprints.start(&path);
-            let mut stats = FingerprintCacheStats { validation, ..Default::default() };
-            let result = if let (Some(store), Some((identity, reused))) = (&cache, identity) {
-                store.get_or_decode(&path, identity, duration, hz, reused, &mut stats)
-            } else {
-                if cache_requested {
-                    stats.bypassed += 1;
-                    stats.decode_attempts += 1;
-                }
-                decode(path.clone(), duration, hz, options.crop_search)
-            };
-            fingerprints.complete(&path);
-            (path, duration, result, stats)
-        }).collect::<Vec<_>>()
-    }).into_iter().flatten().collect();
+        group
+            .into_iter()
+            .map(|(path, duration, identity)| {
+                fingerprints.start(&path);
+                let mut stats = FingerprintCacheStats {
+                    validation,
+                    ..Default::default()
+                };
+                let result = if let (Some(store), Some((identity, reused))) = (&cache, identity) {
+                    store.get_or_decode(&path, identity, duration, hz, reused, &mut stats)
+                } else {
+                    if cache_requested {
+                        stats.bypassed += 1;
+                        stats.decode_attempts += 1;
+                    }
+                    decode(path.clone(), duration, hz, options.crop_search)
+                };
+                fingerprints.complete(&path);
+                (path, duration, result, stats)
+            })
+            .collect::<Vec<_>>()
+    })
+    .into_iter()
+    .flatten()
+    .collect();
     // Matching depends on a stable insertion order, including posting caps.
     decoded.sort_by(|a, b| a.0.cmp(&b.0));
     let mut clips = Vec::new();
@@ -674,9 +699,10 @@ pub fn scan_excerpts_with_execution(
     }
     report.metrics.stages.push(fingerprints.finish());
     report.metrics.fingerprint_samples = clips.iter().map(|clip| clip.samples.len()).sum();
-    report.metrics.fingerprint_bytes = clips.iter().map(|clip| {
-        clip.samples.capacity() * std::mem::size_of::<Sample>()
-    }).sum();
+    report.metrics.fingerprint_bytes = clips
+        .iter()
+        .map(|clip| clip.samples.capacity() * std::mem::size_of::<Sample>())
+        .sum();
 
     // Dense sampling must not regress detection of lower-frame-rate media.
     // 4 Hz buckets are a subset of 8 Hz buckets, so both passes can reuse
@@ -687,18 +713,30 @@ pub fn scan_excerpts_with_execution(
             continue;
         }
         let stage = Stage::new(
-            if hz == STANDARD_HZ { "Match 4 Hz" } else { "Match 8 Hz" },
-            clips.len(), execution.progress,
+            if hz == STANDARD_HZ {
+                "Match 4 Hz"
+            } else {
+                "Match 8 Hz"
+            },
+            clips.len(),
+            execution.progress,
         );
         match_clips(&clips, hz, decoded_hz, &mut report, &stage);
         report.metrics.stages.push(stage.finish());
     }
     if options.overlay_search {
         for hz in [STANDARD_HZ, DENSE_HZ] {
-            if hz > decoded_hz { continue; }
+            if hz > decoded_hz {
+                continue;
+            }
             let stage = Stage::new(
-                if hz == STANDARD_HZ { "Overlay 4 Hz" } else { "Overlay 8 Hz" },
-                clips.len(), execution.progress,
+                if hz == STANDARD_HZ {
+                    "Overlay 4 Hz"
+                } else {
+                    "Overlay 8 Hz"
+                },
+                clips.len(),
+                execution.progress,
             );
             overlays::search(&clips, hz, decoded_hz, &mut report, &stage);
             report.metrics.stages.push(stage.finish());
@@ -706,10 +744,17 @@ pub fn scan_excerpts_with_execution(
     }
     if options.rate_search {
         for hz in [STANDARD_HZ, DENSE_HZ] {
-            if hz > decoded_hz { continue; }
+            if hz > decoded_hz {
+                continue;
+            }
             let stage = Stage::new(
-                if hz == STANDARD_HZ { "Rate 4 Hz" } else { "Rate 8 Hz" },
-                clips.len(), execution.progress,
+                if hz == STANDARD_HZ {
+                    "Rate 4 Hz"
+                } else {
+                    "Rate 8 Hz"
+                },
+                clips.len(),
+                execution.progress,
             );
             rates::search(&clips, hz, decoded_hz, &mut report, &stage);
             report.metrics.stages.push(stage.finish());
@@ -717,10 +762,17 @@ pub fn scan_excerpts_with_execution(
     }
     if options.crop_search {
         for hz in [STANDARD_HZ, DENSE_HZ] {
-            if hz > decoded_hz { continue; }
+            if hz > decoded_hz {
+                continue;
+            }
             let stage = Stage::new(
-                if hz == STANDARD_HZ { "Crop 4 Hz" } else { "Crop 8 Hz" },
-                crop_sources.len(), execution.progress,
+                if hz == STANDARD_HZ {
+                    "Crop 4 Hz"
+                } else {
+                    "Crop 8 Hz"
+                },
+                crop_sources.len(),
+                execution.progress,
             );
             crops::search(&crop_sources, &clips, hz, decoded_hz, &mut report, &stage);
             report.metrics.stages.push(stage.finish());
@@ -733,7 +785,13 @@ pub fn scan_excerpts_with_execution(
     report
 }
 
-fn match_clips(clips: &[Clip], sampling_hz: u32, decoded_hz: u32, report: &mut ExcerptReport, stage: &Stage<'_>) {
+fn match_clips(
+    clips: &[Clip],
+    sampling_hz: u32,
+    decoded_hz: u32,
+    report: &mut ExcerptReport,
+    stage: &Stage<'_>,
+) {
     let step = 1.0 / f64::from(sampling_hz);
     let clips: Vec<_> = clips
         .iter()

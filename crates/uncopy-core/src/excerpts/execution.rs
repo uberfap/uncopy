@@ -10,15 +10,24 @@ use std::{
 /// Events from separate workers can interleave; completion counts are ordered.
 #[derive(Clone, Debug)]
 pub enum ScanProgress {
-    StageStarted { stage: &'static str, total: usize },
-    FileStarted { stage: &'static str, path: PathBuf },
+    StageStarted {
+        stage: &'static str,
+        total: usize,
+    },
+    FileStarted {
+        stage: &'static str,
+        path: PathBuf,
+    },
     FileFinished {
         stage: &'static str,
         path: PathBuf,
         completed: usize,
         total: usize,
     },
-    StageFinished { stage: &'static str, elapsed: Duration },
+    StageFinished {
+        stage: &'static str,
+        elapsed: Duration,
+    },
 }
 
 pub type ProgressObserver<'a> = dyn Fn(ScanProgress) + Sync + 'a;
@@ -33,7 +42,10 @@ pub struct ScanExecution<'a> {
 
 impl Default for ScanExecution<'_> {
     fn default() -> Self {
-        Self { jobs: 1, progress: None }
+        Self {
+            jobs: 1,
+            progress: None,
+        }
     }
 }
 
@@ -88,7 +100,10 @@ impl<'a> Stage<'a> {
 
     pub(super) fn start(&self, path: &Path) {
         if self.observer.is_some() {
-            self.emit(ScanProgress::FileStarted { stage: self.name, path: path.to_owned() });
+            self.emit(ScanProgress::FileStarted {
+                stage: self.name,
+                path: path.to_owned(),
+            });
         }
     }
 
@@ -107,8 +122,14 @@ impl<'a> Stage<'a> {
 
     pub(super) fn finish(self) -> StageTiming {
         let elapsed = self.started.elapsed();
-        self.emit(ScanProgress::StageFinished { stage: self.name, elapsed });
-        StageTiming { stage: self.name, elapsed }
+        self.emit(ScanProgress::StageFinished {
+            stage: self.name,
+            elapsed,
+        });
+        StageTiming {
+            stage: self.name,
+            elapsed,
+        }
     }
 }
 
@@ -140,7 +161,8 @@ pub(super) fn parallel_map<T: Send, R: Send>(
                 })
             })
             .collect();
-        let mut results: Vec<_> = workers.into_iter()
+        let mut results: Vec<_> = workers
+            .into_iter()
             .flat_map(|worker| worker.join().unwrap())
             .collect();
         results.sort_unstable_by_key(|(index, _)| *index);

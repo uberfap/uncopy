@@ -26,7 +26,13 @@ impl Anchors {
     }
 }
 
-pub(super) fn search(clips: &[Clip], hz: u32, decoded_hz: u32, report: &mut ExcerptReport, stage: &Stage<'_>) {
+pub(super) fn search(
+    clips: &[Clip],
+    hz: u32,
+    decoded_hz: u32,
+    report: &mut ExcerptReport,
+    stage: &Stage<'_>,
+) {
     let views: Vec<_> = clips
         .iter()
         .map(|clip| ClipView::new(clip, hz, decoded_hz))

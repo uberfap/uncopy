@@ -45,7 +45,9 @@ impl FingerprintCacheStats {
     pub(super) fn merge(&mut self, other: Self) {
         self.inventory_hits += other.inventory_hits;
         self.source_hashes += other.source_hashes;
-        self.source_bytes_hashed = self.source_bytes_hashed.saturating_add(other.source_bytes_hashed);
+        self.source_bytes_hashed = self
+            .source_bytes_hashed
+            .saturating_add(other.source_bytes_hashed);
         self.duration_probes += other.duration_probes;
         self.inventory_writes += other.inventory_writes;
         self.hits += other.hits;

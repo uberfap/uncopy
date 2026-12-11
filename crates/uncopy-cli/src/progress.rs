@@ -24,7 +24,10 @@ pub(super) fn run<T>(jobs: usize, scan: impl FnOnce(ScanExecution<'_>) -> T) -> 
             let observer = |event| {
                 let _ = send.send(event);
             };
-            scan(ScanExecution { jobs, progress: Some(&observer) })
+            scan(ScanExecution {
+                jobs,
+                progress: Some(&observer),
+            })
         };
         drop(send);
         display.join().unwrap();
@@ -74,7 +77,9 @@ impl Display {
                     self.print();
                 }
             }
-            ScanProgress::FileFinished { path, completed, .. } => {
+            ScanProgress::FileFinished {
+                path, completed, ..
+            } => {
                 self.active.remove(&path);
                 self.completed = completed;
                 if self.last_print.elapsed() >= Duration::from_secs(1) || completed == self.total {
@@ -96,23 +101,42 @@ impl Display {
             return;
         }
         let seconds = self.started.elapsed().as_secs_f64();
-        let active = self.active.iter().take(3)
+        let active = self
+            .active
+            .iter()
+            .take(3)
             .map(|p| p.to_string_lossy().escape_debug().to_string())
-            .collect::<Vec<_>>().join(" | ");
+            .collect::<Vec<_>>()
+            .join(" | ");
         if self.total == 0 {
-            eprintln!("uncopy: {} | {:.1}s elapsed | {} workers configured", self.stage, seconds, self.jobs);
+            eprintln!(
+                "uncopy: {} | {:.1}s elapsed | {} workers configured",
+                self.stage, seconds, self.jobs
+            );
         } else {
             let filled = self.completed.min(self.total) * 20 / self.total;
             let bar = format!("{}{}", "#".repeat(filled), "-".repeat(20 - filled));
             let eta = if self.completed == 0 {
                 "estimating".to_owned()
             } else {
-                format!("{:.0}s", seconds / self.completed as f64 * self.total.saturating_sub(self.completed) as f64)
+                format!(
+                    "{:.0}s",
+                    seconds / self.completed as f64
+                        * self.total.saturating_sub(self.completed) as f64
+                )
             };
             eprintln!(
                 "uncopy: {} [{bar}] {}/{} | {:.1}s elapsed | ETA {eta} | {} active{}",
-                self.stage, self.completed, self.total, seconds, self.active.len(),
-                if active.is_empty() { String::new() } else { format!(" | {active}") }
+                self.stage,
+                self.completed,
+                self.total,
+                seconds,
+                self.active.len(),
+                if active.is_empty() {
+                    String::new()
+                } else {
+                    format!(" | {active}")
+                }
             );
         }
         self.last_print = Instant::now();
