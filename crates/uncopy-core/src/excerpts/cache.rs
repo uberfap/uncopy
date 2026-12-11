@@ -354,6 +354,9 @@ fn read_entry(
             return Err(invalid());
         }
         let mut samples: Vec<Sample> = Vec::new();
+        samples
+            .try_reserve_exact(usize::try_from(count).map_err(|_| invalid())?)
+            .map_err(io::Error::other)?;
         for i in 0..count {
             let time = f64::from_le_bytes(reader.take()?);
             if !time.is_finite()

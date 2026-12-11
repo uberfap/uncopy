@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 mod progress;
+mod reporting;
 use uncopy_core::{
     CacheValidation, DecodeOptions, ExcerptOptions, ExcerptSampling, FileSelection,
     HardwareAcceleration, ScanExecution, ScanMetrics, ScanProgress, ScanReport, SpatialMatch,
@@ -42,6 +43,8 @@ enum Command {
         fast_cache: bool,
         #[command(flatten)]
         execution: ExecutionArgs,
+        #[command(flatten)]
+        output: OutputArgs,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
@@ -88,6 +91,16 @@ enum Command {
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
+}
+
+#[derive(Args)]
+struct OutputArgs {
+    /// Print direct pair summaries instead of individual intervals.
+    #[arg(long)]
+    summary: bool,
+    /// Write all evidence to a new UTF-8 JSON file (never overwrite).
+    #[arg(long, value_name = "FILE")]
+    json_report: Option<PathBuf>,
 }
 
 #[derive(Args, Clone, Copy)]
@@ -182,6 +195,7 @@ fn main() -> ExitCode {
             cache_dir,
             fast_cache,
             execution,
+            output,
         } => find_excerpts(
             paths,
             ExcerptOptions {
@@ -193,6 +207,7 @@ fn main() -> ExitCode {
             cache_dir,
             fast_cache,
             execution,
+            output,
         ),
         Command::CompareTimelines {
             paths,
@@ -227,7 +242,7 @@ fn main() -> ExitCode {
                     pair.matched_positions.len()
                 );
                 for (left, right) in &pair.matched_positions {
-                    println!("  {left:.2}s ↔ {right:.2}s");
+                    println!("  {left:.2}s <-> {right:.2}s");
                 }
             }
             if report.matches.is_empty() {
@@ -318,6 +333,7 @@ fn find_excerpts(
     cache_dir: Option<PathBuf>,
     fast_cache: bool,
     execution: ExecutionArgs,
+    output: OutputArgs,
 ) -> ExitCode {
     let validation = if fast_cache {
         CacheValidation::Fast
@@ -336,14 +352,39 @@ fn find_excerpts(
         )
     });
     println!("Target visual sampling: {} Hz", report.sampling_hz);
+    if output.summary {
+        reporting::summary(&report);
+    } else {
+        print_intervals(&report);
+    }
+    if report.matches.is_empty() {
+        println!("No visual intervals found.");
+    }
+    let status = report_excerpt_diagnostics(&report);
+    if let Some(path) = output.json_report {
+        if let Err(error) = reporting::export(&path, &report) {
+            eprintln!(
+                "uncopy: could not export {}: {error}",
+                progress::display_path(&path)
+            );
+            return ExitCode::FAILURE;
+        }
+        println!("JSON evidence written to {}", progress::display_path(&path));
+    }
+    status
+}
+
+fn print_intervals(report: &uncopy_core::ExcerptReport) {
     for pair in &report.matches {
         println!(
-            "{:?} and {:?}: {:?}",
-            pair.left, pair.right, pair.relationship
+            "{} and {}: {:?}",
+            progress::display_path(&pair.left),
+            progress::display_path(&pair.right),
+            pair.relationship
         );
         println!("  Transform left to right: {:?}", pair.transform);
         println!(
-            "  Time map: right = {:.4} × left {:+.3}s",
+            "  Time map: right = {:.4} * left {:+.3}s",
             pair.temporal.rate, pair.temporal.offset_seconds
         );
         if pair.temporal.rate != 1.0 {
@@ -376,18 +417,19 @@ fn find_excerpts(
             println!("  Excluded regions were not compared; verify before discarding.");
         }
         println!(
-            "  Left: {:.2}–{:.2}s ({:.1}% coverage)",
+            "  Left: {:.2}-{:.2}s ({:.1}% coverage)",
             pair.left_interval.start_seconds,
             pair.left_interval.end_seconds,
             pair.left_interval.coverage * 100.0
         );
         println!(
-            "  Right: {:.2}–{:.2}s ({:.1}% coverage)",
+            "  Right: {:.2}-{:.2}s ({:.1}% coverage)",
             pair.right_interval.start_seconds,
             pair.right_interval.end_seconds,
             pair.right_interval.coverage * 100.0
         );
         println!("  Mean RGB error: {:.2}/255", pair.mean_rgb_error);
+        println!("  {}", reporting::motion_text(pair));
         if let Some(evidence) = pair.overlay {
             println!(
                 "  Localized visual differences: {:.1}% of matched rectangle retained; retained RGB error {:.2}/255",
@@ -421,13 +463,9 @@ fn find_excerpts(
         for i in 0..count.min(8) {
             let index = i * (count - 1) / (count.min(8) - 1).max(1);
             let (left, right) = pair.aligned_positions[index];
-            println!("    {left:.2}s ↔ {right:.2}s");
+            println!("    {left:.2}s <-> {right:.2}s");
         }
     }
-    if report.matches.is_empty() {
-        println!("No visual intervals found.");
-    }
-    report_excerpt_diagnostics(&report)
 }
 
 fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
@@ -544,7 +582,7 @@ fn compare_timelines(
         for &i in &pair.match_indices {
             let m = &report.evidence.matches[i];
             println!(
-                "    #{}: left {:.3}–{:.3}s ↔ right {:.3}–{:.3}s; {:?}; right = {:.4} × left {:+.3}s; {} samples{}",
+                "    #{}: left {:.3}-{:.3}s <-> right {:.3}-{:.3}s; {:?}; right = {:.4} * left {:+.3}s; {} samples{}",
                 i + 1,
                 m.left_interval.start_seconds,
                 m.left_interval.end_seconds,
@@ -610,7 +648,7 @@ fn write_timeline_side(label: &str, side: &TimelineSide) {
             .collect::<Vec<_>>()
             .join(", ");
         println!(
-            "    {:.3}–{:.3}s: {:?}{}{}",
+            "    {:.3}-{:.3}s: {:?}{}{}",
             span.start_seconds,
             span.end_seconds,
             span.status,
@@ -639,6 +677,10 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
             pass.rgb_comparisons,
             pass.offset_candidates,
             pass.suppressed_lookups
+        );
+        println!(
+            "    {} posting candidates; {} exact lower-bound rejections",
+            pass.posting_candidates, pass.lower_bound_rejections
         );
     }
     println!(

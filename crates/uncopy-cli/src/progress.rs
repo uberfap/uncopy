@@ -65,7 +65,7 @@ struct VideoProgress {
     updated: Instant,
 }
 
-fn display_path(path: &std::path::Path) -> String {
+pub(super) fn display_path(path: &std::path::Path) -> String {
     let path = path.to_string_lossy();
     let path = if let Some(tail) = path.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{tail}")

@@ -1,0 +1,295 @@
+//! Pair summaries and a versioned, UTF-8 evidence export.
+use std::{
+    collections::BTreeMap,
+    fs::OpenOptions,
+    io::{self, BufWriter, Write},
+    path::Path,
+};
+use uncopy_core::{ExcerptReport, IntervalMatch, VisualInterval};
+
+use crate::progress::display_path;
+
+fn union_seconds(mut intervals: Vec<VisualInterval>) -> f64 {
+    intervals.sort_by(|a, b| a.start_seconds.total_cmp(&b.start_seconds));
+    let mut end = 0.0_f64;
+    let mut total = 0.0;
+    for interval in intervals {
+        total += (interval.end_seconds - interval.start_seconds.max(end)).max(0.0);
+        end = end.max(interval.end_seconds);
+    }
+    total
+}
+
+pub(super) fn summary(report: &ExcerptReport) {
+    let mut pairs = BTreeMap::<_, Vec<&IntervalMatch>>::new();
+    for m in &report.matches {
+        pairs.entry((&m.left, &m.right)).or_default().push(m);
+    }
+    println!(
+        "{} directly evidenced file pairs; {} interval candidates",
+        pairs.len(),
+        report.matches.len()
+    );
+    for ((left, right), matches) in pairs {
+        let a = union_seconds(matches.iter().map(|m| m.left_interval).collect());
+        let b = union_seconds(matches.iter().map(|m| m.right_interval).collect());
+        let ambiguous = matches.iter().filter(|m| m.ambiguous).count();
+        let best = matches
+            .iter()
+            .max_by(|a, b| {
+                let support =
+                    |m: &IntervalMatch| m.aligned_positions.len() as f64 / f64::from(m.sampling_hz);
+                support(a)
+                    .total_cmp(&support(b))
+                    .then_with(|| b.mean_rgb_error.total_cmp(&a.mean_rgb_error))
+            })
+            .unwrap();
+        println!("{} and {}", display_path(left), display_path(right));
+        println!(
+            "  {} intervals; {} ambiguous; union coverage: left {:.2}s ({:.1}%), right {:.2}s ({:.1}%)",
+            matches.len(),
+            ambiguous,
+            a,
+            100.0 * a / report.video_durations[left],
+            b,
+            100.0 * b / report.video_durations[right]
+        );
+        println!(
+            "  Longest supported candidate: {:?}, {:?}, left {:.2}-{:.2}s, right {:.2}-{:.2}s; RGB error {:.2}/255; {}",
+            best.relationship,
+            best.transform,
+            best.left_interval.start_seconds,
+            best.left_interval.end_seconds,
+            best.right_interval.start_seconds,
+            best.right_interval.end_seconds,
+            best.mean_rgb_error,
+            motion_text(best)
+        );
+    }
+    println!("Union coverage includes ambiguous candidates, not confirmed unique correspondences.");
+}
+
+pub(super) fn motion_text(m: &IntervalMatch) -> String {
+    let residual = m
+        .motion
+        .relative_error
+        .map_or_else(|| "unavailable".to_owned(), |v| format!("{v:.3}"));
+    format!(
+        "motion change {:.2}/255, relative error {residual} ({} transitions)",
+        m.motion.mean_change, m.motion.transitions
+    )
+}
+
+fn quoted(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{0000}'..='\u{001f}' => {
+                use std::fmt::Write as _;
+                write!(out, "\\u{:04x}", c as u32).unwrap();
+            }
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn json_path(path: &Path) -> String {
+    quoted(&path.to_string_lossy())
+}
+
+fn number(n: f64) -> String {
+    if n.is_finite() {
+        n.to_string()
+    } else {
+        "null".to_owned()
+    }
+}
+
+fn interval(v: VisualInterval) -> String {
+    format!(
+        "{{\"start_seconds\":{},\"end_seconds\":{},\"coverage\":{}}}",
+        number(v.start_seconds),
+        number(v.end_seconds),
+        number(v.coverage)
+    )
+}
+
+fn region(v: uncopy_core::VisualRegion) -> String {
+    format!(
+        "{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}",
+        v.x, v.y, v.width, v.height
+    )
+}
+
+pub(super) fn export(path: &Path, report: &ExcerptReport) -> io::Result<()> {
+    // Never truncate an existing path, even if it happens to be source media.
+    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let mut out = BufWriter::new(file);
+    write_report(&mut out, report)?;
+    out.flush()
+}
+
+fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> {
+    writeln!(
+        out,
+        "{{\"schema_version\":1,\"uncopy_version\":{},\"sampling_hz\":{},\"visual_evidence_only\":true,\"paths_may_be_lossy\":true,",
+        quoted(env!("CARGO_PKG_VERSION")),
+        report.sampling_hz
+    )?;
+    write!(out, "\"videos\":[")?;
+    for (i, (path, duration)) in report.video_durations.iter().enumerate() {
+        if i > 0 {
+            write!(out, ",")?;
+        }
+        write!(
+            out,
+            "{{\"path\":{},\"duration_seconds\":{}}}",
+            json_path(path),
+            number(*duration)
+        )?;
+    }
+    writeln!(out, "],\"matches\":[")?;
+    for (i, m) in report.matches.iter().enumerate() {
+        if i > 0 {
+            writeln!(out, ",")?;
+        }
+        write!(
+            out,
+            "{{\"left\":{},\"right\":{},\"relationship\":{},\"transform\":{},\"spatial_match\":{},\"sampling_hz\":{},\"rate\":{},\"offset_seconds\":{},\"left_interval\":{},\"right_interval\":{},\"left_region\":{},\"right_region\":{},\"mean_rgb_error\":{},\"ambiguous\":{},\"motion\":{{\"transitions\":{},\"mean_change\":{},\"relative_error\":{}}},\"overlay\":",
+            json_path(&m.left),
+            json_path(&m.right),
+            quoted(&format!("{:?}", m.relationship)),
+            quoted(&format!("{:?}", m.transform)),
+            quoted(&format!("{:?}", m.spatial_match)),
+            m.sampling_hz,
+            number(m.temporal.rate),
+            number(m.temporal.offset_seconds),
+            interval(m.left_interval),
+            interval(m.right_interval),
+            region(m.left_region),
+            region(m.right_region),
+            number(m.mean_rgb_error),
+            m.ambiguous,
+            m.motion.transitions,
+            number(m.motion.mean_change),
+            m.motion
+                .relative_error
+                .map_or_else(|| "null".to_owned(), number)
+        )?;
+        if let Some(overlay) = m.overlay {
+            write!(
+                out,
+                "{{\"differing_tiles\":{},\"retained_mean_rgb_error\":{}}}",
+                overlay.differing_tiles,
+                number(overlay.retained_mean_rgb_error)
+            )?;
+        } else {
+            write!(out, "null")?;
+        }
+        write!(out, ",\"aligned_positions\":[")?;
+        for (j, &(a, b)) in m.aligned_positions.iter().enumerate() {
+            if j > 0 {
+                write!(out, ",")?;
+            }
+            write!(out, "[{},{}]", number(a), number(b))?;
+        }
+        write!(out, "]}}")?;
+    }
+    writeln!(out, "],\"issues\":[")?;
+    for (i, issue) in report.issues.iter().enumerate() {
+        if i > 0 {
+            write!(out, ",")?;
+        }
+        write!(
+            out,
+            "{{\"path\":{},\"error\":{}}}",
+            json_path(&issue.path),
+            quoted(&issue.error.to_string())
+        )?;
+    }
+    writeln!(
+        out,
+        "],\"metrics\":{{\"jobs\":{},\"discovered_files\":{},\"fingerprint_samples\":{},\"fingerprint_bytes\":{},\"elapsed_seconds\":{},\"stages\":[",
+        report.metrics.jobs,
+        report.metrics.discovered_files,
+        report.metrics.fingerprint_samples,
+        report.metrics.fingerprint_bytes,
+        number(report.metrics.elapsed.as_secs_f64())
+    )?;
+    for (i, stage) in report.metrics.stages.iter().enumerate() {
+        if i > 0 {
+            write!(out, ",")?;
+        }
+        write!(
+            out,
+            "{{\"stage\":{},\"seconds\":{}}}",
+            quoted(stage.stage),
+            number(stage.elapsed.as_secs_f64())
+        )?;
+    }
+    writeln!(out, "],\"matching\":[")?;
+    for (i, pass) in report.metrics.matching.iter().enumerate() {
+        if i > 0 {
+            write!(out, ",")?;
+        }
+        write!(
+            out,
+            "{{\"sampling_hz\":{},\"index_seconds\":{},\"query_seconds\":{},\"query_samples\":{},\"posting_candidates\":{},\"lower_bound_rejections\":{},\"rgb_comparisons\":{},\"offset_candidates\":{},\"suppressed_lookups\":{}}}",
+            pass.sampling_hz,
+            number(pass.index_time.as_secs_f64()),
+            number(pass.query_time.as_secs_f64()),
+            pass.query_samples,
+            pass.posting_candidates,
+            pass.lower_bound_rejections,
+            pass.rgb_comparisons,
+            pass.offset_candidates,
+            pass.suppressed_lookups
+        )?;
+    }
+    writeln!(
+        out,
+        "]}},\"suppressed_lookups\":{},\"suppressed_rate_groups\":{}}}",
+        report.suppressed_lookups, report.suppressed_rate_groups
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_strings_escape_controls_quotes_and_backslashes() {
+        assert_eq!(quoted("a\"\\\n\té"), "\"a\\\"\\\\\\u000a\\u0009é\"");
+        assert_eq!(number(f64::INFINITY), "null");
+    }
+
+    #[test]
+    fn interval_union_does_not_count_alternatives_twice() {
+        let range = |a, b| VisualInterval {
+            start_seconds: a,
+            end_seconds: b,
+            coverage: 0.0,
+        };
+        assert_eq!(
+            union_seconds(vec![range(2.0, 5.0), range(1.0, 4.0), range(7.0, 8.0)]),
+            5.0
+        );
+    }
+
+    #[test]
+    fn export_refuses_existing_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("existing.json");
+        std::fs::write(&path, "unchanged").unwrap();
+        assert_eq!(
+            export(&path, &ExcerptReport::default()).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "unchanged");
+    }
+}

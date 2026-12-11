@@ -9,6 +9,8 @@ pub struct MatchingStats {
     pub query_time: Duration,
     pub query_samples: u64,
     pub rgb_comparisons: u64,
+    pub posting_candidates: u64,
+    pub lower_bound_rejections: u64,
     pub offset_candidates: u64,
     pub suppressed_lookups: usize,
 }
@@ -17,6 +19,8 @@ impl MatchingStats {
     fn merge(&mut self, other: Self) {
         self.query_samples += other.query_samples;
         self.rgb_comparisons += other.rgb_comparisons;
+        self.posting_candidates += other.posting_candidates;
+        self.lower_bound_rejections += other.lower_bound_rejections;
         self.offset_candidates += other.offset_candidates;
         self.suppressed_lookups += other.suppressed_lookups;
     }
@@ -25,9 +29,9 @@ impl MatchingStats {
 type Index = HashMap<u16, Vec<Posting>>;
 
 fn insert(index: &mut Index, current: usize, clip: &ClipView<'_>) {
-    for (pos, sample) in clip.samples.iter().enumerate() {
+    for (pos, blocks) in clip.blocks.iter().enumerate() {
         if clip.informative[pos] {
-            for key in keys(&sample.frame) {
+            for key in blocks.keys() {
                 let bucket = index.entry(key).or_default();
                 if bucket.len() <= MAX_POSTINGS {
                     bucket.push((current, pos));
@@ -58,7 +62,7 @@ fn unique_postings(mut lists: [&[Posting]; 4], mut visit: impl FnMut(Posting)) {
 }
 
 fn votes_for_sample(
-    sample: &Sample,
+    pos: usize,
     current: usize,
     clips: &[ClipView<'_>],
     index: &Index,
@@ -66,9 +70,12 @@ fn votes_for_sample(
     stats: &mut MatchingStats,
 ) -> BTreeSet<Vote> {
     let mut voted = BTreeSet::new();
+    let sample = clips[current].samples[pos];
+    let blocks = clips[current].blocks[pos];
     for transform in VisualTransform::ALL {
-        let frame = transform.apply(&sample.frame);
-        let lists = keys(&frame).map(|key| {
+        let blocks = blocks.oriented(transform);
+        let mut frame = None;
+        let lists = blocks.keys().map(|key| {
             let Some(bucket) = index.get(&key) else {
                 return &[][..];
             };
@@ -84,9 +91,15 @@ fn votes_for_sample(
             if clips[current].path == clips[other].path {
                 return;
             }
+            stats.posting_candidates += 1;
+            if blocks.lower_bound(&clips[other].blocks[pos]) > MAX_DISTANCE {
+                stats.lower_bound_rejections += 1;
+                return;
+            }
             let target = &clips[other].samples[pos];
+            let frame = frame.get_or_insert_with(|| transform.apply(&sample.frame));
             stats.rgb_comparisons += 1;
-            if distance(&frame, &target.frame) <= MAX_DISTANCE {
+            if distance(frame, &target.frame) <= MAX_DISTANCE {
                 let bin = ((target.time - sample.time) / step).round() as i64;
                 voted.insert((other, transform, bin));
             }
@@ -124,10 +137,10 @@ pub(super) fn search(
         stage.start(clip.path);
         let mut stats = MatchingStats::default();
         let mut votes = BTreeMap::<Vote, usize>::new();
-        for (i, sample) in clip.samples.iter().enumerate() {
+        for i in 0..clip.samples.len() {
             if clip.informative[i] {
                 stats.query_samples += 1;
-                for vote in votes_for_sample(sample, current, &views, &index, step, &mut stats) {
+                for vote in votes_for_sample(i, current, &views, &index, step, &mut stats) {
                     *votes.entry(vote).or_default() += 1;
                 }
             }
@@ -214,10 +227,10 @@ mod tests {
         let mut old_suppressed = 0;
         let mut new_stats = MatchingStats::default();
         for (i, clip) in views.iter().enumerate() {
-            for sample in clip.samples.iter().step_by(17) {
+            for (pos, sample) in clip.samples.iter().enumerate().step_by(17) {
                 assert_eq!(
                     vote_sample(sample, clip.path, &views, &old, 0.25, &mut old_suppressed),
-                    votes_for_sample(sample, i, &views, &full, 0.25, &mut new_stats)
+                    votes_for_sample(pos, i, &views, &full, 0.25, &mut new_stats)
                 );
             }
             insert(&mut old, i, clip);
@@ -319,11 +332,33 @@ mod tests {
             }
             assert_eq!(
                 expected,
-                votes_for_sample(sample, i, &views, &full, 0.25, &mut stats)
+                votes_for_sample(0, i, &views, &full, 0.25, &mut stats)
             );
             insert(&mut old, i, clip);
         }
         assert!(suppressed > 0);
         assert_eq!(suppressed, stats.suppressed_lookups);
+    }
+    #[test]
+    fn brightness_shift_rejects_all_postings_without_full_rgb_comparisons() {
+        let frame: Frame = std::array::from_fn(|j| ((j * 17) % 120) as u8);
+        let shifted = frame.map(|p| p + 100);
+        let make = |path: &str, frame| Clip {
+            path: path.into(),
+            duration: 1.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: vec![Sample { time: 0.0, frame }],
+        };
+        let clips = [make("a", frame), make("b", shifted)];
+        let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, 4, 4)).collect();
+        let mut index = Index::new();
+        insert(&mut index, 0, &views[0]);
+        let mut stats = MatchingStats::default();
+        assert_eq!(keys(&frame), keys(&shifted));
+        assert!(votes_for_sample(0, 1, &views, &index, 0.25, &mut stats).is_empty());
+        assert!(stats.posting_candidates > 0);
+        assert_eq!(stats.posting_candidates, stats.lower_bound_rejections);
+        assert_eq!(stats.rgb_comparisons, 0);
     }
 }
