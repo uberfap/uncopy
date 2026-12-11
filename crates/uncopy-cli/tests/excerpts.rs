@@ -2044,10 +2044,18 @@ fn parallel_scan_preserves_evidence_and_cache_reuse() {
     assert!(warm.issues.is_empty(), "{:?}", warm.issues);
     let stats = warm.cache.as_ref().unwrap();
     assert_eq!(
-        (stats.hits, stats.inventory_hits, stats.source_hashes, stats.decode_attempts),
+        (
+            stats.hits,
+            stats.inventory_hits,
+            stats.source_hashes,
+            stats.decode_attempts
+        ),
         (3, 3, 0, 0)
     );
-    assert_eq!(format!("{:?}", warm.matches), format!("{:?}", baseline.matches));
+    assert_eq!(
+        format!("{:?}", warm.matches),
+        format!("{:?}", baseline.matches)
+    );
     eprintln!(
         "Parallel fixture: 3 paths, 2 cold decodes, 0 warm decodes; scan wall times sequential {:.3}s, cold cached {:.3}s, warm cached {:.3}s",
         baseline.metrics.elapsed.as_secs_f64(),
@@ -2056,7 +2064,14 @@ fn parallel_scan_preserves_evidence_and_cache_reuse() {
     );
 
     let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
-        .args(["find-excerpts", "--jobs", "4", "--sampling", "dense", "--cache-dir"])
+        .args([
+            "find-excerpts",
+            "--jobs",
+            "4",
+            "--sampling",
+            "dense",
+            "--cache-dir",
+        ])
         .arg(&cache_dir)
         .arg("--fast-cache")
         .args(paths)
@@ -2070,7 +2085,13 @@ fn parallel_scan_preserves_evidence_and_cache_reuse() {
     assert!(stderr.contains("Load/decode fingerprints"));
     assert!(stderr.contains("3/3"));
     let quiet = Command::new(env!("CARGO_BIN_EXE_uncopy"))
-        .args(["compare-timelines", "--jobs", "2", "--no-progress", "--cache-dir"])
+        .args([
+            "compare-timelines",
+            "--jobs",
+            "2",
+            "--no-progress",
+            "--cache-dir",
+        ])
         .arg(&cache_dir)
         .arg("--fast-cache")
         .args(paths)
