@@ -481,12 +481,12 @@ fn print_intervals(report: &uncopy_core::ExcerptReport) {
 fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
     print_metrics(
         &report.metrics,
-        report.video_durations.len(),
+        report.video_durations.len() - report.partial_videos.len(),
         report.matches.len(),
     );
     if !report.partial_videos.is_empty() {
         println!(
-            "Partial decodes: {} (included in analyzed count; not cached; scan is incomplete)",
+            "Partial decodes: {} (additional incomplete inputs; not cached; scan is incomplete)",
             report.partial_videos.len()
         );
     }

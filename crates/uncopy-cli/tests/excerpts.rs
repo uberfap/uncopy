@@ -2158,6 +2158,11 @@ fn parallel_scan_preserves_evidence_and_cache_reuse() {
     assert!(data.contains("\"aligned_positions\":["));
     assert!(data.contains("\"relative_error\":"));
     assert!(data.contains("\"lower_bound_rejections\":"));
+    assert!(data.contains("\"partial_videos\":["));
+    assert!(data.contains("\"half_second\":"));
+    assert!(data.contains("\"one_second\":"));
+    assert!(data.contains("\"pair_rank\":1"));
+    assert!(data.contains("\"higher_scored_overlap\":false"));
 }
 
 #[test]
@@ -2220,7 +2225,12 @@ fn decoder_profiles_isolate_cache_and_report_timestamp_progress() {
     let warm = scan(scaled);
     assert_eq!(warm.cache.as_ref().unwrap().hits, 2);
     assert_eq!(warm.metrics.decoded_video_seconds, 0.0);
-    let original = scan(DecodeOptions::default());
+    let original = scan(DecodeOptions {
+        recover_partial: true,
+        ..Default::default()
+    });
+    assert!(original.partial_videos.is_empty());
+    assert!(original.issues.is_empty());
     assert_eq!(original.cache.as_ref().unwrap().hits, 2);
     assert_eq!(
         format!("{:?}", original.matches),

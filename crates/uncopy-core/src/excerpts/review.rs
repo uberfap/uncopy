@@ -143,4 +143,56 @@ mod tests {
         covered.insert(interval(1.0, 6.0));
         assert!(covered.contains_overlap(interval(3.0, 4.0)));
     }
+
+    fn candidate(left: (f64, f64), right: (f64, f64), residual: f64) -> IntervalMatch {
+        IntervalMatch {
+            left: "z.mp4".into(),
+            right: "a.mp4".into(),
+            transform: VisualTransform::Identity,
+            relationship: VisualRelationship::SharedMaterial,
+            temporal: TemporalAlignment {
+                rate: 1.0,
+                offset_seconds: right.0 - left.0,
+            },
+            sampling_hz: 4,
+            left_region: VisualRegion::FULL,
+            right_region: VisualRegion::FULL,
+            spatial_match: SpatialMatch::FullFrame,
+            motion: MotionEvidence {
+                transitions: 7,
+                mean_change: 10.0,
+                relative_error: Some(residual),
+                ..Default::default()
+            },
+            review: AlignmentReview::default(),
+            mean_rgb_error: 5.0,
+            overlay: None,
+            left_interval: interval(left.0, left.1),
+            right_interval: interval(right.0, right.1),
+            aligned_positions: (0..8)
+                .map(|i| (left.0 + f64::from(i) / 4.0, right.0 + f64::from(i) / 4.0))
+                .collect(),
+            ambiguous: true,
+        }
+    }
+
+    #[test]
+    fn ranking_preserves_ties_repeated_locations_and_short_candidates() {
+        let mut matches = vec![
+            candidate((0.0, 2.0), (0.0, 2.0), 0.1),
+            candidate((0.0, 2.0), (6.0, 8.0), 0.1),
+            candidate((0.0, 2.0), (9.0, 11.0), 0.9),
+            candidate((20.0, 22.0), (20.0, 22.0), 0.9),
+        ];
+        rank(&mut matches);
+        assert_eq!(matches.len(), 4);
+        assert_eq!(matches[0].review.pair_rank, 1);
+        assert_eq!(matches[1].review.pair_rank, 1);
+        assert!(!matches[0].review.higher_scored_overlap);
+        assert!(!matches[1].review.higher_scored_overlap);
+        assert_eq!(matches[2].review.pair_rank, 3);
+        assert!(matches[2].review.higher_scored_overlap);
+        assert!(!matches[3].review.higher_scored_overlap);
+        assert!(matches.iter().all(|m| m.ambiguous));
+    }
 }
