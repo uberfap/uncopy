@@ -211,6 +211,9 @@ pub struct ExcerptReport {
     /// Maximum target samples per second; dense scans also check at 4 Hz.
     pub sampling_hz: u32,
     pub matches: Vec<IntervalMatch>,
+    /// Container durations of successfully decoded inputs, including files
+    /// with no matching intervals. Failed decodes never enter this map.
+    pub video_durations: BTreeMap<PathBuf, f64>,
     pub issues: Vec<ScanIssue>,
     /// Lookups omitted because their fingerprint band was too common.
     /// A nonzero value means discovery may have missed candidates.
@@ -540,6 +543,7 @@ pub fn scan_excerpts_with_options(
             options.crop_search,
         ) {
             Ok(decoded) => {
+                report.video_durations.insert(path, duration);
                 clips.extend(decoded.clips);
                 crop_sources.extend(decoded.crop_source);
             }

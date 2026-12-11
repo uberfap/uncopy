@@ -185,6 +185,52 @@ search supports orientation and border-normalized views, but does not
 jointly search arbitrary crops or overlays, reverse playback, variable
 speed ramps or cuts. Results remain visual evidence only.
 
+### Compare edited timelines (experimental)
+
+```sh
+uncopy compare-timelines original.mp4 alternate-cut.mp4
+uncopy compare-timelines --rate-search --overlay-search ./Videos
+uncopy compare-timelines --library-summary ./Videos
+```
+
+This command reconstructs a pairwise edit map from directly verified
+intervals. It partitions each container timeline into disjoint ranges
+with matching, unmatched or ambiguous evidence, counts overlapping
+intervals only once, and links every range to its original alignment
+candidate. Separate intervals may have different orientations or constant
+playback rates. If two unambiguous, disjoint intervals occur in opposite
+orders, the pair is marked reordered. Ambiguous correspondences are
+retained rather than choosing an arbitrary occurrence.
+
+Adaptive sampling targets 8 Hz here, including when both files are long,
+so short inserted or removed scenes can be distinguished where sampled
+evidence permits. The same decoded thumbnails support all requested
+matching passes; there is no extra decode for timeline reconstruction.
+The optional crop, overlay and rate flags retain their existing limits,
+and do not imply a joint search of every transformation combination.
+
+Coverage measures the union of approximate detected interval extents,
+not frame-exact equality. Ambiguous coverage is included in matched
+coverage; unambiguous full-frame evidence is reported separately from
+spatially restricted matches. Unmatched means no match detected, not
+proven unique: static footage, brief edits, missed candidates and decoder
+limitations can all leave gaps. No deletion recommendation or direction
+of editing is inferred. A two-file scan returns a gap map even when no
+match is found. Library scans report only directly evidenced pairs, never
+a transitive group of files sharing different material.
+
+Use `--library-summary` to additionally map each file against the union
+of all directly matched peers, useful for compilations assembled from
+multiple sources. The summary includes isolated decoded files and never
+double-counts overlapping intervals. Multiple candidate peers remain
+ambiguous; this is not source attribution or proof of provenance.
+
+The Rust API exposes `scan_timelines`, `scan_timelines_with_options` and
+`build_timelines(&ExcerptReport)` and `build_library_timelines(&ExcerptReport)`
+(no additional media I/O). Span match
+indices reference the original evidence vector; the CLI displays them
+as one-based IDs.
+
 ## Compare audio across containers
 
 ```sh
