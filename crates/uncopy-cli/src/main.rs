@@ -437,6 +437,7 @@ fn print_intervals(report: &uncopy_core::ExcerptReport) {
         );
         println!("  Mean RGB error: {:.2}/255", pair.mean_rgb_error);
         println!("  {}", reporting::motion_text(pair));
+        println!("  {}", reporting::review_text(pair));
         if let Some(evidence) = pair.overlay {
             println!(
                 "  Localized visual differences: {:.1}% of matched rectangle retained; retained RGB error {:.2}/255",

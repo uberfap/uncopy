@@ -20,16 +20,18 @@ mod execution;
 mod matching;
 mod overlays;
 mod rates;
+mod review;
 mod simd;
 pub use cache::{CacheValidation, FingerprintCacheStats};
 use decoder::DecodeContext;
 pub use decoder::{DecodeOptions, HardwareAcceleration, PartialDecode};
 use descriptor::Blocks;
-pub use descriptor::MotionEvidence;
+pub use descriptor::{MotionEvidence, MotionScaleEvidence};
 pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming};
 use execution::{Stage, parallel_map};
 pub use matching::MatchingStats;
 pub use overlays::OverlayEvidence;
+pub use review::AlignmentReview;
 use simd::distance;
 
 const SIDE: usize = 16;
@@ -170,6 +172,7 @@ pub struct IntervalMatch {
     /// A matching error measurement, not a calibrated probability.
     pub mean_rgb_error: f64,
     pub motion: MotionEvidence,
+    pub review: AlignmentReview,
     /// Localized differences, if an overlay-tolerant match was retained.
     pub overlay: Option<OverlayEvidence>,
     pub left_interval: VisualInterval,
@@ -839,6 +842,9 @@ pub fn scan_excerpts_with_decoder(
     let stage = Stage::new("Consolidate matches", 0, execution.progress);
     report.matches = coalesce(std::mem::take(&mut report.matches));
     report.metrics.stages.push(stage.finish());
+    let stage = Stage::new("Rank alignment evidence", 0, execution.progress);
+    review::rank(&mut report.matches);
+    report.metrics.stages.push(stage.finish());
     report.metrics.elapsed = started.elapsed();
     report
 }
@@ -1114,6 +1120,7 @@ fn build_match(
             .sum::<f64>()
             / (run.len() * BYTES) as f64,
         motion: descriptor::motion(left, right, transform, run),
+        review: AlignmentReview::default(),
         overlay,
         left_interval,
         right_interval,
