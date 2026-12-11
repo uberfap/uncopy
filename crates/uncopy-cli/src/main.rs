@@ -117,6 +117,9 @@ struct ExecutionArgs {
     /// Experimental FFmpeg hardware acceleration request (not guaranteed).
     #[arg(long, value_enum, default_value = "software")]
     hwaccel: HardwareArg,
+    /// Retain a safely paired prefix of incomplete decodes (never cache it).
+    #[arg(long)]
+    recover_partial: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -147,6 +150,7 @@ impl ExecutionArgs {
         DecodeOptions {
             scale_first: self.scale_first,
             hardware: self.hwaccel.into(),
+            recover_partial: self.recover_partial,
         }
     }
 
@@ -383,6 +387,9 @@ fn print_intervals(report: &uncopy_core::ExcerptReport) {
             pair.relationship
         );
         println!("  Transform left to right: {:?}", pair.transform);
+        if report.partial_videos.contains_key(&pair.left) || report.partial_videos.contains_key(&pair.right) {
+            println!("  Incomplete source decode: evidence applies only to recovered samples.");
+        }
         println!(
             "  Time map: right = {:.4} * left {:+.3}s",
             pair.temporal.rate, pair.temporal.offset_seconds
@@ -474,6 +481,9 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
         report.video_durations.len(),
         report.matches.len(),
     );
+    if !report.partial_videos.is_empty() {
+        println!("Partial decodes: {} (included in analyzed count; not cached; scan is incomplete)", report.partial_videos.len());
+    }
     if let Some(cache) = &report.cache {
         println!(
             "Fingerprint cache: {} hits, {} misses, {} decode attempts, {} writes, {} bypassed",

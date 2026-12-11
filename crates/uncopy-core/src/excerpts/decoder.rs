@@ -33,12 +33,14 @@ pub struct DecodeOptions {
     /// Combine downscaling and RGB conversion in one filter stage.
     pub scale_first: bool,
     pub hardware: HardwareAcceleration,
+    /// Allow a verified monotonic prefix when decoding fails. Never cache partial data.
+    pub recover_partial: bool,
 }
 
 impl DecodeOptions {
     pub(super) fn signature(self, hash: &mut blake3::Hasher) {
         // Preserve the reference software cache namespace.
-        if self != Self::default() {
+        if self.scale_first || self.hardware != HardwareAcceleration::Software {
             hash.update(b"uncopy-decode-profile-v1");
             hash.update(&[u8::from(self.scale_first)]);
             hash.update(self.hardware.argument().as_bytes());
@@ -85,13 +87,19 @@ pub(super) fn collect_timestamps(
         }
         let line = String::from_utf8_lossy(&buffer);
         let line = line.trim_end_matches(['\r', '\n']);
-        if let Some(time) = line
-            .split_once("pts_time:")
-            .and_then(|(_, tail)| tail.split_whitespace().next())
-            .and_then(|value| value.parse::<f64>().ok())
-        {
+        if line.contains("showinfo") && line.contains(" n:") {
+            // Keep a slot for every sampled frame, including a malformed
+            // timestamp. Silently dropping a slot would shift RGB alignment.
+            let time = line
+                .split_once("pts_time:")
+                .and_then(|(_, tail)| tail.split_whitespace().next())
+                .and_then(|value| value.parse::<f64>().ok())
+                .unwrap_or(f64::NAN);
             times.push(time);
-            if times.len() == 1 || last.elapsed() >= Duration::from_millis(500) {
+            if time.is_finite()
+                && time >= 0.0
+                && (times.len() == 1 || last.elapsed() >= Duration::from_millis(500))
+            {
                 progress(time, times.len());
                 last = Instant::now();
             }
@@ -102,10 +110,79 @@ pub(super) fn collect_timestamps(
             tail.push_back(line.to_owned());
         }
     }
-    if let Some(&time) = times.last() {
+    if let Some(&time) = times.last().filter(|t| t.is_finite() && **t >= 0.0) {
         progress(time, times.len());
     }
     Ok((times, tail.into_iter().collect::<Vec<_>>().join("\n")))
+}
+
+/// A safely paired prefix, not a claim that the rest of the media is unique.
+#[derive(Clone, Debug)]
+pub struct PartialDecode {
+    pub samples: usize,
+    pub first_seconds: f64,
+    pub last_seconds: f64,
+    pub reason: String,
+}
+
+pub(super) fn validate_samples(
+    times: &mut Vec<f64>,
+    bytes: u64,
+    failure: Option<String>,
+    recover: bool,
+) -> io::Result<Option<PartialDecode>> {
+    let count = times.len();
+    let expected = (count as u64)
+        .checked_mul(GRID_BYTES as u64)
+        .ok_or_else(|| io::Error::other("decoded frame size overflow"))?;
+    if bytes != expected {
+        return Err(io::Error::other(format!(
+            "decoded frame count mismatch: {count} timestamp slots, {} complete RGB grids, {} trailing bytes{}",
+            bytes / GRID_BYTES as u64,
+            bytes % GRID_BYTES as u64,
+            failure.as_ref().map_or_else(String::new, |s| format!("; {s}"))
+        )));
+    }
+    if times.is_empty() {
+        return Err(io::Error::other(format!(
+            "no sampled video frames{}",
+            failure.as_ref().map_or_else(String::new, |s| format!("; {s}"))
+        )));
+    }
+    let mut prefix = count;
+    let mut problem = None;
+    for (i, &time) in times.iter().enumerate() {
+        if !time.is_finite() || time < 0.0 {
+            prefix = i;
+            problem = Some(format!("invalid timestamp at sample {i}: {time}"));
+            break;
+        }
+        if i > 0 && times[i - 1] >= time {
+            prefix = i;
+            problem = Some(format!(
+                "non-increasing timestamp at sample {i}: previous {}, current {time}",
+                times[i - 1]
+            ));
+            break;
+        }
+    }
+    let reason = match (problem, failure) {
+        (None, None) => return Ok(None),
+        (Some(a), Some(b)) => format!("{a}; {b}"),
+        (Some(a), None) | (None, Some(a)) => a,
+    };
+    if !recover || prefix < 8 {
+        return Err(io::Error::other(format!(
+            "{reason}; {prefix}/{count} monotonic timestamp slots paired with RGB grids"
+        )));
+    }
+    times.truncate(prefix);
+    Ok(Some(PartialDecode {
+        samples: prefix,
+        first_seconds: times[0],
+        last_seconds: times[prefix - 1],
+        reason,
+    }))
 }
 
 #[cfg(test)]
@@ -122,9 +199,43 @@ mod tests {
         assert_eq!(events.last(), Some(&(0.281, 3)));
         assert_eq!(tail, "header\nwarning");
         let (times, tail) =
-            collect_timestamps(&b"bad path \xff\npts_time:0.25\n"[..], |_, _| {}).unwrap();
+            collect_timestamps(&b"bad path \xff\n[showinfo] n:0 pts_time:0.25\n"[..], |_, _| {}).unwrap();
         assert_eq!(times, vec![0.25]);
         assert!(tail.contains('\u{fffd}'));
+    }
+
+    #[test]
+    fn partial_recovery_requires_exact_frame_pairing_and_monotonic_prefix() {
+        let times: Vec<_> = (0..12).map(|i| f64::from(i) / 8.0).collect();
+        let bytes = times.len() as u64 * GRID_BYTES as u64;
+        assert!(validate_samples(&mut times.clone(), bytes, None, false).unwrap().is_none());
+        let mut bad = times.clone();
+        bad[9] = bad[8];
+        let error = validate_samples(&mut bad.clone(), bytes, None, false).unwrap_err();
+        assert!(error.to_string().contains("non-increasing timestamp at sample 9"));
+        let partial = validate_samples(&mut bad, bytes, None, true).unwrap().unwrap();
+        assert_eq!(partial.samples, 9);
+        assert_eq!(bad.len(), 9);
+        assert_eq!(partial.last_seconds, 1.0);
+
+        let mut failed = times.clone();
+        let partial = validate_samples(&mut failed, bytes, Some("decoder failed".into()), true).unwrap().unwrap();
+        assert_eq!(partial.samples, 12);
+        assert!(partial.reason.contains("decoder failed"));
+        assert!(validate_samples(&mut times.clone(), bytes - 1, None, true)
+            .unwrap_err().to_string().contains("frame count mismatch"));
+        let mut invalid = times.clone();
+        invalid[0] = f64::NAN;
+        assert!(validate_samples(&mut invalid, bytes, None, true).is_err());
+    }
+
+    #[test]
+    fn malformed_showinfo_retains_timestamp_slot() {
+        let input = b"[showinfo] n:0 pts_time:0\nother pts_time:123\n[showinfo] n:1 pts_time:NOPTS\n[showinfo] n:2 pts_time:0.25\n";
+        let (times, _) = collect_timestamps(&input[..], |_, _| {}).unwrap();
+        assert_eq!(times.len(), 3);
+        assert!(times[1].is_nan());
+        assert_eq!(times[2], 0.25);
     }
 
     #[test]
@@ -137,6 +248,7 @@ mod tests {
         };
         let reference = key(DecodeOptions::default());
         assert_eq!(reference, blake3::hash(b"existing identity"));
+        assert_eq!(reference, key(DecodeOptions { recover_partial: true, ..Default::default() }));
         let scaled = key(DecodeOptions {
             scale_first: true,
             ..Default::default()

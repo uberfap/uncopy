@@ -45,6 +45,9 @@ pub(super) fn summary(report: &ExcerptReport) {
             })
             .unwrap();
         println!("{} and {}", display_path(left), display_path(right));
+        if report.partial_videos.contains_key(left) || report.partial_videos.contains_key(right) {
+            println!("  Incomplete source decode; only recovered samples were compared.");
+        }
         println!(
             "  {} intervals; {} ambiguous; union coverage: left {:.2}s ({:.1}%), right {:.2}s ({:.1}%)",
             matches.len(),
@@ -152,6 +155,12 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
             json_path(path),
             number(*duration)
         )?;
+    }
+    writeln!(out, "],\"partial_videos\":[")?;
+    for (i, (path, partial)) in report.partial_videos.iter().enumerate() {
+        if i > 0 { write!(out, ",")?; }
+        write!(out, "{{\"path\":{},\"samples\":{},\"first_seconds\":{},\"last_seconds\":{},\"reason\":{}}}",
+            json_path(path), partial.samples, number(partial.first_seconds), number(partial.last_seconds), quoted(&partial.reason))?;
     }
     writeln!(out, "],\"matches\":[")?;
     for (i, m) in report.matches.iter().enumerate() {
