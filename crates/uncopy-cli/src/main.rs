@@ -377,10 +377,16 @@ fn compare_timelines(paths: Vec<PathBuf>, options: ExcerptOptions) -> ExitCode {
         }
     }
     if report.pairs.is_empty() {
-        println!("No pairwise timeline maps; fewer than two decoded inputs or no shared intervals detected.");
+        println!(
+            "No pairwise timeline maps; fewer than two decoded inputs or no shared intervals detected."
+        );
     }
-    println!("Coverage is the union of approximate interval extents, not a count of verified frames.");
-    println!("Unmatched means no match detected, not proven unique. No edit history or deletion safety is inferred.");
+    println!(
+        "Coverage is the union of approximate interval extents, not a count of verified frames."
+    );
+    println!(
+        "Unmatched means no match detected, not proven unique. No edit history or deletion safety is inferred."
+    );
     report_excerpt_diagnostics(&report.evidence)
 }
 

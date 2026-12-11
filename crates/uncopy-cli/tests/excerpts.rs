@@ -1413,7 +1413,11 @@ fn rate_search_extends_across_windows_and_preserves_repeated_locations() {
 
 fn timeline_pair(root: &Path, a: &str, b: &str) -> uncopy_core::TimelineReport {
     let report = uncopy_core::scan_timelines([root.join(a), root.join(b)]);
-    assert!(report.evidence.issues.is_empty(), "{:?}", report.evidence.issues);
+    assert!(
+        report.evidence.issues.is_empty(),
+        "{:?}",
+        report.evidence.issues
+    );
     assert_eq!(report.pairs.len(), 1);
     report
 }
@@ -1437,20 +1441,49 @@ fn edited_timelines_reconstruct_insertions_deletions_and_reordering() {
     let report = timeline_pair(root, "a-original.mp4", "b-edit.mp4");
     assert_eq!(report.evidence.sampling_hz, 8);
     let pair = &report.pairs[0];
-    assert_eq!(pair.order, TimelineOrder::Reordered, "{:?}", report.evidence.matches);
+    assert_eq!(
+        pair.order,
+        TimelineOrder::Reordered,
+        "{:?}",
+        report.evidence.matches
+    );
     assert!(!pair.has_ambiguity, "{:?}", report.evidence.matches);
     assert_eq!(pair.match_indices.len(), 2, "{:?}", report.evidence.matches);
-    assert!((pair.left.matched_seconds() - 10.5).abs() <= 0.25, "{pair:?}");
-    assert!((pair.right.matched_seconds() - 10.5).abs() <= 0.25, "{pair:?}");
-    assert!((pair.left.unmatched_seconds() - 2.0).abs() <= 0.25, "{pair:?}");
-    assert!((pair.right.unmatched_seconds() - 3.0).abs() <= 0.25, "{pair:?}");
+    assert!(
+        (pair.left.matched_seconds() - 10.5).abs() <= 0.25,
+        "{pair:?}"
+    );
+    assert!(
+        (pair.right.matched_seconds() - 10.5).abs() <= 0.25,
+        "{pair:?}"
+    );
+    assert!(
+        (pair.left.unmatched_seconds() - 2.0).abs() <= 0.25,
+        "{pair:?}"
+    );
+    assert!(
+        (pair.right.unmatched_seconds() - 3.0).abs() <= 0.25,
+        "{pair:?}"
+    );
     assert_eq!(pair.left.ambiguous_seconds(), 0.0);
     assert!((pair.left.unambiguous_full_frame_seconds() - 10.5).abs() <= 0.25);
     for side in [&pair.left, &pair.right] {
-        assert!((side.matched_seconds() + side.unmatched_seconds() - side.duration_seconds).abs() < 1e-8);
-        assert!(side.spans.windows(2).all(|s| s[0].end_seconds == s[1].start_seconds));
+        assert!(
+            (side.matched_seconds() + side.unmatched_seconds() - side.duration_seconds).abs()
+                < 1e-8
+        );
+        assert!(
+            side.spans
+                .windows(2)
+                .all(|s| s[0].end_seconds == s[1].start_seconds)
+        );
     }
-    let gap = pair.left.spans.iter().find(|s| s.status == TimelineStatus::Unmatched).unwrap();
+    let gap = pair
+        .left
+        .spans
+        .iter()
+        .find(|s| s.status == TimelineStatus::Unmatched)
+        .unwrap();
     assert!((gap.start_seconds - 5.0).abs() <= 0.25);
     assert!((gap.end_seconds - 7.0).abs() <= 0.25);
     eprintln!(
@@ -1490,7 +1523,12 @@ fn edited_timelines_detect_short_isolated_segments_and_repeated_occurrences() {
     std::fs::rename(root.join("a-source.mp4"), root.join("b-edit.mp4")).unwrap();
     let report = timeline_pair(root, "a-original.mp4", "b-edit.mp4");
     let pair = &report.pairs[0];
-    assert_eq!(pair.order, TimelineOrder::SingleInterval, "{:?}", report.evidence.matches);
+    assert_eq!(
+        pair.order,
+        TimelineOrder::SingleInterval,
+        "{:?}",
+        report.evidence.matches
+    );
     assert_eq!(pair.match_indices.len(), 1);
     assert!((pair.left.matched_seconds() - 1.5).abs() <= 0.125);
     assert!((pair.right.matched_seconds() - 1.5).abs() <= 0.125);
@@ -1504,12 +1542,22 @@ fn edited_timelines_detect_short_isolated_segments_and_repeated_occurrences() {
     std::fs::rename(root.join("a-source.mp4"), root.join("c-repeat.mp4")).unwrap();
     let report = timeline_pair(root, "a-original.mp4", "c-repeat.mp4");
     let pair = &report.pairs[0];
-    assert_eq!(pair.order, TimelineOrder::Undetermined, "{:?}", report.evidence.matches);
+    assert_eq!(
+        pair.order,
+        TimelineOrder::Undetermined,
+        "{:?}",
+        report.evidence.matches
+    );
     assert!(pair.has_ambiguity);
     assert_eq!(pair.match_indices.len(), 2);
     assert!((pair.left.matched_seconds() - 3.0).abs() <= 0.125);
     assert!((pair.right.matched_seconds() - 1.5).abs() <= 0.125);
     assert!((pair.right.ambiguous_seconds() - 1.5).abs() <= 0.125);
-    let shared = pair.right.spans.iter().find(|s| s.status == TimelineStatus::Ambiguous).unwrap();
+    let shared = pair
+        .right
+        .spans
+        .iter()
+        .find(|s| s.status == TimelineStatus::Ambiguous)
+        .unwrap();
     assert_eq!(shared.match_indices.len(), 2);
 }

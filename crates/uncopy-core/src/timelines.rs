@@ -217,10 +217,22 @@ fn build_side(
     let mut events = Vec::with_capacity(indices.len() * 2);
     for &index in indices {
         let m = &matches[index];
-        let interval = if left { m.left_interval } else { m.right_interval };
+        let interval = if left {
+            m.left_interval
+        } else {
+            m.right_interval
+        };
         if let Some((start, end)) = clipped(interval, duration) {
-            events.push(Event { time: start, index, entering: true });
-            events.push(Event { time: end, index, entering: false });
+            events.push(Event {
+                time: start,
+                index,
+                entering: true,
+            });
+            events.push(Event {
+                time: end,
+                index,
+                entering: false,
+            });
         }
     }
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -290,7 +302,10 @@ fn classify_order(indices: &[usize], matches: &[IntervalMatch], ambiguous: bool)
         .collect();
     let mut by_end = unambiguous.clone();
     by_end.sort_by(|&a, &b| {
-        matches[a].left_interval.end_seconds.total_cmp(&matches[b].left_interval.end_seconds)
+        matches[a]
+            .left_interval
+            .end_seconds
+            .total_cmp(&matches[b].left_interval.end_seconds)
     });
     let mut next = 0;
     let mut latest_right_start = f64::NEG_INFINITY;
@@ -333,7 +348,10 @@ mod tests {
             right: "a.mp4".into(),
             transform: VisualTransform::Identity,
             relationship: VisualRelationship::SharedMaterial,
-            temporal: TemporalAlignment { rate: 1.0, offset_seconds: right.0 - left.0 },
+            temporal: TemporalAlignment {
+                rate: 1.0,
+                offset_seconds: right.0 - left.0,
+            },
             sampling_hz: 8,
             left_region: VisualRegion::FULL,
             right_region: VisualRegion::FULL,
