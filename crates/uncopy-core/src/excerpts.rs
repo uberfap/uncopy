@@ -93,6 +93,8 @@ pub struct IntervalMatch {
     pub right: PathBuf,
     pub transform: VisualTransform,
     pub relationship: VisualRelationship,
+    /// Rate of the verification pass that produced this interval.
+    pub sampling_hz: u32,
     pub left_interval: VisualInterval,
     pub right_interval: VisualInterval,
     /// Matched decoded presentation timestamps, relative to each first frame.
@@ -126,7 +128,7 @@ impl ExcerptSampling {
 
 #[derive(Debug, Default)]
 pub struct ExcerptReport {
-    /// Target samples per second; real presentation timestamps may be sparser.
+    /// Maximum target samples per second; dense scans also check at 4 Hz.
     pub sampling_hz: u32,
     pub matches: Vec<IntervalMatch>,
     pub issues: Vec<ScanIssue>,
@@ -144,6 +146,40 @@ struct Clip {
     path: PathBuf,
     duration: f64,
     samples: Vec<Sample>,
+}
+
+// Borrow decoded thumbnails so a second cadence does not decode media again
+// or allocate a second copy of the RGB data.
+struct ClipView<'a> {
+    path: &'a Path,
+    duration: f64,
+    samples: Vec<&'a Sample>,
+}
+
+impl<'a> ClipView<'a> {
+    fn new(clip: &'a Clip, sampling_hz: u32, decoded_hz: u32) -> Self {
+        let samples = if sampling_hz == decoded_hz {
+            clip.samples.iter().collect()
+        } else {
+            let mut last_bucket = -1.0;
+            clip.samples
+                .iter()
+                .filter(|s| {
+                    let bucket = (s.time * f64::from(sampling_hz)).floor();
+                    if bucket <= last_bucket {
+                        return false;
+                    }
+                    last_bucket = bucket;
+                    true
+                })
+                .collect()
+        };
+        Self {
+            path: &clip.path,
+            duration: clip.duration,
+            samples,
+        }
+    }
 }
 
 fn probe_duration(path: &Path) -> io::Result<f64> {
@@ -328,17 +364,34 @@ pub fn scan_excerpts_with_sampling(
         }
     }
     report.sampling_hz = sampling.rate(shortest);
-    let step = 1.0 / f64::from(report.sampling_hz);
-    let mut clips: Vec<Clip> = Vec::new();
-    let mut index: HashMap<u16, Vec<Posting>> = HashMap::new();
+    let mut clips = Vec::new();
     for (path, duration) in probed {
-        let clip = match decode(path.clone(), duration, report.sampling_hz) {
-            Ok(clip) => clip,
-            Err(error) => {
-                report.issues.push(ScanIssue { path, error });
-                continue;
-            }
-        };
+        match decode(path.clone(), duration, report.sampling_hz) {
+            Ok(clip) => clips.push(clip),
+            Err(error) => report.issues.push(ScanIssue { path, error }),
+        }
+    }
+
+    // Dense sampling must not regress detection of lower-frame-rate media.
+    // 4 Hz buckets are a subset of 8 Hz buckets, so both passes can reuse
+    // the same decoded PTS and thumbnails without synthesizing frames.
+    let decoded_hz = report.sampling_hz;
+    match_clips(&clips, STANDARD_HZ, decoded_hz, &mut report);
+    if decoded_hz == DENSE_HZ {
+        match_clips(&clips, DENSE_HZ, decoded_hz, &mut report);
+        report.matches = coalesce(std::mem::take(&mut report.matches));
+    }
+    report
+}
+
+fn match_clips(clips: &[Clip], sampling_hz: u32, decoded_hz: u32, report: &mut ExcerptReport) {
+    let step = 1.0 / f64::from(sampling_hz);
+    let clips: Vec<_> = clips
+        .iter()
+        .map(|clip| ClipView::new(clip, sampling_hz, decoded_hz))
+        .collect();
+    let mut index: HashMap<u16, Vec<Posting>> = HashMap::new();
+    for (current, clip) in clips.iter().enumerate() {
         let mut votes: BTreeMap<Vote, usize> = BTreeMap::new();
         for sample in &clip.samples {
             if !informative(&sample.frame) {
@@ -375,39 +428,37 @@ pub fn scan_excerpts_with_sampling(
         for ((other, transform, bin), count) in votes {
             if count >= 6 {
                 candidates.extend(verify(
-                    &clip,
+                    clip,
                     &clips[other],
                     transform,
                     bin as f64 * step,
-                    step,
+                    sampling_hz,
                 ));
             }
         }
-        retain_alignments(&mut candidates, step);
-        report.matches.extend(candidates);
+        report.matches.extend(coalesce(candidates));
         // Keep only a bounded posting list plus one overflow sentinel.
         for (pos, sample) in clip.samples.iter().enumerate() {
             if informative(&sample.frame) {
                 for key in keys(&sample.frame) {
                     let bucket = index.entry(key).or_default();
                     if bucket.len() <= MAX_POSTINGS {
-                        bucket.push((clips.len(), pos));
+                        bucket.push((current, pos));
                     }
                 }
             }
         }
-        clips.push(clip);
     }
-    report
 }
 
 fn verify(
-    left: &Clip,
-    right: &Clip,
+    left: &ClipView<'_>,
+    right: &ClipView<'_>,
     transform: VisualTransform,
     offset: f64,
-    step: f64,
+    sampling_hz: u32,
 ) -> Vec<IntervalMatch> {
+    let step = 1.0 / f64::from(sampling_hz);
     let mut matches = Vec::new();
     let mut run: Vec<(usize, usize)> = Vec::new();
     for (i, sample) in left.samples.iter().enumerate() {
@@ -440,17 +491,17 @@ fn verify(
                 && (sample.time - left.samples[pi].time > 2.1 * step
                     || right.samples[j].time - right.samples[pj].time > 2.1 * step)
             {
-                finish_run(left, right, transform, &run, &mut matches, step);
+                finish_run(left, right, transform, &run, &mut matches, sampling_hz);
                 run.clear();
             }
             run.push((i, j));
         }
     }
-    finish_run(left, right, transform, &run, &mut matches, step);
+    finish_run(left, right, transform, &run, &mut matches, sampling_hz);
     matches
 }
 
-fn interval(clip: &Clip, first: usize, last: usize, step: f64) -> VisualInterval {
+fn interval(clip: &ClipView<'_>, first: usize, last: usize, step: f64) -> VisualInterval {
     let start_seconds = clip.samples[first].time.min(clip.duration);
     let end_seconds = (clip.samples[last].time + step).min(clip.duration);
     VisualInterval {
@@ -461,13 +512,14 @@ fn interval(clip: &Clip, first: usize, last: usize, step: f64) -> VisualInterval
 }
 
 fn finish_run(
-    left: &Clip,
-    right: &Clip,
+    left: &ClipView<'_>,
+    right: &ClipView<'_>,
     transform: VisualTransform,
     run: &[(usize, usize)],
     matches: &mut Vec<IntervalMatch>,
-    step: f64,
+    sampling_hz: u32,
 ) {
+    let step = 1.0 / f64::from(sampling_hz);
     // Require temporal change as well as spatial contrast. Repeated static
     // slides and black screens are not sufficient matching evidence.
     if run.len() < 8 {
@@ -500,10 +552,11 @@ fn finish_run(
         (false, false) => VisualRelationship::SharedMaterial,
     };
     matches.push(IntervalMatch {
-        left: left.path.clone(),
-        right: right.path.clone(),
+        left: left.path.to_path_buf(),
+        right: right.path.to_path_buf(),
         transform,
         relationship,
+        sampling_hz,
         left_interval,
         right_interval,
         aligned_positions: run
@@ -525,17 +578,44 @@ fn alignment_offset(m: &IntervalMatch) -> f64 {
     offsets[offsets.len() / 2]
 }
 
-fn retain_alignments(matches: &mut Vec<IntervalMatch>, step: f64) {
-    // Nearby voting bins can describe the same interval. Keep the densest
-    // evidence, not just the first bin. Distinct repeated locations survive.
-    matches.sort_by_key(|m| std::cmp::Reverse(m.aligned_positions.len()));
+// Group by the actual pair before comparing alignments. Shared material
+// must never create a transitive link between other videos.
+fn coalesce(matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
+    let mut by_pair = BTreeMap::<_, Vec<_>>::new();
+    for m in matches {
+        by_pair
+            .entry((m.left.clone(), m.right.clone()))
+            .or_default()
+            .push(m);
+    }
+    by_pair.into_values().flat_map(retain_alignments).collect()
+}
+
+fn evidence_seconds(m: &IntervalMatch) -> f64 {
+    m.aligned_positions.len() as f64 / f64::from(m.sampling_hz)
+}
+
+fn comparison_step(a: &IntervalMatch, b: &IntervalMatch) -> f64 {
+    1.0 / f64::from(a.sampling_hz.min(b.sampling_hz))
+}
+
+fn retain_alignments(mut matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
+    // Nearby voting bins and different sampling rates can describe the
+    // same interval. Compare supported seconds, not raw sample counts,
+    // preferring denser evidence on a tie. Distinct repeated locations survive.
+    matches.sort_by(|a, b| {
+        evidence_seconds(b)
+            .total_cmp(&evidence_seconds(a))
+            .then_with(|| b.sampling_hz.cmp(&a.sampling_hz))
+    });
     let mut retained: Vec<(IntervalMatch, f64)> = Vec::new();
-    for m in matches.drain(..) {
+    for mut m in matches {
+        // Recompute ambiguity after coalescing the results of both passes.
+        m.ambiguous = false;
         let offset = alignment_offset(&m);
         if retained.iter().any(|(r, ro)| {
-            m.right == r.right
-                && m.transform == r.transform
-                && (offset - ro).abs() <= 2.0 * step
+            m.transform == r.transform
+                && (offset - ro).abs() <= 2.0 * comparison_step(&m, r)
                 && overlap(m.left_interval, r.left_interval)
                     >= 0.8 * (m.left_interval.end_seconds - m.left_interval.start_seconds)
                 && overlap(m.right_interval, r.right_interval)
@@ -549,16 +629,16 @@ fn retain_alignments(matches: &mut Vec<IntervalMatch>, step: f64) {
         for j in i + 1..retained.len() {
             let a = &retained[i].0;
             let b = &retained[j].0;
-            if a.right == b.right
-                && (overlap(a.left_interval, b.left_interval) > step
-                    || overlap(a.right_interval, b.right_interval) > step)
+            let step = comparison_step(a, b);
+            if overlap(a.left_interval, b.left_interval) > step
+                || overlap(a.right_interval, b.right_interval) > step
             {
                 retained[i].0.ambiguous = true;
                 retained[j].0.ambiguous = true;
             }
         }
     }
-    matches.extend(retained.into_iter().map(|(m, _)| m));
+    retained.into_iter().map(|(m, _)| m).collect()
 }
 
 #[cfg(test)]

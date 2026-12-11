@@ -69,11 +69,12 @@ uncopy find-excerpts ./Videos ./Backups
 With FFmpeg and ffprobe on PATH, this experimental scan decodes each video
 once and indexes timestamped RGB thumbnails. By default it targets four
 samples per second, or eight when the shortest probed file is under four
-seconds. It searches for matching intervals without requiring similar durations. It
-recognizes all eight orthogonal transformations of displayed pixels:
-identity, three quarter-turn rotations, horizontal and vertical reflections,
-and the two diagonal reflections (rotation combined with reflection). The transform describes how to align the left file
-with the right file, after applying each file's display metadata.
+seconds. It searches for matching intervals without requiring similar
+durations and recognizes all eight orthogonal transformations of displayed
+pixels: identity, three quarter-turn rotations, horizontal and vertical
+reflections, and the two diagonal reflections (rotation combined with
+reflection). The transform describes how to align the left file with the
+right file, after applying each file's display metadata.
 
 The report gives approximate intervals, separate coverage percentages and
 aligned playback positions, and flags overlapping alternative alignments.
@@ -90,12 +91,17 @@ or sub-second durations may be missed.
 
 Use `uncopy find-excerpts --sampling dense ./Videos` to target 8 Hz even
 when every input is long, or `--sampling standard` to force 4 Hz. Adaptive
-sampling chooses one cadence for the whole library, so even one short clip
-can increase fingerprint memory, index size and matching work across the
-scan. The dense option does not interpolate or synthesize missing frames. Sampling, repetitive content, common-band suppression
-and re-encoding can also cause misses or false positives. Crop and speed
-changes are not yet supported. Times are
-relative to the first decoded video frame, and are not frame-exact.
+sampling chooses the maximum cadence for the whole library. Dense scans
+also check 4 Hz alignments using the same decoded thumbnails, preserving
+matches in lower-frame-rate videos. Equivalent intervals are coalesced, and
+each match reports the cadence of its evidence. A single short clip can
+increase fingerprint memory, index size and matching work across the scan.
+The dense option does not interpolate or synthesize missing frames.
+
+Sampling, repetitive content, common-band suppression and re-encoding can
+also cause misses or false positives. Crop and speed changes are not yet
+supported. Times are relative to the first decoded video frame and are
+not frame-exact.
 Coverage is relative to container duration.
 
 ## Compare audio across containers

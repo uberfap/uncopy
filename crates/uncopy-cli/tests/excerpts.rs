@@ -579,3 +579,59 @@ fn adaptive_sampling_finds_one_second_and_other_short_excerpts() {
     assert!(text.contains("ReflectMainDiagonal"));
     assert!(text.contains("ReflectAntiDiagonal"));
 }
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn dense_sampling_preserves_four_fps_matches_in_mixed_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    episode(root, "temporary.mp4", &[(7891, 16)]);
+    let a = root.join("a.mp4");
+    let b = root.join("b.mp4");
+    let c = root.join("c.mp4");
+    ffmpeg(&[
+        "-i",
+        root.join("temporary.mp4").to_str().unwrap(),
+        "-vf",
+        "fps=4",
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "3",
+        "-an",
+        a.to_str().unwrap(),
+    ]);
+    std::fs::remove_file(root.join("temporary.mp4")).unwrap();
+    ffmpeg(&[
+        "-i",
+        a.to_str().unwrap(),
+        "-vf",
+        "scale=72:48",
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "5",
+        b.to_str().unwrap(),
+    ]);
+    episode(root, "c.mp4", &[(9991, 2)]);
+
+    let standard = scan_excerpts_with_sampling([&a, &b, &c], ExcerptSampling::Standard);
+    assert!(standard.issues.is_empty());
+    assert_eq!(standard.matches.len(), 1);
+    let adaptive = scan_excerpts([root]);
+    assert!(adaptive.issues.is_empty(), "{:?}", adaptive.issues);
+    assert_eq!(adaptive.sampling_hz, 8);
+    assert_eq!(adaptive.matches.len(), 1, "{:?}", adaptive.matches);
+    let m = &adaptive.matches[0];
+    assert_eq!(m.left, b.canonicalize().unwrap());
+    assert_eq!(m.right, a.canonicalize().unwrap());
+    assert_eq!(m.sampling_hz, 4);
+    assert_eq!(m.transform, VisualTransform::Identity);
+    assert_eq!(
+        m.relationship,
+        VisualRelationship::FullLengthVisualCandidate
+    );
+    assert!(!m.ambiguous);
+    assert!(m.left_interval.coverage >= 0.9);
+    assert!(m.right_interval.coverage >= 0.9);
+}

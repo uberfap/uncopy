@@ -179,7 +179,10 @@ fn find_excerpts(paths: Vec<PathBuf>, sampling: ExcerptSampling) -> ExitCode {
             println!("  Ambiguous: overlapping alternative alignment(s)");
         }
         let count = pair.aligned_positions.len();
-        println!("  {count} aligned samples (approximate interval boundaries):");
+        println!(
+            "  {count} aligned samples ({} Hz evidence; approximate boundaries):",
+            pair.sampling_hz
+        );
         // Preserve the first and last evidence point even for long intervals.
         for i in 0..count.min(8) {
             let index = i * (count - 1) / (count.min(8) - 1).max(1);
