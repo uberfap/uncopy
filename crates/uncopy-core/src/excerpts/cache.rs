@@ -298,6 +298,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn identical_size_and_mtime_do_not_hide_content_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source");
+        fs::write(&path, b"old content").unwrap();
+        let old = content_identity(&path).unwrap();
+        fs::write(&path, b"new content").unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(old.modified))
+            .unwrap();
+        let new = content_identity(&path).unwrap();
+        assert_eq!(old.len, new.len);
+        assert_eq!(old.modified, new.modified);
+        assert_ne!(old.hash, new.hash);
+
+        let store = Store {
+            dir: dir.path().to_owned(),
+            decoder: blake3::hash(b"decoder A"),
+        };
+        let other = Store {
+            dir: dir.path().to_owned(),
+            decoder: blake3::hash(b"decoder B"),
+        };
+        assert_ne!(store.key(old.hash, 4), store.key(new.hash, 4));
+        assert_ne!(store.key(old.hash, 4), store.key(old.hash, 8));
+        assert_ne!(store.key(old.hash, 4), other.key(old.hash, 4));
+    }
+
+    #[test]
     fn versioned_entry_round_trip_and_corruption_rejection() {
         let dir = tempfile::tempdir().unwrap();
         let entry = dir.path().join("entry");
