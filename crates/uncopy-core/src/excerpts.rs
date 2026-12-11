@@ -1,0 +1,506 @@
+//! Indexed visual interval discovery. All times are relative to the first
+//! decoded video frame, and orientations refer to displayed (autorotated) pixels.
+use crate::{ScanIssue, ScanReport, exact::discover};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    io,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const SIDE: usize = 16;
+const BYTES: usize = SIDE * SIDE * 3;
+const STEP: f64 = 0.25;
+const MAX_DISTANCE: u32 = 16 * BYTES as u32;
+const MAX_POSTINGS: usize = 1024;
+type Frame = [u8; BYTES];
+type Posting = (usize, usize);
+
+/// Apply this transformation to the left file's displayed image to align
+/// it with the right file. Reflections are not rotations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum VisualTransform {
+    Identity,
+    Rotate90Clockwise,
+    Rotate180,
+    Rotate270Clockwise,
+    ReflectHorizontal,
+    ReflectVertical,
+}
+
+impl VisualTransform {
+    const ALL: [Self; 6] = [
+        Self::Identity,
+        Self::Rotate90Clockwise,
+        Self::Rotate180,
+        Self::Rotate270Clockwise,
+        Self::ReflectHorizontal,
+        Self::ReflectVertical,
+    ];
+
+    fn apply(self, frame: &Frame) -> Frame {
+        let mut result = [0; BYTES];
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let (sx, sy) = match self {
+                    Self::Identity => (x, y),
+                    Self::Rotate90Clockwise => (y, SIDE - 1 - x),
+                    Self::Rotate180 => (SIDE - 1 - x, SIDE - 1 - y),
+                    Self::Rotate270Clockwise => (SIDE - 1 - y, x),
+                    Self::ReflectHorizontal => (SIDE - 1 - x, y),
+                    Self::ReflectVertical => (x, SIDE - 1 - y),
+                };
+                let from = (sy * SIDE + sx) * 3;
+                let to = (y * SIDE + x) * 3;
+                result[to..to + 3].copy_from_slice(&frame[from..from + 3]);
+            }
+        }
+        result
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VisualInterval {
+    pub start_seconds: f64,
+    pub end_seconds: f64,
+    /// Fraction of the container duration, not a confidence score.
+    pub coverage: f64,
+}
+
+/// Visual evidence only. None of these relationships authorize deletion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VisualRelationship {
+    FullLengthVisualCandidate,
+    LeftExcerpt,
+    RightExcerpt,
+    SharedMaterial,
+}
+
+#[derive(Debug)]
+pub struct IntervalMatch {
+    pub left: PathBuf,
+    pub right: PathBuf,
+    pub transform: VisualTransform,
+    pub relationship: VisualRelationship,
+    pub left_interval: VisualInterval,
+    pub right_interval: VisualInterval,
+    /// Matched decoded presentation timestamps, relative to each first frame.
+    pub aligned_positions: Vec<(f64, f64)>,
+    /// Another retained alignment overlaps at least one of these intervals.
+    pub ambiguous: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct ExcerptReport {
+    pub matches: Vec<IntervalMatch>,
+    pub issues: Vec<ScanIssue>,
+    /// Lookups omitted because their fingerprint band was too common.
+    /// A nonzero value means discovery may have missed candidates.
+    pub suppressed_lookups: usize,
+}
+
+struct Sample {
+    time: f64,
+    frame: Frame,
+}
+
+struct Clip {
+    path: PathBuf,
+    duration: f64,
+    samples: Vec<Sample>,
+}
+
+fn decode(path: PathBuf) -> io::Result<Clip> {
+    let duration_output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=nw=1:nk=1",
+        ])
+        .arg(&path)
+        .output()?;
+    let duration = String::from_utf8_lossy(&duration_output.stdout)
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|d| d.is_finite() && *d > 0.0 && duration_output.status.success())
+        .ok_or_else(|| io::Error::other("could not probe positive container duration"))?;
+
+    // Select the first decoded frame in each quarter-second PTS bucket.
+    // Unlike the fps filter, select does not synthesize duplicate frames.
+    // FFmpeg applies display metadata once, before the filter graph.
+    let output = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-v",
+            "info",
+            "-xerror",
+            "-filter_threads",
+            "1",
+            "-i",
+        ])
+        .arg(&path)
+        .args([
+            "-map",
+            "0:V:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-vf",
+            r"setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*4)\,floor(prev_selected_t*4)),scale=16:16:flags=area,format=rgb24,showinfo",
+            "-fps_mode",
+            "passthrough",
+            "-threads",
+            "1",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    let log = String::from_utf8_lossy(&output.stderr);
+    let times: Vec<f64> = log
+        .lines()
+        .filter_map(|line| line.split_once("pts_time:"))
+        .filter_map(|(_, tail)| tail.split_whitespace().next()?.parse().ok())
+        .collect();
+    if times.is_empty()
+        || output.stdout.len() != times.len() * BYTES
+        || times.iter().any(|t| !t.is_finite() || *t < 0.0)
+        || times.windows(2).any(|w| w[0] >= w[1])
+    {
+        return Err(io::Error::other("invalid decoded frame timestamps or sizes"));
+    }
+    let samples = times
+        .into_iter()
+        .zip(output.stdout.chunks_exact(BYTES))
+        .map(|(time, bytes)| Sample {
+            time,
+            frame: bytes.try_into().expect("fixed frame size"),
+        })
+        .collect();
+    Ok(Clip {
+        path,
+        duration,
+        samples,
+    })
+}
+
+fn distance(a: &Frame, b: &Frame) -> u32 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| u32::from(x.abs_diff(*y)))
+        .sum()
+}
+
+fn informative(frame: &Frame) -> bool {
+    // A flat saturated image must not pass just because its channels differ.
+    (0..3)
+        .map(|channel| {
+            let values = frame.iter().skip(channel).step_by(3);
+            u32::from(values.clone().max().unwrap() - values.min().unwrap())
+        })
+        .sum::<u32>()
+        >= 96
+}
+
+// Four independent bands of relative coarse-cell brightness comparisons.
+// A band hit is only a retrieval hint; RGB distance and timing verify it.
+fn keys(frame: &Frame) -> [u16; 4] {
+    let mut cells = [0_u32; 16];
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let i = (y * SIDE + x) * 3;
+            cells[(y / 4) * 4 + x / 4] +=
+                2 * u32::from(frame[i]) + 5 * u32::from(frame[i + 1]) + u32::from(frame[i + 2]);
+        }
+    }
+    std::array::from_fn(|band| {
+        let mut key = (band as u16) << 12;
+        for bit in 0..12 {
+            let a = (bit * 7 + band * 3) % 16;
+            let b = (a + 1 + (bit * 5 + band * 2) % 15) % 16;
+            if cells[a] > cells[b] {
+                key |= 1 << bit;
+            }
+        }
+        key
+    })
+}
+
+fn video_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "mpg" | "mpeg" | "ts" | "mts"
+            )
+        })
+}
+
+/// Discover pairwise visual intervals across files and directories.
+///
+/// Uses one probe and one sequential decode per file. Candidate offsets are
+/// retrieved from an in-memory local fingerprint index, then verified with
+/// RGB thumbnails. Timing resolution is approximately 250 ms, not frame-exact.
+/// Low-information frames and very common fingerprint bands are suppressed.
+/// No audio, subtitle, crop, speed-change or deletion claims are made.
+pub fn scan_excerpts(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> ExcerptReport {
+    let mut discovery = ScanReport::default();
+    let paths = discover(roots, video_extension, &mut discovery);
+    let mut report = ExcerptReport {
+        issues: discovery.issues,
+        ..Default::default()
+    };
+    let mut clips: Vec<Clip> = Vec::new();
+    let mut index: HashMap<u16, Vec<Posting>> = HashMap::new();
+    for path in paths {
+        let clip = match decode(path.clone()) {
+            Ok(clip) => clip,
+            Err(error) => {
+                report.issues.push(ScanIssue { path, error });
+                continue;
+            }
+        };
+        let mut votes: BTreeMap<(usize, VisualTransform, i64), usize> = BTreeMap::new();
+        for sample in &clip.samples {
+            if !informative(&sample.frame) {
+                continue;
+            }
+            let mut voted = BTreeSet::new();
+            for transform in VisualTransform::ALL {
+                let frame = transform.apply(&sample.frame);
+                let mut postings = HashSet::new();
+                for key in keys(&frame) {
+                    if let Some(bucket) = index.get(&key) {
+                        if bucket.len() > MAX_POSTINGS {
+                            report.suppressed_lookups += 1;
+                        } else {
+                            postings.extend(bucket.iter().copied());
+                        }
+                    }
+                }
+                for (other, pos) in postings {
+                    let target = &clips[other].samples[pos];
+                    if distance(&frame, &target.frame) <= MAX_DISTANCE {
+                        let bin = ((target.time - sample.time) / STEP).round() as i64;
+                        voted.insert((other, transform, bin));
+                    }
+                }
+            }
+            // Multiple bands or repeated target frames cannot multiply the
+            // vote from one query sample for the same offset.
+            for vote in voted {
+                *votes.entry(vote).or_default() += 1;
+            }
+        }
+        let mut candidates = Vec::new();
+        for ((other, transform, bin), count) in votes {
+            if count >= 6 {
+                candidates.extend(verify(&clip, &clips[other], transform, bin as f64 * STEP));
+            }
+        }
+        retain_alignments(&mut candidates);
+        report.matches.extend(candidates);
+        // Keep only a bounded posting list plus one overflow sentinel.
+        for (pos, sample) in clip.samples.iter().enumerate() {
+            if informative(&sample.frame) {
+                for key in keys(&sample.frame) {
+                    let bucket = index.entry(key).or_default();
+                    if bucket.len() <= MAX_POSTINGS {
+                        bucket.push((clips.len(), pos));
+                    }
+                }
+            }
+        }
+        clips.push(clip);
+    }
+    report
+}
+
+fn verify(left: &Clip, right: &Clip, transform: VisualTransform, offset: f64) -> Vec<IntervalMatch> {
+    let mut matches = Vec::new();
+    let mut run: Vec<(usize, usize)> = Vec::new();
+    for (i, sample) in left.samples.iter().enumerate() {
+        if !informative(&sample.frame) {
+            continue;
+        }
+        let frame = transform.apply(&sample.frame);
+        let target = sample.time + offset;
+        let start = right.samples.partition_point(|s| s.time < target - STEP);
+        let best = right.samples[start..]
+            .iter()
+            .enumerate()
+            .take_while(|(_, s)| s.time <= target + STEP)
+            .filter(|(j, s)| {
+                informative(&s.frame) && run.last().is_none_or(|&(_, prev)| start + j > prev)
+            })
+            .map(|(j, s)| (start + j, distance(&frame, &s.frame)))
+            .filter(|&(_, d)| d <= MAX_DISTANCE)
+            .min_by_key(|&(j, d)| (d, j));
+        if let Some((j, _)) = best {
+            if let Some(&(pi, pj)) = run.last()
+                && (sample.time - left.samples[pi].time > 2.1 * STEP
+                    || right.samples[j].time - right.samples[pj].time > 2.1 * STEP)
+            {
+                finish_run(left, right, transform, &run, &mut matches);
+                run.clear();
+            }
+            run.push((i, j));
+        }
+    }
+    finish_run(left, right, transform, &run, &mut matches);
+    matches
+}
+
+fn interval(clip: &Clip, first: usize, last: usize) -> VisualInterval {
+    let start_seconds = clip.samples[first].time.min(clip.duration);
+    let end_seconds = (clip.samples[last].time + STEP).min(clip.duration);
+    VisualInterval {
+        start_seconds,
+        end_seconds,
+        coverage: (end_seconds - start_seconds) / clip.duration,
+    }
+}
+
+fn finish_run(
+    left: &Clip,
+    right: &Clip,
+    transform: VisualTransform,
+    run: &[(usize, usize)],
+    matches: &mut Vec<IntervalMatch>,
+) {
+    // Require temporal change as well as spatial contrast. Repeated static
+    // slides and black screens are not sufficient matching evidence.
+    if run.len() < 8 {
+        return;
+    }
+    let (a, b) = run[0];
+    let (c, d) = run[run.len() - 1];
+    if !run.iter().any(|&(i, j)| {
+        distance(&left.samples[a].frame, &left.samples[i].frame) >= 12 * BYTES as u32
+            && distance(&right.samples[b].frame, &right.samples[j].frame) >= 12 * BYTES as u32
+    }) {
+        return;
+    }
+    let left_interval = interval(left, a, c);
+    let right_interval = interval(right, b, d);
+    // A single missed sample is tolerated, but sparse hits cannot imply a
+    // continuous matching interval.
+    let span = (left_interval.end_seconds - left_interval.start_seconds)
+        .max(right_interval.end_seconds - right_interval.start_seconds);
+    if run.len() as f64 * STEP < 0.75 * span {
+        return;
+    }
+    let relationship = match (left_interval.coverage >= 0.9, right_interval.coverage >= 0.9) {
+        (true, true) => VisualRelationship::FullLengthVisualCandidate,
+        (true, false) => VisualRelationship::LeftExcerpt,
+        (false, true) => VisualRelationship::RightExcerpt,
+        (false, false) => VisualRelationship::SharedMaterial,
+    };
+    matches.push(IntervalMatch {
+        left: left.path.clone(),
+        right: right.path.clone(),
+        transform,
+        relationship,
+        left_interval,
+        right_interval,
+        aligned_positions: run
+            .iter()
+            .map(|&(i, j)| (left.samples[i].time, right.samples[j].time))
+            .collect(),
+        ambiguous: false,
+    });
+}
+
+fn overlap(a: VisualInterval, b: VisualInterval) -> f64 {
+    (a.end_seconds.min(b.end_seconds) - a.start_seconds.max(b.start_seconds)).max(0.0)
+}
+
+fn alignment_offset(m: &IntervalMatch) -> f64 {
+    // Median of actual matched PTS offsets, rather than the voting bin.
+    let mut offsets: Vec<_> = m.aligned_positions.iter().map(|(a, b)| b - a).collect();
+    offsets.sort_by(f64::total_cmp);
+    offsets[offsets.len() / 2]
+}
+
+fn retain_alignments(matches: &mut Vec<IntervalMatch>) {
+    // Nearby voting bins can describe the same interval. Keep the densest
+    // evidence, not just the first bin. Distinct repeated locations survive.
+    matches.sort_by_key(|m| std::cmp::Reverse(m.aligned_positions.len()));
+    let mut retained: Vec<(IntervalMatch, f64)> = Vec::new();
+    for m in matches.drain(..) {
+        let offset = alignment_offset(&m);
+        if retained.iter().any(|(r, ro)| {
+            m.right == r.right
+                && m.transform == r.transform
+                && (offset - ro).abs() <= 2.0 * STEP
+                && overlap(m.left_interval, r.left_interval)
+                    >= 0.8 * (m.left_interval.end_seconds - m.left_interval.start_seconds)
+                && overlap(m.right_interval, r.right_interval)
+                    >= 0.8 * (m.right_interval.end_seconds - m.right_interval.start_seconds)
+        }) {
+            continue;
+        }
+        retained.push((m, offset));
+    }
+    for i in 0..retained.len() {
+        for j in i + 1..retained.len() {
+            let a = &retained[i].0;
+            let b = &retained[j].0;
+            if a.right == b.right
+                && (overlap(a.left_interval, b.left_interval) > STEP
+                    || overlap(a.right_interval, b.right_interval) > STEP)
+            {
+                retained[i].0.ambiguous = true;
+                retained[j].0.ambiguous = true;
+            }
+        }
+    }
+    matches.extend(retained.into_iter().map(|(m, _)| m));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clockwise_and_reflections_have_distinct_meanings() {
+        let mut frame = [0; BYTES];
+        frame[0] = 255;
+        let cw = VisualTransform::Rotate90Clockwise.apply(&frame);
+        assert_eq!(cw[(SIDE - 1) * 3], 255);
+        assert_eq!(VisualTransform::Rotate270Clockwise.apply(&cw), frame);
+        assert_eq!(
+            VisualTransform::Rotate180.apply(&frame)[BYTES - 3],
+            255
+        );
+        assert_eq!(
+            VisualTransform::ReflectVertical.apply(&frame)[(SIDE - 1) * SIDE * 3],
+            255
+        );
+        assert_eq!(
+            VisualTransform::ReflectHorizontal.apply(&frame)[(SIDE - 1) * 3],
+            255
+        );
+        assert_ne!(
+            VisualTransform::ReflectHorizontal.apply(&frame),
+            VisualTransform::ReflectVertical.apply(&frame)
+        );
+    }
+
+    #[test]
+    fn static_color_is_not_informative() {
+        let frame = std::array::from_fn(|i| if i % 3 == 0 { 255 } else { 0 });
+        assert!(!informative(&frame));
+    }
+}
