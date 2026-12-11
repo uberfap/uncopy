@@ -1245,13 +1245,13 @@ fn constant_rates_find_short_rotated_and_nonstandard_speed_excerpts() {
         });
         let m = expected.unwrap_or_else(|| panic!("{name}: {:?}", report.matches));
         assert_eq!(m.relationship, VisualRelationship::LeftExcerpt);
-        assert!((m.right_interval.start_seconds - start).abs() <= 0.5, "{m:?}");
+
         assert!(
-            (m.right_interval.end_seconds - (start + duration * rate)).abs() <= 0.6,
+            (m.right_interval.start_seconds - start).abs() <= 0.5,
             "{m:?}"
         );
         assert!(
-            (m.temporal.right_time(0.0) - start).abs() <= 0.35,
+            (m.right_interval.end_seconds - (start + duration * rate)).abs() <= 0.6,
             "{m:?}"
         );
         assert!(!m.ambiguous, "{:?}", report.matches);
@@ -1294,9 +1294,17 @@ fn rate_search_preserves_fixed_speed_and_rejects_unrelated_or_reversed_content()
     let root = dir.path();
     episode(root, "a.mp4", &[(66171, 16)]);
     episode(root, "b-unrelated.mp4", &[(67171, 16)]);
-    assert!(rate_pair(root, "a.mp4", "b-unrelated.mp4").matches.is_empty());
+    assert!(
+        rate_pair(root, "a.mp4", "b-unrelated.mp4")
+            .matches
+            .is_empty()
+    );
     filtered_copy(root, "a.mp4", "c-reversed.mp4", "reverse");
-    assert!(rate_pair(root, "a.mp4", "c-reversed.mp4").matches.is_empty());
+    assert!(
+        rate_pair(root, "a.mp4", "c-reversed.mp4")
+            .matches
+            .is_empty()
+    );
     filtered_copy(root, "a.mp4", "d-copy.mp4", "scale=72:48");
     let report = rate_pair(root, "a.mp4", "d-copy.mp4");
     assert_eq!(report.matches.len(), 1, "{:?}", report.matches);

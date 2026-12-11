@@ -60,12 +60,16 @@ pub(super) fn search(clips: &[Clip], hz: u32, decoded_hz: u32, report: &mut Exce
                     // Overlapping windows avoid a short excerpt straddling a
                     // boundary without enough votes on either side.
                     for w in [window - 1, window] {
-                        groups.entry((other, transform, w)).or_default().push((i, j));
+                        groups
+                            .entry((other, transform, w))
+                            .or_default()
+                            .push((i, j));
                     }
                 }
             }
         }
-        let mut models: BTreeMap<(usize, VisualTransform), Vec<TemporalAlignment>> = BTreeMap::new();
+        let mut models: BTreeMap<(usize, VisualTransform), Vec<TemporalAlignment>> =
+            BTreeMap::new();
         let step = 1.0 / f64::from(hz);
         for ((other, transform, window), anchors) in groups {
             if anchors.overflow {
@@ -100,14 +104,22 @@ pub(super) fn search(clips: &[Clip], hz: u32, decoded_hz: u32, report: &mut Exce
                     } else {
                         fitted.inverse()
                     };
-                    let bucket = models.entry((other, if left.path == clip.path {
-                        transform
-                    } else {
-                        transform.inverse()
-                    })).or_default();
+                    let bucket = models
+                        .entry((
+                            other,
+                            if left.path == clip.path {
+                                transform
+                            } else {
+                                transform.inverse()
+                            },
+                        ))
+                        .or_default();
                     // Merge near-identical models only if they agree across
                     // the entire query timeline, not merely at time zero.
-                    if !bucket.iter().any(|m| close_model(*m, model, 0.0, clip.duration, step)) {
+                    if !bucket
+                        .iter()
+                        .any(|m| close_model(*m, model, 0.0, clip.duration, step))
+                    {
                         bucket.push(model);
                     }
                 }
@@ -121,7 +133,9 @@ pub(super) fn search(clips: &[Clip], hz: u32, decoded_hz: u32, report: &mut Exce
                 } else {
                     (right, clip, transform.inverse(), model.inverse())
                 };
-                report.matches.extend(verify_rate(left, right, transform, model, hz));
+                report
+                    .matches
+                    .extend(verify_rate(left, right, transform, model, hz));
             }
         }
         for (pos, sample) in clip.samples.iter().enumerate() {
@@ -137,7 +151,13 @@ pub(super) fn search(clips: &[Clip], hz: u32, decoded_hz: u32, report: &mut Exce
     }
 }
 
-fn close_model(a: TemporalAlignment, b: TemporalAlignment, start: f64, end: f64, step: f64) -> bool {
+fn close_model(
+    a: TemporalAlignment,
+    b: TemporalAlignment,
+    start: f64,
+    end: f64,
+    step: f64,
+) -> bool {
     (a.rate - b.rate).abs() <= 0.04
         && [start, end].into_iter().all(|t| {
             (a.right_time(t) - b.right_time(t)).abs() <= step * a.rate.max(b.rate).max(1.0)
@@ -180,10 +200,13 @@ fn seeds(
         }
         for (bin, (count, _)) in bins {
             if count >= 6 {
-                candidates.push((count, TemporalAlignment {
-                    rate,
-                    offset_seconds: bin as f64 * width - rate * origin,
-                }));
+                candidates.push((
+                    count,
+                    TemporalAlignment {
+                        rate,
+                        offset_seconds: bin as f64 * width - rate * origin,
+                    },
+                ));
             }
         }
     }
@@ -194,7 +217,10 @@ fn seeds(
     });
     let mut retained = Vec::new();
     for (_, model) in candidates {
-        if retained.iter().any(|m| close_model(*m, model, origin, origin + WINDOW, step)) {
+        if retained
+            .iter()
+            .any(|m| close_model(*m, model, origin, origin + WINDOW, step))
+        {
             continue;
         }
         if retained.len() >= MAX_SEEDS {
@@ -229,8 +255,12 @@ fn align(
         }
         let target = model.right_time(sample.time);
         let frame = transform.apply(&sample.frame);
-        let start = right.samples.partition_point(|s| s.time < target - tolerance);
-        let best = right.samples[start..].iter().enumerate()
+        let start = right
+            .samples
+            .partition_point(|s| s.time < target - tolerance);
+        let best = right.samples[start..]
+            .iter()
+            .enumerate()
             .take_while(|(_, s)| s.time <= target + tolerance)
             .filter(|(j, s)| {
                 informative(&s.frame) && run.last().is_none_or(|&(_, prev)| start + j > prev)
@@ -240,7 +270,8 @@ fn align(
                 (error <= MAX_DISTANCE).then_some((start + j, error))
             })
             .min_by(|&(j, d), &(k, e)| {
-                (right.samples[j].time - target).abs()
+                (right.samples[j].time - target)
+                    .abs()
                     .total_cmp(&(right.samples[k].time - target).abs())
                     .then_with(|| (d, j).cmp(&(e, k)))
             });
@@ -313,7 +344,8 @@ fn verify_rate(
             let right_span = right.samples[d].time - right.samples[b].time;
             if (fitted.rate - 1.0).abs() < 0.08
                 || (fitted.rate - 1.0).abs() * span < 1.5 * step
-                || refined.len() as f64 * step < 0.75 * (span + step).max(right_span / fitted.rate + step)
+                || refined.len() as f64 * step
+                    < 0.75 * (span + step).max(right_span / fitted.rate + step)
             {
                 continue;
             }
@@ -322,7 +354,8 @@ fn verify_rate(
             let mut last = a;
             let mut changes = 0;
             for &(i, _) in &refined {
-                if distance(&left.samples[last].frame, &left.samples[i].frame) >= 12 * BYTES as u32 {
+                if distance(&left.samples[last].frame, &left.samples[i].frame) >= 12 * BYTES as u32
+                {
                     changes += 1;
                     last = i;
                 }
@@ -330,7 +363,9 @@ fn verify_rate(
             if changes < 2 {
                 continue;
             }
-            matches.push(build_match(left, right, transform, &refined, hz, None, fitted));
+            matches.push(build_match(
+                left, right, transform, &refined, hz, None, fitted,
+            ));
         }
     }
     matches
@@ -342,7 +377,10 @@ mod tests {
 
     #[test]
     fn inverse_time_map_preserves_timestamp_correspondences() {
-        let model = TemporalAlignment { rate: 1.5, offset_seconds: 7.25 };
+        let model = TemporalAlignment {
+            rate: 1.5,
+            offset_seconds: 7.25,
+        };
         for time in [0.0, 1.25, 100.0] {
             assert!((model.inverse().right_time(model.right_time(time)) - time).abs() < 1e-10);
         }

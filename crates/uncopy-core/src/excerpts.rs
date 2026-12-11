@@ -948,13 +948,16 @@ fn same_time_map(a: &IntervalMatch, b: &IntervalMatch) -> bool {
         return (a.temporal.offset_seconds - b.temporal.offset_seconds).abs()
             <= 2.0 * comparison_step(a, b);
     }
-    let start = a.left_interval.start_seconds.max(b.left_interval.start_seconds);
+    let start = a
+        .left_interval
+        .start_seconds
+        .max(b.left_interval.start_seconds);
     let end = a.left_interval.end_seconds.min(b.left_interval.end_seconds);
     let tolerance = 2.0 * comparison_step(a, b) * a.temporal.rate.max(b.temporal.rate).max(1.0);
     end > start
-        && [start, end].into_iter().all(|t| {
-            (a.temporal.right_time(t) - b.temporal.right_time(t)).abs() <= tolerance
-        })
+        && [start, end]
+            .into_iter()
+            .all(|t| (a.temporal.right_time(t) - b.temporal.right_time(t)).abs() <= tolerance)
 }
 
 fn retain_alignments(mut matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
