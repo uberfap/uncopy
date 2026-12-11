@@ -2150,21 +2150,40 @@ fn decoder_profiles_isolate_cache_and_report_timestamp_progress() {
     assert!(experimental.issues.is_empty(), "{:?}", experimental.issues);
     assert_eq!(experimental.cache.as_ref().unwrap().decode_attempts, 2);
     assert_eq!(experimental.matches.len(), 1, "{:?}", experimental.matches);
-    assert_eq!(experimental.matches[0].transform, reference.matches[0].transform);
-    assert_eq!(experimental.matches[0].aligned_positions, reference.matches[0].aligned_positions);
+    assert_eq!(
+        experimental.matches[0].transform,
+        reference.matches[0].transform
+    );
+    assert_eq!(
+        experimental.matches[0].aligned_positions,
+        reference.matches[0].aligned_positions
+    );
     assert_eq!(experimental.metrics.decoder, scaled);
     let warm = scan(scaled);
     assert_eq!(warm.cache.as_ref().unwrap().hits, 2);
     assert_eq!(warm.metrics.decoded_video_seconds, 0.0);
     let original = scan(DecodeOptions::default());
     assert_eq!(original.cache.as_ref().unwrap().hits, 2);
-    assert_eq!(format!("{:?}", original.matches), format!("{:?}", reference.matches));
+    assert_eq!(
+        format!("{:?}", original.matches),
+        format!("{:?}", reference.matches)
+    );
 
     let events = events.into_inner().unwrap();
-    assert!(events.iter().any(|e| matches!(e, ScanProgress::VideoPlan { total_seconds } if *total_seconds > 11.0)));
+    assert!(
+        events.iter().any(
+            |e| matches!(e, ScanProgress::VideoPlan { total_seconds } if *total_seconds > 11.0)
+        )
+    );
     assert!(events.iter().any(|e| matches!(e, ScanProgress::VideoProgress { seconds, samples, .. } if *seconds > 5.0 && *samples >= 40)));
     let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
-        .args(["find-excerpts", "--sampling", "dense", "--scale-first", "--cache-dir"])
+        .args([
+            "find-excerpts",
+            "--sampling",
+            "dense",
+            "--scale-first",
+            "--cache-dir",
+        ])
         .arg(&cache_dir)
         .args(&paths)
         .output()

@@ -121,7 +121,8 @@ mod tests {
         assert_eq!(events.first(), Some(&(0.0, 1)));
         assert_eq!(events.last(), Some(&(0.281, 3)));
         assert_eq!(tail, "header\nwarning");
-        let (times, tail) = collect_timestamps(&b"bad path \xff\npts_time:0.25\n"[..], |_, _| {}).unwrap();
+        let (times, tail) =
+            collect_timestamps(&b"bad path \xff\npts_time:0.25\n"[..], |_, _| {}).unwrap();
         assert_eq!(times, vec![0.25]);
         assert!(tail.contains('\u{fffd}'));
     }
