@@ -52,6 +52,11 @@ fn write_matches(report: &ScanReport, mut output: impl Write) -> io::Result<()> 
             group.paths.len(),
             group.size_bytes
         )?;
+        if let Some(count) = group.distinct_files
+            && count < group.paths.len()
+        {
+            writeln!(output, "  Hard links present ({count} distinct files)")?;
+        }
         for path in &group.paths {
             writeln!(output, "  {path:?}")?;
         }

@@ -41,3 +41,19 @@ fn scans_explicit_files_and_reports_missing_roots() -> std::io::Result<()> {
     assert_eq!(report.issues[0].error.kind(), std::io::ErrorKind::NotFound);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn distinguishes_hard_links_from_independent_copies() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let original = dir.path().join("a.mp4");
+    fs::write(&original, b"example")?;
+    fs::hard_link(&original, dir.path().join("b.mp4"))?;
+    fs::copy(&original, dir.path().join("c.mp4"))?;
+    let report = scan_exact([dir.path()]);
+    assert!(report.issues.is_empty());
+    assert_eq!(report.groups.len(), 1);
+    assert_eq!(report.groups[0].paths.len(), 3);
+    assert_eq!(report.groups[0].distinct_files, Some(2));
+    Ok(())
+}

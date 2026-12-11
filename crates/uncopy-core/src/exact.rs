@@ -9,6 +9,8 @@ use walkdir::WalkDir;
 #[derive(Debug)]
 pub struct DuplicateGroup {
     pub size_bytes: u64,
+    /// Number of distinct filesystem identities, when available.
+    pub distinct_files: Option<usize>,
     pub paths: Vec<PathBuf>,
 }
 
@@ -64,20 +66,36 @@ pub fn scan_exact(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> ScanRepo
             continue;
         }
 
-        let mut by_hash = BTreeMap::<[u8; 32], Vec<PathBuf>>::new();
+        let mut by_hash = BTreeMap::<[u8; 32], Vec<_>>::new();
         for path in candidates {
             match hash_file(&path, size_bytes) {
-                Ok(hash) => by_hash.entry(*hash.as_bytes()).or_default().push(path),
+                Ok((hash, identity)) => by_hash
+                    .entry(*hash.as_bytes())
+                    .or_default()
+                    .push((path, identity)),
                 Err(error) => report.record_issue(path, error),
             }
         }
 
-        report.groups.extend(
-            by_hash
-                .into_values()
-                .filter(|paths| paths.len() > 1)
-                .map(|paths| DuplicateGroup { size_bytes, paths }),
-        );
+        report
+            .groups
+            .extend(
+                by_hash
+                    .into_values()
+                    .filter(|paths| paths.len() > 1)
+                    .map(|entries| {
+                        let (paths, identities): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
+                        let distinct_files = identities
+                            .into_iter()
+                            .collect::<Option<BTreeSet<_>>>()
+                            .map(|ids| ids.len());
+                        DuplicateGroup {
+                            size_bytes,
+                            paths,
+                            distinct_files,
+                        }
+                    }),
+            );
     }
 
     report.groups.sort_unstable_by(|a, b| a.paths.cmp(&b.paths));
@@ -146,7 +164,9 @@ fn is_media(path: &Path) -> bool {
     )
 }
 
-fn hash_file(path: &Path, expected_size: u64) -> io::Result<blake3::Hash> {
+type FileIdentity = (u64, u64);
+
+fn hash_file(path: &Path, expected_size: u64) -> io::Result<(blake3::Hash, Option<FileIdentity>)> {
     let file = File::open(path)?;
     let before = file.metadata()?;
     if !before.is_file() || before.len() != expected_size {
@@ -161,5 +181,12 @@ fn hash_file(path: &Path, expected_size: u64) -> io::Result<blake3::Hash> {
     if after.len() != expected_size || before.modified()? != after.modified()? {
         return Err(io::Error::other("file changed during hashing"));
     }
-    Ok(hasher.finalize())
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        Some((after.dev(), after.ino()))
+    };
+    #[cfg(not(unix))]
+    let identity = None;
+    Ok((hasher.finalize(), identity))
 }
