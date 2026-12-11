@@ -590,7 +590,10 @@ fn compare_timelines(
             pair.left.path, pair.right.path, pair.order
         );
         if report.evidence.partial_videos.contains_key(&pair.left.path)
-            || report.evidence.partial_videos.contains_key(&pair.right.path)
+            || report
+                .evidence
+                .partial_videos
+                .contains_key(&pair.right.path)
         {
             println!("  Incomplete source decode: unmatched spans may include unread footage.");
         }

@@ -2261,7 +2261,6 @@ fn decoder_profiles_isolate_cache_and_report_timestamp_progress() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("100.0% footage"));
 }
 
-
 #[cfg(unix)]
 #[test]
 #[ignore = "requires FFmpeg and ffprobe; run explicitly"]
@@ -2302,7 +2301,14 @@ exit 1
     .unwrap();
     let json = root.join("partial.json");
     let result = Command::new(env!("CARGO_BIN_EXE_uncopy"))
-        .args(["find-excerpts", "--sampling", "dense", "--recover-partial", "--summary", "--cache-dir"])
+        .args([
+            "find-excerpts",
+            "--sampling",
+            "dense",
+            "--recover-partial",
+            "--summary",
+            "--cache-dir",
+        ])
         .arg(&cache)
         .arg("--json-report")
         .arg(&json)
@@ -2313,14 +2319,21 @@ exit 1
         .unwrap();
     assert!(!result.status.success());
     let stdout = String::from_utf8_lossy(&result.stdout);
-    assert!(stdout.contains("0 successfully analyzed, 1 interval matches"), "{stdout}");
+    assert!(
+        stdout.contains("0 successfully analyzed, 1 interval matches"),
+        "{stdout}"
+    );
     assert!(stdout.contains("Partial decodes: 2"), "{stdout}");
     assert!(stdout.contains("0 writes"), "{stdout}");
     let evidence = std::fs::read_to_string(json).unwrap();
     assert!(evidence.contains("\"partial_videos\":["));
     assert!(evidence.contains("injected decoder failure after output"));
     assert!(!std::fs::read_dir(&cache).unwrap().any(|entry| {
-        entry.unwrap().path().extension().is_some_and(|ext| ext == "ucfp")
+        entry
+            .unwrap()
+            .path()
+            .extension()
+            .is_some_and(|ext| ext == "ucfp")
     }));
     let complete = Command::new(env!("CARGO_BIN_EXE_uncopy"))
         .args(["find-excerpts", "--sampling", "dense", "--cache-dir"])
@@ -2330,6 +2343,9 @@ exit 1
         .unwrap();
     assert!(complete.status.success(), "{complete:?}");
     let stdout = String::from_utf8_lossy(&complete.stdout);
-    assert!(stdout.contains("2 successfully analyzed, 1 interval matches"), "{stdout}");
+    assert!(
+        stdout.contains("2 successfully analyzed, 1 interval matches"),
+        "{stdout}"
+    );
     assert!(stdout.contains("1 writes"), "{stdout}");
 }
