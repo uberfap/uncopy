@@ -224,4 +224,113 @@ mod tests {
         }
         assert_eq!(old_suppressed, new_stats.suppressed_lookups);
     }
+    #[test]
+    fn concurrent_matches_preserve_incremental_evidence_and_suppression() {
+        let make = |path: &str, transform: VisualTransform| Clip {
+            path: path.into(),
+            duration: 12.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..48)
+                .map(|i| Sample {
+                    time: i as f64 / 4.0,
+                    frame: transform.apply(&std::array::from_fn(|j| {
+                        ((j * 17 + (i % 19) * 41) % 256) as u8
+                    })),
+                })
+                .collect(),
+        };
+        let clips = [
+            make("a", VisualTransform::Identity),
+            make("b", VisualTransform::Rotate90Clockwise),
+            make("c", VisualTransform::ReflectVertical),
+        ];
+        let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, 4, 4)).collect();
+        let mut reference = ExcerptReport::default();
+        let mut index = Index::new();
+        for (current, clip) in views.iter().enumerate() {
+            let mut votes = BTreeMap::<Vote, usize>::new();
+            for sample in &clip.samples {
+                for vote in vote_sample(
+                    sample,
+                    clip.path,
+                    &views,
+                    &index,
+                    0.25,
+                    &mut reference.suppressed_lookups,
+                ) {
+                    *votes.entry(vote).or_default() += 1;
+                }
+            }
+            let mut matches = Vec::new();
+            for ((other, transform, bin), _) in votes.into_iter().filter(|(_, n)| *n >= 6) {
+                matches.extend(verify(
+                    clip,
+                    &views[other],
+                    transform,
+                    bin as f64 * 0.25,
+                    4,
+                ));
+            }
+            reference.matches.extend(coalesce(matches));
+            insert(&mut index, current, clip);
+        }
+        assert!(!reference.matches.is_empty());
+        for jobs in [1, 4] {
+            let mut report = ExcerptReport::default();
+            let stage = Stage::new("Match", clips.len(), None);
+            search(&clips, 4, 4, jobs, &mut report, &stage);
+            assert_eq!(report.suppressed_lookups, reference.suppressed_lookups);
+            assert_eq!(
+                format!("{:?}", report.matches),
+                format!("{:?}", reference.matches)
+            );
+        }
+    }
+
+    #[test]
+    fn future_overflow_does_not_hide_earlier_query_votes() {
+        let frame = std::array::from_fn(|j| (j * 17 % 256) as u8);
+        let make = |path: &str, count: usize| Clip {
+            path: path.into(),
+            duration: count as f64 / 4.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..count)
+                .map(|i| Sample {
+                    time: i as f64 / 4.0,
+                    frame,
+                })
+                .collect(),
+        };
+        let clips = [
+            make("a", 16),
+            make("b", 16),
+            make("c", MAX_POSTINGS + 1),
+            make("d", 16),
+        ];
+        let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, 4, 4)).collect();
+        let mut full = Index::new();
+        for (i, clip) in views.iter().enumerate() {
+            insert(&mut full, i, clip);
+        }
+        let mut old = Index::new();
+        let mut suppressed = 0;
+        let mut stats = MatchingStats::default();
+        for (i, clip) in views.iter().enumerate() {
+            let sample = clip.samples[0];
+            let expected = vote_sample(sample, clip.path, &views, &old, 0.25, &mut suppressed);
+            if i == 1 {
+                assert!(!expected.is_empty());
+            }
+            assert_eq!(
+                expected,
+                votes_for_sample(sample, i, &views, &full, 0.25, &mut stats)
+            );
+            insert(&mut old, i, clip);
+        }
+        assert!(suppressed > 0);
+        assert_eq!(suppressed, stats.suppressed_lookups);
+    }
+
 }

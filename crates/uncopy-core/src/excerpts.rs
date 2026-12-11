@@ -77,6 +77,9 @@ impl VisualTransform {
     }
 
     fn apply(self, frame: &Frame) -> Frame {
+        if self == Self::Identity {
+            return *frame;
+        }
         let mut result = [0; BYTES];
         for y in 0..SIDE {
             for x in 0..SIDE {
