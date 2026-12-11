@@ -1,0 +1,361 @@
+//! Content-addressed, versioned thumbnail store. No source media is modified.
+use super::*;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+
+const MAGIC: &[u8; 8] = b"UNCPFP01";
+// Change this when decoding, spatial normalization or the stored layout changes.
+const FINGERPRINT_VERSION: &[u8] = b"uncopy-rgb64-area16-border-v1";
+const RECORD_BYTES: u64 = 8 + BYTES as u64;
+
+#[derive(Debug, Default)]
+pub struct FingerprintCacheStats {
+    pub hits: usize,
+    pub misses: usize,
+    pub decode_attempts: usize,
+    pub writes: usize,
+    pub bypassed: usize,
+    pub bypass_reason: Option<String>,
+    /// Nonfatal cache read/write failures; matching can still succeed.
+    pub warnings: Vec<ScanIssue>,
+}
+
+pub(super) struct Store {
+    dir: PathBuf,
+    decoder: blake3::Hash,
+}
+
+impl Store {
+    pub(super) fn open(dir: &Path) -> io::Result<Self> {
+        fs::create_dir_all(dir)?;
+        let mut signature = blake3::Hasher::new();
+        signature.update(FINGERPRINT_VERSION);
+        for program in ["ffmpeg", "ffprobe"] {
+            let output = Command::new(program).arg("-version").output()?;
+            if !output.status.success() {
+                return Err(io::Error::other(format!("{program} -version failed")));
+            }
+            signature.update(program.as_bytes());
+            signature.update(&output.stdout);
+        }
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            decoder: signature.finalize(),
+        })
+    }
+
+    fn key(&self, content: blake3::Hash, hz: u32) -> blake3::Hash {
+        let mut hash = blake3::Hasher::new();
+        hash.update(self.decoder.as_bytes());
+        hash.update(content.as_bytes());
+        hash.update(&hz.to_le_bytes());
+        hash.finalize()
+    }
+
+    pub(super) fn get_or_decode(
+        &self,
+        path: &Path,
+        identity: ContentIdentity,
+        duration: f64,
+        hz: u32,
+        stats: &mut FingerprintCacheStats,
+    ) -> io::Result<Decoded> {
+        // Hash every byte rather than trusting path, size or mtime.
+        // This is intentionally a correctness-first cache, not a cheap stat cache.
+        identity.check(path)?;
+        let key = self.key(identity.hash, hz);
+        let entry = self.dir.join(format!("{}.ucfp", key.to_hex()));
+        match read_entry(&entry, key, path, duration, hz) {
+            Ok(clips) => {
+                identity.check(path)?;
+                stats.hits += 1;
+                return Ok(Decoded {
+                    clips,
+                    crop_source: None,
+                });
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => stats.warnings.push(ScanIssue {
+                path: entry.clone(),
+                error,
+            }),
+        }
+        stats.misses += 1;
+        stats.decode_attempts += 1;
+        let decoded = decode(path.to_owned(), duration, hz, false)?;
+        // Do not publish a fingerprint under the old identity if the file
+        // changed during the decode. The same guard also prevents returning it.
+        if content_identity(path)? != identity {
+            return Err(io::Error::other(
+                "source changed during fingerprint generation",
+            ));
+        }
+        match write_entry(&self.dir, &entry, key, hz, &decoded.clips) {
+            Ok(()) => stats.writes += 1,
+            Err(error) => stats.warnings.push(ScanIssue { path: entry, error }),
+        }
+        Ok(decoded)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ContentIdentity {
+    hash: blake3::Hash,
+    len: u64,
+    modified: std::time::SystemTime,
+}
+
+impl ContentIdentity {
+    fn check(self, path: &Path) -> io::Result<()> {
+        let metadata = path.metadata()?;
+        if metadata.len() != self.len || metadata.modified()? != self.modified {
+            return Err(io::Error::other("source changed during cached scan"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn content_identity(path: &Path) -> io::Result<ContentIdentity> {
+    let mut file = File::open(path)?;
+    let before = file.metadata()?;
+    let mut hash = blake3::Hasher::new();
+    let bytes = io::copy(&mut file, &mut hash)?;
+    let after = path.metadata()?;
+    if bytes != before.len()
+        || before.len() != after.len()
+        || before.modified()? != after.modified()?
+    {
+        return Err(io::Error::other("source changed while hashing"));
+    }
+    Ok(ContentIdentity {
+        hash: hash.finalize(),
+        len: before.len(),
+        modified: before.modified()?,
+    })
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid fingerprint cache entry",
+    )
+}
+
+struct CheckedReader<R> {
+    inner: R,
+    hash: blake3::Hasher,
+}
+
+impl<R: Read> CheckedReader<R> {
+    fn take<const N: usize>(&mut self) -> io::Result<[u8; N]> {
+        let mut data = [0; N];
+        self.inner.read_exact(&mut data)?;
+        self.hash.update(&data);
+        Ok(data)
+    }
+}
+
+struct CheckedWriter<W> {
+    inner: W,
+    hash: blake3::Hasher,
+}
+
+impl<W: Write> CheckedWriter<W> {
+    fn put(&mut self, data: &[u8]) -> io::Result<()> {
+        self.inner.write_all(data)?;
+        self.hash.update(data);
+        Ok(())
+    }
+}
+
+fn read_entry(
+    entry: &Path,
+    key: blake3::Hash,
+    source: &Path,
+    duration: f64,
+    hz: u32,
+) -> io::Result<Vec<Clip>> {
+    let file = File::open(entry)?;
+    let size = file.metadata()?.len();
+    let mut reader = CheckedReader {
+        inner: BufReader::new(file),
+        hash: blake3::Hasher::new(),
+    };
+    if reader.take::<8>()? != *MAGIC
+        || reader.take::<32>()? != *key.as_bytes()
+        || u32::from_le_bytes(reader.take()?) != hz
+        || f64::from_le_bytes(reader.take()?) != duration
+    {
+        return Err(invalid());
+    }
+    let variants = reader.take::<1>()?[0];
+    if !(1..=2).contains(&variants) {
+        return Err(invalid());
+    }
+    // Header (53 bytes), variant headers (12 each), checksum (32 bytes).
+    // Validate the physical length before accepting any sample count.
+    let overhead = 85 + u64::from(variants) * 12;
+    let payload = size.checked_sub(overhead).ok_or_else(invalid)?;
+    let per_frame = RECORD_BYTES * u64::from(variants);
+    if payload == 0 || !payload.is_multiple_of(per_frame) {
+        return Err(invalid());
+    }
+    let count = payload / per_frame;
+    // At most one sample per time bucket, plus boundary rounding allowance.
+    // Container duration can differ slightly from the final decoded PTS.
+    if count as f64 > (duration + 2.0) * f64::from(hz) + 2.0 {
+        return Err(invalid());
+    }
+    let mut clips: Vec<Clip> = Vec::new();
+    for variant in 0..variants {
+        let [x, y, width, height] = reader.take()?;
+        let region = VisualRegion {
+            x,
+            y,
+            width,
+            height,
+        };
+        if width == 0
+            || height == 0
+            || u16::from(x) + u16::from(width) > 64
+            || u16::from(y) + u16::from(height) > 64
+            || region.is_full_frame() != (variant == 0)
+            || u64::from_le_bytes(reader.take()?) != count
+        {
+            return Err(invalid());
+        }
+        let mut samples: Vec<Sample> = Vec::new();
+        for i in 0..count {
+            let time = f64::from_le_bytes(reader.take()?);
+            if !time.is_finite()
+                || time < 0.0
+                || samples.last().is_some_and(|s| s.time >= time)
+                || (variant != 0 && clips[0].samples[i as usize].time != time)
+            {
+                return Err(invalid());
+            }
+            samples.push(Sample {
+                time,
+                frame: reader.take()?,
+            });
+        }
+        clips.push(Clip {
+            path: source.to_path_buf(),
+            duration,
+            region,
+            is_crop: false,
+            samples,
+        });
+    }
+    let expected = reader.hash.finalize();
+    let mut checksum = [0; 32];
+    reader.inner.read_exact(&mut checksum)?;
+    if checksum != *expected.as_bytes() || reader.inner.read(&mut [0])? != 0 {
+        return Err(invalid());
+    }
+    Ok(clips)
+}
+
+fn write_entry(
+    dir: &Path,
+    entry: &Path,
+    key: blake3::Hash,
+    hz: u32,
+    clips: &[Clip],
+) -> io::Result<()> {
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    {
+        let mut writer = CheckedWriter {
+            inner: BufWriter::new(temp.as_file_mut()),
+            hash: blake3::Hasher::new(),
+        };
+        writer.put(MAGIC)?;
+        writer.put(key.as_bytes())?;
+        writer.put(&hz.to_le_bytes())?;
+        writer.put(&clips[0].duration.to_le_bytes())?;
+        writer.put(&[clips.len() as u8])?;
+        for clip in clips {
+            let region = clip.region;
+            writer.put(&[region.x, region.y, region.width, region.height])?;
+            writer.put(&(clip.samples.len() as u64).to_le_bytes())?;
+            for sample in &clip.samples {
+                writer.put(&sample.time.to_le_bytes())?;
+                writer.put(&sample.frame)?;
+            }
+        }
+        writer.inner.write_all(writer.hash.finalize().as_bytes())?;
+        writer.inner.flush()?;
+    }
+    temp.as_file().sync_all()?;
+    // Atomic replacement in the same directory; an interrupted writer
+    // cannot leave a partial entry under the final content-addressed name.
+    temp.persist(entry).map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identical_size_and_mtime_do_not_hide_content_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source");
+        fs::write(&path, b"old content").unwrap();
+        let old = content_identity(&path).unwrap();
+        fs::write(&path, b"new content").unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(old.modified))
+            .unwrap();
+        let new = content_identity(&path).unwrap();
+        assert_eq!(old.len, new.len);
+        assert_eq!(old.modified, new.modified);
+        assert_ne!(old.hash, new.hash);
+
+        let store = Store {
+            dir: dir.path().to_owned(),
+            decoder: blake3::hash(b"decoder A"),
+        };
+        let other = Store {
+            dir: dir.path().to_owned(),
+            decoder: blake3::hash(b"decoder B"),
+        };
+        assert_ne!(store.key(old.hash, 4), store.key(new.hash, 4));
+        assert_ne!(store.key(old.hash, 4), store.key(old.hash, 8));
+        assert_ne!(store.key(old.hash, 4), other.key(old.hash, 4));
+    }
+
+    #[test]
+    fn versioned_entry_round_trip_and_corruption_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("entry");
+        let key = blake3::hash(b"key");
+        let clips = vec![Clip {
+            path: "old.mp4".into(),
+            duration: 2.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..8)
+                .map(|i| Sample {
+                    time: f64::from(i) / 4.0,
+                    frame: [i as u8; BYTES],
+                })
+                .collect(),
+        }];
+        write_entry(dir.path(), &entry, key, 4, &clips).unwrap();
+        let decoded = read_entry(&entry, key, Path::new("renamed.mp4"), 2.0, 4).unwrap();
+        assert_eq!(decoded[0].path, Path::new("renamed.mp4"));
+        assert_eq!(decoded[0].samples[7].frame, [7; BYTES]);
+        assert!(read_entry(&entry, key, Path::new("x"), 2.0, 8).is_err());
+        assert!(read_entry(&entry, blake3::hash(b"other"), Path::new("x"), 2.0, 4).is_err());
+        let mut bytes = fs::read(&entry).unwrap();
+        bytes[100] ^= 1;
+        fs::write(&entry, &bytes).unwrap();
+        assert!(read_entry(&entry, key, Path::new("x"), 2.0, 4).is_err());
+        fs::write(&entry, &bytes[..100]).unwrap();
+        assert!(read_entry(&entry, key, Path::new("x"), 2.0, 4).is_err());
+    }
+}

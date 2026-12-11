@@ -1636,3 +1636,175 @@ fn compilation_coverage_combines_direct_peers_without_transitive_links() {
     assert!(text.contains("Across peers:"));
     assert!(text.contains("d-isolated.mp4"));
 }
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn persistent_fingerprints_reuse_content_and_recover_corrupt_entries() {
+    use uncopy_core::{scan_excerpts_cached, scan_timelines_cached};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache_dir = root.join("cache");
+    rate_fixture_source(root, &[(85171, 48)]);
+    let a = root.join("a-source.mp4");
+    let b = root.join("b-copy.mp4");
+    std::fs::copy(&a, &b).unwrap();
+    let options = ExcerptOptions {
+        sampling: ExcerptSampling::Dense,
+        ..Default::default()
+    };
+    let cold = scan_excerpts_cached([&a, &b], options, &cache_dir);
+    assert!(cold.issues.is_empty(), "{:?}", cold.issues);
+    let stats = cold.cache.as_ref().unwrap();
+    assert_eq!(
+        (
+            stats.hits,
+            stats.misses,
+            stats.decode_attempts,
+            stats.writes
+        ),
+        (1, 1, 1, 1)
+    );
+    assert!(stats.warnings.is_empty(), "{:?}", stats.warnings);
+    assert_eq!(cold.matches.len(), 1);
+    let baseline = scan_excerpts_with_options([&a, &b], options);
+    assert_eq!(
+        format!("{:?}", cold.matches),
+        format!("{:?}", baseline.matches)
+    );
+
+    let begin = std::time::Instant::now();
+    let warm = scan_excerpts_cached([&a, &b], options, &cache_dir);
+    let stats = warm.cache.as_ref().unwrap();
+    assert!(warm.issues.is_empty());
+    assert_eq!((stats.hits, stats.misses, stats.decode_attempts), (2, 0, 0));
+    assert_eq!(format!("{:?}", warm.matches), format!("{:?}", cold.matches));
+    eprintln!(
+        "Warm scan: {} hits, {} decodes, {:?}",
+        stats.hits,
+        stats.decode_attempts,
+        begin.elapsed()
+    );
+
+    let renamed = root.join("z-renamed.mp4");
+    std::fs::rename(&b, &renamed).unwrap();
+    let report = scan_timelines_cached([&a, &renamed], options, &cache_dir);
+    assert!(report.evidence.issues.is_empty());
+    let stats = report.evidence.cache.as_ref().unwrap();
+    assert_eq!((stats.hits, stats.decode_attempts), (2, 0));
+    assert_eq!(report.pairs.len(), 1);
+    assert_eq!(report.pairs[0].left.path, renamed.canonicalize().unwrap());
+
+    // A changed file at the same path must not use its old fingerprint.
+    rate_fixture_source(root, &[(85271, 48)]);
+    let changed = scan_excerpts_cached([&a, &renamed], options, &cache_dir);
+    assert!(changed.issues.is_empty(), "{:?}", changed.issues);
+    let stats = changed.cache.as_ref().unwrap();
+    assert_eq!(
+        (
+            stats.hits,
+            stats.misses,
+            stats.decode_attempts,
+            stats.writes
+        ),
+        (1, 1, 1, 1)
+    );
+    assert!(changed.matches.is_empty(), "{:?}", changed.matches);
+
+    // Every corrupt entry must be treated as a miss, not stale evidence.
+    for entry in std::fs::read_dir(&cache_dir).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::write(path, b"truncated").unwrap();
+    }
+    let recovered = scan_excerpts_cached([&a, &renamed], options, &cache_dir);
+    assert!(recovered.issues.is_empty());
+    let stats = recovered.cache.as_ref().unwrap();
+    assert_eq!(
+        (
+            stats.hits,
+            stats.misses,
+            stats.decode_attempts,
+            stats.writes
+        ),
+        (0, 2, 2, 2)
+    );
+    assert_eq!(stats.warnings.len(), 2);
+    assert!(recovered.matches.is_empty());
+    let warm_again = scan_excerpts_cached([&a, &renamed], options, &cache_dir);
+    assert_eq!(warm_again.cache.as_ref().unwrap().hits, 2);
+
+    let standard = scan_excerpts_cached(
+        [&a, &renamed],
+        ExcerptOptions {
+            sampling: ExcerptSampling::Standard,
+            ..Default::default()
+        },
+        &cache_dir,
+    );
+    assert!(standard.issues.is_empty());
+    let stats = standard.cache.as_ref().unwrap();
+    assert_eq!((stats.hits, stats.misses, stats.decode_attempts), (0, 2, 2));
+
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args(["find-excerpts", "--sampling", "dense", "--cache-dir"])
+        .arg(&cache_dir)
+        .arg(&a)
+        .arg(&renamed)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("2 hits, 0 misses, 0 decode attempts")
+    );
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn persistent_cache_preserves_border_variants_and_has_safe_fallbacks() {
+    use uncopy_core::scan_excerpts_cached;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    episode(root, "a.mp4", &[(86271, 12)]);
+    filtered_copy(root, "a.mp4", "b.mp4", "pad=96:128:0:32:black");
+    let paths = [root.join("a.mp4"), root.join("b.mp4")];
+    let cache_dir = root.join("cache");
+    let options = ExcerptOptions::default();
+    let cold = scan_excerpts_cached(&paths, options, &cache_dir);
+    assert!(cold.issues.is_empty(), "{:?}", cold.issues);
+    assert_eq!(cold.matches.len(), 1);
+    assert_eq!(cold.matches[0].spatial_match, SpatialMatch::BlackBorder);
+    assert_eq!(cold.cache.as_ref().unwrap().writes, 2);
+    let warm = scan_excerpts_cached(&paths, options, &cache_dir);
+    assert_eq!(warm.cache.as_ref().unwrap().hits, 2);
+    assert_eq!(format!("{:?}", warm.matches), format!("{:?}", cold.matches));
+
+    let invalid_dir = root.join("not-a-directory");
+    std::fs::write(&invalid_dir, b"not a directory").unwrap();
+    let fallback = scan_excerpts_cached(&paths, options, &invalid_dir);
+    assert!(fallback.issues.is_empty());
+    let stats = fallback.cache.as_ref().unwrap();
+    assert_eq!(stats.bypassed, 2);
+    assert_eq!(stats.decode_attempts, 2);
+    assert_eq!(stats.warnings.len(), 1);
+    assert_eq!(
+        format!("{:?}", fallback.matches),
+        format!("{:?}", cold.matches)
+    );
+
+    let bypass = scan_excerpts_cached(
+        &paths,
+        ExcerptOptions {
+            crop_search: true,
+            ..Default::default()
+        },
+        &cache_dir,
+    );
+    assert!(bypass.issues.is_empty());
+    let stats = bypass.cache.as_ref().unwrap();
+    assert_eq!(
+        (stats.hits, stats.bypassed, stats.decode_attempts),
+        (0, 2, 2)
+    );
+    assert!(stats.bypass_reason.is_some());
+}

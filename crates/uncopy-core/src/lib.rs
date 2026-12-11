@@ -15,13 +15,15 @@ pub use spatial::VisualRegion;
 
 mod excerpts;
 pub use excerpts::{
-    ExcerptOptions, ExcerptReport, ExcerptSampling, IntervalMatch, OverlayEvidence, SpatialMatch,
-    TemporalAlignment, VisualInterval, VisualRelationship, VisualTransform, scan_excerpts,
-    scan_excerpts_with_options, scan_excerpts_with_sampling,
+    ExcerptOptions, ExcerptReport, ExcerptSampling, FingerprintCacheStats, IntervalMatch,
+    OverlayEvidence, SpatialMatch, TemporalAlignment, VisualInterval, VisualRelationship,
+    VisualTransform, scan_excerpts, scan_excerpts_cached, scan_excerpts_with_options,
+    scan_excerpts_with_sampling,
 };
 
 mod timelines;
 pub use timelines::{
     TimelineOrder, TimelinePair, TimelineReport, TimelineSide, TimelineSpan, TimelineStatus,
-    build_library_timelines, build_timelines, scan_timelines, scan_timelines_with_options,
+    build_library_timelines, build_timelines, scan_timelines, scan_timelines_cached,
+    scan_timelines_with_options,
 };
