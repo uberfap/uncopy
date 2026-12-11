@@ -13,6 +13,8 @@ use std::{
 };
 
 mod crops;
+mod overlays;
+pub use overlays::OverlayEvidence;
 
 const SIDE: usize = 16;
 const BYTES: usize = SIDE * SIDE * 3;
@@ -125,6 +127,8 @@ pub struct IntervalMatch {
     /// Mean absolute RGB-channel difference of the aligned thumbnails (0–255).
     /// A matching error measurement, not a calibrated probability.
     pub mean_rgb_error: f64,
+    /// Localized differences, if an overlay-tolerant match was retained.
+    pub overlay: Option<OverlayEvidence>,
     pub left_interval: VisualInterval,
     pub right_interval: VisualInterval,
     /// Matched decoded presentation timestamps, relative to each first frame.
@@ -161,6 +165,8 @@ impl ExcerptSampling {
 pub struct ExcerptOptions {
     pub sampling: ExcerptSampling,
     pub crop_search: bool,
+    /// Search for matching footage with bounded localized differences.
+    pub overlay_search: bool,
 }
 
 #[derive(Debug, Default)]
@@ -506,6 +512,12 @@ pub fn scan_excerpts_with_options(
     if decoded_hz == DENSE_HZ {
         match_clips(&clips, DENSE_HZ, decoded_hz, &mut report);
     }
+    if options.overlay_search {
+        overlays::search(&clips, STANDARD_HZ, decoded_hz, &mut report);
+        if decoded_hz == DENSE_HZ {
+            overlays::search(&clips, DENSE_HZ, decoded_hz, &mut report);
+        }
+    }
     if options.crop_search {
         crops::search(&crop_sources, &clips, STANDARD_HZ, decoded_hz, &mut report);
         if decoded_hz == DENSE_HZ {
@@ -614,6 +626,17 @@ fn verify(
     offset: f64,
     sampling_hz: u32,
 ) -> Vec<IntervalMatch> {
+    verify_mode(left, right, transform, offset, sampling_hz, false)
+}
+
+fn verify_mode(
+    left: &ClipView<'_>,
+    right: &ClipView<'_>,
+    transform: VisualTransform,
+    offset: f64,
+    sampling_hz: u32,
+    overlay_search: bool,
+) -> Vec<IntervalMatch> {
     let step = 1.0 / f64::from(sampling_hz);
     let mut matches = Vec::new();
     let mut run: Vec<(usize, usize)> = Vec::new();
@@ -631,8 +654,18 @@ fn verify(
             .filter(|(j, s)| {
                 informative(&s.frame) && run.last().is_none_or(|&(_, prev)| start + j > prev)
             })
-            .map(|(j, s)| (start + j, distance(&frame, &s.frame)))
-            .filter(|&(_, d)| d <= MAX_DISTANCE)
+            .filter_map(|(j, s)| {
+                let error = if overlay_search {
+                    overlays::frame_error(&frame, &s.frame)?
+                } else {
+                    let d = distance(&frame, &s.frame);
+                    if d > MAX_DISTANCE {
+                        return None;
+                    }
+                    d
+                };
+                Some((start + j, error))
+            })
             // Among visually plausible frames prefer the voted offset.
             // Choosing solely by RGB distance can drift between adjacent
             // nearly identical frames and fragment an otherwise valid run.
@@ -647,13 +680,29 @@ fn verify(
                 && (sample.time - left.samples[pi].time > 2.1 * step
                     || right.samples[j].time - right.samples[pj].time > 2.1 * step)
             {
-                finish_run(left, right, transform, &run, &mut matches, sampling_hz);
+                finish_run(
+                    left,
+                    right,
+                    transform,
+                    &run,
+                    &mut matches,
+                    sampling_hz,
+                    overlay_search,
+                );
                 run.clear();
             }
             run.push((i, j));
         }
     }
-    finish_run(left, right, transform, &run, &mut matches, sampling_hz);
+    finish_run(
+        left,
+        right,
+        transform,
+        &run,
+        &mut matches,
+        sampling_hz,
+        overlay_search,
+    );
     matches
 }
 
@@ -674,6 +723,7 @@ fn finish_run(
     run: &[(usize, usize)],
     matches: &mut Vec<IntervalMatch>,
     sampling_hz: u32,
+    overlay_search: bool,
 ) {
     let step = 1.0 / f64::from(sampling_hz);
     // Require temporal change as well as spatial contrast. Repeated static
@@ -689,6 +739,14 @@ fn finish_run(
     }) {
         return;
     }
+    let overlay = if overlay_search {
+        let Some(evidence) = overlays::evidence(left, right, transform, run) else {
+            return;
+        };
+        Some(evidence)
+    } else {
+        None
+    };
     let left_interval = interval(left, a, c, step);
     let right_interval = interval(right, b, d, step);
     // A single missed sample is tolerated, but sparse hits cannot imply a
@@ -732,6 +790,7 @@ fn finish_run(
             })
             .sum::<f64>()
             / (run.len() * BYTES) as f64,
+        overlay,
         left_interval,
         right_interval,
         aligned_positions: run
@@ -778,6 +837,9 @@ fn canonicalize_match(m: &mut IntervalMatch) {
             std::mem::swap(left, right);
         }
         m.transform = m.transform.inverse();
+        if let Some(overlay) = &mut m.overlay {
+            overlay.reorient(m.transform);
+        }
         m.relationship = match m.relationship {
             VisualRelationship::LeftExcerpt => VisualRelationship::RightExcerpt,
             VisualRelationship::RightExcerpt => VisualRelationship::LeftExcerpt,
@@ -831,6 +893,7 @@ fn retain_alignments(mut matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
                 let area = |m: &IntervalMatch| m.left_region.area() * m.right_region.area();
                 area(b).cmp(&area(a))
             })
+            .then_with(|| b.overlay.is_some().cmp(&a.overlay.is_some()))
             .then_with(|| b.sampling_hz.cmp(&a.sampling_hz))
     });
     let mut retained: Vec<(IntervalMatch, f64)> = Vec::new();

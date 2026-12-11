@@ -863,6 +863,7 @@ fn crop_pair(root: &Path, a: &str, b: &str) -> uncopy_core::ExcerptReport {
         ExcerptOptions {
             sampling: ExcerptSampling::Standard,
             crop_search: true,
+            ..Default::default()
         },
     );
     assert!(report.issues.is_empty(), "{:?}", report.issues);
