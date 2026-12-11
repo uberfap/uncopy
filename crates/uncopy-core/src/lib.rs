@@ -9,3 +9,9 @@ pub use exact::{DuplicateGroup, FileSelection, ScanIssue, ScanReport, scan, scan
 
 mod video;
 pub use video::{VideoReport, VisualMatch, scan_videos};
+
+mod excerpts;
+pub use excerpts::{
+    ExcerptReport, IntervalMatch, VisualInterval, VisualRelationship, VisualTransform,
+    scan_excerpts,
+};

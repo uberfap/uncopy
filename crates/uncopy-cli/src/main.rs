@@ -14,6 +14,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Find overlapping video intervals, including short rotated excerpts.
+    FindExcerpts {
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+    },
     /// Find likely full-length video re-encodes using sampled frames.
     SimilarVideos {
         #[arg(required = true)]
@@ -33,6 +38,7 @@ enum Command {
 
 fn main() -> ExitCode {
     match Cli::parse().command {
+        Command::FindExcerpts { paths } => find_excerpts(paths),
         Command::SimilarVideos { paths } => {
             let report = uncopy_core::scan_videos(paths);
             for pair in &report.matches {
@@ -126,4 +132,56 @@ fn write_matches(report: &ScanReport, mut output: impl Write) -> io::Result<()> 
         writeln!(output, "No exact matches found.")?;
     }
     Ok(())
+}
+
+fn find_excerpts(paths: Vec<PathBuf>) -> ExitCode {
+    let report = uncopy_core::scan_excerpts(paths);
+    for pair in &report.matches {
+        println!(
+            "{:?} and {:?}: {:?}",
+            pair.left, pair.right, pair.relationship
+        );
+        println!("  Transform left to right: {:?}", pair.transform);
+        println!(
+            "  Left: {:.2}–{:.2}s ({:.1}% coverage)",
+            pair.left_interval.start_seconds,
+            pair.left_interval.end_seconds,
+            pair.left_interval.coverage * 100.0
+        );
+        println!(
+            "  Right: {:.2}–{:.2}s ({:.1}% coverage)",
+            pair.right_interval.start_seconds,
+            pair.right_interval.end_seconds,
+            pair.right_interval.coverage * 100.0
+        );
+        if pair.ambiguous {
+            println!("  Ambiguous: overlapping alternative alignment(s)");
+        }
+        let count = pair.aligned_positions.len();
+        println!("  {count} aligned samples (approximate quarter-second resolution):");
+        // Preserve the first and last evidence point even for long intervals.
+        for i in 0..count.min(8) {
+            let index = i * (count - 1) / (count.min(8) - 1).max(1);
+            let (left, right) = pair.aligned_positions[index];
+            println!("    {left:.2}s ↔ {right:.2}s");
+        }
+    }
+    if report.matches.is_empty() {
+        println!("No visual intervals found.");
+    }
+    if report.suppressed_lookups > 0 {
+        eprintln!(
+            "uncopy: {} common fingerprint lookups suppressed; matches may be incomplete",
+            report.suppressed_lookups
+        );
+    }
+    println!("Visual evidence only; audio and subtitle tracks have not been compared.");
+    for issue in &report.issues {
+        eprintln!("uncopy: {:?}: {}", issue.path, issue.error);
+    }
+    if report.issues.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
