@@ -49,7 +49,16 @@ across the 1.x series.
    Cargo.lock, and commit any manifest and lockfile changes together.
 3. Run the workspace checks above and confirm `cargo run --locked --bin uncopy
    -- --version` prints the intended version.
-4. Once CI passes on the release commit, create an annotated tag named
-   `vX.Y.Z` (for example `v0.1.0`). Publish release notes with the tag,
-   including migration steps for breaking changes. Treat published tags as
-   immutable.
+4. Include any migration steps in the merged PR description so they appear
+   with the changes linked by the generated release notes.
+5. On the release commit, create and push its annotated tag. For 0.1.0:
+
+   ```sh
+   git tag -a v0.1.0 -m "Release 0.1.0"
+   git push origin v0.1.0
+   ```
+
+The Release workflow verifies the tag against Cargo, runs the workspace CI
+matrix, and publishes a GitHub Release with generated notes. Prerelease versions
+such as `v0.2.0-beta.1` are marked as prereleases. GitHub provides source
+archives. A rerun skips an already published release for the tag.
