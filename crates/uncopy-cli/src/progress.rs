@@ -71,13 +71,15 @@ fn display_path(path: &std::path::Path) -> String {
     } else {
         path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned()
     };
-    path.chars().flat_map(|ch| {
-        if ch.is_control() {
-            ch.escape_default().collect::<Vec<_>>()
-        } else {
-            vec![ch]
-        }
-    }).collect()
+    path.chars()
+        .flat_map(|ch| {
+            if ch.is_control() {
+                ch.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![ch]
+            }
+        })
+        .collect()
 }
 
 impl Display {
@@ -145,12 +147,27 @@ impl Display {
             ScanProgress::VideoPlan { total_seconds } => {
                 self.total_video = total_seconds;
             }
-            ScanProgress::VideoProgress { path, duration, seconds, samples } => {
-                self.video.insert(path, VideoProgress {
-                    duration, seconds, samples, updated: Instant::now(),
-                });
+            ScanProgress::VideoProgress {
+                path,
+                duration,
+                seconds,
+                samples,
+            } => {
+                self.video.insert(
+                    path,
+                    VideoProgress {
+                        duration,
+                        seconds,
+                        samples,
+                        updated: Instant::now(),
+                    },
+                );
             }
-            ScanProgress::VideoCompleted { path, duration, success } => {
+            ScanProgress::VideoCompleted {
+                path,
+                duration,
+                success,
+            } => {
                 self.resolved_video += duration;
                 if !success {
                     self.failed_video += 1;
@@ -233,8 +250,16 @@ impl Display {
         if delta >= 1.0 {
             let video_rate = (decoded - self.last_rate_seconds).max(0.0) / delta;
             let sample_rate = samples.saturating_sub(self.last_rate_samples) as f64 / delta;
-            self.video_rate = if self.video_rate == 0.0 { video_rate } else { self.video_rate * 0.5 + video_rate * 0.5 };
-            self.sample_rate = if self.sample_rate == 0.0 { sample_rate } else { self.sample_rate * 0.5 + sample_rate * 0.5 };
+            self.video_rate = if self.video_rate == 0.0 {
+                video_rate
+            } else {
+                self.video_rate * 0.5 + video_rate * 0.5
+            };
+            self.sample_rate = if self.sample_rate == 0.0 {
+                sample_rate
+            } else {
+                self.sample_rate * 0.5 + sample_rate * 0.5
+            };
             self.last_rate_at = Instant::now();
             self.last_rate_seconds = decoded;
             self.last_rate_samples = samples;
@@ -243,7 +268,10 @@ impl Display {
         let fraction = (resolved / self.total_video).clamp(0.0, 1.0);
         let filled = (fraction * 20.0) as usize;
         let bar = format!("{}{}", "#".repeat(filled), "-".repeat(20 - filled));
-        let recent = self.video.values().any(|v| v.updated.elapsed() < Duration::from_secs(10));
+        let recent = self
+            .video
+            .values()
+            .any(|v| v.updated.elapsed() < Duration::from_secs(10));
         let eta = if self.completed == self.total {
             "0s".to_owned()
         } else if self.video_rate > 0.01 && recent {
@@ -253,12 +281,24 @@ impl Display {
         };
         eprintln!(
             "uncopy: {} [{bar}] {:.1}% footage | {}/{} files | {:.1}s elapsed | decode ETA {eta} | {:.1}x aggregate | {:.1} sampled fps | {} active | {} failed",
-            self.stage, fraction * 100.0, self.completed, self.total, elapsed,
-            self.video_rate, self.sample_rate, self.active.len(), self.failed_video,
+            self.stage,
+            fraction * 100.0,
+            self.completed,
+            self.total,
+            elapsed,
+            self.video_rate,
+            self.sample_rate,
+            self.active.len(),
+            self.failed_video,
         );
         for path in self.active.iter().take(3) {
             if let Some(v) = self.video.get(path) {
-                eprintln!("  {:.1}/{:.1}s | {}", v.seconds, v.duration, display_path(path));
+                eprintln!(
+                    "  {:.1}/{:.1}s | {}",
+                    v.seconds,
+                    v.duration,
+                    display_path(path)
+                );
             } else {
                 eprintln!("  loading/starting | {}", display_path(path));
             }

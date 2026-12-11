@@ -6,8 +6,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 mod progress;
 use uncopy_core::{
-    CacheValidation, DecodeOptions, HardwareAcceleration, ExcerptOptions, ExcerptSampling, FileSelection, ScanExecution, ScanMetrics,
-    ScanProgress, ScanReport, SpatialMatch, TimelineSide, scan,
+    CacheValidation, DecodeOptions, ExcerptOptions, ExcerptSampling, FileSelection,
+    HardwareAcceleration, ScanExecution, ScanMetrics, ScanProgress, ScanReport, SpatialMatch,
+    TimelineSide, scan,
 };
 
 #[derive(Parser)]
@@ -130,7 +131,10 @@ impl From<HardwareArg> for HardwareAcceleration {
 
 impl ExecutionArgs {
     fn decoder(self) -> DecodeOptions {
-        DecodeOptions { scale_first: self.scale_first, hardware: self.hwaccel.into() }
+        DecodeOptions {
+            scale_first: self.scale_first,
+            hardware: self.hwaccel.into(),
+        }
     }
 
     fn jobs(self) -> usize {

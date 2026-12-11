@@ -333,21 +333,45 @@ fn decode(
     };
     let mut command = Command::new("ffmpeg");
     command.args([
-        "-hide_banner", "-nostdin", "-nostats", "-v", "info", "-xerror",
-        "-filter_threads", "1", "-threads", "1",
+        "-hide_banner",
+        "-nostdin",
+        "-nostats",
+        "-v",
+        "info",
+        "-xerror",
+        "-filter_threads",
+        "1",
+        "-threads",
+        "1",
     ]);
     context.options.configure(&mut command);
-    let mut child = command.arg("-i").arg(&path).args([
-        "-map", "0:V:0", "-an", "-sn", "-dn", "-vf",
-        &context.options.filter(sampling_hz),
-        "-fps_mode", "passthrough", "-threads", "1", "-f", "rawvideo", "pipe:1",
-    ])
+    let mut child = command
+        .arg("-i")
+        .arg(&path)
+        .args([
+            "-map",
+            "0:V:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-vf",
+            &context.options.filter(sampling_hz),
+            "-fps_mode",
+            "passthrough",
+            "-threads",
+            "1",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
         .stdout(Stdio::from(spool.try_clone()?))
         .stderr(Stdio::piped())
         .spawn()?;
     let stderr = child.stderr.take().unwrap();
     let collected = decoder::collect_timestamps(BufReader::new(stderr), |seconds, samples| {
-        context.stage.video_progress(&path, duration, seconds, samples);
+        context
+            .stage
+            .video_progress(&path, duration, seconds, samples);
     });
     if collected.is_err() {
         let _ = child.kill();
@@ -548,7 +572,14 @@ pub fn scan_excerpts_with_execution(
     validation: CacheValidation,
     execution: ScanExecution<'_>,
 ) -> ExcerptReport {
-    scan_excerpts_with_decoder(roots, options, cache_dir, validation, execution, DecodeOptions::default())
+    scan_excerpts_with_decoder(
+        roots,
+        options,
+        cache_dir,
+        validation,
+        execution,
+        DecodeOptions::default(),
+    )
 }
 
 /// Scan with an explicit, optionally experimental decoder profile.
@@ -637,7 +668,10 @@ pub fn scan_excerpts_with_decoder(
     let total_seconds: f64 = probed.iter().map(|(_, duration, _)| duration).sum();
     fingerprints.video_plan(total_seconds);
     report.metrics.source_video_seconds = total_seconds;
-    let context = DecodeContext { options: decoder, stage: &fingerprints };
+    let context = DecodeContext {
+        options: decoder,
+        stage: &fingerprints,
+    };
     let hz = report.sampling_hz;
     // Keep byte-identical content in the same worker group. That lets the
     // first path populate the cache before a second path attempts reuse.
@@ -665,7 +699,14 @@ pub fn scan_excerpts_with_decoder(
                     ..Default::default()
                 };
                 let result = if let (Some(store), Some((identity, reused))) = (&cache, identity) {
-                    store.get_or_decode(&path, (identity, reused), duration, hz, &mut stats, &context)
+                    store.get_or_decode(
+                        &path,
+                        (identity, reused),
+                        duration,
+                        hz,
+                        &mut stats,
+                        &context,
+                    )
                 } else {
                     if cache_requested {
                         stats.bypassed += 1;

@@ -151,11 +151,20 @@ impl<'a> Stage<'a> {
         let mut decoded = self.decoded.lock().unwrap();
         let last = decoded.entry(path.to_owned()).or_default();
         *last = last.max(seconds);
-        self.emit(ScanProgress::VideoProgress { path: path.to_owned(), duration, seconds: *last, samples });
+        self.emit(ScanProgress::VideoProgress {
+            path: path.to_owned(),
+            duration,
+            seconds: *last,
+            samples,
+        });
     }
 
     pub(super) fn video_complete(&self, path: &Path, duration: f64, success: bool) {
-        self.emit(ScanProgress::VideoCompleted { path: path.to_owned(), duration, success });
+        self.emit(ScanProgress::VideoCompleted {
+            path: path.to_owned(),
+            duration,
+            success,
+        });
     }
 
     pub(super) fn decoded_seconds(&self) -> f64 {

@@ -127,8 +127,14 @@ mod tests {
         };
         let reference = key(DecodeOptions::default());
         assert_eq!(reference, blake3::hash(b"existing identity"));
-        let scaled = key(DecodeOptions { scale_first: true, ..Default::default() });
-        let hardware = key(DecodeOptions { hardware: HardwareAcceleration::D3d11va, ..Default::default() });
+        let scaled = key(DecodeOptions {
+            scale_first: true,
+            ..Default::default()
+        });
+        let hardware = key(DecodeOptions {
+            hardware: HardwareAcceleration::D3d11va,
+            ..Default::default()
+        });
         assert_ne!(reference, scaled);
         assert_ne!(reference, hardware);
         assert_ne!(scaled, hardware);
