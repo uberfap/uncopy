@@ -1963,3 +1963,141 @@ fn incremental_inventory_skips_hashes_and_probes_and_recovers() {
     assert!(text.contains("1 inventory hits, 0 source hashes, 0 bytes hashed, 0 duration probes"));
     assert!(text.contains("Fast cache trusts file metadata"));
 }
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn parallel_scan_preserves_evidence_and_cache_reuse() {
+    use std::sync::Mutex;
+    use uncopy_core::{CacheValidation, ScanExecution, ScanProgress, scan_excerpts_with_execution};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    rate_fixture_source(root, &[(97171, 48)]);
+    let a = root.join("a-source.mp4");
+    let b = root.join("b-copy.mp4");
+    let c = root.join("c-rotated.mp4");
+    std::fs::copy(&a, &b).unwrap();
+    filtered_copy(root, "a-source.mp4", "c-rotated.mp4", "transpose=clock");
+    let paths = [&a, &b, &c];
+    let options = ExcerptOptions {
+        sampling: ExcerptSampling::Dense,
+        ..Default::default()
+    };
+    let baseline = scan_excerpts_with_options(paths, options);
+    assert!(baseline.issues.is_empty(), "{:?}", baseline.issues);
+    assert_eq!(baseline.matches.len(), 3);
+
+    let events = Mutex::new(Vec::new());
+    let observe = |event| events.lock().unwrap().push(event);
+    let cache_dir = root.join("cache");
+    let parallel = scan_excerpts_with_execution(
+        paths,
+        options,
+        Some(&cache_dir),
+        CacheValidation::Strict,
+        ScanExecution {
+            jobs: 4,
+            progress: Some(&observe),
+        },
+    );
+    assert!(parallel.issues.is_empty(), "{:?}", parallel.issues);
+    assert_eq!(
+        format!("{:?}", parallel.matches),
+        format!("{:?}", baseline.matches)
+    );
+    assert_eq!(parallel.metrics.jobs, 4);
+    assert_eq!(parallel.metrics.discovered_files, 3);
+    assert!(parallel.metrics.fingerprint_bytes > 0);
+    let stats = parallel.cache.as_ref().unwrap();
+    assert_eq!((stats.hits, stats.decode_attempts, stats.writes), (1, 2, 2));
+
+    let events = events.into_inner().unwrap();
+    for stage in ["Inspect/hash/probe", "Load/decode fingerprints"] {
+        let completed: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                ScanProgress::FileFinished {
+                    stage: name,
+                    completed,
+                    total,
+                    ..
+                } if *name == stage => {
+                    assert_eq!(*total, 3);
+                    Some(*completed)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(completed, vec![1, 2, 3]);
+    }
+
+    let warm = scan_excerpts_with_execution(
+        paths,
+        options,
+        Some(&cache_dir),
+        CacheValidation::Fast,
+        ScanExecution {
+            jobs: 4,
+            progress: None,
+        },
+    );
+    assert!(warm.issues.is_empty(), "{:?}", warm.issues);
+    let stats = warm.cache.as_ref().unwrap();
+    assert_eq!(
+        (
+            stats.hits,
+            stats.inventory_hits,
+            stats.source_hashes,
+            stats.decode_attempts
+        ),
+        (3, 3, 0, 0)
+    );
+    assert_eq!(
+        format!("{:?}", warm.matches),
+        format!("{:?}", baseline.matches)
+    );
+    eprintln!(
+        "Parallel fixture: 3 paths, 2 cold decodes, 0 warm decodes; scan wall times sequential {:.3}s, cold cached {:.3}s, warm cached {:.3}s",
+        baseline.metrics.elapsed.as_secs_f64(),
+        parallel.metrics.elapsed.as_secs_f64(),
+        warm.metrics.elapsed.as_secs_f64(),
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args([
+            "find-excerpts",
+            "--jobs",
+            "4",
+            "--sampling",
+            "dense",
+            "--cache-dir",
+        ])
+        .arg(&cache_dir)
+        .arg("--fast-cache")
+        .args(paths)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("Scan statistics: 4 workers, 3 discovered"));
+    assert!(stdout.contains("Fingerprint buffers:"));
+    assert!(stderr.contains("Load/decode fingerprints"));
+    assert!(stderr.contains("3/3"));
+    let quiet = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args([
+            "compare-timelines",
+            "--jobs",
+            "2",
+            "--no-progress",
+            "--cache-dir",
+        ])
+        .arg(&cache_dir)
+        .arg("--fast-cache")
+        .args(paths)
+        .output()
+        .unwrap();
+    assert!(quiet.status.success(), "{:?}", quiet);
+    assert!(quiet.stderr.is_empty(), "{:?}", quiet);
+    assert!(String::from_utf8_lossy(&quiet.stdout).contains("Reconstruct timelines"));
+}

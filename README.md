@@ -331,3 +331,34 @@ workflow. Uncopy is licensed under the [MIT License](LICENSE).
 
 The CLI and Rust crate share one version. See the [versioning policy](CONTRIBUTING.md#versioning)
 for compatibility rules and release tags.
+
+### Parallel scanning and progress
+
+```sh
+uncopy find-excerpts --jobs 8 --sampling dense --cache-dir ./uncopy-cache ./Videos
+uncopy compare-timelines --jobs 4 --fast-cache --cache-dir ./uncopy-cache ./Videos
+```
+
+Source inspection (hashing and probing) and fingerprint loading/decoding
+use bounded independent-file workers. The CLI defaults to up to four
+logical CPUs; `--jobs 1` is the sequential reference and values from 1
+through 32 are accepted. Each FFmpeg decoder, filter and raw-video encoder
+uses one thread where supported, to limit oversubscription. Byte-identical
+files are kept in the same worker group for cache reuse. Matching still
+uses the original deterministic insertion order and sequential candidate
+retrieval. SSDs may benefit from more workers; HDDs or network drives may
+benefit from fewer. More workers increase concurrent decoder and temporary
+spool resource usage.
+
+Live progress appears on stderr, with stage names, current paths,
+completed items, elapsed time, estimated stage ETA and periodic heartbeats
+during long work. Estimates use completed-item throughput, not remaining
+video duration; uneven files can make them inaccurate. Matching counts
+include spatial variants. `--no-progress` disables the live output, but
+final statistics still include per-stage wall time, file and interval counts,
+and estimated resident fingerprint buffers. This is not actual process
+RSS or peak memory; it excludes postings, candidate maps and FFmpeg.
+The library exposes `scan_excerpts_with_execution` with `ScanExecution`
+and a synchronous thread-safe progress observer. Existing library entry
+points remain sequential by default. No persistent index or cache pruning
+is introduced by this increment.

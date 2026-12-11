@@ -14,9 +14,12 @@ use std::{
 
 mod cache;
 mod crops;
-pub use cache::{CacheValidation, FingerprintCacheStats};
+mod execution;
 mod overlays;
 mod rates;
+pub use cache::{CacheValidation, FingerprintCacheStats};
+pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming};
+use execution::{Stage, parallel_map};
 pub use overlays::OverlayEvidence;
 
 const SIDE: usize = 16;
@@ -212,6 +215,7 @@ pub struct ExcerptOptions {
 pub struct ExcerptReport {
     /// Maximum target samples per second; dense scans also check at 4 Hz.
     pub sampling_hz: u32,
+    pub metrics: ScanMetrics,
     pub matches: Vec<IntervalMatch>,
     /// Container durations of successfully decoded inputs, including files
     /// with no matching intervals. Failed decodes never enter this map.
@@ -331,6 +335,8 @@ fn decode(
             "info",
             "-xerror",
             "-filter_threads",
+            "1",
+            "-threads",
             "1",
             "-i",
         ])
@@ -513,7 +519,13 @@ pub fn scan_excerpts_with_options(
     roots: impl IntoIterator<Item = impl AsRef<Path>>,
     options: ExcerptOptions,
 ) -> ExcerptReport {
-    scan_internal(roots, options, None, CacheValidation::Strict)
+    scan_excerpts_with_execution(
+        roots,
+        options,
+        None,
+        CacheValidation::Strict,
+        ScanExecution::default(),
+    )
 }
 
 /// Reuse content-addressed fingerprints from a persistent directory.
@@ -534,21 +546,36 @@ pub fn scan_excerpts_cached_with_validation(
     cache_dir: impl AsRef<Path>,
     validation: CacheValidation,
 ) -> ExcerptReport {
-    scan_internal(roots, options, Some(cache_dir.as_ref()), validation)
+    scan_excerpts_with_execution(
+        roots,
+        options,
+        Some(cache_dir.as_ref()),
+        validation,
+        ScanExecution::default(),
+    )
 }
 
-fn scan_internal(
+/// Discover intervals with bounded workers and optional structured progress.
+pub fn scan_excerpts_with_execution(
     roots: impl IntoIterator<Item = impl AsRef<Path>>,
     options: ExcerptOptions,
     cache_dir: Option<&Path>,
     validation: CacheValidation,
+    execution: ScanExecution<'_>,
 ) -> ExcerptReport {
+    let started = std::time::Instant::now();
+    let jobs = execution.jobs.clamp(1, 32);
+    let discovery_stage = Stage::new("Discovery", 0, execution.progress);
     let mut discovery = ScanReport::default();
     let paths = discover(roots, video_extension, &mut discovery);
     let mut report = ExcerptReport {
         issues: discovery.issues,
         ..Default::default()
     };
+    report.metrics.jobs = jobs;
+    report.metrics.discovered_files = paths.len();
+    report.metrics.stages.push(discovery_stage.finish());
+    let inspection = Stage::new("Inspect/hash/probe", paths.len(), execution.progress);
     // Probe once per file before choosing the common cadence. A dense short
     // query cannot recover fine-grained offsets from a sparsely sampled source.
     let cache = cache_dir.and_then(|dir| {
@@ -571,20 +598,31 @@ fn scan_internal(
             }
         }
     });
-    let mut probed = Vec::new();
-    let mut shortest = f64::INFINITY;
-    for path in paths {
-        let inspected = if let Some(store) = &cache {
+    let cache_requested = report.cache.is_some();
+    let inspected = parallel_map(paths.into_iter().collect(), jobs, |path| {
+        inspection.start(&path);
+        let mut stats = FingerprintCacheStats {
+            validation,
+            ..Default::default()
+        };
+        let result = if let Some(store) = &cache {
             store
-                .inspect(&path, report.cache.as_mut().unwrap())
+                .inspect(&path, &mut stats)
                 .map(|(identity, duration, reused)| (duration, Some((identity, reused))))
         } else {
-            if let Some(stats) = &mut report.cache {
-                stats.duration_probes += 1;
-            }
+            stats.duration_probes += 1;
             probe_duration(&path).map(|duration| (duration, None))
         };
-        match inspected {
+        inspection.complete(&path);
+        (path, result, stats)
+    });
+    let mut probed = Vec::new();
+    let mut shortest = f64::INFINITY;
+    for (path, result, stats) in inspected {
+        if let Some(total) = &mut report.cache {
+            total.merge(stats);
+        }
+        match result {
             Ok((duration, identity)) => {
                 shortest = shortest.min(duration);
                 probed.push((path, duration, identity));
@@ -592,36 +630,65 @@ fn scan_internal(
             Err(error) => report.issues.push(ScanIssue { path, error }),
         }
     }
+    report.metrics.stages.push(inspection.finish());
     report.sampling_hz = if options.rate_search && options.sampling == ExcerptSampling::Adaptive {
         DENSE_HZ
     } else {
         options.sampling.rate(shortest)
     };
+    let fingerprints = Stage::new("Load/decode fingerprints", probed.len(), execution.progress);
+    let hz = report.sampling_hz;
+    // Keep byte-identical content in the same worker group. That lets the
+    // first path populate the cache before a second path attempts reuse.
+    let mut groups: Vec<Vec<_>> = Vec::new();
+    let mut by_hash = HashMap::new();
+    for item in probed {
+        let existing = item.2.as_ref().map(|(identity, _)| identity.hash_key());
+        if let Some(key) = existing {
+            let group = *by_hash.entry(key).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[group].push(item);
+        } else {
+            groups.push(vec![item]);
+        }
+    }
+    let mut decoded: Vec<_> = parallel_map(groups, jobs, |group| {
+        group
+            .into_iter()
+            .map(|(path, duration, identity)| {
+                fingerprints.start(&path);
+                let mut stats = FingerprintCacheStats {
+                    validation,
+                    ..Default::default()
+                };
+                let result = if let (Some(store), Some((identity, reused))) = (&cache, identity) {
+                    store.get_or_decode(&path, identity, duration, hz, reused, &mut stats)
+                } else {
+                    if cache_requested {
+                        stats.bypassed += 1;
+                        stats.decode_attempts += 1;
+                    }
+                    decode(path.clone(), duration, hz, options.crop_search)
+                };
+                fingerprints.complete(&path);
+                (path, duration, result, stats)
+            })
+            .collect::<Vec<_>>()
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    // Matching depends on a stable insertion order, including posting caps.
+    decoded.sort_by(|a, b| a.0.cmp(&b.0));
     let mut clips = Vec::new();
     let mut crop_sources = Vec::new();
-    for (path, duration, identity) in probed {
-        let decoded = if let (Some(store), Some((identity, reused))) = (&cache, identity) {
-            store.get_or_decode(
-                &path,
-                identity,
-                duration,
-                report.sampling_hz,
-                reused,
-                report.cache.as_mut().unwrap(),
-            )
-        } else {
-            if let Some(stats) = &mut report.cache {
-                stats.bypassed += 1;
-                stats.decode_attempts += 1;
-            }
-            decode(
-                path.clone(),
-                duration,
-                report.sampling_hz,
-                options.crop_search,
-            )
-        };
-        match decoded {
+    for (path, duration, result, stats) in decoded {
+        if let Some(total) = &mut report.cache {
+            total.merge(stats);
+        }
+        match result {
             Ok(decoded) => {
                 report.video_durations.insert(path, duration);
                 clips.extend(decoded.clips);
@@ -630,38 +697,101 @@ fn scan_internal(
             Err(error) => report.issues.push(ScanIssue { path, error }),
         }
     }
+    report.metrics.stages.push(fingerprints.finish());
+    report.metrics.fingerprint_samples = clips.iter().map(|clip| clip.samples.len()).sum();
+    report.metrics.fingerprint_bytes = clips
+        .iter()
+        .map(|clip| clip.samples.capacity() * std::mem::size_of::<Sample>())
+        .sum();
 
     // Dense sampling must not regress detection of lower-frame-rate media.
     // 4 Hz buckets are a subset of 8 Hz buckets, so both passes can reuse
     // the same decoded PTS and thumbnails without synthesizing frames.
     let decoded_hz = report.sampling_hz;
-    match_clips(&clips, STANDARD_HZ, decoded_hz, &mut report);
-    if decoded_hz == DENSE_HZ {
-        match_clips(&clips, DENSE_HZ, decoded_hz, &mut report);
+    for hz in [STANDARD_HZ, DENSE_HZ] {
+        if hz > decoded_hz {
+            continue;
+        }
+        let stage = Stage::new(
+            if hz == STANDARD_HZ {
+                "Match 4 Hz"
+            } else {
+                "Match 8 Hz"
+            },
+            clips.len(),
+            execution.progress,
+        );
+        match_clips(&clips, hz, decoded_hz, &mut report, &stage);
+        report.metrics.stages.push(stage.finish());
     }
     if options.overlay_search {
-        overlays::search(&clips, STANDARD_HZ, decoded_hz, &mut report);
-        if decoded_hz == DENSE_HZ {
-            overlays::search(&clips, DENSE_HZ, decoded_hz, &mut report);
+        for hz in [STANDARD_HZ, DENSE_HZ] {
+            if hz > decoded_hz {
+                continue;
+            }
+            let stage = Stage::new(
+                if hz == STANDARD_HZ {
+                    "Overlay 4 Hz"
+                } else {
+                    "Overlay 8 Hz"
+                },
+                clips.len(),
+                execution.progress,
+            );
+            overlays::search(&clips, hz, decoded_hz, &mut report, &stage);
+            report.metrics.stages.push(stage.finish());
         }
     }
     if options.rate_search {
-        rates::search(&clips, STANDARD_HZ, decoded_hz, &mut report);
-        if decoded_hz == DENSE_HZ {
-            rates::search(&clips, DENSE_HZ, decoded_hz, &mut report);
+        for hz in [STANDARD_HZ, DENSE_HZ] {
+            if hz > decoded_hz {
+                continue;
+            }
+            let stage = Stage::new(
+                if hz == STANDARD_HZ {
+                    "Rate 4 Hz"
+                } else {
+                    "Rate 8 Hz"
+                },
+                clips.len(),
+                execution.progress,
+            );
+            rates::search(&clips, hz, decoded_hz, &mut report, &stage);
+            report.metrics.stages.push(stage.finish());
         }
     }
     if options.crop_search {
-        crops::search(&crop_sources, &clips, STANDARD_HZ, decoded_hz, &mut report);
-        if decoded_hz == DENSE_HZ {
-            crops::search(&crop_sources, &clips, DENSE_HZ, decoded_hz, &mut report);
+        for hz in [STANDARD_HZ, DENSE_HZ] {
+            if hz > decoded_hz {
+                continue;
+            }
+            let stage = Stage::new(
+                if hz == STANDARD_HZ {
+                    "Crop 4 Hz"
+                } else {
+                    "Crop 8 Hz"
+                },
+                crop_sources.len(),
+                execution.progress,
+            );
+            crops::search(&crop_sources, &clips, hz, decoded_hz, &mut report, &stage);
+            report.metrics.stages.push(stage.finish());
         }
     }
+    let stage = Stage::new("Consolidate matches", 0, execution.progress);
     report.matches = coalesce(std::mem::take(&mut report.matches));
+    report.metrics.stages.push(stage.finish());
+    report.metrics.elapsed = started.elapsed();
     report
 }
 
-fn match_clips(clips: &[Clip], sampling_hz: u32, decoded_hz: u32, report: &mut ExcerptReport) {
+fn match_clips(
+    clips: &[Clip],
+    sampling_hz: u32,
+    decoded_hz: u32,
+    report: &mut ExcerptReport,
+    stage: &Stage<'_>,
+) {
     let step = 1.0 / f64::from(sampling_hz);
     let clips: Vec<_> = clips
         .iter()
@@ -669,6 +799,7 @@ fn match_clips(clips: &[Clip], sampling_hz: u32, decoded_hz: u32, report: &mut E
         .collect();
     let mut index: HashMap<u16, Vec<Posting>> = HashMap::new();
     for (current, clip) in clips.iter().enumerate() {
+        stage.start(clip.path);
         let mut votes: BTreeMap<Vote, usize> = BTreeMap::new();
         for sample in &clip.samples {
             let voted = vote_sample(
@@ -709,6 +840,7 @@ fn match_clips(clips: &[Clip], sampling_hz: u32, decoded_hz: u32, report: &mut E
                 }
             }
         }
+        stage.complete(clip.path);
     }
 }
 
