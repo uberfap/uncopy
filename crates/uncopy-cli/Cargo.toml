@@ -1,0 +1,9 @@
+[package]
+name = "uncopy-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "uncopy"
+path = "src/main.rs"
