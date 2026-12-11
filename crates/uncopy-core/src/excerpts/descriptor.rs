@@ -153,7 +153,8 @@ impl ChangeStats {
             } else {
                 self.activity as f64 / (self.transitions as f64 * 2.0 * BYTES as f64)
             },
-            relative_error: (self.activity != 0).then(|| self.residual as f64 / self.activity as f64),
+            relative_error: (self.activity != 0)
+                .then(|| self.residual as f64 / self.activity as f64),
         }
     }
 }
@@ -165,10 +166,13 @@ pub(super) fn motion(
     run: &[(usize, usize)],
 ) -> MotionEvidence {
     // Prepare each orientation once, even when comparing multiple lags.
-    let points: Vec<_> = run.iter().map(|&(i,j)| {
-        let time = (left.samples[i].time + right.samples[j].time) * 0.5;
-        (time, left.blocks[i].oriented(transform), right.blocks[j])
-    }).collect();
+    let points: Vec<_> = run
+        .iter()
+        .map(|&(i, j)| {
+            let time = (left.samples[i].time + right.samples[j].time) * 0.5;
+            (time, left.blocks[i].oriented(transform), right.blocks[j])
+        })
+        .collect();
     let mut adjacent = ChangeStats::default();
     for pair in points.windows(2) {
         adjacent.add(pair[0].1, pair[1].1, pair[0].2, pair[1].2);
@@ -176,14 +180,15 @@ pub(super) fn motion(
     let at_lag = |lag: f64| {
         let mut stats = ChangeStats::default();
         for (i, &(time, a, c)) in points.iter().enumerate() {
-            let rest = &points[i+1..];
+            let rest = &points[i + 1..];
             let j = rest.partition_point(|p| p.0 - time < lag);
             let best = [j.checked_sub(1).and_then(|k| rest.get(k)), rest.get(j)]
-                .into_iter().flatten()
-                .min_by(|x,y| ((x.0-time-lag).abs()).total_cmp(&(y.0-time-lag).abs()));
-            if let Some(&(t,b,d)) = best {
-                if (t-time-lag).abs() <= lag * 0.25 {
-                    stats.add(a,b,c,d);
+                .into_iter()
+                .flatten()
+                .min_by(|x, y| ((x.0 - time - lag).abs()).total_cmp(&(y.0 - time - lag).abs()));
+            if let Some(&(t, b, d)) = best {
+                if (t - time - lag).abs() <= lag * 0.25 {
+                    stats.add(a, b, c, d);
                 }
             }
         }

@@ -34,7 +34,10 @@ pub(super) fn summary(report: &ExcerptReport) {
         let a = union_seconds(matches.iter().map(|m| m.left_interval).collect());
         let b = union_seconds(matches.iter().map(|m| m.right_interval).collect());
         let ambiguous = matches.iter().filter(|m| m.ambiguous).count();
-        let higher_scored = matches.iter().filter(|m| m.review.higher_scored_overlap).count();
+        let higher_scored = matches
+            .iter()
+            .filter(|m| m.review.higher_scored_overlap)
+            .count();
         let best = matches.iter().min_by_key(|m| m.review.pair_rank).unwrap();
         println!("{} and {}", display_path(left), display_path(right));
         if report.partial_videos.contains_key(left) || report.partial_videos.contains_key(right) {
@@ -49,7 +52,9 @@ pub(super) fn summary(report: &ExcerptReport) {
             b,
             100.0 * b / report.video_durations[right]
         );
-        println!("  {higher_scored} candidates overlap a higher-scored alternative (not discarded)");
+        println!(
+            "  {higher_scored} candidates overlap a higher-scored alternative (not discarded)"
+        );
         println!(
             "  Highest-ranked review candidate: {:?}, {:?}, left {:.2}-{:.2}s, right {:.2}-{:.2}s; RGB error {:.2}/255; {}",
             best.relationship,
@@ -64,7 +69,9 @@ pub(super) fn summary(report: &ExcerptReport) {
         println!("  {}", review_text(best));
     }
     println!("Union coverage includes ambiguous candidates, not confirmed unique correspondences.");
-    println!("Review scores are heuristic, not confidence probabilities. No candidate has been discarded by ranking.");
+    println!(
+        "Review scores are heuristic, not confidence probabilities. No candidate has been discarded by ranking."
+    );
 }
 
 fn residual_text(residual: Option<f64>) -> String {
@@ -74,10 +81,13 @@ fn residual_text(residual: Option<f64>) -> String {
 pub(super) fn motion_text(m: &IntervalMatch) -> String {
     format!(
         "motion change {:.2}/255; relative error adjacent {}, 0.5s {}, 1s {} ({} / {} / {} transitions)",
-        m.motion.mean_change, residual_text(m.motion.relative_error),
+        m.motion.mean_change,
+        residual_text(m.motion.relative_error),
         residual_text(m.motion.half_second.relative_error),
         residual_text(m.motion.one_second.relative_error),
-        m.motion.transitions, m.motion.half_second.transitions, m.motion.one_second.transitions
+        m.motion.transitions,
+        m.motion.half_second.transitions,
+        m.motion.one_second.transitions
     )
 }
 
@@ -91,7 +101,11 @@ pub(super) fn review_text(m: &IntervalMatch) -> String {
 fn scale_json(scale: uncopy_core::MotionScaleEvidence) -> String {
     format!(
         "{{\"transitions\":{},\"mean_change\":{},\"relative_error\":{}}}",
-        scale.transitions, number(scale.mean_change), scale.relative_error.map_or_else(||"null".to_owned(),number)
+        scale.transitions,
+        number(scale.mean_change),
+        scale
+            .relative_error
+            .map_or_else(|| "null".to_owned(), number)
     )
 }
 
@@ -170,9 +184,18 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
     }
     writeln!(out, "],\"partial_videos\":[")?;
     for (i, (path, partial)) in report.partial_videos.iter().enumerate() {
-        if i > 0 { write!(out, ",")?; }
-        write!(out, "{{\"path\":{},\"samples\":{},\"first_seconds\":{},\"last_seconds\":{},\"reason\":{}}}",
-            json_path(path), partial.samples, number(partial.first_seconds), number(partial.last_seconds), quoted(&partial.reason))?;
+        if i > 0 {
+            write!(out, ",")?;
+        }
+        write!(
+            out,
+            "{{\"path\":{},\"samples\":{},\"first_seconds\":{},\"last_seconds\":{},\"reason\":{}}}",
+            json_path(path),
+            partial.samples,
+            number(partial.first_seconds),
+            number(partial.last_seconds),
+            quoted(&partial.reason)
+        )?;
     }
     writeln!(out, "],\"matches\":[")?;
     for (i, m) in report.matches.iter().enumerate() {

@@ -140,13 +140,17 @@ pub(super) fn validate_samples(
             "decoded frame count mismatch: {count} timestamp slots, {} complete RGB grids, {} trailing bytes{}",
             bytes / GRID_BYTES as u64,
             bytes % GRID_BYTES as u64,
-            failure.as_ref().map_or_else(String::new, |s| format!("; {s}"))
+            failure
+                .as_ref()
+                .map_or_else(String::new, |s| format!("; {s}"))
         )));
     }
     if times.is_empty() {
         return Err(io::Error::other(format!(
             "no sampled video frames{}",
-            failure.as_ref().map_or_else(String::new, |s| format!("; {s}"))
+            failure
+                .as_ref()
+                .map_or_else(String::new, |s| format!("; {s}"))
         )));
     }
     let mut prefix = count;
@@ -198,8 +202,11 @@ mod tests {
         assert_eq!(events.first(), Some(&(0.0, 1)));
         assert_eq!(events.last(), Some(&(0.281, 3)));
         assert_eq!(tail, "header\nwarning");
-        let (times, tail) =
-            collect_timestamps(&b"bad path \xff\n[showinfo] n:0 pts_time:0.25\n"[..], |_, _| {}).unwrap();
+        let (times, tail) = collect_timestamps(
+            &b"bad path \xff\n[showinfo] n:0 pts_time:0.25\n"[..],
+            |_, _| {},
+        )
+        .unwrap();
         assert_eq!(times, vec![0.25]);
         assert!(tail.contains('\u{fffd}'));
     }
@@ -208,22 +215,38 @@ mod tests {
     fn partial_recovery_requires_exact_frame_pairing_and_monotonic_prefix() {
         let times: Vec<_> = (0..12).map(|i| f64::from(i) / 8.0).collect();
         let bytes = times.len() as u64 * GRID_BYTES as u64;
-        assert!(validate_samples(&mut times.clone(), bytes, None, false).unwrap().is_none());
+        assert!(
+            validate_samples(&mut times.clone(), bytes, None, false)
+                .unwrap()
+                .is_none()
+        );
         let mut bad = times.clone();
         bad[9] = bad[8];
         let error = validate_samples(&mut bad.clone(), bytes, None, false).unwrap_err();
-        assert!(error.to_string().contains("non-increasing timestamp at sample 9"));
-        let partial = validate_samples(&mut bad, bytes, None, true).unwrap().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("non-increasing timestamp at sample 9")
+        );
+        let partial = validate_samples(&mut bad, bytes, None, true)
+            .unwrap()
+            .unwrap();
         assert_eq!(partial.samples, 9);
         assert_eq!(bad.len(), 9);
         assert_eq!(partial.last_seconds, 1.0);
 
         let mut failed = times.clone();
-        let partial = validate_samples(&mut failed, bytes, Some("decoder failed".into()), true).unwrap().unwrap();
+        let partial = validate_samples(&mut failed, bytes, Some("decoder failed".into()), true)
+            .unwrap()
+            .unwrap();
         assert_eq!(partial.samples, 12);
         assert!(partial.reason.contains("decoder failed"));
-        assert!(validate_samples(&mut times.clone(), bytes - 1, None, true)
-            .unwrap_err().to_string().contains("frame count mismatch"));
+        assert!(
+            validate_samples(&mut times.clone(), bytes - 1, None, true)
+                .unwrap_err()
+                .to_string()
+                .contains("frame count mismatch")
+        );
         let mut invalid = times.clone();
         invalid[0] = f64::NAN;
         assert!(validate_samples(&mut invalid, bytes, None, true).is_err());
@@ -248,7 +271,13 @@ mod tests {
         };
         let reference = key(DecodeOptions::default());
         assert_eq!(reference, blake3::hash(b"existing identity"));
-        assert_eq!(reference, key(DecodeOptions { recover_partial: true, ..Default::default() }));
+        assert_eq!(
+            reference,
+            key(DecodeOptions {
+                recover_partial: true,
+                ..Default::default()
+            })
+        );
         let scaled = key(DecodeOptions {
             scale_first: true,
             ..Default::default()

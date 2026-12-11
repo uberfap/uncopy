@@ -387,7 +387,9 @@ fn print_intervals(report: &uncopy_core::ExcerptReport) {
             pair.relationship
         );
         println!("  Transform left to right: {:?}", pair.transform);
-        if report.partial_videos.contains_key(&pair.left) || report.partial_videos.contains_key(&pair.right) {
+        if report.partial_videos.contains_key(&pair.left)
+            || report.partial_videos.contains_key(&pair.right)
+        {
             println!("  Incomplete source decode: evidence applies only to recovered samples.");
         }
         println!(
@@ -483,7 +485,10 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
         report.matches.len(),
     );
     if !report.partial_videos.is_empty() {
-        println!("Partial decodes: {} (included in analyzed count; not cached; scan is incomplete)", report.partial_videos.len());
+        println!(
+            "Partial decodes: {} (included in analyzed count; not cached; scan is incomplete)",
+            report.partial_videos.len()
+        );
     }
     if let Some(cache) = &report.cache {
         println!(

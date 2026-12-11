@@ -453,7 +453,11 @@ fn decode(
         times,
         raw: file.into_temp_path(),
     });
-    Ok(Decoded { clips, crop_source, partial })
+    Ok(Decoded {
+        clips,
+        crop_source,
+        partial,
+    })
 }
 
 fn informative(frame: &Frame) -> bool {
@@ -721,7 +725,11 @@ pub fn scan_excerpts_with_decoder(
                     }
                     decode(path.clone(), duration, hz, options.crop_search, &context)
                 };
-                fingerprints.video_complete(&path, duration, result.as_ref().is_ok_and(|d| d.partial.is_none()));
+                fingerprints.video_complete(
+                    &path,
+                    duration,
+                    result.as_ref().is_ok_and(|d| d.partial.is_none()),
+                );
                 fingerprints.complete(&path);
                 (path, duration, result, stats)
             })
@@ -745,7 +753,10 @@ pub fn scan_excerpts_with_decoder(
                         path: path.clone(),
                         error: io::Error::other(format!(
                             "partial decode: retained {} samples ({:.3}-{:.3}s); {}",
-                            partial.samples, partial.first_seconds, partial.last_seconds, partial.reason
+                            partial.samples,
+                            partial.first_seconds,
+                            partial.last_seconds,
+                            partial.reason
                         )),
                     });
                     report.partial_videos.insert(path.clone(), partial);
