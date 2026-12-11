@@ -61,7 +61,7 @@ jobs:
             echo "Release already published"
             exit 0
           fi
-          flags=(--verify-tag --generate-notes)
+          flags=(--verify-tag --generate-notes --notes 'Release gate: Linux and Windows workspace checks. macOS compatibility is not verified by this release workflow.')
           if [[ "${TAG%%+*}" == *-* ]]; then
             flags+=(--prerelease --latest=false)
           fi
