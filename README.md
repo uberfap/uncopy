@@ -393,3 +393,26 @@ execution does not prove GPU decoding. Hardware and scale-first profiles
 have separate cache keys; use a consistent local device/driver setup
 and a separate experimental cache when comparing results. Hardware
 execution is not validated on CI GPU hardware.
+
+### Parallel matching
+
+The ordinary full-frame and black-border matching passes use the same
+bounded `--jobs` workers as source inspection and decoding. Each pass
+builds a read-only in-memory posting index, and each query sees only its
+original sorted-prefix postings. This preserves the existing overflow
+sentinel and suppression behavior, even for frequent fingerprints.
+Candidate retrieval and interval verification run independently per clip
+variant; results are restored to the original order before coalescing.
+The experimental crop, overlay and rate search passes remain sequential.
+
+RGB sum of absolute differences is exact: x86-64 uses runtime-selected
+AVX2 or SSE2, with a portable scalar fallback on other architectures.
+No change to the fingerprint format, thresholds or sample cadence is
+required. Verification skips nonoverlapping timestamp windows and reuses
+precomputed frame contrast flags. Matching progress includes per-clip
+retrieval samples and offset verification counts; a file-count ETA is
+not shown because candidate cost varies widely. Final statistics include
+index/query wall time, informative query samples, retrieval RGB comparisons,
+verified offsets and suppression counts. Additional worker-local candidate
+maps may increase peak memory; reduce --jobs if necessary. No new
+dependencies or persistent posting index are introduced.

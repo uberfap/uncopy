@@ -1,0 +1,329 @@
+//! Read-only, prefix-scoped postings preserve the sequential index semantics.
+use super::*;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Default)]
+pub struct MatchingStats {
+    pub sampling_hz: u32,
+    pub index_time: Duration,
+    pub query_time: Duration,
+    pub query_samples: u64,
+    pub rgb_comparisons: u64,
+    pub offset_candidates: u64,
+    pub suppressed_lookups: usize,
+}
+
+impl MatchingStats {
+    fn merge(&mut self, other: Self) {
+        self.query_samples += other.query_samples;
+        self.rgb_comparisons += other.rgb_comparisons;
+        self.offset_candidates += other.offset_candidates;
+        self.suppressed_lookups += other.suppressed_lookups;
+    }
+}
+
+type Index = HashMap<u16, Vec<Posting>>;
+
+fn insert(index: &mut Index, current: usize, clip: &ClipView<'_>) {
+    for (pos, sample) in clip.samples.iter().enumerate() {
+        if clip.informative[pos] {
+            for key in keys(&sample.frame) {
+                let bucket = index.entry(key).or_default();
+                if bucket.len() <= MAX_POSTINGS {
+                    bucket.push((current, pos));
+                }
+            }
+        }
+    }
+}
+
+// The final capped bucket contains precisely the first MAX_POSTINGS+1
+// insertions. Its prefix for a query has the same sentinel and contents
+// as the original incremental index before that query.
+fn prefix(bucket: &[Posting], current: usize) -> &[Posting] {
+    &bucket[..bucket.partition_point(|&(clip, _)| clip < current)]
+}
+
+// Four sorted posting lists, no per-transform hash table or duplicate
+// RGB comparisons. The sentinel check is performed before the union.
+fn unique_postings(mut lists: [&[Posting]; 4], mut visit: impl FnMut(Posting)) {
+    while let Some(next) = lists.iter().filter_map(|list| list.first().copied()).min() {
+        visit(next);
+        for list in &mut lists {
+            if list.first() == Some(&next) {
+                *list = &list[1..];
+            }
+        }
+    }
+}
+
+fn votes_for_sample(
+    sample: &Sample,
+    current: usize,
+    clips: &[ClipView<'_>],
+    index: &Index,
+    step: f64,
+    stats: &mut MatchingStats,
+) -> BTreeSet<Vote> {
+    let mut voted = BTreeSet::new();
+    for transform in VisualTransform::ALL {
+        let frame = transform.apply(&sample.frame);
+        let lists = keys(&frame).map(|key| {
+            let Some(bucket) = index.get(&key) else {
+                return &[][..];
+            };
+            let bucket = prefix(bucket, current);
+            if bucket.len() > MAX_POSTINGS {
+                stats.suppressed_lookups += 1;
+                &[][..]
+            } else {
+                bucket
+            }
+        });
+        unique_postings(lists, |(other, pos)| {
+            if clips[current].path == clips[other].path {
+                return;
+            }
+            let target = &clips[other].samples[pos];
+            stats.rgb_comparisons += 1;
+            if distance(&frame, &target.frame) <= MAX_DISTANCE {
+                let bin = ((target.time - sample.time) / step).round() as i64;
+                voted.insert((other, transform, bin));
+            }
+        });
+    }
+    voted
+}
+
+pub(super) fn search(
+    clips: &[Clip],
+    hz: u32,
+    decoded_hz: u32,
+    jobs: usize,
+    report: &mut ExcerptReport,
+    stage: &Stage<'_>,
+) {
+    let step = 1.0 / f64::from(hz);
+    let began = Instant::now();
+    let views: Vec<_> = clips
+        .iter()
+        .map(|clip| ClipView::new(clip, hz, decoded_hz))
+        .collect();
+    let mut index = Index::new();
+    for (current, clip) in views.iter().enumerate() {
+        insert(&mut index, current, clip);
+    }
+    let mut stats = MatchingStats {
+        sampling_hz: hz,
+        index_time: began.elapsed(),
+        ..Default::default()
+    };
+    let began = Instant::now();
+    let results = parallel_map((0..views.len()).collect(), jobs, |current| {
+        let clip = &views[current];
+        stage.start(clip.path);
+        let mut stats = MatchingStats::default();
+        let mut votes = BTreeMap::<Vote, usize>::new();
+        for (i, sample) in clip.samples.iter().enumerate() {
+            if clip.informative[i] {
+                stats.query_samples += 1;
+                for vote in votes_for_sample(sample, current, &views, &index, step, &mut stats) {
+                    *votes.entry(vote).or_default() += 1;
+                }
+            }
+            if i % 64 == 0 || i + 1 == clip.samples.len() {
+                stage.match_progress(current, clip.path, "retrieve", i + 1, clip.samples.len());
+            }
+        }
+        let count = votes.values().filter(|&&n| n >= 6).count();
+        let mut candidates = Vec::new();
+        for (i, ((other, transform, bin), _)) in
+            votes.into_iter().filter(|(_, n)| *n >= 6).enumerate()
+        {
+            stats.offset_candidates += 1;
+            candidates.extend(verify(
+                clip,
+                &views[other],
+                transform,
+                bin as f64 * step,
+                hz,
+            ));
+            if i % 16 == 0 || i + 1 == count {
+                stage.match_progress(current, clip.path, "verify", i + 1, count);
+            }
+        }
+        let matches = coalesce(candidates);
+        stage.match_progress(current, clip.path, "done", 0, 0);
+        stage.complete(clip.path);
+        (matches, stats)
+    });
+    for (matches, local) in results {
+        report.matches.extend(matches);
+        stats.merge(local);
+    }
+    stats.query_time = began.elapsed();
+    report.suppressed_lookups += stats.suppressed_lookups;
+    report.metrics.matching.push(stats);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefix_keeps_the_original_overflow_boundary() {
+        let mut bucket = vec![(0, 0); MAX_POSTINGS - 1];
+        bucket.push((1, 0));
+        bucket.push((2, 0));
+        assert_eq!(prefix(&bucket, 1).len(), MAX_POSTINGS - 1);
+        assert_eq!(prefix(&bucket, 2).len(), MAX_POSTINGS);
+        assert_eq!(prefix(&bucket, 3).len(), MAX_POSTINGS + 1);
+    }
+
+    #[test]
+    fn sorted_union_visits_each_posting_once() {
+        let a = [(0, 0), (1, 2), (4, 3)];
+        let b = [(0, 0), (1, 1), (4, 3)];
+        let c = [(1, 2), (2, 0)];
+        let mut result = Vec::new();
+        unique_postings([&a, &b, &c, &[]], |p| result.push(p));
+        assert_eq!(result, vec![(0, 0), (1, 1), (1, 2), (2, 0), (4, 3)]);
+    }
+
+    #[test]
+    fn parallel_prefix_queries_match_incremental_reference() {
+        let make = |path: &str, count: usize| Clip {
+            path: path.into(),
+            duration: count as f64 / 4.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..count)
+                .map(|i| Sample {
+                    time: i as f64 / 4.0,
+                    frame: std::array::from_fn(|j| ((j * 17 + (i % 19) * 41) % 256) as u8),
+                })
+                .collect(),
+        };
+        let clips = [make("a", MAX_POSTINGS + 4), make("b", 48), make("c", 53)];
+        let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, 4, 4)).collect();
+        let mut full = Index::new();
+        for (i, clip) in views.iter().enumerate() {
+            insert(&mut full, i, clip);
+        }
+        let mut old = Index::new();
+        let mut old_suppressed = 0;
+        let mut new_stats = MatchingStats::default();
+        for (i, clip) in views.iter().enumerate() {
+            for sample in clip.samples.iter().step_by(17) {
+                assert_eq!(
+                    vote_sample(sample, clip.path, &views, &old, 0.25, &mut old_suppressed),
+                    votes_for_sample(sample, i, &views, &full, 0.25, &mut new_stats)
+                );
+            }
+            insert(&mut old, i, clip);
+        }
+        assert_eq!(old_suppressed, new_stats.suppressed_lookups);
+    }
+    #[test]
+    fn concurrent_matches_preserve_incremental_evidence_and_suppression() {
+        let make = |path: &str, transform: VisualTransform| Clip {
+            path: path.into(),
+            duration: 12.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..48)
+                .map(|i| Sample {
+                    time: i as f64 / 4.0,
+                    frame: transform.apply(&std::array::from_fn(|j| {
+                        ((j * 17 + (i % 19) * 41) % 256) as u8
+                    })),
+                })
+                .collect(),
+        };
+        let clips = [
+            make("a", VisualTransform::Identity),
+            make("b", VisualTransform::Rotate90Clockwise),
+            make("c", VisualTransform::ReflectVertical),
+        ];
+        let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, 4, 4)).collect();
+        let mut reference = ExcerptReport::default();
+        let mut index = Index::new();
+        for (current, clip) in views.iter().enumerate() {
+            let mut votes = BTreeMap::<Vote, usize>::new();
+            for sample in &clip.samples {
+                for vote in vote_sample(
+                    sample,
+                    clip.path,
+                    &views,
+                    &index,
+                    0.25,
+                    &mut reference.suppressed_lookups,
+                ) {
+                    *votes.entry(vote).or_default() += 1;
+                }
+            }
+            let mut matches = Vec::new();
+            for ((other, transform, bin), _) in votes.into_iter().filter(|(_, n)| *n >= 6) {
+                matches.extend(verify(clip, &views[other], transform, bin as f64 * 0.25, 4));
+            }
+            reference.matches.extend(coalesce(matches));
+            insert(&mut index, current, clip);
+        }
+        assert!(!reference.matches.is_empty());
+        for jobs in [1, 4] {
+            let mut report = ExcerptReport::default();
+            let stage = Stage::new("Match", clips.len(), None);
+            search(&clips, 4, 4, jobs, &mut report, &stage);
+            assert_eq!(report.suppressed_lookups, reference.suppressed_lookups);
+            assert_eq!(
+                format!("{:?}", report.matches),
+                format!("{:?}", reference.matches)
+            );
+        }
+    }
+
+    #[test]
+    fn future_overflow_does_not_hide_earlier_query_votes() {
+        let frame = std::array::from_fn(|j| (j * 17 % 256) as u8);
+        let make = |path: &str, count: usize| Clip {
+            path: path.into(),
+            duration: count as f64 / 4.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..count)
+                .map(|i| Sample {
+                    time: i as f64 / 4.0,
+                    frame,
+                })
+                .collect(),
+        };
+        let clips = [
+            make("a", 16),
+            make("b", 16),
+            make("c", MAX_POSTINGS + 1),
+            make("d", 16),
+        ];
+        let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, 4, 4)).collect();
+        let mut full = Index::new();
+        for (i, clip) in views.iter().enumerate() {
+            insert(&mut full, i, clip);
+        }
+        let mut old = Index::new();
+        let mut suppressed = 0;
+        let mut stats = MatchingStats::default();
+        for (i, clip) in views.iter().enumerate() {
+            let sample = clip.samples[0];
+            let expected = vote_sample(sample, clip.path, &views, &old, 0.25, &mut suppressed);
+            if i == 1 {
+                assert!(!expected.is_empty());
+            }
+            assert_eq!(
+                expected,
+                votes_for_sample(sample, i, &views, &full, 0.25, &mut stats)
+            );
+            insert(&mut old, i, clip);
+        }
+        assert!(suppressed > 0);
+        assert_eq!(suppressed, stats.suppressed_lookups);
+    }
+}

@@ -41,6 +41,7 @@ struct Display {
     total: usize,
     completed: usize,
     active: BTreeSet<PathBuf>,
+    matching: BTreeMap<usize, (PathBuf, &'static str, usize, usize)>,
     started: Instant,
     last_print: Instant,
     finished: bool,
@@ -90,6 +91,7 @@ impl Display {
             total: 0,
             completed: 0,
             active: BTreeSet::new(),
+            matching: BTreeMap::new(),
             started: Instant::now(),
             last_print: Instant::now(),
             finished: true,
@@ -114,6 +116,7 @@ impl Display {
                 self.total = total;
                 self.completed = 0;
                 self.active.clear();
+                self.matching.clear();
                 self.video.clear();
                 self.total_video = 0.0;
                 self.resolved_video = 0.0;
@@ -142,6 +145,19 @@ impl Display {
                 self.completed = completed;
                 if self.last_print.elapsed() >= Duration::from_secs(1) || completed == self.total {
                     self.print();
+                }
+            }
+            ScanProgress::MatchProgress {
+                clip,
+                path,
+                phase,
+                completed,
+                total,
+            } => {
+                if phase == "done" {
+                    self.matching.remove(&clip);
+                } else {
+                    self.matching.insert(clip, (path, phase, completed, total));
                 }
             }
             ScanProgress::VideoPlan { total_seconds } => {
@@ -201,6 +217,23 @@ impl Display {
             .join(" | ");
         if self.total_video > 0.0 {
             self.print_video(seconds);
+        } else if self.stage.starts_with("Match ") {
+            let percent = if self.total == 0 {
+                100.0
+            } else {
+                100.0 * self.completed as f64 / self.total as f64
+            };
+            eprintln!(
+                "uncopy: {} | {}/{} clip variants ({percent:.1}%) | {:.1}s elapsed | {} active queries | ETA unavailable (variable candidate cost)",
+                self.stage,
+                self.completed,
+                self.total,
+                seconds,
+                self.matching.len()
+            );
+            for (path, phase, completed, total) in self.matching.values().take(3) {
+                eprintln!("  {phase} {completed}/{total} | {}", display_path(path));
+            }
         } else if self.total == 0 {
             eprintln!(
                 "uncopy: {} | {:.1}s elapsed | {} workers configured",
