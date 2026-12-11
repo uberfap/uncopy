@@ -1149,3 +1149,264 @@ fn translucent_watermark_on_dense_short_excerpt() {
         overlay.retained_mean_rgb_error,
     );
 }
+
+fn rate_pair(root: &Path, a: &str, b: &str) -> uncopy_core::ExcerptReport {
+    let report = scan_excerpts_with_options(
+        [root.join(a), root.join(b)],
+        ExcerptOptions {
+            rate_search: true,
+            ..Default::default()
+        },
+    );
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    report
+}
+
+fn rate_copy(root: &Path, name: &str, start: f64, duration: f64, rate: f64, filter: &str) {
+    // Trim before scaling timestamps, and preserve the encoder time base.
+    // Input seeking plus the default encoder cadence can produce a
+    // different timeline from the intended constant-rate fixture.
+    let filter = format!(
+        "trim=start={start}:end={},settb=1/1200,setpts=(PTS-STARTPTS)/{rate},{filter}",
+        start + duration * rate
+    );
+    ffmpeg(&[
+        "-i",
+        root.join("a-source.mp4").to_str().unwrap(),
+        "-an",
+        "-vf",
+        &filter,
+        "-fps_mode",
+        "passthrough",
+        "-enc_time_base",
+        "1:1200",
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "4",
+        root.join(name).to_str().unwrap(),
+    ]);
+    // Independently verify the decoded PTS cadence, not the header's
+    // nominal frame rate or the filter expression.
+    let pts = ffprobe(
+        &root.join(name),
+        &[
+            "-show_entries",
+            "frame=best_effort_timestamp_time",
+            "-of",
+            "csv=p=0",
+        ],
+    );
+    let times: Vec<f64> = pts
+        .lines()
+        .filter_map(|line| line.split(',').next()?.parse().ok())
+        .collect();
+    assert!(times.len() >= 8);
+    assert!(times[0].abs() < 0.001);
+    assert!(
+        times
+            .windows(2)
+            .all(|w| { ((w[1] - w[0]) - 0.125 / rate).abs() <= 0.002 }),
+        "{name}: {times:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn constant_rates_find_short_rotated_and_nonstandard_speed_excerpts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Distinct content changes every source frame, independently of the
+    // held-scene fixtures. A faster clip may skip frames, not invent them.
+    write_scenes(root, &[(59171, 160)], 1);
+    ffmpeg(&[
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "rgb24",
+        "-video_size",
+        "96x64",
+        "-framerate",
+        "8",
+        "-i",
+        root.join("source.rgb").to_str().unwrap(),
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "3",
+        root.join("a-source.mp4").to_str().unwrap(),
+    ]);
+    let cases = [
+        (
+            "b-fast.mp4",
+            2.0,
+            1.5,
+            "transpose=clock",
+            2.0,
+            VisualTransform::Rotate270Clockwise,
+        ),
+        (
+            "c-slow.mp4",
+            6.0,
+            6.0,
+            "null",
+            0.5,
+            VisualTransform::Identity,
+        ),
+        (
+            "d-nonstandard.mp4",
+            10.0,
+            5.0,
+            "hflip",
+            1.37,
+            VisualTransform::ReflectHorizontal,
+        ),
+    ];
+    let begin = std::time::Instant::now();
+    for (name, start, duration, filter, rate, transform) in cases {
+        rate_copy(root, name, start, duration, rate, filter);
+        let report = rate_pair(root, "a-source.mp4", name);
+        let expected = report.matches.iter().find(|m| {
+            m.transform == transform
+                && m.left_interval.coverage >= 0.85
+                && (m.temporal.rate - rate).abs() <= 0.12
+        });
+        let m = expected.unwrap_or_else(|| panic!("{name}: {:?}", report.matches));
+        assert_eq!(m.relationship, VisualRelationship::LeftExcerpt);
+
+        assert!(
+            (m.right_interval.start_seconds - start).abs() <= 0.5,
+            "{m:?}"
+        );
+        assert!(
+            (m.right_interval.end_seconds - (start + duration * rate)).abs() <= 0.6,
+            "{m:?}"
+        );
+        assert!((m.temporal.right_time(0.0) - start).abs() <= 0.35, "{m:?}");
+        assert!(!m.ambiguous, "{:?}", report.matches);
+        assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+        eprintln!(
+            "{name}: estimated {:.4}x (expected {rate}), offset {:.3}s, {} samples",
+            m.temporal.rate,
+            m.temporal.offset_seconds,
+            m.aligned_positions.len()
+        );
+    }
+    eprintln!("Three speed fixtures passed in {:?}", begin.elapsed());
+
+    // Canonical output ordering must invert the time map and transform.
+    std::fs::rename(root.join("a-source.mp4"), root.join("z-source.mp4")).unwrap();
+    let report = rate_pair(root, "z-source.mp4", "b-fast.mp4");
+    assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+    let m = &report.matches[0];
+    assert_eq!(m.relationship, VisualRelationship::RightExcerpt);
+    assert_eq!(m.transform, VisualTransform::Rotate90Clockwise);
+    assert!((m.temporal.rate - 0.5).abs() <= 0.06, "{m:?}");
+    assert!((m.temporal.right_time(2.0)).abs() <= 0.25, "{m:?}");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args(["find-excerpts", "--rate-search"])
+        .arg(root.join("z-source.mp4"))
+        .arg(root.join("b-fast.mp4"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Time map: right ="));
+    assert!(text.contains("Left playback speed relative to right"));
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn rate_search_preserves_fixed_speed_and_rejects_unrelated_or_reversed_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    episode(root, "a.mp4", &[(66171, 16)]);
+    episode(root, "b-unrelated.mp4", &[(67171, 16)]);
+    assert!(
+        rate_pair(root, "a.mp4", "b-unrelated.mp4")
+            .matches
+            .is_empty()
+    );
+    filtered_copy(root, "a.mp4", "c-reversed.mp4", "reverse");
+    assert!(
+        rate_pair(root, "a.mp4", "c-reversed.mp4")
+            .matches
+            .is_empty()
+    );
+    filtered_copy(root, "a.mp4", "d-copy.mp4", "scale=72:48");
+    let report = rate_pair(root, "a.mp4", "d-copy.mp4");
+    assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+    assert_eq!(report.matches[0].temporal.rate, 1.0);
+    assert!(!report.matches[0].ambiguous);
+}
+
+fn rate_fixture_source(root: &Path, segments: &[(u32, usize)]) {
+    write_scenes(root, segments, 1);
+    ffmpeg(&[
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "rgb24",
+        "-video_size",
+        "96x64",
+        "-framerate",
+        "8",
+        "-i",
+        root.join("source.rgb").to_str().unwrap(),
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "3",
+        root.join("a-source.mp4").to_str().unwrap(),
+    ]);
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn rate_search_extends_across_windows_and_preserves_repeated_locations() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    rate_fixture_source(root, &[(89171, 512)]);
+    rate_copy(root, "b-long.mp4", 19.5, 25.0, 1.17, "hflip");
+    let begin = std::time::Instant::now();
+    let report = rate_pair(root, "a-source.mp4", "b-long.mp4");
+    assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+    let m = &report.matches[0];
+    assert_eq!(m.transform, VisualTransform::ReflectHorizontal);
+    assert_eq!(m.relationship, VisualRelationship::LeftExcerpt);
+    assert!(m.left_interval.coverage >= 0.9);
+    assert!((m.temporal.rate - 1.17).abs() <= 0.02, "{m:?}");
+    assert!((m.temporal.offset_seconds - 19.5).abs() <= 0.25, "{m:?}");
+    assert!((m.right_interval.start_seconds - 19.5).abs() <= 0.25);
+    assert!((m.right_interval.end_seconds - 48.75).abs() <= 0.5);
+    assert!(m.max_time_residual_seconds() <= 0.25);
+    assert!(!m.ambiguous);
+    eprintln!(
+        "25-second late excerpt: {:.4}x, offset {:.3}s, residual {:.3}s, scan {:?}",
+        m.temporal.rate,
+        m.temporal.offset_seconds,
+        m.max_time_residual_seconds(),
+        begin.elapsed()
+    );
+
+    // Two copies of the same eight-second sequence, separated by unrelated
+    // footage. Both genuine temporal locations must survive coalescing.
+    rate_fixture_source(root, &[(99171, 64), (99271, 32), (99171, 64)]);
+    rate_copy(root, "c-repeat.mp4", 1.0, 3.0, 2.0, "null");
+    let report = rate_pair(root, "a-source.mp4", "c-repeat.mp4");
+    assert_eq!(report.matches.len(), 2, "{:?}", report.matches);
+    let mut offsets: Vec<_> = report
+        .matches
+        .iter()
+        .map(|m| {
+            assert!(m.ambiguous, "{m:?}");
+            assert_eq!(m.relationship, VisualRelationship::LeftExcerpt);
+            assert!((m.temporal.rate - 2.0).abs() <= 0.06);
+            m.temporal.offset_seconds
+        })
+        .collect();
+    offsets.sort_by(f64::total_cmp);
+    assert!((offsets[0] - 1.0).abs() <= 0.25);
+    assert!((offsets[1] - 13.0).abs() <= 0.25);
+}
