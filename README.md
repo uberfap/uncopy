@@ -231,6 +231,42 @@ The Rust API exposes `scan_timelines`, `scan_timelines_with_options` and
 indices reference the original evidence vector; the CLI displays them
 as one-based IDs.
 
+### Persistent fingerprints (experimental)
+
+```sh
+uncopy find-excerpts --cache-dir ./uncopy-cache ./Videos
+uncopy compare-timelines --cache-dir ./uncopy-cache --library-summary ./Videos
+```
+
+The optional cache stores decoded 16×16 RGB thumbnails, their actual
+timestamps and any stable black-border region in a versioned,
+content-addressed directory. The key includes the full BLAKE3 hash of
+the source, target sampling cadence, fingerprint format version and
+FFmpeg/ffprobe version output. Renames and byte-identical copies can
+reuse entries, while edits, cadence changes and decoder-version changes
+cause misses. Entries are validated with a checksum and structural
+checks; a corrupt entry is rebuilt. Writes use same-directory temporary
+files and atomic replacement. Cache warnings do not prevent a normal
+scan when decoding is possible.
+
+This correctness-first preview still reads every source byte to hash
+it and probes its duration; a warm hit avoids FFmpeg frame decoding,
+not all source I/O. New entries are rehashed after decoding to reject
+ordinary concurrent file changes. Do not edit source files during
+a scan. The cache is not a security boundary: use a trusted local
+directory, since thumbnails reveal image content. No original media is
+written. Matching postings are rebuilt in RAM each scan. Arbitrary
+crop search bypasses this cache because it requires 64×64 raw grids;
+other matching modes reuse the stored thumbnails. The cache retains
+old and unreferenced entries until manually removed; there is no
+automatic pruning, quota, metadata-only fast path or persistent
+posting database yet. Use a dedicated cache directory outside the
+media library, especially when using the all-files exact scanner.
+
+The CLI reports hits, misses, decode attempts, writes, bypasses and
+nonfatal cache warnings. The Rust API exposes `scan_excerpts_cached`
+and `scan_timelines_cached`, accepting a cache directory explicitly.
+
 ## Compare audio across containers
 
 ```sh

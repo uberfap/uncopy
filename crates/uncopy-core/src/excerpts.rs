@@ -540,23 +540,7 @@ fn scan_internal(
     };
     // Probe once per file before choosing the common cadence. A dense short
     // query cannot recover fine-grained offsets from a sparsely sampled source.
-    let mut probed = Vec::new();
-    let mut shortest = f64::INFINITY;
-    for path in paths {
-        match probe_duration(&path) {
-            Ok(duration) => {
-                shortest = shortest.min(duration);
-                probed.push((path, duration));
-            }
-            Err(error) => report.issues.push(ScanIssue { path, error }),
-        }
-    }
-    report.sampling_hz = if options.rate_search && options.sampling == ExcerptSampling::Adaptive {
-        DENSE_HZ
-    } else {
-        options.sampling.rate(shortest)
-    };
-    let mut cache = cache_dir.and_then(|dir| {
+    let cache = cache_dir.and_then(|dir| {
         let stats = report.cache.get_or_insert_with(FingerprintCacheStats::default);
         if options.crop_search {
             stats.bypass_reason = Some("crop search requires raw analysis grids".into());
@@ -570,12 +554,40 @@ fn scan_internal(
             }
         }
     });
+    let mut probed = Vec::new();
+    let mut shortest = f64::INFINITY;
+    for path in paths {
+        let identity = if cache.is_some() {
+            match cache::content_identity(&path) {
+                Ok(identity) => Some(identity),
+                Err(error) => {
+                    report.issues.push(ScanIssue { path, error });
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        match probe_duration(&path) {
+            Ok(duration) => {
+                shortest = shortest.min(duration);
+                probed.push((path, duration, identity));
+            }
+            Err(error) => report.issues.push(ScanIssue { path, error }),
+        }
+    }
+    report.sampling_hz = if options.rate_search && options.sampling == ExcerptSampling::Adaptive {
+        DENSE_HZ
+    } else {
+        options.sampling.rate(shortest)
+    };
     let mut clips = Vec::new();
     let mut crop_sources = Vec::new();
-    for (path, duration) in probed {
-        let decoded = if let Some(store) = &mut cache {
+    for (path, duration, identity) in probed {
+        let decoded = if let (Some(store), Some(identity)) = (&cache, identity) {
             store.get_or_decode(
                 &path,
+                identity,
                 duration,
                 report.sampling_hz,
                 report.cache.as_mut().unwrap(),

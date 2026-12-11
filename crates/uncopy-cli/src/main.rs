@@ -30,6 +30,9 @@ enum Command {
         /// Search constant playback speed changes (experimental).
         #[arg(long)]
         rate_search: bool,
+        /// Reuse versioned fingerprints in this local cache directory.
+        #[arg(long, value_name = "DIR")]
+        cache_dir: Option<PathBuf>,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
@@ -47,6 +50,9 @@ enum Command {
         /// Search constant playback speed changes (experimental).
         #[arg(long)]
         rate_search: bool,
+        /// Reuse versioned fingerprints in this local cache directory.
+        #[arg(long, value_name = "DIR")]
+        cache_dir: Option<PathBuf>,
         /// Also summarize coverage against all directly matched library peers.
         #[arg(long)]
         library_summary: bool,
@@ -95,6 +101,7 @@ fn main() -> ExitCode {
             crop_search,
             overlay_search,
             rate_search,
+            cache_dir,
         } => find_excerpts(
             paths,
             ExcerptOptions {
@@ -103,6 +110,7 @@ fn main() -> ExitCode {
                 overlay_search,
                 rate_search,
             },
+            cache_dir,
         ),
         Command::CompareTimelines {
             paths,
@@ -110,6 +118,7 @@ fn main() -> ExitCode {
             crop_search,
             overlay_search,
             rate_search,
+            cache_dir,
             library_summary,
         } => compare_timelines(
             paths,
@@ -120,6 +129,7 @@ fn main() -> ExitCode {
                 rate_search,
             },
             library_summary,
+            cache_dir,
         ),
         Command::SimilarVideos { paths } => {
             let report = uncopy_core::scan_videos(paths);
@@ -216,8 +226,15 @@ fn write_matches(report: &ScanReport, mut output: impl Write) -> io::Result<()> 
     Ok(())
 }
 
-fn find_excerpts(paths: Vec<PathBuf>, options: ExcerptOptions) -> ExitCode {
-    let report = uncopy_core::scan_excerpts_with_options(paths, options);
+fn find_excerpts(
+    paths: Vec<PathBuf>,
+    options: ExcerptOptions,
+    cache_dir: Option<PathBuf>,
+) -> ExitCode {
+    let report = match cache_dir {
+        Some(dir) => uncopy_core::scan_excerpts_cached(paths, options, dir),
+        None => uncopy_core::scan_excerpts_with_options(paths, options),
+    };
     println!("Target visual sampling: {} Hz", report.sampling_hz);
     for pair in &report.matches {
         println!(
@@ -314,6 +331,18 @@ fn find_excerpts(paths: Vec<PathBuf>, options: ExcerptOptions) -> ExitCode {
 }
 
 fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
+    if let Some(cache) = &report.cache {
+        println!(
+            "Fingerprint cache: {} hits, {} misses, {} decode attempts, {} writes, {} bypassed",
+            cache.hits, cache.misses, cache.decode_attempts, cache.writes, cache.bypassed
+        );
+        if let Some(reason) = &cache.bypass_reason {
+            println!("  Cache bypass: {reason}");
+        }
+        for issue in &cache.warnings {
+            eprintln!("uncopy: cache warning: {:?}: {}", issue.path, issue.error);
+        }
+    }
     if report.suppressed_lookups > 0 {
         eprintln!(
             "uncopy: {} common fingerprint lookups suppressed; matches may be incomplete",
@@ -341,8 +370,12 @@ fn compare_timelines(
     paths: Vec<PathBuf>,
     options: ExcerptOptions,
     library_summary: bool,
+    cache_dir: Option<PathBuf>,
 ) -> ExitCode {
-    let report = uncopy_core::scan_timelines_with_options(paths, options);
+    let report = match cache_dir {
+        Some(dir) => uncopy_core::scan_timelines_cached(paths, options, dir),
+        None => uncopy_core::scan_timelines_with_options(paths, options),
+    };
     println!("Target visual sampling: {} Hz", report.evidence.sampling_hz);
     for pair in &report.pairs {
         println!(

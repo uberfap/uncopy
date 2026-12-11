@@ -2,7 +2,7 @@
 //! No transitive grouping or inference of deletion safety is performed.
 use crate::{
     ExcerptOptions, ExcerptReport, ExcerptSampling, IntervalMatch, SpatialMatch, VisualInterval,
-    scan_excerpts_with_options,
+    scan_excerpts_cached, scan_excerpts_with_options,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -131,6 +131,20 @@ pub fn scan_timelines_with_options(
         options.sampling = ExcerptSampling::Dense;
     }
     let evidence = scan_excerpts_with_options(roots, options);
+    let pairs = build_timelines(&evidence);
+    TimelineReport { evidence, pairs }
+}
+
+/// Reconstruct timelines while reusing persistent decoded fingerprints.
+pub fn scan_timelines_cached(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    mut options: ExcerptOptions,
+    cache_dir: impl AsRef<Path>,
+) -> TimelineReport {
+    if options.sampling == ExcerptSampling::Adaptive {
+        options.sampling = ExcerptSampling::Dense;
+    }
+    let evidence = scan_excerpts_cached(roots, options, cache_dir);
     let pairs = build_timelines(&evidence);
     TimelineReport { evidence, pairs }
 }

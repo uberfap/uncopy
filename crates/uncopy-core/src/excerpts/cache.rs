@@ -55,17 +55,19 @@ impl Store {
     pub(super) fn get_or_decode(
         &self,
         path: &Path,
+        identity: ContentIdentity,
         duration: f64,
         hz: u32,
         stats: &mut FingerprintCacheStats,
     ) -> io::Result<Decoded> {
         // Hash every byte rather than trusting path, size or mtime.
         // This is intentionally a correctness-first cache, not a cheap stat cache.
-        let content = content_hash(path)?;
-        let key = self.key(content, hz);
+        identity.check(path)?;
+        let key = self.key(identity.hash, hz);
         let entry = self.dir.join(format!("{}.ucfp", key.to_hex()));
         match read_entry(&entry, key, path, duration, hz) {
             Ok(clips) => {
+                identity.check(path)?;
                 stats.hits += 1;
                 return Ok(Decoded { clips, crop_source: None });
             }
@@ -77,7 +79,7 @@ impl Store {
         let decoded = decode(path.to_owned(), duration, hz, false)?;
         // Do not publish a fingerprint under the old identity if the file
         // changed during the decode. The same guard also prevents returning it.
-        if content_hash(path)? != content {
+        if content_identity(path)? != identity {
             return Err(io::Error::other("source changed during fingerprint generation"));
         }
         match write_entry(&self.dir, &entry, key, hz, &decoded.clips) {
@@ -88,7 +90,24 @@ impl Store {
     }
 }
 
-fn content_hash(path: &Path) -> io::Result<blake3::Hash> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ContentIdentity {
+    hash: blake3::Hash,
+    len: u64,
+    modified: std::time::SystemTime,
+}
+
+impl ContentIdentity {
+    fn check(self, path: &Path) -> io::Result<()> {
+        let metadata = path.metadata()?;
+        if metadata.len() != self.len || metadata.modified()? != self.modified {
+            return Err(io::Error::other("source changed during cached scan"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn content_identity(path: &Path) -> io::Result<ContentIdentity> {
     let mut file = File::open(path)?;
     let before = file.metadata()?;
     let mut hash = blake3::Hasher::new();
@@ -100,7 +119,7 @@ fn content_hash(path: &Path) -> io::Result<blake3::Hash> {
     {
         return Err(io::Error::other("source changed while hashing"));
     }
-    Ok(hash.finalize())
+    Ok(ContentIdentity { hash: hash.finalize(), len: before.len(), modified: before.modified()? })
 }
 
 fn invalid() -> io::Error {
