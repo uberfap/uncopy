@@ -892,10 +892,16 @@ fn verify_mode(
     let mut run: Vec<(usize, usize)> = Vec::new();
     // Skip only frames whose exact floating-point comparison window
     // cannot contain any target, preserving verification semantics.
-    let Some(first) = right.samples.first() else { return matches };
+    let Some(first) = right.samples.first() else {
+        return matches;
+    };
     let last = right.samples.last().unwrap();
-    let begin = left.samples.partition_point(|s| s.time + offset + step < first.time);
-    let end = left.samples.partition_point(|s| s.time + offset - step <= last.time);
+    let begin = left
+        .samples
+        .partition_point(|s| s.time + offset + step < first.time);
+    let end = left
+        .samples
+        .partition_point(|s| s.time + offset - step <= last.time);
     for (i, sample) in left.samples[begin..end.max(begin)].iter().enumerate() {
         let i = i + begin;
         if !left.informative[i] {
@@ -903,7 +909,11 @@ fn verify_mode(
         }
         let target = sample.time + offset;
         let start = right.samples.partition_point(|s| s.time < target - step);
-        if right.samples.get(start).is_none_or(|s| s.time > target + step) {
+        if right
+            .samples
+            .get(start)
+            .is_none_or(|s| s.time > target + step)
+        {
             continue;
         }
         let frame = transform.apply(&sample.frame);

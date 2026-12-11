@@ -147,7 +147,13 @@ impl Display {
                     self.print();
                 }
             }
-            ScanProgress::MatchProgress { clip, path, phase, completed, total } => {
+            ScanProgress::MatchProgress {
+                clip,
+                path,
+                phase,
+                completed,
+                total,
+            } => {
                 if phase == "done" {
                     self.matching.remove(&clip);
                 } else {
@@ -212,8 +218,19 @@ impl Display {
         if self.total_video > 0.0 {
             self.print_video(seconds);
         } else if self.stage.starts_with("Match ") {
-            let percent = if self.total == 0 { 100.0 } else { 100.0 * self.completed as f64 / self.total as f64 };
-            eprintln!("uncopy: {} | {}/{} clip variants ({percent:.1}%) | {:.1}s elapsed | {} active queries | ETA unavailable (variable candidate cost)", self.stage, self.completed, self.total, seconds, self.matching.len());
+            let percent = if self.total == 0 {
+                100.0
+            } else {
+                100.0 * self.completed as f64 / self.total as f64
+            };
+            eprintln!(
+                "uncopy: {} | {}/{} clip variants ({percent:.1}%) | {:.1}s elapsed | {} active queries | ETA unavailable (variable candidate cost)",
+                self.stage,
+                self.completed,
+                self.total,
+                seconds,
+                self.matching.len()
+            );
             for (path, phase, completed, total) in self.matching.values().take(3) {
                 eprintln!("  {phase} {completed}/{total} | {}", display_path(path));
             }

@@ -148,9 +148,22 @@ impl<'a> Stage<'a> {
         }
     }
 
-    pub(super) fn match_progress(&self, clip: usize, path: &Path, phase: &'static str, completed: usize, total: usize) {
+    pub(super) fn match_progress(
+        &self,
+        clip: usize,
+        path: &Path,
+        phase: &'static str,
+        completed: usize,
+        total: usize,
+    ) {
         if self.observer.is_some() {
-            self.emit(ScanProgress::MatchProgress { clip, path: path.to_owned(), phase, completed, total });
+            self.emit(ScanProgress::MatchProgress {
+                clip,
+                path: path.to_owned(),
+                phase,
+                completed,
+                total,
+            });
         }
     }
 

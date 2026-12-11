@@ -3,7 +3,10 @@ use super::Frame;
 
 #[cfg(any(test, not(target_arch = "x86_64")))]
 fn scalar(a: &Frame, b: &Frame) -> u32 {
-    a.iter().zip(b).map(|(x, y)| u32::from(x.abs_diff(*y))).sum()
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| u32::from(x.abs_diff(*y)))
+        .sum()
 }
 
 pub(super) fn distance(a: &Frame, b: &Frame) -> u32 {
@@ -29,7 +32,10 @@ unsafe fn avx2(a: &Frame, b: &Frame) -> u32 {
     for (x, y) in a.chunks_exact(32).zip(b.chunks_exact(32)) {
         // SAFETY: each slice contains 32 bytes; unaligned loads are allowed.
         let (x, y) = unsafe {
-            (_mm256_loadu_si256(x.as_ptr().cast()), _mm256_loadu_si256(y.as_ptr().cast()))
+            (
+                _mm256_loadu_si256(x.as_ptr().cast()),
+                _mm256_loadu_si256(y.as_ptr().cast()),
+            )
         };
         total = _mm256_add_epi64(total, _mm256_sad_epu8(x, y));
     }
@@ -47,7 +53,10 @@ unsafe fn sse2(a: &Frame, b: &Frame) -> u32 {
     for (x, y) in a.chunks_exact(16).zip(b.chunks_exact(16)) {
         // SAFETY: each slice contains 16 bytes; unaligned loads are allowed.
         let (x, y) = unsafe {
-            (_mm_loadu_si128(x.as_ptr().cast()), _mm_loadu_si128(y.as_ptr().cast()))
+            (
+                _mm_loadu_si128(x.as_ptr().cast()),
+                _mm_loadu_si128(y.as_ptr().cast()),
+            )
         };
         total = _mm_add_epi64(total, _mm_sad_epu8(x, y));
     }
@@ -66,10 +75,12 @@ mod tests {
     fn exact_distance_matches_scalar_for_extremes_and_random_frames() {
         assert_eq!(distance(&[0; BYTES], &[255; BYTES]), 255 * BYTES as u32);
         let mut state = 0x1234_5678_u32;
-        let mut frame = || std::array::from_fn(|_| {
-            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-            (state >> 24) as u8
-        });
+        let mut frame = || {
+            std::array::from_fn(|_| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                (state >> 24) as u8
+            })
+        };
         for _ in 0..512 {
             let a = frame();
             let b = frame();

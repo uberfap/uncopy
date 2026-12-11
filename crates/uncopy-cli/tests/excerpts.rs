@@ -2008,7 +2008,12 @@ fn parallel_scan_preserves_evidence_and_cache_reuse() {
     assert_eq!(parallel.metrics.jobs, 4);
     assert_eq!(parallel.metrics.discovered_files, 3);
     assert_eq!(parallel.metrics.matching.len(), 2);
-    for (serial, concurrent) in baseline.metrics.matching.iter().zip(&parallel.metrics.matching) {
+    for (serial, concurrent) in baseline
+        .metrics
+        .matching
+        .iter()
+        .zip(&parallel.metrics.matching)
+    {
         assert_eq!(serial.query_samples, concurrent.query_samples);
         assert_eq!(serial.rgb_comparisons, concurrent.rgb_comparisons);
         assert_eq!(serial.offset_candidates, concurrent.offset_candidates);
@@ -2019,9 +2024,26 @@ fn parallel_scan_preserves_evidence_and_cache_reuse() {
     assert_eq!((stats.hits, stats.decode_attempts, stats.writes), (1, 2, 2));
 
     let events = events.into_inner().unwrap();
-    assert!(events.iter().any(|e| matches!(e, ScanProgress::MatchProgress { phase: "retrieve", .. })));
-    assert!(events.iter().any(|e| matches!(e, ScanProgress::MatchProgress { phase: "verify", .. })));
-    for stage in ["Inspect/hash/probe", "Load/decode fingerprints", "Match 4 Hz", "Match 8 Hz"] {
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ScanProgress::MatchProgress {
+            phase: "retrieve",
+            ..
+        }
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ScanProgress::MatchProgress {
+            phase: "verify",
+            ..
+        }
+    )));
+    for stage in [
+        "Inspect/hash/probe",
+        "Load/decode fingerprints",
+        "Match 4 Hz",
+        "Match 8 Hz",
+    ] {
         let completed: Vec<_> = events
             .iter()
             .filter_map(|event| match event {

@@ -69,7 +69,9 @@ fn votes_for_sample(
     for transform in VisualTransform::ALL {
         let frame = transform.apply(&sample.frame);
         let lists = keys(&frame).map(|key| {
-            let Some(bucket) = index.get(&key) else { return &[][..] };
+            let Some(bucket) = index.get(&key) else {
+                return &[][..];
+            };
             let bucket = prefix(bucket, current);
             if bucket.len() > MAX_POSTINGS {
                 stats.suppressed_lookups += 1;
@@ -103,12 +105,19 @@ pub(super) fn search(
 ) {
     let step = 1.0 / f64::from(hz);
     let began = Instant::now();
-    let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, hz, decoded_hz)).collect();
+    let views: Vec<_> = clips
+        .iter()
+        .map(|clip| ClipView::new(clip, hz, decoded_hz))
+        .collect();
     let mut index = Index::new();
     for (current, clip) in views.iter().enumerate() {
         insert(&mut index, current, clip);
     }
-    let mut stats = MatchingStats { sampling_hz: hz, index_time: began.elapsed(), ..Default::default() };
+    let mut stats = MatchingStats {
+        sampling_hz: hz,
+        index_time: began.elapsed(),
+        ..Default::default()
+    };
     let began = Instant::now();
     let results = parallel_map((0..views.len()).collect(), jobs, |current| {
         let clip = &views[current];
@@ -128,9 +137,17 @@ pub(super) fn search(
         }
         let count = votes.values().filter(|&&n| n >= 6).count();
         let mut candidates = Vec::new();
-        for (i, ((other, transform, bin), _)) in votes.into_iter().filter(|(_, n)| *n >= 6).enumerate() {
+        for (i, ((other, transform, bin), _)) in
+            votes.into_iter().filter(|(_, n)| *n >= 6).enumerate()
+        {
             stats.offset_candidates += 1;
-            candidates.extend(verify(clip, &views[other], transform, bin as f64 * step, hz));
+            candidates.extend(verify(
+                clip,
+                &views[other],
+                transform,
+                bin as f64 * step,
+                hz,
+            ));
             if i % 16 == 0 || i + 1 == count {
                 stage.match_progress(current, clip.path, "verify", i + 1, count);
             }
@@ -176,17 +193,23 @@ mod tests {
     #[test]
     fn parallel_prefix_queries_match_incremental_reference() {
         let make = |path: &str, count: usize| Clip {
-            path: path.into(), duration: count as f64 / 4.0, region: VisualRegion::FULL,
+            path: path.into(),
+            duration: count as f64 / 4.0,
+            region: VisualRegion::FULL,
             is_crop: false,
-            samples: (0..count).map(|i| Sample {
-                time: i as f64 / 4.0,
-                frame: std::array::from_fn(|j| ((j * 17 + (i % 19) * 41) % 256) as u8),
-            }).collect(),
+            samples: (0..count)
+                .map(|i| Sample {
+                    time: i as f64 / 4.0,
+                    frame: std::array::from_fn(|j| ((j * 17 + (i % 19) * 41) % 256) as u8),
+                })
+                .collect(),
         };
         let clips = [make("a", MAX_POSTINGS + 4), make("b", 48), make("c", 53)];
         let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, 4, 4)).collect();
         let mut full = Index::new();
-        for (i, clip) in views.iter().enumerate() { insert(&mut full, i, clip); }
+        for (i, clip) in views.iter().enumerate() {
+            insert(&mut full, i, clip);
+        }
         let mut old = Index::new();
         let mut old_suppressed = 0;
         let mut new_stats = MatchingStats::default();
