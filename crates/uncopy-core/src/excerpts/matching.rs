@@ -9,6 +9,8 @@ pub struct MatchingStats {
     pub query_time: Duration,
     pub query_samples: u64,
     pub rgb_comparisons: u64,
+    pub posting_candidates: u64,
+    pub lower_bound_rejections: u64,
     pub offset_candidates: u64,
     pub suppressed_lookups: usize,
 }
@@ -17,6 +19,8 @@ impl MatchingStats {
     fn merge(&mut self, other: Self) {
         self.query_samples += other.query_samples;
         self.rgb_comparisons += other.rgb_comparisons;
+        self.posting_candidates += other.posting_candidates;
+        self.lower_bound_rejections += other.lower_bound_rejections;
         self.offset_candidates += other.offset_candidates;
         self.suppressed_lookups += other.suppressed_lookups;
     }
@@ -25,9 +29,9 @@ impl MatchingStats {
 type Index = HashMap<u16, Vec<Posting>>;
 
 fn insert(index: &mut Index, current: usize, clip: &ClipView<'_>) {
-    for (pos, sample) in clip.samples.iter().enumerate() {
+    for (pos, blocks) in clip.blocks.iter().enumerate() {
         if clip.informative[pos] {
-            for key in keys(&sample.frame) {
+            for key in blocks.keys() {
                 let bucket = index.entry(key).or_default();
                 if bucket.len() <= MAX_POSTINGS {
                     bucket.push((current, pos));
@@ -66,9 +70,11 @@ fn votes_for_sample(
     stats: &mut MatchingStats,
 ) -> BTreeSet<Vote> {
     let mut voted = BTreeSet::new();
+    let blocks = Blocks::new(&sample.frame);
     for transform in VisualTransform::ALL {
-        let frame = transform.apply(&sample.frame);
-        let lists = keys(&frame).map(|key| {
+        let blocks = blocks.oriented(transform);
+        let mut frame = None;
+        let lists = blocks.keys().map(|key| {
             let Some(bucket) = index.get(&key) else {
                 return &[][..];
             };
@@ -84,9 +90,15 @@ fn votes_for_sample(
             if clips[current].path == clips[other].path {
                 return;
             }
+            stats.posting_candidates += 1;
+            if blocks.lower_bound(&clips[other].blocks[pos]) > MAX_DISTANCE {
+                stats.lower_bound_rejections += 1;
+                return;
+            }
             let target = &clips[other].samples[pos];
+            let frame = frame.get_or_insert_with(|| transform.apply(&sample.frame));
             stats.rgb_comparisons += 1;
-            if distance(&frame, &target.frame) <= MAX_DISTANCE {
+            if distance(frame, &target.frame) <= MAX_DISTANCE {
                 let bin = ((target.time - sample.time) / step).round() as i64;
                 voted.insert((other, transform, bin));
             }

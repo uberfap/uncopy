@@ -16,7 +16,7 @@ pub use spatial::VisualRegion;
 mod excerpts;
 pub use excerpts::{
     CacheValidation, DecodeOptions, ExcerptOptions, ExcerptReport, ExcerptSampling,
-    FingerprintCacheStats, HardwareAcceleration, IntervalMatch, MatchingStats, OverlayEvidence,
+    FingerprintCacheStats, HardwareAcceleration, IntervalMatch, MatchingStats, MotionEvidence, OverlayEvidence,
     ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, SpatialMatch, StageTiming,
     TemporalAlignment, VisualInterval, VisualRelationship, VisualTransform, scan_excerpts,
     scan_excerpts_cached, scan_excerpts_cached_with_validation, scan_excerpts_with_decoder,

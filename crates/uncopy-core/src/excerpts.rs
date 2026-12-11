@@ -15,6 +15,7 @@ use std::{
 mod cache;
 mod crops;
 mod decoder;
+mod descriptor;
 mod execution;
 mod matching;
 mod overlays;
@@ -23,6 +24,8 @@ mod simd;
 pub use cache::{CacheValidation, FingerprintCacheStats};
 use decoder::DecodeContext;
 pub use decoder::{DecodeOptions, HardwareAcceleration};
+use descriptor::Blocks;
+pub use descriptor::MotionEvidence;
 pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming};
 use execution::{Stage, parallel_map};
 pub use matching::MatchingStats;
@@ -166,6 +169,7 @@ pub struct IntervalMatch {
     /// Mean absolute RGB-channel difference of the aligned thumbnails (0–255).
     /// A matching error measurement, not a calibrated probability.
     pub mean_rgb_error: f64,
+    pub motion: MotionEvidence,
     /// Localized differences, if an overlay-tolerant match was retained.
     pub overlay: Option<OverlayEvidence>,
     pub left_interval: VisualInterval,
@@ -262,6 +266,7 @@ struct ClipView<'a> {
     is_crop: bool,
     samples: Vec<&'a Sample>,
     informative: Vec<bool>,
+    blocks: Vec<Blocks>,
 }
 
 impl<'a> ClipView<'a> {
@@ -288,6 +293,7 @@ impl<'a> ClipView<'a> {
             region: clip.region,
             is_crop: clip.is_crop,
             informative: samples.iter().map(|s| informative(&s.frame)).collect(),
+            blocks: samples.iter().map(|s| Blocks::new(&s.frame)).collect(),
             samples,
         }
     }
@@ -919,7 +925,8 @@ fn verify_mode(
         {
             continue;
         }
-        let frame = transform.apply(&sample.frame);
+        let blocks = left.blocks[i].oriented(transform);
+        let mut frame = None;
         let best = right.samples[start..]
             .iter()
             .enumerate()
@@ -928,10 +935,14 @@ fn verify_mode(
                 right.informative[start + j] && run.last().is_none_or(|&(_, prev)| start + j > prev)
             })
             .filter_map(|(j, s)| {
+                if !overlay_search && blocks.lower_bound(&right.blocks[start + j]) > MAX_DISTANCE {
+                    return None;
+                }
+                let frame = frame.get_or_insert_with(|| transform.apply(&sample.frame));
                 let error = if overlay_search {
-                    overlays::frame_error(&frame, &s.frame)?
+                    overlays::frame_error(frame, &s.frame)?
                 } else {
-                    let d = distance(&frame, &s.frame);
+                    let d = distance(frame, &s.frame);
                     if d > MAX_DISTANCE {
                         return None;
                     }
@@ -1097,6 +1108,7 @@ fn build_match(
             })
             .sum::<f64>()
             / (run.len() * BYTES) as f64,
+        motion: descriptor::motion(left, right, transform, run),
         overlay,
         left_interval,
         right_interval,

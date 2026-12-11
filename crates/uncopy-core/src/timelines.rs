@@ -437,6 +437,7 @@ mod tests {
             left_region: VisualRegion::FULL,
             right_region: VisualRegion::FULL,
             spatial_match: SpatialMatch::FullFrame,
+            motion: Default::default(),
             mean_rgb_error: 0.0,
             overlay: None,
             left_interval: interval(left),
