@@ -19,3 +19,9 @@ pub use excerpts::{
     TemporalAlignment, VisualInterval, VisualRelationship, VisualTransform, scan_excerpts,
     scan_excerpts_with_options, scan_excerpts_with_sampling,
 };
+
+mod timelines;
+pub use timelines::{
+    TimelineOrder, TimelinePair, TimelineReport, TimelineSide, TimelineSpan, TimelineStatus,
+    build_timelines, scan_timelines, scan_timelines_with_options,
+};
