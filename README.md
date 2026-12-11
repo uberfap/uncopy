@@ -67,7 +67,8 @@ uncopy find-excerpts ./Videos ./Backups
 ```
 
 With FFmpeg and ffprobe on PATH, this experimental scan decodes each video
-once and indexes timestamped RGB thumbnails. By default it targets four
+once and indexes timestamped RGB thumbnails (16×16, derived from 64×64
+samples for border analysis). By default it targets four
 samples per second, or eight when the shortest probed file is under four
 seconds. It searches for matching intervals without requiring similar
 durations and recognizes all eight orthogonal transformations of displayed
@@ -98,9 +99,20 @@ each match reports the cadence of its evidence. A single short clip can
 increase fingerprint memory, index size and matching work across the scan.
 The dense option does not interpolate or synthesize missing frames.
 
-Sampling, repetitive content, common-band suppression and re-encoding can
-also cause misses or false positives. Crop and speed changes are not yet
-supported. Times are relative to the first decoded video frame and are
+The scanner also considers persistent near-black borders (letterboxing,
+pillarboxing, or both). It measures opposing, approximately symmetric
+strips on a 64×64 grid of displayed pixels across the sampled video, then
+compares a normalized content thumbnail as an additional hypothesis. The
+full-frame fingerprint is retained. Results identify the region used on
+each side, before applying the orientation, and its fraction of the
+displayed frame. Spatial area is separate from temporal coverage. Regions
+are approximate and excluded pixels have not been compared; a dark scene
+or intentionally black framing is not proof that those pixels are disposable.
+
+Only clip-wide stable, near-black borders are supported. Changing borders,
+non-black frames, captions in the bars, arbitrary crops and speed changes
+can be missed. Sampling, repetitive content, common-band suppression and
+re-encoding can also cause misses or false positives. Times are relative to the first decoded video frame and are
 not frame-exact.
 Coverage is relative to container duration.
 

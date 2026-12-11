@@ -10,6 +10,9 @@ pub use exact::{DuplicateGroup, FileSelection, ScanIssue, ScanReport, scan, scan
 mod video;
 pub use video::{VideoReport, VisualMatch, scan_videos};
 
+mod spatial;
+pub use spatial::VisualRegion;
+
 mod excerpts;
 pub use excerpts::{
     ExcerptReport, ExcerptSampling, IntervalMatch, VisualInterval, VisualRelationship,
