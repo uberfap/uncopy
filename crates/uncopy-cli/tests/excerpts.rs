@@ -2016,6 +2016,12 @@ fn parallel_scan_preserves_evidence_and_cache_reuse() {
     {
         assert_eq!(serial.query_samples, concurrent.query_samples);
         assert_eq!(serial.rgb_comparisons, concurrent.rgb_comparisons);
+        assert_eq!(serial.posting_candidates, concurrent.posting_candidates);
+        assert_eq!(serial.lower_bound_rejections, concurrent.lower_bound_rejections);
+        assert_eq!(
+            concurrent.posting_candidates,
+            concurrent.rgb_comparisons + concurrent.lower_bound_rejections
+        );
         assert_eq!(serial.offset_candidates, concurrent.offset_candidates);
         assert_eq!(serial.suppressed_lookups, concurrent.suppressed_lookups);
     }
@@ -2131,6 +2137,24 @@ fn parallel_scan_preserves_evidence_and_cache_reuse() {
     assert!(quiet.status.success(), "{:?}", quiet);
     assert!(quiet.stderr.is_empty(), "{:?}", quiet);
     assert!(String::from_utf8_lossy(&quiet.stdout).contains("Reconstruct timelines"));
+    let json = root.join("evidence.json");
+    let summary = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args(["find-excerpts", "--sampling", "dense", "--cache-dir"])
+        .arg(&cache_dir)
+        .args(["--fast-cache", "--summary", "--json-report"])
+        .arg(&json)
+        .args(paths)
+        .output()
+        .unwrap();
+    assert!(summary.status.success(), "{:?}", summary);
+    let stdout = String::from_utf8_lossy(&summary.stdout);
+    assert!(stdout.contains("3 directly evidenced file pairs; 3 interval candidates"));
+    assert!(stdout.contains("union coverage"));
+    let data = std::fs::read_to_string(&json).unwrap();
+    assert!(data.contains("\"schema_version\":1"));
+    assert!(data.contains("\"aligned_positions\":["));
+    assert!(data.contains("\"relative_error\":"));
+    assert!(data.contains("\"lower_bound_rejections\":"));
 }
 
 #[test]

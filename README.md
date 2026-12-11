@@ -416,3 +416,40 @@ index/query wall time, informative query samples, retrieval RGB comparisons,
 verified offsets and suppression counts. Additional worker-local candidate
 maps may increase peak memory; reduce --jobs if necessary. No new
 dependencies or persistent posting index are introduced.
+
+### Selective retrieval and review reports
+
+The ordinary matcher uses 4x4 RGB cell sums to reject impossible
+candidates before the 768-byte RGB distance. The sum of absolute
+differences of channel sums is a mathematical lower bound on the
+full distance, not a heuristic threshold. The original band keys,
+posting caps, distance threshold, cadence and alignment acceptance
+remain unchanged. The smaller descriptor is also used to derive
+transformed keys without rotating all pixels unless needed. The
+matching stats distinguish posting candidates, exact lower-bound
+rejections, and actual retrieval RGB comparisons. The descriptor
+adds 96 bytes per sampled thumbnail to each active matching view;
+cache reads reserve exact sample capacity instead of doubling vectors.
+
+Every retained alignment now includes signed coarse-cell temporal
+change evidence: mean change in RGB channel units and a normalized
+relative residual (0 = identical changes, 1 = maximally inconsistent,
+unavailable when there is no activity). This is diagnostic only;
+similar scenes, camera motion, sampling jitter and edits can affect
+it. It is not a calibrated probability or a rejection rule.
+
+```sh
+uncopy find-excerpts --jobs 8 --sampling dense --cache-dir ./uncopy-cache --fast-cache --summary --json-report ./evidence.json ./Videos
+```
+
+`--summary` groups direct file pairs and reports union coverage without
+counting overlapping alternatives twice; all candidates remain in the
+report. `--json-report FILE` exports versioned UTF-8 JSON, including
+every retained alignment and sampled timestamp pair, motion and spatial
+evidence, source durations, scan issues and matching metrics. It refuses
+existing files; use a new filename. Paths may be lossy for non-Unicode
+native names and are for review, not automatic deletion. An interrupted
+or failed export may leave a partial file. Terminal interval punctuation
+uses ASCII to avoid common Windows code-page mojibake; file paths may
+still contain Unicode. No persistent index or evidence acceptance
+change is introduced.
