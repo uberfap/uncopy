@@ -12,5 +12,6 @@ pub use video::{VideoReport, VisualMatch, scan_videos};
 
 mod excerpts;
 pub use excerpts::{
-    ExcerptReport, IntervalMatch, VisualInterval, VisualRelationship, VisualTransform, scan_excerpts,
+    ExcerptReport, IntervalMatch, VisualInterval, VisualRelationship, VisualTransform,
+    scan_excerpts,
 };

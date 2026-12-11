@@ -180,7 +180,9 @@ fn decode(path: PathBuf) -> io::Result<Clip> {
         || times.iter().any(|t| !t.is_finite() || *t < 0.0)
         || times.windows(2).any(|w| w[0] >= w[1])
     {
-        return Err(io::Error::other("invalid decoded frame timestamps or sizes"));
+        return Err(io::Error::other(
+            "invalid decoded frame timestamps or sizes",
+        ));
     }
     let samples = times
         .into_iter()
@@ -330,7 +332,12 @@ pub fn scan_excerpts(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> Excer
     report
 }
 
-fn verify(left: &Clip, right: &Clip, transform: VisualTransform, offset: f64) -> Vec<IntervalMatch> {
+fn verify(
+    left: &Clip,
+    right: &Clip,
+    transform: VisualTransform,
+    offset: f64,
+) -> Vec<IntervalMatch> {
     let mut matches = Vec::new();
     let mut run: Vec<(usize, usize)> = Vec::new();
     for (i, sample) in left.samples.iter().enumerate() {
@@ -412,7 +419,10 @@ fn finish_run(
     if run.len() as f64 * STEP < 0.75 * span {
         return;
     }
-    let relationship = match (left_interval.coverage >= 0.9, right_interval.coverage >= 0.9) {
+    let relationship = match (
+        left_interval.coverage >= 0.9,
+        right_interval.coverage >= 0.9,
+    ) {
         (true, true) => VisualRelationship::FullLengthVisualCandidate,
         (true, false) => VisualRelationship::LeftExcerpt,
         (false, true) => VisualRelationship::RightExcerpt,
