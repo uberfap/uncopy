@@ -18,8 +18,8 @@ mod execution;
 mod overlays;
 mod rates;
 pub use cache::{CacheValidation, FingerprintCacheStats};
-use execution::{Stage, parallel_map};
 pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming};
+use execution::{Stage, parallel_map};
 pub use overlays::OverlayEvidence;
 
 const SIDE: usize = 16;
