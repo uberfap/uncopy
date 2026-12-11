@@ -24,6 +24,13 @@ pub enum ScanProgress {
         completed: usize,
         total: usize,
     },
+    MatchProgress {
+        clip: usize,
+        path: PathBuf,
+        phase: &'static str,
+        completed: usize,
+        total: usize,
+    },
     VideoPlan {
         total_seconds: f64,
     },
@@ -83,6 +90,7 @@ pub struct ScanMetrics {
     pub fingerprint_bytes: usize,
     pub elapsed: Duration,
     pub stages: Vec<StageTiming>,
+    pub matching: Vec<super::MatchingStats>,
 }
 
 pub(super) struct Stage<'a> {
@@ -137,6 +145,12 @@ impl<'a> Stage<'a> {
                 completed: *completed,
                 total: self.total,
             });
+        }
+    }
+
+    pub(super) fn match_progress(&self, clip: usize, path: &Path, phase: &'static str, completed: usize, total: usize) {
+        if self.observer.is_some() {
+            self.emit(ScanProgress::MatchProgress { clip, path: path.to_owned(), phase, completed, total });
         }
     }
 

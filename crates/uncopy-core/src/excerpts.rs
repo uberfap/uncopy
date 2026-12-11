@@ -16,14 +16,18 @@ mod cache;
 mod crops;
 mod decoder;
 mod execution;
+mod matching;
 mod overlays;
 mod rates;
+mod simd;
 pub use cache::{CacheValidation, FingerprintCacheStats};
 use decoder::DecodeContext;
 pub use decoder::{DecodeOptions, HardwareAcceleration};
 pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming};
 use execution::{Stage, parallel_map};
+pub use matching::MatchingStats;
 pub use overlays::OverlayEvidence;
+use simd::distance;
 
 const SIDE: usize = 16;
 const BYTES: usize = SIDE * SIDE * 3;
@@ -254,11 +258,12 @@ struct ClipView<'a> {
     region: VisualRegion,
     is_crop: bool,
     samples: Vec<&'a Sample>,
+    informative: Vec<bool>,
 }
 
 impl<'a> ClipView<'a> {
     fn new(clip: &'a Clip, sampling_hz: u32, decoded_hz: u32) -> Self {
-        let samples = if sampling_hz == decoded_hz {
+        let samples: Vec<&Sample> = if sampling_hz == decoded_hz {
             clip.samples.iter().collect()
         } else {
             let mut last_bucket = -1.0;
@@ -279,6 +284,7 @@ impl<'a> ClipView<'a> {
             duration: clip.duration,
             region: clip.region,
             is_crop: clip.is_crop,
+            informative: samples.iter().map(|s| informative(&s.frame)).collect(),
             samples,
         }
     }
@@ -441,13 +447,6 @@ fn decode(
         raw: file.into_temp_path(),
     });
     Ok(Decoded { clips, crop_source })
-}
-
-fn distance(a: &Frame, b: &Frame) -> u32 {
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| u32::from(x.abs_diff(*y)))
-        .sum()
 }
 
 fn informative(frame: &Frame) -> bool {
@@ -766,7 +765,7 @@ pub fn scan_excerpts_with_decoder(
             clips.len(),
             execution.progress,
         );
-        match_clips(&clips, hz, decoded_hz, &mut report, &stage);
+        matching::search(&clips, hz, decoded_hz, jobs, &mut report, &stage);
         report.metrics.stages.push(stage.finish());
     }
     if options.overlay_search {
@@ -830,65 +829,6 @@ pub fn scan_excerpts_with_decoder(
     report
 }
 
-fn match_clips(
-    clips: &[Clip],
-    sampling_hz: u32,
-    decoded_hz: u32,
-    report: &mut ExcerptReport,
-    stage: &Stage<'_>,
-) {
-    let step = 1.0 / f64::from(sampling_hz);
-    let clips: Vec<_> = clips
-        .iter()
-        .map(|clip| ClipView::new(clip, sampling_hz, decoded_hz))
-        .collect();
-    let mut index: HashMap<u16, Vec<Posting>> = HashMap::new();
-    for (current, clip) in clips.iter().enumerate() {
-        stage.start(clip.path);
-        let mut votes: BTreeMap<Vote, usize> = BTreeMap::new();
-        for sample in &clip.samples {
-            let voted = vote_sample(
-                sample,
-                clip.path,
-                &clips,
-                &index,
-                step,
-                &mut report.suppressed_lookups,
-            );
-            // Multiple bands or repeated target frames cannot multiply the
-            // vote from one query sample for the same offset.
-            for vote in voted {
-                *votes.entry(vote).or_default() += 1;
-            }
-        }
-        let mut candidates = Vec::new();
-        for ((other, transform, bin), count) in votes {
-            if count >= 6 {
-                candidates.extend(verify(
-                    clip,
-                    &clips[other],
-                    transform,
-                    bin as f64 * step,
-                    sampling_hz,
-                ));
-            }
-        }
-        report.matches.extend(coalesce(candidates));
-        // Keep only a bounded posting list plus one overflow sentinel.
-        for (pos, sample) in clip.samples.iter().enumerate() {
-            if informative(&sample.frame) {
-                for key in keys(&sample.frame) {
-                    let bucket = index.entry(key).or_default();
-                    if bucket.len() <= MAX_POSTINGS {
-                        bucket.push((current, pos));
-                    }
-                }
-            }
-        }
-        stage.complete(clip.path);
-    }
-}
-
 // The same indexed retrieval and RGB filter is used for full-frame,
 // border-normalized and crop candidates. A hit is never sufficient alone.
 fn vote_sample(
@@ -950,19 +890,29 @@ fn verify_mode(
     let step = 1.0 / f64::from(sampling_hz);
     let mut matches = Vec::new();
     let mut run: Vec<(usize, usize)> = Vec::new();
-    for (i, sample) in left.samples.iter().enumerate() {
-        if !informative(&sample.frame) {
+    // Skip only frames whose exact floating-point comparison window
+    // cannot contain any target, preserving verification semantics.
+    let Some(first) = right.samples.first() else { return matches };
+    let last = right.samples.last().unwrap();
+    let begin = left.samples.partition_point(|s| s.time + offset + step < first.time);
+    let end = left.samples.partition_point(|s| s.time + offset - step <= last.time);
+    for (i, sample) in left.samples[begin..end.max(begin)].iter().enumerate() {
+        let i = i + begin;
+        if !left.informative[i] {
+            continue;
+        }
+        let target = sample.time + offset;
+        let start = right.samples.partition_point(|s| s.time < target - step);
+        if right.samples.get(start).is_none_or(|s| s.time > target + step) {
             continue;
         }
         let frame = transform.apply(&sample.frame);
-        let target = sample.time + offset;
-        let start = right.samples.partition_point(|s| s.time < target - step);
         let best = right.samples[start..]
             .iter()
             .enumerate()
             .take_while(|(_, s)| s.time <= target + step)
-            .filter(|(j, s)| {
-                informative(&s.frame) && run.last().is_none_or(|&(_, prev)| start + j > prev)
+            .filter(|(j, _)| {
+                right.informative[start + j] && run.last().is_none_or(|&(_, prev)| start + j > prev)
             })
             .filter_map(|(j, s)| {
                 let error = if overlay_search {
