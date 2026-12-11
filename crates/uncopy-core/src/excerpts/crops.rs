@@ -323,6 +323,9 @@ mod tests {
             target: thumbnail(&grid, expected),
         }];
         let initial = region_from_edges([8, 8, 8, 8]).unwrap();
-        assert_eq!(refine_region(initial, VisualTransform::Identity, &anchors), expected);
+        assert_eq!(
+            refine_region(initial, VisualTransform::Identity, &anchors),
+            expected
+        );
     }
 }

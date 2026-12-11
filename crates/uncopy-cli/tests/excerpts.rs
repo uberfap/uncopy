@@ -7,8 +7,8 @@ use std::{
 };
 
 use uncopy_core::{
-    ExcerptSampling, VisualRegion, VisualRelationship, VisualTransform, scan_excerpts,
-    scan_excerpts_with_sampling,
+    ExcerptOptions, ExcerptSampling, SpatialMatch, VisualRegion, VisualRelationship,
+    VisualTransform, scan_excerpts, scan_excerpts_with_options, scan_excerpts_with_sampling,
 };
 
 fn ffmpeg(args: &[&str]) {
@@ -855,4 +855,130 @@ fn border_hypotheses_do_not_replace_full_frame_or_link_unrelated_material() {
     let report = scan_excerpts([root.join("b.mp4")]);
     assert!(report.issues.is_empty());
     assert!(report.matches.is_empty());
+}
+
+fn crop_pair(root: &Path, a: &str, b: &str) -> uncopy_core::ExcerptReport {
+    let report = scan_excerpts_with_options(
+        [root.join(a), root.join(b)],
+        ExcerptOptions {
+            sampling: ExcerptSampling::Standard,
+            crop_search: true,
+        },
+    );
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    report
+}
+
+fn assert_region_near(observed: VisualRegion, expected: VisualRegion, tolerance: u8) {
+    for (a, b) in [
+        (observed.x, expected.x),
+        (observed.y, expected.y),
+        (observed.x + observed.width, expected.x + expected.width),
+        (observed.y + observed.height, expected.y + expected.height),
+    ] {
+        assert!(a.abs_diff(b) <= tolerance, "{observed:?} vs {expected:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn asymmetric_crops_are_localized_and_refined() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    episode(root, "a-source.mp4", &[(6831, 16)]);
+    filtered_copy(
+        root,
+        "a-source.mp4",
+        "b-crop.mp4",
+        "crop=72:44:12:10,scale=96:64",
+    );
+    let begin = std::time::Instant::now();
+    let report = crop_pair(root, "a-source.mp4", "b-crop.mp4");
+    assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+    let m = &report.matches[0];
+    assert_eq!(m.spatial_match, SpatialMatch::Crop);
+    assert_eq!(m.transform, VisualTransform::Identity);
+    assert_eq!(
+        m.relationship,
+        VisualRelationship::FullLengthVisualCandidate
+    );
+    assert!(m.left_region.is_full_frame());
+    assert!(m.left_interval.coverage >= 0.9);
+    assert!(m.right_interval.coverage >= 0.9);
+    assert_region_near(
+        m.right_region,
+        VisualRegion {
+            x: 8,
+            y: 10,
+            width: 48,
+            height: 44,
+        },
+        2,
+    );
+    assert!(m.mean_rgb_error < 12.0, "{m:?}");
+    eprintln!(
+        "Asymmetric crop: {:?}, mean RGB error {:.2}, scan {:?}",
+        m.right_region,
+        m.mean_rgb_error,
+        begin.elapsed()
+    );
+
+    // Reversing the source's path order must preserve geometry and invert
+    // the orientation in the final, canonical pair.
+    std::fs::rename(root.join("a-source.mp4"), root.join("z-source.mp4")).unwrap();
+    ffmpeg(&[
+        "-ss",
+        "1.5",
+        "-i",
+        root.join("z-source.mp4").to_str().unwrap(),
+        "-t",
+        "5",
+        "-vf",
+        "crop=60:40:24:16,transpose=clock",
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "4",
+        "-an",
+        root.join("c-rotated.mp4").to_str().unwrap(),
+    ]);
+    let report = crop_pair(root, "z-source.mp4", "c-rotated.mp4");
+    assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+    let m = &report.matches[0];
+    assert!(m.left.ends_with("z-source.mp4"));
+    assert_eq!(m.spatial_match, SpatialMatch::Crop);
+    assert_eq!(m.transform, VisualTransform::Rotate90Clockwise);
+    assert_eq!(m.relationship, VisualRelationship::RightExcerpt);
+    assert!(m.right_region.is_full_frame());
+    assert!(m.right_interval.coverage >= 0.9);
+    assert!((m.left_interval.start_seconds - 1.5).abs() <= 0.5);
+    assert!((m.left_interval.end_seconds - 6.5).abs() <= 0.5);
+    assert_region_near(
+        m.left_region,
+        VisualRegion {
+            x: 16,
+            y: 16,
+            width: 40,
+            height: 40,
+        },
+        2,
+    );
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn crop_search_rejects_unrelated_videos_and_preserves_full_frame_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    episode(root, "a.mp4", &[(9931, 12)]);
+    episode(root, "unrelated.mp4", &[(11231, 12)]);
+    filtered_copy(root, "unrelated.mp4", "b-crop.mp4", "crop=72:48:12:8");
+    assert!(crop_pair(root, "a.mp4", "b-crop.mp4").matches.is_empty());
+    filtered_copy(root, "a.mp4", "c-copy.mp4", "scale=72:48");
+    let report = crop_pair(root, "a.mp4", "c-copy.mp4");
+    assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+    assert_eq!(report.matches[0].spatial_match, SpatialMatch::FullFrame);
+    assert!(report.matches[0].left_region.is_full_frame());
+    assert!(report.matches[0].right_region.is_full_frame());
+    assert!(!report.matches[0].ambiguous);
 }

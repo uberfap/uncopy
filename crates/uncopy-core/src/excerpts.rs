@@ -484,7 +484,12 @@ pub fn scan_excerpts_with_options(
     let mut clips = Vec::new();
     let mut crop_sources = Vec::new();
     for (path, duration) in probed {
-        match decode(path.clone(), duration, report.sampling_hz, options.crop_search) {
+        match decode(
+            path.clone(),
+            duration,
+            report.sampling_hz,
+            options.crop_search,
+        ) {
             Ok(decoded) => {
                 clips.extend(decoded.clips);
                 crop_sources.extend(decoded.crop_source);
