@@ -1,7 +1,7 @@
 //! Line-oriented stderr progress, including a heartbeat during long files.
 use super::{ScanExecution, ScanProgress};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::mpsc::{self, RecvTimeoutError},
     time::{Duration, Instant},
@@ -44,6 +44,42 @@ struct Display {
     started: Instant,
     last_print: Instant,
     finished: bool,
+    total_video: f64,
+    resolved_video: f64,
+    decoded_video: f64,
+    decoded_samples: usize,
+    failed_video: usize,
+    video: BTreeMap<PathBuf, VideoProgress>,
+    last_rate_at: Instant,
+    last_rate_seconds: f64,
+    last_rate_samples: usize,
+    video_rate: f64,
+    sample_rate: f64,
+}
+
+struct VideoProgress {
+    seconds: f64,
+    duration: f64,
+    samples: usize,
+    updated: Instant,
+}
+
+fn display_path(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy();
+    let path = if let Some(tail) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{tail}")
+    } else {
+        path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned()
+    };
+    path.chars()
+        .flat_map(|ch| {
+            if ch.is_control() {
+                ch.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![ch]
+            }
+        })
+        .collect()
 }
 
 impl Display {
@@ -57,6 +93,17 @@ impl Display {
             started: Instant::now(),
             last_print: Instant::now(),
             finished: true,
+            total_video: 0.0,
+            resolved_video: 0.0,
+            decoded_video: 0.0,
+            decoded_samples: 0,
+            failed_video: 0,
+            video: BTreeMap::new(),
+            last_rate_at: Instant::now(),
+            last_rate_seconds: 0.0,
+            last_rate_samples: 0,
+            video_rate: 0.0,
+            sample_rate: 0.0,
         }
     }
 
@@ -67,6 +114,17 @@ impl Display {
                 self.total = total;
                 self.completed = 0;
                 self.active.clear();
+                self.video.clear();
+                self.total_video = 0.0;
+                self.resolved_video = 0.0;
+                self.decoded_video = 0.0;
+                self.decoded_samples = 0;
+                self.failed_video = 0;
+                self.last_rate_at = Instant::now();
+                self.last_rate_seconds = 0.0;
+                self.last_rate_samples = 0;
+                self.video_rate = 0.0;
+                self.sample_rate = 0.0;
                 self.started = Instant::now();
                 self.finished = false;
                 self.print();
@@ -84,6 +142,39 @@ impl Display {
                 self.completed = completed;
                 if self.last_print.elapsed() >= Duration::from_secs(1) || completed == self.total {
                     self.print();
+                }
+            }
+            ScanProgress::VideoPlan { total_seconds } => {
+                self.total_video = total_seconds;
+            }
+            ScanProgress::VideoProgress {
+                path,
+                duration,
+                seconds,
+                samples,
+            } => {
+                self.video.insert(
+                    path,
+                    VideoProgress {
+                        duration,
+                        seconds,
+                        samples,
+                        updated: Instant::now(),
+                    },
+                );
+            }
+            ScanProgress::VideoCompleted {
+                path,
+                duration,
+                success,
+            } => {
+                self.resolved_video += duration;
+                if !success {
+                    self.failed_video += 1;
+                }
+                if let Some(video) = self.video.remove(&path) {
+                    self.decoded_video += video.seconds;
+                    self.decoded_samples += video.samples;
                 }
             }
             ScanProgress::StageFinished { stage, elapsed } => {
@@ -105,10 +196,12 @@ impl Display {
             .active
             .iter()
             .take(3)
-            .map(|p| p.to_string_lossy().escape_debug().to_string())
+            .map(|p| display_path(p))
             .collect::<Vec<_>>()
             .join(" | ");
-        if self.total == 0 {
+        if self.total_video > 0.0 {
+            self.print_video(seconds);
+        } else if self.total == 0 {
             eprintln!(
                 "uncopy: {} | {:.1}s elapsed | {} workers configured",
                 self.stage, seconds, self.jobs
@@ -145,5 +238,127 @@ impl Display {
             );
         }
         self.last_print = Instant::now();
+    }
+
+    fn print_video(&mut self, elapsed: f64) {
+        let active_seconds: f64 = self.video.values().map(|v| v.seconds).sum();
+        let decoded = self.decoded_video + active_seconds;
+        let samples = self.decoded_samples + self.video.values().map(|v| v.samples).sum::<usize>();
+        let delta = self.last_rate_at.elapsed().as_secs_f64();
+        // Recent throughput is actual observed timestamp advance, not credit
+        // from cache hits or completed-file counts. Smooth over recent prints.
+        if delta >= 1.0 {
+            let video_rate = (decoded - self.last_rate_seconds).max(0.0) / delta;
+            let sample_rate = samples.saturating_sub(self.last_rate_samples) as f64 / delta;
+            self.video_rate = if self.video_rate == 0.0 {
+                video_rate
+            } else {
+                self.video_rate * 0.5 + video_rate * 0.5
+            };
+            self.sample_rate = if self.sample_rate == 0.0 {
+                sample_rate
+            } else {
+                self.sample_rate * 0.5 + sample_rate * 0.5
+            };
+            self.last_rate_at = Instant::now();
+            self.last_rate_seconds = decoded;
+            self.last_rate_samples = samples;
+        }
+        let resolved = (self.resolved_video + active_seconds).min(self.total_video);
+        let fraction = (resolved / self.total_video).clamp(0.0, 1.0);
+        let filled = (fraction * 20.0) as usize;
+        let bar = format!("{}{}", "#".repeat(filled), "-".repeat(20 - filled));
+        let recent = self
+            .video
+            .values()
+            .any(|v| v.updated.elapsed() < Duration::from_secs(10));
+        let eta = if self.completed == self.total {
+            "0s".to_owned()
+        } else if self.video_rate > 0.01 && recent {
+            format!("~{:.0}s", (self.total_video - resolved) / self.video_rate)
+        } else {
+            "estimating".to_owned()
+        };
+        eprintln!(
+            "uncopy: {} [{bar}] {:.1}% footage | {}/{} files | {:.1}s elapsed | decode ETA {eta} | {:.1}x aggregate | {:.1} sampled fps | {} active | {} failed",
+            self.stage,
+            fraction * 100.0,
+            self.completed,
+            self.total,
+            elapsed,
+            self.video_rate,
+            self.sample_rate,
+            self.active.len(),
+            self.failed_video,
+        );
+        for path in self.active.iter().take(3) {
+            if let Some(v) = self.video.get(path) {
+                eprintln!(
+                    "  {:.1}/{:.1}s | {}",
+                    v.seconds,
+                    v.duration,
+                    display_path(path)
+                );
+            } else {
+                eprintln!("  loading/starting | {}", display_path(path));
+            }
+        }
+        if !self.video.is_empty() && !recent {
+            eprintln!("  No recent decoded timestamps; workers may still be busy.");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn windows_paths_are_not_double_escaped() {
+        assert_eq!(
+            display_path(Path::new(r"\\?\C:\Videos\a.mp4")),
+            r"C:\Videos\a.mp4"
+        );
+        assert_eq!(
+            display_path(Path::new(r"\\?\UNC\server\Videos\a.mp4")),
+            r"\\server\Videos\a.mp4"
+        );
+        assert_eq!(display_path(Path::new("x\ny")), r"x\ny");
+    }
+
+    #[test]
+    fn cached_work_does_not_inflate_decoding_throughput() {
+        let mut display = Display::new(2);
+        display.update(ScanProgress::StageStarted {
+            stage: "Load/decode fingerprints",
+            total: 3,
+        });
+        display.update(ScanProgress::VideoPlan {
+            total_seconds: 110.0,
+        });
+        display.update(ScanProgress::VideoCompleted {
+            path: "cached.mp4".into(),
+            duration: 10.0,
+            success: true,
+        });
+        display.update(ScanProgress::VideoProgress {
+            path: "long.mp4".into(),
+            duration: 90.0,
+            seconds: 45.0,
+            samples: 360,
+        });
+        assert_eq!(display.resolved_video, 10.0);
+        assert_eq!(display.decoded_video, 0.0);
+        assert_eq!(display.video[Path::new("long.mp4")].seconds, 45.0);
+        display.update(ScanProgress::VideoCompleted {
+            path: "long.mp4".into(),
+            duration: 90.0,
+            success: true,
+        });
+        assert_eq!(display.resolved_video, 100.0);
+        assert_eq!(display.decoded_video, 45.0);
+        assert_eq!(display.decoded_samples, 360);
+        assert!(display.video.is_empty());
     }
 }

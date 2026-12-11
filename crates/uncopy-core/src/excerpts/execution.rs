@@ -24,6 +24,20 @@ pub enum ScanProgress {
         completed: usize,
         total: usize,
     },
+    VideoPlan {
+        total_seconds: f64,
+    },
+    VideoProgress {
+        path: PathBuf,
+        duration: f64,
+        seconds: f64,
+        samples: usize,
+    },
+    VideoCompleted {
+        path: PathBuf,
+        duration: f64,
+        success: bool,
+    },
     StageFinished {
         stage: &'static str,
         elapsed: Duration,
@@ -58,8 +72,12 @@ pub struct StageTiming {
 #[derive(Debug, Default)]
 pub struct ScanMetrics {
     pub jobs: usize,
+    pub decoder: super::DecodeOptions,
     pub discovered_files: usize,
     pub fingerprint_samples: usize,
+    pub source_video_seconds: f64,
+    /// Sum of observed sampled timestamp extents from actual decodes, excluding cache hits.
+    pub decoded_video_seconds: f64,
     /// Approximate allocated thumbnail sample buffers, not process RSS.
     /// Excludes postings, candidate maps, process overhead and decoder memory.
     pub fingerprint_bytes: usize,
@@ -71,6 +89,7 @@ pub(super) struct Stage<'a> {
     name: &'static str,
     total: usize,
     completed: Mutex<usize>,
+    decoded: Mutex<std::collections::BTreeMap<PathBuf, f64>>,
     started: Instant,
     observer: Option<&'a ProgressObserver<'a>>,
 }
@@ -85,6 +104,7 @@ impl<'a> Stage<'a> {
             name,
             total,
             completed: Mutex::new(0),
+            decoded: Mutex::new(std::collections::BTreeMap::new()),
             started: Instant::now(),
             observer,
         };
@@ -118,6 +138,38 @@ impl<'a> Stage<'a> {
                 total: self.total,
             });
         }
+    }
+
+    pub(super) fn video_plan(&self, total_seconds: f64) {
+        self.emit(ScanProgress::VideoPlan { total_seconds });
+    }
+
+    pub(super) fn video_progress(&self, path: &Path, duration: f64, seconds: f64, samples: usize) {
+        if !seconds.is_finite() || seconds < 0.0 {
+            return;
+        }
+        let seconds = seconds.min(duration);
+        let mut decoded = self.decoded.lock().unwrap();
+        let last = decoded.entry(path.to_owned()).or_default();
+        *last = last.max(seconds);
+        self.emit(ScanProgress::VideoProgress {
+            path: path.to_owned(),
+            duration,
+            seconds: *last,
+            samples,
+        });
+    }
+
+    pub(super) fn video_complete(&self, path: &Path, duration: f64, success: bool) {
+        self.emit(ScanProgress::VideoCompleted {
+            path: path.to_owned(),
+            duration,
+            success,
+        });
+    }
+
+    pub(super) fn decoded_seconds(&self) -> f64 {
+        self.decoded.lock().unwrap().values().sum()
     }
 
     pub(super) fn finish(self) -> StageTiming {

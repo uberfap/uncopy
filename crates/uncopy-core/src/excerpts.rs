@@ -14,10 +14,13 @@ use std::{
 
 mod cache;
 mod crops;
+mod decoder;
 mod execution;
 mod overlays;
 mod rates;
 pub use cache::{CacheValidation, FingerprintCacheStats};
+use decoder::DecodeContext;
+pub use decoder::{DecodeOptions, HardwareAcceleration};
 pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming};
 use execution::{Stage, parallel_map};
 pub use overlays::OverlayEvidence;
@@ -311,6 +314,7 @@ fn decode(
     duration: f64,
     sampling_hz: u32,
     crop_search: bool,
+    context: &DecodeContext<'_, '_>,
 ) -> io::Result<Decoded> {
     // Select the first decoded frame in each PTS bucket.
     // Unlike the fps filter, select does not synthesize duplicate frames.
@@ -327,19 +331,22 @@ fn decode(
         Some(file) => file.reopen()?,
         None => tempfile::tempfile()?,
     };
-    let output = Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-nostdin",
-            "-v",
-            "info",
-            "-xerror",
-            "-filter_threads",
-            "1",
-            "-threads",
-            "1",
-            "-i",
-        ])
+    let mut command = Command::new("ffmpeg");
+    command.args([
+        "-hide_banner",
+        "-nostdin",
+        "-nostats",
+        "-v",
+        "info",
+        "-xerror",
+        "-filter_threads",
+        "1",
+        "-threads",
+        "1",
+    ]);
+    context.options.configure(&mut command);
+    let mut child = command
+        .arg("-i")
         .arg(&path)
         .args([
             "-map",
@@ -348,9 +355,7 @@ fn decode(
             "-sn",
             "-dn",
             "-vf",
-            &format!(
-                r"setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*{sampling_hz})\,floor(prev_selected_t*{sampling_hz})),format=rgb24,scale=64:64:flags=area,showinfo"
-            ),
+            &context.options.filter(sampling_hz),
             "-fps_mode",
             "passthrough",
             "-threads",
@@ -360,18 +365,22 @@ fn decode(
             "pipe:1",
         ])
         .stdout(Stdio::from(spool.try_clone()?))
-        .output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        ));
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stderr = child.stderr.take().unwrap();
+    let collected = decoder::collect_timestamps(BufReader::new(stderr), |seconds, samples| {
+        context
+            .stage
+            .video_progress(&path, duration, seconds, samples);
+    });
+    if collected.is_err() {
+        let _ = child.kill();
     }
-    let log = String::from_utf8_lossy(&output.stderr);
-    let times: Vec<f64> = log
-        .lines()
-        .filter_map(|line| line.split_once("pts_time:"))
-        .filter_map(|(_, tail)| tail.split_whitespace().next()?.parse().ok())
-        .collect();
+    let status = child.wait()?;
+    let (times, diagnostics) = collected?;
+    if !status.success() {
+        return Err(io::Error::other(format!("FFmpeg {status}: {diagnostics}")));
+    }
     let expected_bytes = (times.len() as u64)
         .checked_mul(GRID_BYTES as u64)
         .ok_or_else(|| io::Error::other("decoded frame size overflow"))?;
@@ -563,6 +572,25 @@ pub fn scan_excerpts_with_execution(
     validation: CacheValidation,
     execution: ScanExecution<'_>,
 ) -> ExcerptReport {
+    scan_excerpts_with_decoder(
+        roots,
+        options,
+        cache_dir,
+        validation,
+        execution,
+        DecodeOptions::default(),
+    )
+}
+
+/// Scan with an explicit, optionally experimental decoder profile.
+pub fn scan_excerpts_with_decoder(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    options: ExcerptOptions,
+    cache_dir: Option<&Path>,
+    validation: CacheValidation,
+    execution: ScanExecution<'_>,
+    decoder: DecodeOptions,
+) -> ExcerptReport {
     let started = std::time::Instant::now();
     let jobs = execution.jobs.clamp(1, 32);
     let discovery_stage = Stage::new("Discovery", 0, execution.progress);
@@ -573,6 +601,7 @@ pub fn scan_excerpts_with_execution(
         ..Default::default()
     };
     report.metrics.jobs = jobs;
+    report.metrics.decoder = decoder;
     report.metrics.discovered_files = paths.len();
     report.metrics.stages.push(discovery_stage.finish());
     let inspection = Stage::new("Inspect/hash/probe", paths.len(), execution.progress);
@@ -587,7 +616,7 @@ pub fn scan_excerpts_with_execution(
             stats.bypass_reason = Some("crop search requires raw analysis grids".into());
             return None;
         }
-        match cache::Store::open(dir) {
+        match cache::Store::open(dir, decoder) {
             Ok(store) => Some(store),
             Err(error) => {
                 stats.warnings.push(ScanIssue {
@@ -637,6 +666,13 @@ pub fn scan_excerpts_with_execution(
         options.sampling.rate(shortest)
     };
     let fingerprints = Stage::new("Load/decode fingerprints", probed.len(), execution.progress);
+    let total_seconds: f64 = probed.iter().map(|(_, duration, _)| duration).sum();
+    fingerprints.video_plan(total_seconds);
+    report.metrics.source_video_seconds = total_seconds;
+    let context = DecodeContext {
+        options: decoder,
+        stage: &fingerprints,
+    };
     let hz = report.sampling_hz;
     // Keep byte-identical content in the same worker group. That lets the
     // first path populate the cache before a second path attempts reuse.
@@ -664,14 +700,22 @@ pub fn scan_excerpts_with_execution(
                     ..Default::default()
                 };
                 let result = if let (Some(store), Some((identity, reused))) = (&cache, identity) {
-                    store.get_or_decode(&path, identity, duration, hz, reused, &mut stats)
+                    store.get_or_decode(
+                        &path,
+                        (identity, reused),
+                        duration,
+                        hz,
+                        &mut stats,
+                        &context,
+                    )
                 } else {
                     if cache_requested {
                         stats.bypassed += 1;
                         stats.decode_attempts += 1;
                     }
-                    decode(path.clone(), duration, hz, options.crop_search)
+                    decode(path.clone(), duration, hz, options.crop_search, &context)
                 };
+                fingerprints.video_complete(&path, duration, result.is_ok());
                 fingerprints.complete(&path);
                 (path, duration, result, stats)
             })
@@ -697,6 +741,7 @@ pub fn scan_excerpts_with_execution(
             Err(error) => report.issues.push(ScanIssue { path, error }),
         }
     }
+    report.metrics.decoded_video_seconds = fingerprints.decoded_seconds();
     report.metrics.stages.push(fingerprints.finish());
     report.metrics.fingerprint_samples = clips.iter().map(|clip| clip.samples.len()).sum();
     report.metrics.fingerprint_bytes = clips

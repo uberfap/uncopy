@@ -65,10 +65,11 @@ pub(super) struct Store {
 }
 
 impl Store {
-    pub(super) fn open(dir: &Path) -> io::Result<Self> {
+    pub(super) fn open(dir: &Path, decoder: DecodeOptions) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
         let mut signature = blake3::Hasher::new();
         signature.update(FINGERPRINT_VERSION);
+        decoder.signature(&mut signature);
         for program in ["ffmpeg", "ffprobe"] {
             let output = Command::new(program).arg("-version").output()?;
             if !output.status.success() {
@@ -117,12 +118,13 @@ impl Store {
     pub(super) fn get_or_decode(
         &self,
         path: &Path,
-        identity: ContentIdentity,
+        inspected: (ContentIdentity, bool),
         duration: f64,
         hz: u32,
-        reused_inventory: bool,
         stats: &mut FingerprintCacheStats,
+        context: &DecodeContext<'_, '_>,
     ) -> io::Result<Decoded> {
+        let (identity, reused_inventory) = inspected;
         // A metadata-only identity can only be used to load a valid existing
         // fingerprint. A miss must rehash and probe before decoding or writing.
         identity.check(path)?;
@@ -161,7 +163,7 @@ impl Store {
         };
         stats.misses += 1;
         stats.decode_attempts += 1;
-        let decoded = decode(path.to_owned(), duration, hz, false)?;
+        let decoded = decode(path.to_owned(), duration, hz, false, context)?;
         // Do not publish a fingerprint under the old identity if the file
         // changed during the decode. The same guard also prevents returning it.
         if measured_identity(path, stats)? != identity {

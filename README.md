@@ -362,3 +362,34 @@ The library exposes `scan_excerpts_with_execution` with `ScanExecution`
 and a synchronous thread-safe progress observer. Existing library entry
 points remain sequential by default. No persistent index or cache pruning
 is introduced by this increment.
+
+### Decoder performance experiments
+
+The fingerprint stage reports duration-weighted footage progress using
+the actual sampled presentation timestamps emitted by FFmpeg. Completed
+cache hits and failures count as resolved work, but not decoded footage
+throughput. The ETA uses recent aggregate decoded video seconds per wall
+second; it is a stage-only estimate and assumes unresolved footage needs
+decoding, so future cache hits, uneven codecs and stream/container duration
+differences can change it. Sampled fps measures retained samples, not all
+frames decoded by FFmpeg. A quiet worker is not automatically killed.
+
+The default software RGB-first profile remains cache-compatible with
+alpha.3; its showinfo output is streamed and checksums are disabled
+because only timestamps are used. Two opt-in experimental controls:
+
+```sh
+uncopy find-excerpts --jobs 8 --scale-first --cache-dir ./uncopy-cache ./Videos
+uncopy find-excerpts --jobs 4 --hwaccel d3d11va --cache-dir ./uncopy-cache ./Videos
+```
+
+Scale-first allows FFmpeg to combine resizing and RGB conversion rather
+than forcing conversion at full resolution. It may change thumbnail
+pixels and matching recall, so the reference remains the default.
+Hardware modes request FFmpeg acceleration (auto, d3d11va, qsv, cuda,
+vaapi); support depends on the local build, codec, drivers and device.
+FFmpeg may fall back to software or reject a requested mode. Successful
+execution does not prove GPU decoding. Hardware and scale-first profiles
+have separate cache keys; use a consistent local device/driver setup
+and a separate experimental cache when comparing results. Hardware
+execution is not validated on CI GPU hardware.

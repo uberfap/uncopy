@@ -6,8 +6,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 mod progress;
 use uncopy_core::{
-    CacheValidation, ExcerptOptions, ExcerptSampling, FileSelection, ScanExecution, ScanMetrics,
-    ScanProgress, ScanReport, SpatialMatch, TimelineSide, scan,
+    CacheValidation, DecodeOptions, ExcerptOptions, ExcerptSampling, FileSelection,
+    HardwareAcceleration, ScanExecution, ScanMetrics, ScanProgress, ScanReport, SpatialMatch,
+    TimelineSide, scan,
 };
 
 #[derive(Parser)]
@@ -97,9 +98,45 @@ struct ExecutionArgs {
     /// Disable live progress on stderr; retain final performance statistics.
     #[arg(long)]
     no_progress: bool,
+    /// Experimental combined scale and color conversion; separate cache identity.
+    #[arg(long)]
+    scale_first: bool,
+    /// Experimental FFmpeg hardware acceleration request (not guaranteed).
+    #[arg(long, value_enum, default_value = "software")]
+    hwaccel: HardwareArg,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum HardwareArg {
+    Software,
+    Auto,
+    D3d11va,
+    Qsv,
+    Cuda,
+    Vaapi,
+}
+
+impl From<HardwareArg> for HardwareAcceleration {
+    fn from(value: HardwareArg) -> Self {
+        match value {
+            HardwareArg::Software => Self::Software,
+            HardwareArg::Auto => Self::Auto,
+            HardwareArg::D3d11va => Self::D3d11va,
+            HardwareArg::Qsv => Self::Qsv,
+            HardwareArg::Cuda => Self::Cuda,
+            HardwareArg::Vaapi => Self::Vaapi,
+        }
+    }
 }
 
 impl ExecutionArgs {
+    fn decoder(self) -> DecodeOptions {
+        DecodeOptions {
+            scale_first: self.scale_first,
+            hardware: self.hwaccel.into(),
+        }
+    }
+
     fn jobs(self) -> usize {
         self.jobs
             .map(usize::from)
@@ -287,13 +324,15 @@ fn find_excerpts(
     } else {
         CacheValidation::Strict
     };
+    let decoder = execution.decoder();
     let report = execution.run(|execution| {
-        uncopy_core::scan_excerpts_with_execution(
+        uncopy_core::scan_excerpts_with_decoder(
             paths,
             options,
             cache_dir.as_deref(),
             validation,
             execution,
+            decoder,
         )
     });
     println!("Target visual sampling: {} Hz", report.sampling_hz);
@@ -463,13 +502,15 @@ fn compare_timelines(
     if options.sampling == ExcerptSampling::Adaptive {
         options.sampling = ExcerptSampling::Dense;
     }
+    let decoder = execution.decoder();
     let evidence = execution.run(|execution| {
-        uncopy_core::scan_excerpts_with_execution(
+        uncopy_core::scan_excerpts_with_decoder(
             paths,
             options,
             cache_dir.as_deref(),
             validation,
             execution,
+            decoder,
         )
     });
     let started = std::time::Instant::now();
@@ -584,12 +625,17 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
         "Scan statistics: {} workers, {} discovered, {} successfully analyzed, {} interval matches",
         metrics.jobs, metrics.discovered_files, decoded, matches
     );
+    println!("  Decoder profile: {:?}", metrics.decoder);
     for stage in &metrics.stages {
         println!("  {}: {:.3}s", stage.stage, stage.elapsed.as_secs_f64());
     }
     println!(
         "  Total scan wall time: {:.3}s",
         metrics.elapsed.as_secs_f64()
+    );
+    println!(
+        "  Source duration: {:.1}s; observed decoded timestamp extent: {:.1}s",
+        metrics.source_video_seconds, metrics.decoded_video_seconds
     );
     println!(
         "  Fingerprint buffers: {} samples, {:.2} MiB (estimated; excludes index, FFmpeg and other memory)",

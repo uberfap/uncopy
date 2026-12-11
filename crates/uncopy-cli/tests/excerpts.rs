@@ -2101,3 +2101,94 @@ fn parallel_scan_preserves_evidence_and_cache_reuse() {
     assert!(quiet.stderr.is_empty(), "{:?}", quiet);
     assert!(String::from_utf8_lossy(&quiet.stdout).contains("Reconstruct timelines"));
 }
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn decoder_profiles_isolate_cache_and_report_timestamp_progress() {
+    use std::sync::Mutex;
+    use uncopy_core::{
+        CacheValidation, DecodeOptions, ScanExecution, ScanProgress, scan_excerpts_with_decoder,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    rate_fixture_source(root, &[(98171, 48)]);
+    filtered_copy(root, "a-source.mp4", "b-rotated.mp4", "transpose=clock");
+    let paths = [root.join("a-source.mp4"), root.join("b-rotated.mp4")];
+    let cache_dir = root.join("cache");
+    let options = ExcerptOptions {
+        sampling: ExcerptSampling::Dense,
+        ..Default::default()
+    };
+    let events = Mutex::new(Vec::new());
+    let observe = |event| events.lock().unwrap().push(event);
+    let scan = |decoder| {
+        scan_excerpts_with_decoder(
+            &paths,
+            options,
+            Some(&cache_dir),
+            CacheValidation::Strict,
+            ScanExecution {
+                jobs: 2,
+                progress: Some(&observe),
+            },
+            decoder,
+        )
+    };
+    let reference = scan(DecodeOptions::default());
+    assert!(reference.issues.is_empty(), "{:?}", reference.issues);
+    assert_eq!(reference.matches.len(), 1);
+    assert_eq!(reference.cache.as_ref().unwrap().decode_attempts, 2);
+    assert!((reference.metrics.source_video_seconds - 12.0).abs() <= 0.1);
+    assert!(reference.metrics.decoded_video_seconds > 11.0);
+
+    let scaled = DecodeOptions {
+        scale_first: true,
+        ..Default::default()
+    };
+    let experimental = scan(scaled);
+    assert!(experimental.issues.is_empty(), "{:?}", experimental.issues);
+    assert_eq!(experimental.cache.as_ref().unwrap().decode_attempts, 2);
+    assert_eq!(experimental.matches.len(), 1, "{:?}", experimental.matches);
+    assert_eq!(
+        experimental.matches[0].transform,
+        reference.matches[0].transform
+    );
+    assert_eq!(
+        experimental.matches[0].aligned_positions,
+        reference.matches[0].aligned_positions
+    );
+    assert_eq!(experimental.metrics.decoder, scaled);
+    let warm = scan(scaled);
+    assert_eq!(warm.cache.as_ref().unwrap().hits, 2);
+    assert_eq!(warm.metrics.decoded_video_seconds, 0.0);
+    let original = scan(DecodeOptions::default());
+    assert_eq!(original.cache.as_ref().unwrap().hits, 2);
+    assert_eq!(
+        format!("{:?}", original.matches),
+        format!("{:?}", reference.matches)
+    );
+
+    let events = events.into_inner().unwrap();
+    assert!(
+        events.iter().any(
+            |e| matches!(e, ScanProgress::VideoPlan { total_seconds } if *total_seconds > 11.0)
+        )
+    );
+    assert!(events.iter().any(|e| matches!(e, ScanProgress::VideoProgress { seconds, samples, .. } if *seconds > 5.0 && *samples >= 40)));
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args([
+            "find-excerpts",
+            "--sampling",
+            "dense",
+            "--scale-first",
+            "--cache-dir",
+        ])
+        .arg(&cache_dir)
+        .args(&paths)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("scale_first: true"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("100.0% footage"));
+}
