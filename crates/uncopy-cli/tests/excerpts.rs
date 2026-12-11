@@ -2017,7 +2017,10 @@ fn parallel_scan_preserves_evidence_and_cache_reuse() {
         assert_eq!(serial.query_samples, concurrent.query_samples);
         assert_eq!(serial.rgb_comparisons, concurrent.rgb_comparisons);
         assert_eq!(serial.posting_candidates, concurrent.posting_candidates);
-        assert_eq!(serial.lower_bound_rejections, concurrent.lower_bound_rejections);
+        assert_eq!(
+            serial.lower_bound_rejections,
+            concurrent.lower_bound_rejections
+        );
         assert_eq!(
             concurrent.posting_candidates,
             concurrent.rgb_comparisons + concurrent.lower_bound_rejections

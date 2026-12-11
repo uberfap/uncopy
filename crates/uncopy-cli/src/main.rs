@@ -47,7 +47,7 @@ enum Command {
         output: OutputArgs,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
-    },
+,
     /// Map shared, reordered and unmatched ranges between edited videos.
     CompareTimelines {
         /// Adaptive targets 8 Hz for short edits inside longer videos.
@@ -356,93 +356,93 @@ fn find_excerpts(
         reporting::summary(&report);
     } else {
         for pair in &report.matches {
-        println!(
-            "{} and {}: {:?}",
-            progress::display_path(&pair.left), progress::display_path(&pair.right), pair.relationship
-        );
-        println!("  Transform left to right: {:?}", pair.transform);
-        println!(
-            "  Time map: right = {:.4} * left {:+.3}s",
-            pair.temporal.rate, pair.temporal.offset_seconds
-        );
-        if pair.temporal.rate != 1.0 {
+
             println!(
-                "  Left playback speed relative to right: {:.3}x (estimated)",
-                pair.temporal.rate
+                "{} and {}: {:?}",
+                progress::display_path(&pair.left),
+                progress::display_path(&pair.right),
+                pair.relationship
             );
             println!(
-                "  Maximum aligned timestamp residual: {:.3}s",
-                pair.max_time_residual_seconds()
+                "  Time map: right = {:.4} * left {:+.3}s",
+                pair.temporal.rate, pair.temporal.offset_seconds
             );
-        }
-        if pair.spatial_match != SpatialMatch::FullFrame {
-            let mode = match pair.spatial_match {
-                SpatialMatch::FullFrame => unreachable!(),
-                SpatialMatch::BlackBorder => "Black-border normalization",
-                SpatialMatch::Crop => "Crop hypothesis",
-            };
-            println!("  {mode} (displayed coordinates before transform):");
-            for (label, region) in [("Left", pair.left_region), ("Right", pair.right_region)] {
+            if pair.temporal.rate != 1.0 {
                 println!(
-                    "    {label}: x={} y={} w={} h={} on 64x64 grid ({:.1}% area)",
-                    region.x,
-                    region.y,
-                    region.width,
-                    region.height,
-                    region.area_fraction() * 100.0
+                    "  Left playback speed relative to right: {:.3}x (estimated)",
+                    pair.temporal.rate
                 );
             }
-            println!("  Excluded regions were not compared; verify before discarding.");
-        }
-        println!(
-            "  Left: {:.2}-{:.2}s ({:.1}% coverage)",
-            pair.left_interval.start_seconds,
-            pair.left_interval.end_seconds,
-            pair.left_interval.coverage * 100.0
-        );
-        println!(
-            "  Right: {:.2}-{:.2}s ({:.1}% coverage)",
-            pair.right_interval.start_seconds,
-            pair.right_interval.end_seconds,
-            pair.right_interval.coverage * 100.0
-        );
-        println!("  Mean RGB error: {:.2}/255", pair.mean_rgb_error);
-        println!("  {}", reporting::motion_text(pair));
-        if let Some(evidence) = pair.overlay {
+            if pair.spatial_match != SpatialMatch::FullFrame {
+                let mode = match pair.spatial_match {
+                    SpatialMatch::FullFrame => unreachable!(),
+                    SpatialMatch::BlackBorder => "Black-border normalization",
+                    SpatialMatch::Crop => "Crop hypothesis",
+                };
+                println!("  {mode} (displayed coordinates before transform):");
+                for (label, region) in [("Left", pair.left_region), ("Right", pair.right_region)] {
+                    println!(
+                        "    {label}: x={} y={} w={} h={} on 64x64 grid ({:.1}% area)",
+                        region.x,
+                        region.y,
+                        region.width,
+                        region.height,
+                        region.area_fraction() * 100.0
+                    );
+                }
+                println!("  Excluded regions were not compared; verify before discarding.");
+            }
             println!(
-                "  Localized visual differences: {:.1}% of matched rectangle retained; retained RGB error {:.2}/255",
-                evidence.retained_fraction() * 100.0,
-                evidence.retained_mean_rgb_error
+                "  Left: {:.2}-{:.2}s ({:.1}% coverage)",
+                pair.left_interval.start_seconds,
+                pair.left_interval.end_seconds,
+                pair.left_interval.coverage * 100.0
             );
-            println!("  Differing tiles (right region after alignment; X = difference):");
-            for y in 0..4 {
-                let row: String = (0..4)
-                    .map(|x| {
-                        if evidence.differing_tiles & (1 << (y * 4 + x)) != 0 {
-                            'X'
-                        } else {
-                            '.'
-                        }
-                    })
-                    .collect();
-                println!("    {row}");
+            println!(
+                "  Right: {:.2}-{:.2}s ({:.1}% coverage)",
+                pair.right_interval.start_seconds,
+                pair.right_interval.end_seconds,
+                pair.right_interval.coverage * 100.0
+            );
+            println!("  Mean RGB error: {:.2}/255", pair.mean_rgb_error);
+            println!("  {}", reporting::motion_text(pair));
+            if let Some(evidence) = pair.overlay {
+                println!(
+                    "  Localized visual differences: {:.1}% of matched rectangle retained; retained RGB error {:.2}/255",
+                    evidence.retained_fraction() * 100.0,
+                    evidence.retained_mean_rgb_error
+                );
+                println!("  Differing tiles (right region after alignment; X = difference):");
+                for y in 0..4 {
+                    let row: String = (0..4)
+                        .map(|x| {
+                            if evidence.differing_tiles & (1 << (y * 4 + x)) != 0 {
+                                'X'
+                            } else {
+                                '.'
+                            }
+                        })
+                        .collect();
+                    println!("    {row}");
+                }
+                if pair.ambiguous {
+                println!("  Ambiguous: overlapping alternative alignment(s)");
+            }
+            let count = pair.aligned_positions.len();
+            println!(
+                "  {count} aligned samples ({} Hz evidence; approximate boundaries):",
+                pair.sampling_hz
+            );
+            // Preserve the first and last evidence point even for long intervals.
+            for i in 0..count.min(8) {
+                let index = i * (count - 1) / (count.min(8) - 1).max(1);
+                let (left, right) = pair.aligned_positions[index];
+                println!("    {left:.2}s <-> {right:.2}s");
+            }
             }
             println!("  Localized differences are not proof of an overlay or safe deletion.");
         }
-        if pair.ambiguous {
-            println!("  Ambiguous: overlapping alternative alignment(s)");
-        }
-        let count = pair.aligned_positions.len();
-        println!(
-            "  {count} aligned samples ({} Hz evidence; approximate boundaries):",
-            pair.sampling_hz
-        );
-        // Preserve the first and last evidence point even for long intervals.
-        for i in 0..count.min(8) {
-            let index = i * (count - 1) / (count.min(8) - 1).max(1);
-            let (left, right) = pair.aligned_positions[index];
-            println!("    {left:.2}s <-> {right:.2}s");
-        }
+
     }
     }
     if report.matches.is_empty() {
@@ -451,7 +451,10 @@ fn find_excerpts(
     let status = report_excerpt_diagnostics(&report);
     if let Some(path) = output.json_report {
         if let Err(error) = reporting::export(&path, &report) {
-            eprintln!("uncopy: could not export {}: {error}", progress::display_path(&path));
+            eprintln!(
+                "uncopy: could not export {}: {error}",
+                progress::display_path(&path)
+            );
             return ExitCode::FAILURE;
         }
         println!("JSON evidence written to {}", progress::display_path(&path));
