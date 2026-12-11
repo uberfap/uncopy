@@ -122,3 +122,58 @@ pub(super) fn save(
     temp.persist(destination).map_err(|error| error.error)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inventory_round_trip_rejects_changed_metadata_and_decoder_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source");
+        fs::write(&path, b"source bytes").unwrap();
+        let store = Store {
+            dir: dir.path().join("cache"),
+            decoder: blake3::hash(b"decoder A"),
+        };
+        let identity = content_identity(&path).unwrap();
+        save(&store, &path, identity, 3.5).unwrap();
+        let (loaded, duration) = load(&store, &path).unwrap().unwrap();
+        assert!(loaded == identity);
+        assert_eq!(duration, 3.5);
+
+        let other = Store {
+            dir: store.dir.clone(),
+            decoder: blake3::hash(b"decoder B"),
+        };
+        assert!(load(&other, &path).unwrap().is_none());
+
+        let renamed = dir.path().join("renamed");
+        fs::rename(&path, &renamed).unwrap();
+        assert!(load(&store, &renamed).unwrap().is_none());
+        fs::rename(&renamed, &path).unwrap();
+        fs::write(&path, b"different length").unwrap();
+        assert!(load(&store, &path).unwrap().is_none());
+
+        let entry = location(&store, key(&store, &path));
+        let mut bytes = fs::read(&entry).unwrap();
+        bytes[72] ^= 1;
+        fs::write(entry, bytes).unwrap();
+        assert!(load(&store, &path).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn distinct_non_utf8_paths_do_not_share_inventory_keys() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let store = Store {
+            dir: PathBuf::new(),
+            decoder: blake3::hash(b"decoder"),
+        };
+        let a = Path::new(OsStr::from_bytes(b"video-\xff.mp4"));
+        let b = Path::new(OsStr::from_bytes(b"video-\xfe.mp4"));
+        assert_eq!(a.to_string_lossy(), b.to_string_lossy());
+        assert_ne!(key(&store, a), key(&store, b));
+    }
+}
