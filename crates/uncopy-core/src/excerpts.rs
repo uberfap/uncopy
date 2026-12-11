@@ -15,6 +15,7 @@ const MAX_DISTANCE: u32 = 16 * BYTES as u32;
 const MAX_POSTINGS: usize = 1024;
 type Frame = [u8; BYTES];
 type Posting = (usize, usize);
+type Vote = (usize, VisualTransform, i64);
 
 /// Apply this transformation to the left file's displayed image to align
 /// it with the right file. Reflections are not rotations.
@@ -271,7 +272,7 @@ pub fn scan_excerpts(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> Excer
                 continue;
             }
         };
-        let mut votes: BTreeMap<(usize, VisualTransform, i64), usize> = BTreeMap::new();
+        let mut votes: BTreeMap<Vote, usize> = BTreeMap::new();
         for sample in &clip.samples {
             if !informative(&sample.frame) {
                 continue;
@@ -480,10 +481,7 @@ mod tests {
         let cw = VisualTransform::Rotate90Clockwise.apply(&frame);
         assert_eq!(cw[(SIDE - 1) * 3], 255);
         assert_eq!(VisualTransform::Rotate270Clockwise.apply(&cw), frame);
-        assert_eq!(
-            VisualTransform::Rotate180.apply(&frame)[BYTES - 3],
-            255
-        );
+        assert_eq!(VisualTransform::Rotate180.apply(&frame)[BYTES - 3], 255);
         assert_eq!(
             VisualTransform::ReflectVertical.apply(&frame)[(SIDE - 1) * SIDE * 3],
             255

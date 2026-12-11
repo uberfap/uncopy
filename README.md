@@ -60,6 +60,35 @@ for review. A pair can have different audio or subtitles. Static slides,
 cropped videos, and edited timelines can be missed. Changes between samples
 can also go undetected.
 
+## Find shared video intervals and rotated excerpts
+
+```sh
+uncopy find-excerpts ./Videos ./Backups
+```
+
+With FFmpeg and ffprobe on PATH, this experimental scan decodes each video
+once and indexes timestamped RGB thumbnails, approximately four per second.
+It searches for matching intervals without requiring similar durations. It
+recognizes quarter-turn rotations and horizontal and vertical reflections
+of displayed pixels. The transform describes how to align the left file
+with the right file, after applying each file's display metadata.
+
+The report gives approximate intervals, separate coverage percentages and
+aligned playback positions, and flags overlapping alternative alignments.
+A short excerpt can have nearly complete coverage while its source has
+very little coverage. A shared intro alone is not a full-length match.
+Even a full-length visual candidate is not a deletion recommendation:
+audio, subtitles and differences between samples may be significant.
+
+There is no ten-second cutoff. Clips of five or six seconds are part of the
+regression suite. The current matcher requires at least eight informative
+aligned samples and temporal variation; very short, static or low-detail
+clips may be missed. Sampling, repetitive content, common-band suppression
+and re-encoding can also cause misses or false positives. Crop, speed
+changes and combined rotation/reflection are not yet supported. Times are
+relative to the first decoded video frame, and are not frame-exact.
+Coverage is relative to container duration.
+
 ## Compare audio across containers
 
 ```sh

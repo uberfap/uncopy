@@ -15,6 +15,17 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
+For changes to video matching, also run the generated-media regression
+suite with FFmpeg and ffprobe installed:
+
+```sh
+cargo test --locked -p uncopy-cli --test excerpts -- --ignored --nocapture
+```
+
+These tests are explicitly ignored in the default suite because they require
+external media tools. Running the command above fails if either is missing.
+Fixtures are generated in a temporary directory, not checked into Git.
+
 Keep each commit buildable. In the pull request, describe the user-visible
 change and how you checked it. For scanner bugs, include the operating system,
 command, expected grouping, and a small example directory layout.
