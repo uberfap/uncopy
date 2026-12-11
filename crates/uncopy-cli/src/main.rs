@@ -2,10 +2,12 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+mod progress;
 use uncopy_core::{
     CacheValidation, ExcerptOptions, ExcerptSampling, FileSelection, ScanReport, SpatialMatch,
-    TimelineSide, scan,
+    ScanExecution, ScanMetrics, ScanProgress, TimelineSide, scan,
 };
 
 #[derive(Parser)]
@@ -37,6 +39,8 @@ enum Command {
         /// Trust unchanged file metadata to skip source hashing and probing.
         #[arg(long, requires = "cache_dir")]
         fast_cache: bool,
+        #[command(flatten)]
+        execution: ExecutionArgs,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
@@ -60,6 +64,8 @@ enum Command {
         /// Trust unchanged file metadata to skip source hashing and probing.
         #[arg(long, requires = "cache_dir")]
         fast_cache: bool,
+        #[command(flatten)]
+        execution: ExecutionArgs,
         /// Also summarize coverage against all directly matched library peers.
         #[arg(long)]
         library_summary: bool,
@@ -81,6 +87,31 @@ enum Command {
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
+}
+
+#[derive(Args, Clone, Copy)]
+struct ExecutionArgs {
+    /// Concurrent file workers (default: up to four logical CPUs).
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..=32))]
+    jobs: Option<u16>,
+    /// Disable live progress on stderr; retain final performance statistics.
+    #[arg(long)]
+    no_progress: bool,
+}
+
+impl ExecutionArgs {
+    fn jobs(self) -> usize {
+        self.jobs.map(usize::from).unwrap_or_else(|| {
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+        })
+    }
+
+    fn run<T>(self, scan: impl FnOnce(ScanExecution<'_>) -> T) -> T {
+        if self.no_progress {
+            return scan(ScanExecution { jobs: self.jobs(), progress: None });
+        }
+        progress::run(self.jobs(), scan)
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -110,6 +141,7 @@ fn main() -> ExitCode {
             rate_search,
             cache_dir,
             fast_cache,
+            execution,
         } => find_excerpts(
             paths,
             ExcerptOptions {
@@ -120,6 +152,7 @@ fn main() -> ExitCode {
             },
             cache_dir,
             fast_cache,
+            execution,
         ),
         Command::CompareTimelines {
             paths,
@@ -129,6 +162,7 @@ fn main() -> ExitCode {
             rate_search,
             cache_dir,
             fast_cache,
+            execution,
             library_summary,
         } => compare_timelines(
             paths,
@@ -141,6 +175,7 @@ fn main() -> ExitCode {
             library_summary,
             cache_dir,
             fast_cache,
+            execution,
         ),
         Command::SimilarVideos { paths } => {
             let report = uncopy_core::scan_videos(paths);
@@ -242,18 +277,16 @@ fn find_excerpts(
     options: ExcerptOptions,
     cache_dir: Option<PathBuf>,
     fast_cache: bool,
+    execution: ExecutionArgs,
 ) -> ExitCode {
     let validation = if fast_cache {
         CacheValidation::Fast
     } else {
         CacheValidation::Strict
     };
-    let report = match cache_dir {
-        Some(dir) => {
-            uncopy_core::scan_excerpts_cached_with_validation(paths, options, dir, validation)
-        }
-        None => uncopy_core::scan_excerpts_with_options(paths, options),
-    };
+    let report = execution.run(|execution| {
+        uncopy_core::scan_excerpts_with_execution(paths, options, cache_dir.as_deref(), validation, execution)
+    });
     println!("Target visual sampling: {} Hz", report.sampling_hz);
     for pair in &report.matches {
         println!(
@@ -350,6 +383,7 @@ fn find_excerpts(
 }
 
 fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
+    print_metrics(&report.metrics, report.video_durations.len(), report.matches.len());
     if let Some(cache) = &report.cache {
         println!(
             "Fingerprint cache: {} hits, {} misses, {} decode attempts, {} writes, {} bypassed",
@@ -405,18 +439,31 @@ fn compare_timelines(
     library_summary: bool,
     cache_dir: Option<PathBuf>,
     fast_cache: bool,
+    execution: ExecutionArgs,
 ) -> ExitCode {
     let validation = if fast_cache {
         CacheValidation::Fast
     } else {
         CacheValidation::Strict
     };
-    let report = match cache_dir {
-        Some(dir) => {
-            uncopy_core::scan_timelines_cached_with_validation(paths, options, dir, validation)
-        }
-        None => uncopy_core::scan_timelines_with_options(paths, options),
-    };
+    let mut options = options;
+    if options.sampling == ExcerptSampling::Adaptive {
+        options.sampling = ExcerptSampling::Dense;
+    }
+    let evidence = execution.run(|execution| {
+        uncopy_core::scan_excerpts_with_execution(paths, options, cache_dir.as_deref(), validation, execution)
+    });
+    let started = std::time::Instant::now();
+    if !execution.no_progress {
+        eprintln!("uncopy: reconstructing timelines");
+    }
+    let pairs = uncopy_core::build_timelines(&evidence);
+    let elapsed = started.elapsed();
+    let mut report = uncopy_core::TimelineReport { evidence, pairs };
+    report.evidence.metrics.stages.push(uncopy_core::StageTiming {
+        stage: "Reconstruct timelines", elapsed,
+    });
+    report.evidence.metrics.elapsed += elapsed;
     println!("Target visual sampling: {} Hz", report.evidence.sampling_hz);
     for pair in &report.pairs {
         println!(
@@ -506,4 +553,20 @@ fn write_timeline_side(label: &str, side: &TimelineSide) {
             ids,
         );
     }
+}
+
+fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
+    println!(
+        "Scan statistics: {} workers, {} discovered, {} successfully analyzed, {} interval matches",
+        metrics.jobs, metrics.discovered_files, decoded, matches
+    );
+    for stage in &metrics.stages {
+        println!("  {}: {:.3}s", stage.stage, stage.elapsed.as_secs_f64());
+    }
+    println!("  Total scan wall time: {:.3}s", metrics.elapsed.as_secs_f64());
+    println!(
+        "  Fingerprint buffers: {} samples, {:.2} MiB (estimated; excludes index, FFmpeg and other memory)",
+        metrics.fingerprint_samples,
+        metrics.fingerprint_bytes as f64 / (1024.0 * 1024.0)
+    );
 }
