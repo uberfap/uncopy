@@ -207,23 +207,40 @@ fn refine_region(
 ) -> VisualRegion {
     let mut best = initial;
     let mut score = region_score(best, transform, anchors);
-    // Coordinate descent from a retrieved coarse rectangle. Refine both
-    // positions and dimensions, including asymmetric edges, at 1/64 steps.
-    for delta in [4_i16, 2, 1] {
-        for _ in 0..2 {
-            for axis in 0..4 {
-                for sign in [-1, 1] {
-                    let mut candidate = edges(best);
-                    let edge = i16::from(candidate[axis]) + sign * delta;
-                    let Ok(edge) = u8::try_from(edge) else {
-                        continue;
-                    };
-                    candidate[axis] = edge;
-                    if let Some(region) = region_from_edges(candidate) {
-                        let next = region_score(region, transform, anchors);
-                        if next < score {
-                            score = next;
-                            best = region;
+    // Search coordinated moves as well as single-edge moves. Changing
+    // both opposing edges together avoids local minima when position
+    // and size are correlated. Start with a two-cell neighborhood so a
+    // nearly correct coarse rectangle is not lost to a large step.
+    for delta in [2_i16, 4, 2, 1] {
+        if score == 0 {
+            break;
+        }
+        let center = edges(best);
+        for first in 0..4 {
+            for second in first..4 {
+                for sign_a in [-1, 1] {
+                    for sign_b in [-1, 1] {
+                        let mut candidate = center;
+                        let a = i16::from(candidate[first]) + sign_a * delta;
+                        let Ok(a) = u8::try_from(a) else {
+                            continue;
+                        };
+                        candidate[first] = a;
+                        if first != second {
+                            let b = i16::from(candidate[second]) + sign_b * delta;
+                            let Ok(b) = u8::try_from(b) else {
+                                continue;
+                            };
+                            candidate[second] = b;
+                        } else if sign_b == 1 {
+                            continue;
+                        }
+                        if let Some(region) = region_from_edges(candidate) {
+                            let next = region_score(region, transform, anchors);
+                            if next < score {
+                                score = next;
+                                best = region;
+                            }
                         }
                     }
                 }
