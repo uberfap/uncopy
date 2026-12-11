@@ -22,6 +22,9 @@ enum Command {
         /// Search moderate asymmetric crops (slower, experimental).
         #[arg(long)]
         crop_search: bool,
+        /// Search bounded localized visual differences (experimental).
+        #[arg(long)]
+        overlay_search: bool,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
@@ -65,11 +68,13 @@ fn main() -> ExitCode {
             paths,
             sampling,
             crop_search,
+            overlay_search,
         } => find_excerpts(
             paths,
             ExcerptOptions {
                 sampling: sampling.into(),
                 crop_search,
+                overlay_search,
             },
         ),
         Command::SimilarVideos { paths } => {
@@ -208,6 +213,27 @@ fn find_excerpts(paths: Vec<PathBuf>, options: ExcerptOptions) -> ExitCode {
             pair.right_interval.coverage * 100.0
         );
         println!("  Mean RGB error: {:.2}/255", pair.mean_rgb_error);
+        if let Some(evidence) = pair.overlay {
+            println!(
+                "  Localized visual differences: {:.1}% of matched rectangle retained; retained RGB error {:.2}/255",
+                evidence.retained_fraction() * 100.0,
+                evidence.retained_mean_rgb_error
+            );
+            println!("  Differing tiles (right region after alignment; X = difference):");
+            for y in 0..4 {
+                let row: String = (0..4)
+                    .map(|x| {
+                        if evidence.differing_tiles & (1 << (y * 4 + x)) != 0 {
+                            'X'
+                        } else {
+                            '.'
+                        }
+                    })
+                    .collect();
+                println!("    {row}");
+            }
+            println!("  Localized differences are not proof of an overlay or safe deletion.");
+        }
         if pair.ambiguous {
             println!("  Ambiguous: overlapping alternative alignment(s)");
         }

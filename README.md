@@ -135,9 +135,30 @@ Crop hypotheses report spatial regions and mean RGB error, not calibrated
 confidence. A full-duration crop match can omit real visual content.
 Changing borders, non-black frames, captions in bars, and speed changes
 can be missed. Sampling, repetitive content, common-band suppression and
-re-encoding can also cause misses or false positives. Times are relative to the first decoded video frame and are
-not frame-exact.
+re-encoding can also cause misses or false positives. Times are relative to
+the first decoded video frame and are not frame-exact.
 Coverage is relative to container duration.
+
+### Localized visual differences (experimental)
+
+```sh
+uncopy find-excerpts --overlay-search ./Videos
+```
+
+This optional pass retrieves candidates from independent quadrant and global
+fingerprint bands. It verifies at least 12 of 16 image tiles per aligned
+sample, requires a consistent set of at least 12 tiles throughout the
+interval, and requires temporal variation in that retained area. The report
+includes a 4×4 map of differing tiles in the right-hand matched rectangle,
+the retained area fraction and retained mean RGB error. Full-frame RGB
+error is still reported. A localized difference might be a logo, subtitle,
+watermark, edit, or genuine changed content; it is not classified or safe
+to discard. The extra pass uses the existing decoded thumbnails, including
+border-normalized views, without another decode. It does not jointly search
+arbitrary crops and overlays. Large, diffuse or moving differences can be
+missed, and shared backgrounds or compression may produce false positives.
+Small differences below the local threshold may not be marked. The retained
+area is measured within the matched rectangle, not the entire source image.
 
 ## Compare audio across containers
 

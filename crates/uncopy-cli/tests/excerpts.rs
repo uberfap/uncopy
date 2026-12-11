@@ -863,6 +863,7 @@ fn crop_pair(root: &Path, a: &str, b: &str) -> uncopy_core::ExcerptReport {
         ExcerptOptions {
             sampling: ExcerptSampling::Standard,
             crop_search: true,
+            ..Default::default()
         },
     );
     assert!(report.issues.is_empty(), "{:?}", report.issues);
@@ -981,4 +982,170 @@ fn crop_search_rejects_unrelated_videos_and_preserves_full_frame_evidence() {
     assert!(report.matches[0].left_region.is_full_frame());
     assert!(report.matches[0].right_region.is_full_frame());
     assert!(!report.matches[0].ambiguous);
+}
+
+fn overlay_pair(root: &Path, a: &str, b: &str) -> uncopy_core::ExcerptReport {
+    let report = scan_excerpts_with_options(
+        [root.join(a), root.join(b)],
+        ExcerptOptions {
+            overlay_search: true,
+            ..Default::default()
+        },
+    );
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    report
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn overlays_preserve_temporal_and_oriented_spatial_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    episode(root, "a-source.mp4", &[(19721, 20)]);
+    // A deliberately substantial subtitle strip changes every bottom tile.
+    // The full-frame matcher cannot reliably admit this amount of RGB error.
+    filtered_copy(
+        root,
+        "a-source.mp4",
+        "b-subtitles.mp4",
+        "drawbox=x=0:y=48:w=96:h=16:color=black:t=fill,drawtext=text=FIRST:fontsize=10:fontcolor=white:x=30:y=50:enable='lt(t,5)',drawtext=text=SECOND:fontsize=10:fontcolor=white:x=26:y=50:enable='gte(t,5)'",
+    );
+    let begin = std::time::Instant::now();
+    let report = overlay_pair(root, "a-source.mp4", "b-subtitles.mp4");
+    assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+    let m = &report.matches[0];
+    assert_eq!(
+        m.relationship,
+        VisualRelationship::FullLengthVisualCandidate
+    );
+    assert_eq!(m.transform, VisualTransform::Identity);
+    assert!(m.left_interval.coverage >= 0.9 && m.right_interval.coverage >= 0.9);
+    assert!(!m.ambiguous);
+    let overlay = m.overlay.expect("localized subtitle differences");
+    assert_eq!(overlay.differing_tiles, 0xf000, "{m:?}");
+    assert_eq!(overlay.retained_fraction(), 0.75);
+    assert!(overlay.retained_mean_rgb_error < 8.0, "{m:?}");
+    assert!(m.mean_rgb_error > overlay.retained_mean_rgb_error);
+    eprintln!(
+        "Subtitle strip: retained {:.1}% area, raw RGB error {:.2}, retained error {:.2}, scan {:?}",
+        overlay.retained_fraction() * 100.0,
+        m.mean_rgb_error,
+        overlay.retained_mean_rgb_error,
+        begin.elapsed()
+    );
+
+    // Add a logo before rotating a five-second excerpt; the mask must
+    // be reported in the unrotated source coordinates on the right.
+    ffmpeg(&[
+        "-ss",
+        "1.5",
+        "-i",
+        root.join("a-source.mp4").to_str().unwrap(),
+        "-t",
+        "5",
+        "-vf",
+        "drawbox=x=0:y=0:w=24:h=16:color=white:t=fill,drawtext=text=TV:fontsize=11:fontcolor=black:x=4:y=2,transpose=clock",
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "4",
+        "-an",
+        root.join("c-logo.mp4").to_str().unwrap(),
+    ]);
+    let report = overlay_pair(root, "a-source.mp4", "c-logo.mp4");
+    assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+    let m = &report.matches[0];
+    assert_eq!(m.relationship, VisualRelationship::LeftExcerpt);
+    assert_eq!(m.transform, VisualTransform::Rotate270Clockwise);
+    assert!(!m.ambiguous);
+    assert!(m.left_interval.coverage >= 0.9);
+    assert!((m.right_interval.start_seconds - 1.5).abs() <= 0.5);
+    assert!((m.right_interval.end_seconds - 6.5).abs() <= 0.5);
+    let overlay = m.overlay.expect("localized logo difference");
+    assert_eq!(overlay.differing_tiles, 1, "{m:?}");
+    assert_eq!(overlay.retained_fraction(), 0.9375);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args(["find-excerpts", "--overlay-search"])
+        .arg(root.join("a-source.mp4"))
+        .arg(root.join("c-logo.mp4"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Localized visual differences"));
+    assert!(text.contains("X..."));
+    assert!(text.contains("not proof of an overlay or safe deletion"));
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn overlay_search_rejects_shared_logos_and_excessive_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    episode(root, "a.mp4", &[(23111, 12)]);
+    episode(root, "unrelated.mp4", &[(24121, 12)]);
+    let logo = "drawbox=x=0:y=0:w=24:h=16:color=white:t=fill,drawtext=text=TV:fontsize=11:fontcolor=black:x=4:y=2";
+    filtered_copy(root, "a.mp4", "b.mp4", logo);
+    filtered_copy(root, "unrelated.mp4", "c.mp4", logo);
+    assert!(overlay_pair(root, "b.mp4", "c.mp4").matches.is_empty());
+
+    filtered_copy(
+        root,
+        "a.mp4",
+        "d.mp4",
+        "drawbox=x=0:y=0:w=96:h=32:color=white:t=fill",
+    );
+    assert!(overlay_pair(root, "a.mp4", "d.mp4").matches.is_empty());
+
+    filtered_copy(root, "a.mp4", "e.mp4", "scale=72:48");
+    let report = overlay_pair(root, "a.mp4", "e.mp4");
+    assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+    assert!(report.matches[0].overlay.is_none());
+    assert!(!report.matches[0].ambiguous);
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn translucent_watermark_on_dense_short_excerpt() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    episode(root, "a-source.mp4", &[(31711, 16)]);
+    ffmpeg(&[
+        "-ss",
+        "2",
+        "-i",
+        root.join("a-source.mp4").to_str().unwrap(),
+        "-t",
+        "1.5",
+        "-vf",
+        "drawbox=x=72:y=48:w=24:h=16:color=white@0.7:t=fill,drawtext=text=TV:fontsize=10:fontcolor=black@0.7:x=78:y=50",
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "4",
+        "-an",
+        root.join("b-watermark.mp4").to_str().unwrap(),
+    ]);
+    let report = overlay_pair(root, "a-source.mp4", "b-watermark.mp4");
+    assert_eq!(report.sampling_hz, 8);
+    assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+    let m = &report.matches[0];
+    assert_eq!(m.sampling_hz, 8);
+    assert_eq!(m.relationship, VisualRelationship::LeftExcerpt);
+    assert_eq!(m.transform, VisualTransform::Identity);
+    assert!(!m.ambiguous);
+    assert!(m.left_interval.coverage >= 0.9);
+    assert!((m.right_interval.start_seconds - 2.0).abs() <= 0.25);
+    assert!((m.right_interval.end_seconds - 3.5).abs() <= 0.25);
+    let overlay = m.overlay.expect("localized translucent watermark");
+    assert_eq!(overlay.differing_tiles, 1 << 15, "{m:?}");
+    assert_eq!(overlay.retained_fraction(), 0.9375);
+    eprintln!(
+        "1.5-second watermark: {} aligned samples, retained {:.1}% area, raw RGB error {:.2}, retained error {:.2}",
+        m.aligned_positions.len(),
+        overlay.retained_fraction() * 100.0,
+        m.mean_rgb_error,
+        overlay.retained_mean_rgb_error,
+    );
 }
