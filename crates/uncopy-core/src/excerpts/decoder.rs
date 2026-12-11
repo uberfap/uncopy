@@ -71,14 +71,20 @@ pub(super) struct DecodeContext<'a, 'b> {
 /// Drain stderr while FFmpeg is running. Keep exact sampled timestamps,
 /// but only a bounded diagnostic tail instead of all showinfo lines.
 pub(super) fn collect_timestamps(
-    input: impl BufRead,
+    mut input: impl BufRead,
     mut progress: impl FnMut(f64, usize),
 ) -> io::Result<(Vec<f64>, String)> {
     let mut times = Vec::new();
     let mut tail = std::collections::VecDeque::new();
     let mut last = Instant::now();
-    for line in input.lines() {
-        let line = line?;
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        if input.read_until(b'\n', &mut buffer)? == 0 {
+            break;
+        }
+        let line = String::from_utf8_lossy(&buffer);
+        let line = line.trim_end_matches(['\r', '\n']);
         if let Some(time) = line
             .split_once("pts_time:")
             .and_then(|(_, tail)| tail.split_whitespace().next())
@@ -93,7 +99,7 @@ pub(super) fn collect_timestamps(
             if tail.len() == 32 {
                 tail.pop_front();
             }
-            tail.push_back(line);
+            tail.push_back(line.to_owned());
         }
     }
     if let Some(&time) = times.last() {
@@ -115,6 +121,9 @@ mod tests {
         assert_eq!(events.first(), Some(&(0.0, 1)));
         assert_eq!(events.last(), Some(&(0.281, 3)));
         assert_eq!(tail, "header\nwarning");
+        let (times, tail) = collect_timestamps(&b"bad path \xff\npts_time:0.25\n"[..], |_, _| {}).unwrap();
+        assert_eq!(times, vec![0.25]);
+        assert!(tail.contains('\u{fffd}'));
     }
 
     #[test]

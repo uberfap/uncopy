@@ -72,6 +72,7 @@ pub struct StageTiming {
 #[derive(Debug, Default)]
 pub struct ScanMetrics {
     pub jobs: usize,
+    pub decoder: super::DecodeOptions,
     pub discovered_files: usize,
     pub fingerprint_samples: usize,
     pub source_video_seconds: f64,

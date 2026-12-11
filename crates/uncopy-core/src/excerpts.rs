@@ -601,6 +601,7 @@ pub fn scan_excerpts_with_decoder(
         ..Default::default()
     };
     report.metrics.jobs = jobs;
+    report.metrics.decoder = decoder;
     report.metrics.discovered_files = paths.len();
     report.metrics.stages.push(discovery_stage.finish());
     let inspection = Stage::new("Inspect/hash/probe", paths.len(), execution.progress);

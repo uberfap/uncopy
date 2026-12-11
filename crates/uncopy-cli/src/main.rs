@@ -625,6 +625,7 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
         "Scan statistics: {} workers, {} discovered, {} successfully analyzed, {} interval matches",
         metrics.jobs, metrics.discovered_files, decoded, matches
     );
+    println!("  Decoder profile: {:?}", metrics.decoder);
     for stage in &metrics.stages {
         println!("  {}: {:.3}s", stage.stage, stage.elapsed.as_secs_f64());
     }

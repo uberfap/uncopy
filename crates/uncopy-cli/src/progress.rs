@@ -308,3 +308,57 @@ impl Display {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn windows_paths_are_not_double_escaped() {
+        assert_eq!(
+            display_path(Path::new(r"\\?\C:\Videos\a.mp4")),
+            r"C:\Videos\a.mp4"
+        );
+        assert_eq!(
+            display_path(Path::new(r"\\?\UNC\server\Videos\a.mp4")),
+            r"\\server\Videos\a.mp4"
+        );
+        assert_eq!(display_path(Path::new("x\ny")), r"x\ny");
+    }
+
+    #[test]
+    fn cached_work_does_not_inflate_decoding_throughput() {
+        let mut display = Display::new(2);
+        display.update(ScanProgress::StageStarted {
+            stage: "Load/decode fingerprints",
+            total: 3,
+        });
+        display.update(ScanProgress::VideoPlan {
+            total_seconds: 110.0,
+        });
+        display.update(ScanProgress::VideoCompleted {
+            path: "cached.mp4".into(),
+            duration: 10.0,
+            success: true,
+        });
+        display.update(ScanProgress::VideoProgress {
+            path: "long.mp4".into(),
+            duration: 90.0,
+            seconds: 45.0,
+            samples: 360,
+        });
+        assert_eq!(display.resolved_video, 10.0);
+        assert_eq!(display.decoded_video, 0.0);
+        assert_eq!(display.video[Path::new("long.mp4")].seconds, 45.0);
+        display.update(ScanProgress::VideoCompleted {
+            path: "long.mp4".into(),
+            duration: 90.0,
+            success: true,
+        });
+        assert_eq!(display.resolved_video, 100.0);
+        assert_eq!(display.decoded_video, 45.0);
+        assert_eq!(display.decoded_samples, 360);
+        assert!(display.video.is_empty());
+    }
+}
