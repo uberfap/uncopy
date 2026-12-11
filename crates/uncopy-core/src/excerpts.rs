@@ -15,11 +15,11 @@ use std::{
 mod cache;
 mod crops;
 mod execution;
-pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming};
-use execution::{Stage, parallel_map};
-
 mod overlays;
 mod rates;
+pub use cache::{CacheValidation, FingerprintCacheStats};
+use execution::{Stage, parallel_map};
+pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming};
 pub use overlays::OverlayEvidence;
 
 const SIDE: usize = 16;
