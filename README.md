@@ -67,11 +67,14 @@ uncopy find-excerpts ./Videos ./Backups
 ```
 
 With FFmpeg and ffprobe on PATH, this experimental scan decodes each video
-once and indexes timestamped RGB thumbnails, approximately four per second.
-It searches for matching intervals without requiring similar durations. It
-recognizes quarter-turn rotations and horizontal and vertical reflections
-of displayed pixels. The transform describes how to align the left file
-with the right file, after applying each file's display metadata.
+once and indexes timestamped RGB thumbnails. By default it targets four
+samples per second, or eight when the shortest probed file is under four
+seconds. It searches for matching intervals without requiring similar
+durations and recognizes all eight orthogonal transformations of displayed
+pixels: identity, three quarter-turn rotations, horizontal and vertical
+reflections, and the two diagonal reflections (rotation combined with
+reflection). The transform describes how to align the left file with the
+right file, after applying each file's display metadata.
 
 The report gives approximate intervals, separate coverage percentages and
 aligned playback positions, and flags overlapping alternative alignments.
@@ -80,13 +83,25 @@ very little coverage. A shared intro alone is not a full-length match.
 Even a full-length visual candidate is not a deletion recommendation:
 audio, subtitles and differences between samples may be significant.
 
-There is no ten-second cutoff. Clips of five or six seconds are part of the
-regression suite. The current matcher requires at least eight informative
-aligned samples and temporal variation; very short, static or low-detail
-clips may be missed. Sampling, repetitive content, common-band suppression
-and re-encoding can also cause misses or false positives. Crop, speed
-changes and combined rotation/reflection are not yet supported. Times are
-relative to the first decoded video frame, and are not frame-exact.
+There is no ten-second cutoff. The regression suite includes excerpts of
+1, 1.5, 2, 3.5, 5 and 6 seconds as well as longer clips. At least eight
+informative aligned samples and temporal variation are still required.
+Videos with too few actual decoded frames, static or low-detail scenes,
+or sub-second durations may be missed.
+
+Use `uncopy find-excerpts --sampling dense ./Videos` to target 8 Hz even
+when every input is long, or `--sampling standard` to force 4 Hz. Adaptive
+sampling chooses the maximum cadence for the whole library. Dense scans
+also check 4 Hz alignments using the same decoded thumbnails, preserving
+matches in lower-frame-rate videos. Equivalent intervals are coalesced, and
+each match reports the cadence of its evidence. A single short clip can
+increase fingerprint memory, index size and matching work across the scan.
+The dense option does not interpolate or synthesize missing frames.
+
+Sampling, repetitive content, common-band suppression and re-encoding can
+also cause misses or false positives. Crop and speed changes are not yet
+supported. Times are relative to the first decoded video frame and are
+not frame-exact.
 Coverage is relative to container duration.
 
 ## Compare audio across containers

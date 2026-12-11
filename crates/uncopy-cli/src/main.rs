@@ -2,8 +2,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
-use uncopy_core::{FileSelection, ScanReport, scan};
+use clap::{Parser, Subcommand, ValueEnum};
+use uncopy_core::{ExcerptSampling, FileSelection, ScanReport, scan};
 
 #[derive(Parser)]
 #[command(name = "uncopy", version, about = "Find duplicate media files")]
@@ -16,6 +16,9 @@ struct Cli {
 enum Command {
     /// Find overlapping video intervals, including short rotated excerpts.
     FindExcerpts {
+        /// Control the target visual sampling rate across the scan.
+        #[arg(long, value_enum, default_value = "adaptive")]
+        sampling: SamplingArg,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
@@ -36,9 +39,26 @@ enum Command {
     },
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum SamplingArg {
+    Adaptive,
+    Standard,
+    Dense,
+}
+
+impl From<SamplingArg> for ExcerptSampling {
+    fn from(value: SamplingArg) -> Self {
+        match value {
+            SamplingArg::Adaptive => Self::Adaptive,
+            SamplingArg::Standard => Self::Standard,
+            SamplingArg::Dense => Self::Dense,
+        }
+    }
+}
+
 fn main() -> ExitCode {
     match Cli::parse().command {
-        Command::FindExcerpts { paths } => find_excerpts(paths),
+        Command::FindExcerpts { paths, sampling } => find_excerpts(paths, sampling.into()),
         Command::SimilarVideos { paths } => {
             let report = uncopy_core::scan_videos(paths);
             for pair in &report.matches {
@@ -134,8 +154,9 @@ fn write_matches(report: &ScanReport, mut output: impl Write) -> io::Result<()> 
     Ok(())
 }
 
-fn find_excerpts(paths: Vec<PathBuf>) -> ExitCode {
-    let report = uncopy_core::scan_excerpts(paths);
+fn find_excerpts(paths: Vec<PathBuf>, sampling: ExcerptSampling) -> ExitCode {
+    let report = uncopy_core::scan_excerpts_with_sampling(paths, sampling);
+    println!("Target visual sampling: {} Hz", report.sampling_hz);
     for pair in &report.matches {
         println!(
             "{:?} and {:?}: {:?}",
@@ -158,7 +179,10 @@ fn find_excerpts(paths: Vec<PathBuf>) -> ExitCode {
             println!("  Ambiguous: overlapping alternative alignment(s)");
         }
         let count = pair.aligned_positions.len();
-        println!("  {count} aligned samples (approximate quarter-second resolution):");
+        println!(
+            "  {count} aligned samples ({} Hz evidence; approximate boundaries):",
+            pair.sampling_hz
+        );
         // Preserve the first and last evidence point even for long intervals.
         for i in 0..count.min(8) {
             let index = i * (count - 1) / (count.min(8) - 1).max(1);

@@ -6,7 +6,10 @@ use std::{
     process::Command,
 };
 
-use uncopy_core::{VisualRelationship, VisualTransform, scan_excerpts};
+use uncopy_core::{
+    ExcerptSampling, VisualRelationship, VisualTransform, scan_excerpts,
+    scan_excerpts_with_sampling,
+};
 
 fn ffmpeg(args: &[&str]) {
     let result = Command::new("ffmpeg")
@@ -29,8 +32,8 @@ fn ffmpeg(args: &[&str]) {
     );
 }
 
-fn write_scenes(root: &Path, segments: &[(u32, usize)]) {
-    // At 8 fps, every four frames form an independent asymmetric scene.
+fn write_scenes(root: &Path, segments: &[(u32, usize)], frames_per_scene: usize) {
+    // At 8 fps, each scene occupies the requested number of frames.
     // Separate seeds and segment boundaries make shared material reproducible.
     let mut raw = BufWriter::new(File::create(root.join("source.rgb")).unwrap());
     for &(mut state, count) in segments {
@@ -48,7 +51,7 @@ fn write_scenes(root: &Path, segments: &[(u32, usize)]) {
                     frame.extend_from_slice(&cells[(y / 16) * 6 + x / 16]);
                 }
             }
-            for _ in 0..4 {
+            for _ in 0..frames_per_scene {
                 raw.write_all(&frame).unwrap();
             }
         }
@@ -57,7 +60,7 @@ fn write_scenes(root: &Path, segments: &[(u32, usize)]) {
 }
 
 fn source(root: &Path) {
-    write_scenes(root, &[(42, 180)]);
+    write_scenes(root, &[(42, 180)], 4);
     ffmpeg(&[
         "-f",
         "rawvideo",
@@ -80,7 +83,7 @@ fn source(root: &Path) {
 // This separate fixture set deliberately uses different seeds, durations,
 // segment layouts and audio. It is not representative of natural footage.
 fn episode(root: &Path, name: &str, segments: &[(u32, usize)]) {
-    write_scenes(root, segments);
+    write_scenes(root, segments, 4);
     ffmpeg(&[
         "-f",
         "rawvideo",
@@ -419,4 +422,232 @@ fn shared_intros_and_repeated_material_do_not_imply_duplicate_files() {
     std::fs::copy(root.join("f.mp4"), root.join("g.mp4")).unwrap();
     // An informative but static picture is not temporal evidence.
     assert!(compare_pair(root, "f.mp4", "g.mp4").matches.is_empty());
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn detects_both_diagonal_reflections_of_rectangular_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    episode(root, "a.mp4", &[(911, 12)]);
+    for (name, filter, transform) in [
+        (
+            "b.mp4",
+            "transpose=clock,hflip",
+            VisualTransform::ReflectMainDiagonal,
+        ),
+        (
+            "c.mp4",
+            "transpose=clock,vflip",
+            VisualTransform::ReflectAntiDiagonal,
+        ),
+    ] {
+        ffmpeg(&[
+            "-i",
+            root.join("a.mp4").to_str().unwrap(),
+            "-vf",
+            filter,
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "3",
+            "-c:a",
+            "copy",
+            root.join(name).to_str().unwrap(),
+        ]);
+        let report = compare_pair(root, "a.mp4", name);
+        assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+        let m = &report.matches[0];
+        assert_eq!(m.transform, transform);
+        assert_eq!(
+            m.relationship,
+            VisualRelationship::FullLengthVisualCandidate
+        );
+        assert!(!m.ambiguous);
+        assert!(m.left_interval.coverage >= 0.9);
+        assert!(m.right_interval.coverage >= 0.9);
+    }
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn adaptive_sampling_finds_one_second_and_other_short_excerpts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Distinct scenes at every decoded frame make the one-second fixture
+    // informative; this does not imply all one-second clips are matchable.
+    write_scenes(root, &[(1237, 208)], 1);
+    let source = root.join("a-source.mp4");
+    ffmpeg(&[
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "rgb24",
+        "-video_size",
+        "96x64",
+        "-framerate",
+        "8",
+        "-i",
+        root.join("source.rgb").to_str().unwrap(),
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "3",
+        source.to_str().unwrap(),
+    ]);
+    let cases: [(f64, f64, &str, VisualTransform); 6] = [
+        (
+            1.0,
+            0.125,
+            "transpose=clock,hflip",
+            VisualTransform::ReflectMainDiagonal,
+        ),
+        (
+            1.5,
+            2.375,
+            "transpose=clock,vflip",
+            VisualTransform::ReflectAntiDiagonal,
+        ),
+        (2.0, 5.125, "hflip", VisualTransform::ReflectHorizontal),
+        (
+            3.5,
+            9.375,
+            "transpose=clock",
+            VisualTransform::Rotate270Clockwise,
+        ),
+        (5.0, 14.125, "null", VisualTransform::Identity),
+        (6.0, 19.875, "hflip,vflip", VisualTransform::Rotate180),
+    ];
+    for (i, (duration, start, filter, _)) in cases.iter().enumerate() {
+        ffmpeg(&[
+            "-ss",
+            &start.to_string(),
+            "-i",
+            source.to_str().unwrap(),
+            "-t",
+            &duration.to_string(),
+            "-vf",
+            filter,
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "3",
+            root.join(format!("b-{i}.mp4")).to_str().unwrap(),
+        ]);
+    }
+
+    let begin = std::time::Instant::now();
+    let report = scan_excerpts([root]);
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    assert_eq!(report.sampling_hz, 8);
+    assert_eq!(report.matches.len(), cases.len(), "{:?}", report.matches);
+    let mut maximum_boundary_error = 0.0_f64;
+    for (i, (duration, start, _, transform)) in cases.into_iter().enumerate() {
+        let name = format!("b-{i}.mp4");
+        let matches: Vec<_> = report
+            .matches
+            .iter()
+            .filter(|m| m.left.ends_with(&name))
+            .collect();
+        assert_eq!(matches.len(), 1, "{name}: {matches:?}");
+        let m = matches[0];
+        assert_eq!(m.right, source.canonicalize().unwrap());
+        assert_eq!(m.relationship, VisualRelationship::LeftExcerpt);
+        assert_eq!(m.transform, transform);
+        assert!(!m.ambiguous);
+        assert!(m.left_interval.coverage >= 0.875);
+        for error in [
+            m.left_interval.start_seconds.abs(),
+            (m.left_interval.end_seconds - duration).abs(),
+            (m.right_interval.start_seconds - start).abs(),
+            (m.right_interval.end_seconds - start - duration).abs(),
+        ] {
+            maximum_boundary_error = maximum_boundary_error.max(error);
+            assert!(error <= 0.25, "{name}: boundary error {error}s");
+        }
+        assert!(m.aligned_positions.len() >= 8);
+    }
+    eprintln!(
+        "6 dense excerpts, {} reported, maximum boundary error {:.3}s, scan {:?}",
+        report.matches.len(),
+        maximum_boundary_error,
+        begin.elapsed()
+    );
+
+    let one_second = root.join("b-0.mp4");
+    let standard = scan_excerpts_with_sampling([&source, &one_second], ExcerptSampling::Standard);
+    assert_eq!(standard.sampling_hz, 4);
+    assert!(standard.issues.is_empty());
+    assert!(standard.matches.is_empty());
+    let dense = scan_excerpts_with_sampling([&source, &one_second], ExcerptSampling::Dense);
+    assert_eq!(dense.sampling_hz, 8);
+    assert!(dense.issues.is_empty());
+    assert_eq!(dense.matches.len(), 1);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args(["find-excerpts", "--sampling", "dense"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Target visual sampling: 8 Hz"));
+    assert!(text.contains("ReflectMainDiagonal"));
+    assert!(text.contains("ReflectAntiDiagonal"));
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn dense_sampling_preserves_four_fps_matches_in_mixed_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    episode(root, "temporary.mp4", &[(7891, 16)]);
+    let a = root.join("a.mp4");
+    let b = root.join("b.mp4");
+    let c = root.join("c.mp4");
+    ffmpeg(&[
+        "-i",
+        root.join("temporary.mp4").to_str().unwrap(),
+        "-vf",
+        "fps=4",
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "3",
+        "-an",
+        a.to_str().unwrap(),
+    ]);
+    std::fs::remove_file(root.join("temporary.mp4")).unwrap();
+    ffmpeg(&[
+        "-i",
+        a.to_str().unwrap(),
+        "-vf",
+        "scale=72:48",
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "5",
+        b.to_str().unwrap(),
+    ]);
+    episode(root, "c.mp4", &[(9991, 2)]);
+
+    let standard = scan_excerpts_with_sampling([&a, &b, &c], ExcerptSampling::Standard);
+    assert!(standard.issues.is_empty());
+    assert_eq!(standard.matches.len(), 1);
+    let adaptive = scan_excerpts([root]);
+    assert!(adaptive.issues.is_empty(), "{:?}", adaptive.issues);
+    assert_eq!(adaptive.sampling_hz, 8);
+    assert_eq!(adaptive.matches.len(), 1, "{:?}", adaptive.matches);
+    let m = &adaptive.matches[0];
+    assert_eq!(m.left, b.canonicalize().unwrap());
+    assert_eq!(m.right, a.canonicalize().unwrap());
+    assert_eq!(m.sampling_hz, 4);
+    assert_eq!(m.transform, VisualTransform::Identity);
+    assert_eq!(
+        m.relationship,
+        VisualRelationship::FullLengthVisualCandidate
+    );
+    assert!(!m.ambiguous);
+    assert!(m.left_interval.coverage >= 0.9);
+    assert!(m.right_interval.coverage >= 0.9);
 }

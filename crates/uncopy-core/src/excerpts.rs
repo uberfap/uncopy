@@ -10,7 +10,9 @@ use std::{
 
 const SIDE: usize = 16;
 const BYTES: usize = SIDE * SIDE * 3;
-const STEP: f64 = 0.25;
+const STANDARD_HZ: u32 = 4;
+const DENSE_HZ: u32 = 8;
+const SHORT_CLIP_SECONDS: f64 = 4.0;
 const MAX_DISTANCE: u32 = 16 * BYTES as u32;
 const MAX_POSTINGS: usize = 1024;
 type Frame = [u8; BYTES];
@@ -27,16 +29,22 @@ pub enum VisualTransform {
     Rotate270Clockwise,
     ReflectHorizontal,
     ReflectVertical,
+    /// Reflect across the top-left to bottom-right diagonal (transpose).
+    ReflectMainDiagonal,
+    /// Reflect across the top-right to bottom-left diagonal.
+    ReflectAntiDiagonal,
 }
 
 impl VisualTransform {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::Identity,
         Self::Rotate90Clockwise,
         Self::Rotate180,
         Self::Rotate270Clockwise,
         Self::ReflectHorizontal,
         Self::ReflectVertical,
+        Self::ReflectMainDiagonal,
+        Self::ReflectAntiDiagonal,
     ];
 
     fn apply(self, frame: &Frame) -> Frame {
@@ -50,6 +58,8 @@ impl VisualTransform {
                     Self::Rotate270Clockwise => (SIDE - 1 - y, x),
                     Self::ReflectHorizontal => (SIDE - 1 - x, y),
                     Self::ReflectVertical => (x, SIDE - 1 - y),
+                    Self::ReflectMainDiagonal => (y, x),
+                    Self::ReflectAntiDiagonal => (SIDE - 1 - y, SIDE - 1 - x),
                 };
                 let from = (sy * SIDE + sx) * 3;
                 let to = (y * SIDE + x) * 3;
@@ -83,6 +93,8 @@ pub struct IntervalMatch {
     pub right: PathBuf,
     pub transform: VisualTransform,
     pub relationship: VisualRelationship,
+    /// Rate of the verification pass that produced this interval.
+    pub sampling_hz: u32,
     pub left_interval: VisualInterval,
     pub right_interval: VisualInterval,
     /// Matched decoded presentation timestamps, relative to each first frame.
@@ -91,8 +103,33 @@ pub struct IntervalMatch {
     pub ambiguous: bool,
 }
 
+/// Target sample cadence. Both files need comparable temporal density, so a
+/// scan uses one shared rate, not a higher rate only for its shortest files.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ExcerptSampling {
+    /// Select 8 Hz when any successfully probed file is shorter than 4 s.
+    #[default]
+    Adaptive,
+    /// Target 4 Hz for all files, reducing index size and verification cost.
+    Standard,
+    /// Target 8 Hz for all files, including short intervals in longer files.
+    Dense,
+}
+
+impl ExcerptSampling {
+    fn rate(self, shortest: f64) -> u32 {
+        match self {
+            Self::Adaptive if shortest < SHORT_CLIP_SECONDS => DENSE_HZ,
+            Self::Adaptive | Self::Standard => STANDARD_HZ,
+            Self::Dense => DENSE_HZ,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ExcerptReport {
+    /// Maximum target samples per second; dense scans also check at 4 Hz.
+    pub sampling_hz: u32,
     pub matches: Vec<IntervalMatch>,
     pub issues: Vec<ScanIssue>,
     /// Lookups omitted because their fingerprint band was too common.
@@ -111,7 +148,41 @@ struct Clip {
     samples: Vec<Sample>,
 }
 
-fn decode(path: PathBuf) -> io::Result<Clip> {
+// Borrow decoded thumbnails so a second cadence does not decode media again
+// or allocate a second copy of the RGB data.
+struct ClipView<'a> {
+    path: &'a Path,
+    duration: f64,
+    samples: Vec<&'a Sample>,
+}
+
+impl<'a> ClipView<'a> {
+    fn new(clip: &'a Clip, sampling_hz: u32, decoded_hz: u32) -> Self {
+        let samples = if sampling_hz == decoded_hz {
+            clip.samples.iter().collect()
+        } else {
+            let mut last_bucket = -1.0;
+            clip.samples
+                .iter()
+                .filter(|s| {
+                    let bucket = (s.time * f64::from(sampling_hz)).floor();
+                    if bucket <= last_bucket {
+                        return false;
+                    }
+                    last_bucket = bucket;
+                    true
+                })
+                .collect()
+        };
+        Self {
+            path: &clip.path,
+            duration: clip.duration,
+            samples,
+        }
+    }
+}
+
+fn probe_duration(path: &Path) -> io::Result<f64> {
     let duration_output = Command::new("ffprobe")
         .args([
             "-v",
@@ -121,16 +192,18 @@ fn decode(path: PathBuf) -> io::Result<Clip> {
             "-of",
             "default=nw=1:nk=1",
         ])
-        .arg(&path)
+        .arg(path)
         .output()?;
-    let duration = String::from_utf8_lossy(&duration_output.stdout)
+    String::from_utf8_lossy(&duration_output.stdout)
         .trim()
         .parse::<f64>()
         .ok()
         .filter(|d| d.is_finite() && *d > 0.0 && duration_output.status.success())
-        .ok_or_else(|| io::Error::other("could not probe positive container duration"))?;
+        .ok_or_else(|| io::Error::other("could not probe positive container duration"))
+}
 
-    // Select the first decoded frame in each quarter-second PTS bucket.
+fn decode(path: PathBuf, duration: f64, sampling_hz: u32) -> io::Result<Clip> {
+    // Select the first decoded frame in each PTS bucket.
     // Unlike the fps filter, select does not synthesize duplicate frames.
     // FFmpeg applies display metadata once, before the filter graph.
     // Convert to RGB before resizing to avoid orientation-dependent chroma
@@ -154,7 +227,9 @@ fn decode(path: PathBuf) -> io::Result<Clip> {
             "-sn",
             "-dn",
             "-vf",
-            r"setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*4)\,floor(prev_selected_t*4)),format=rgb24,scale=16:16:flags=area,showinfo",
+            &format!(
+                r"setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*{sampling_hz})\,floor(prev_selected_t*{sampling_hz})),format=rgb24,scale=16:16:flags=area,showinfo"
+            ),
             "-fps_mode",
             "passthrough",
             "-threads",
@@ -256,26 +331,67 @@ fn video_extension(path: &Path) -> bool {
 ///
 /// Uses one probe and one sequential decode per file. Candidate offsets are
 /// retrieved from an in-memory local fingerprint index, then verified with
-/// RGB thumbnails. Timing resolution is approximately 250 ms, not frame-exact.
+/// RGB thumbnails. Adaptive sampling uses a nominal 125 or 250 ms interval;
+/// timestamps are real decoded PTS, but the interval boundaries are approximate.
 /// Low-information frames and very common fingerprint bands are suppressed.
 /// No audio, subtitle, crop, speed-change or deletion claims are made.
 pub fn scan_excerpts(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> ExcerptReport {
+    scan_excerpts_with_sampling(roots, ExcerptSampling::Adaptive)
+}
+
+/// Discover visual intervals with an explicit sampling policy.
+pub fn scan_excerpts_with_sampling(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    sampling: ExcerptSampling,
+) -> ExcerptReport {
     let mut discovery = ScanReport::default();
     let paths = discover(roots, video_extension, &mut discovery);
     let mut report = ExcerptReport {
         issues: discovery.issues,
         ..Default::default()
     };
-    let mut clips: Vec<Clip> = Vec::new();
-    let mut index: HashMap<u16, Vec<Posting>> = HashMap::new();
+    // Probe once per file before choosing the common cadence. A dense short
+    // query cannot recover fine-grained offsets from a sparsely sampled source.
+    let mut probed = Vec::new();
+    let mut shortest = f64::INFINITY;
     for path in paths {
-        let clip = match decode(path.clone()) {
-            Ok(clip) => clip,
-            Err(error) => {
-                report.issues.push(ScanIssue { path, error });
-                continue;
+        match probe_duration(&path) {
+            Ok(duration) => {
+                shortest = shortest.min(duration);
+                probed.push((path, duration));
             }
-        };
+            Err(error) => report.issues.push(ScanIssue { path, error }),
+        }
+    }
+    report.sampling_hz = sampling.rate(shortest);
+    let mut clips = Vec::new();
+    for (path, duration) in probed {
+        match decode(path.clone(), duration, report.sampling_hz) {
+            Ok(clip) => clips.push(clip),
+            Err(error) => report.issues.push(ScanIssue { path, error }),
+        }
+    }
+
+    // Dense sampling must not regress detection of lower-frame-rate media.
+    // 4 Hz buckets are a subset of 8 Hz buckets, so both passes can reuse
+    // the same decoded PTS and thumbnails without synthesizing frames.
+    let decoded_hz = report.sampling_hz;
+    match_clips(&clips, STANDARD_HZ, decoded_hz, &mut report);
+    if decoded_hz == DENSE_HZ {
+        match_clips(&clips, DENSE_HZ, decoded_hz, &mut report);
+        report.matches = coalesce(std::mem::take(&mut report.matches));
+    }
+    report
+}
+
+fn match_clips(clips: &[Clip], sampling_hz: u32, decoded_hz: u32, report: &mut ExcerptReport) {
+    let step = 1.0 / f64::from(sampling_hz);
+    let clips: Vec<_> = clips
+        .iter()
+        .map(|clip| ClipView::new(clip, sampling_hz, decoded_hz))
+        .collect();
+    let mut index: HashMap<u16, Vec<Posting>> = HashMap::new();
+    for (current, clip) in clips.iter().enumerate() {
         let mut votes: BTreeMap<Vote, usize> = BTreeMap::new();
         for sample in &clip.samples {
             if !informative(&sample.frame) {
@@ -297,7 +413,7 @@ pub fn scan_excerpts(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> Excer
                 for (other, pos) in postings {
                     let target = &clips[other].samples[pos];
                     if distance(&frame, &target.frame) <= MAX_DISTANCE {
-                        let bin = ((target.time - sample.time) / STEP).round() as i64;
+                        let bin = ((target.time - sample.time) / step).round() as i64;
                         voted.insert((other, transform, bin));
                     }
                 }
@@ -311,33 +427,38 @@ pub fn scan_excerpts(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> Excer
         let mut candidates = Vec::new();
         for ((other, transform, bin), count) in votes {
             if count >= 6 {
-                candidates.extend(verify(&clip, &clips[other], transform, bin as f64 * STEP));
+                candidates.extend(verify(
+                    clip,
+                    &clips[other],
+                    transform,
+                    bin as f64 * step,
+                    sampling_hz,
+                ));
             }
         }
-        retain_alignments(&mut candidates);
-        report.matches.extend(candidates);
+        report.matches.extend(coalesce(candidates));
         // Keep only a bounded posting list plus one overflow sentinel.
         for (pos, sample) in clip.samples.iter().enumerate() {
             if informative(&sample.frame) {
                 for key in keys(&sample.frame) {
                     let bucket = index.entry(key).or_default();
                     if bucket.len() <= MAX_POSTINGS {
-                        bucket.push((clips.len(), pos));
+                        bucket.push((current, pos));
                     }
                 }
             }
         }
-        clips.push(clip);
     }
-    report
 }
 
 fn verify(
-    left: &Clip,
-    right: &Clip,
+    left: &ClipView<'_>,
+    right: &ClipView<'_>,
     transform: VisualTransform,
     offset: f64,
+    sampling_hz: u32,
 ) -> Vec<IntervalMatch> {
+    let step = 1.0 / f64::from(sampling_hz);
     let mut matches = Vec::new();
     let mut run: Vec<(usize, usize)> = Vec::new();
     for (i, sample) in left.samples.iter().enumerate() {
@@ -346,11 +467,11 @@ fn verify(
         }
         let frame = transform.apply(&sample.frame);
         let target = sample.time + offset;
-        let start = right.samples.partition_point(|s| s.time < target - STEP);
+        let start = right.samples.partition_point(|s| s.time < target - step);
         let best = right.samples[start..]
             .iter()
             .enumerate()
-            .take_while(|(_, s)| s.time <= target + STEP)
+            .take_while(|(_, s)| s.time <= target + step)
             .filter(|(j, s)| {
                 informative(&s.frame) && run.last().is_none_or(|&(_, prev)| start + j > prev)
             })
@@ -367,22 +488,22 @@ fn verify(
             });
         if let Some((j, _)) = best {
             if let Some(&(pi, pj)) = run.last()
-                && (sample.time - left.samples[pi].time > 2.1 * STEP
-                    || right.samples[j].time - right.samples[pj].time > 2.1 * STEP)
+                && (sample.time - left.samples[pi].time > 2.1 * step
+                    || right.samples[j].time - right.samples[pj].time > 2.1 * step)
             {
-                finish_run(left, right, transform, &run, &mut matches);
+                finish_run(left, right, transform, &run, &mut matches, sampling_hz);
                 run.clear();
             }
             run.push((i, j));
         }
     }
-    finish_run(left, right, transform, &run, &mut matches);
+    finish_run(left, right, transform, &run, &mut matches, sampling_hz);
     matches
 }
 
-fn interval(clip: &Clip, first: usize, last: usize) -> VisualInterval {
+fn interval(clip: &ClipView<'_>, first: usize, last: usize, step: f64) -> VisualInterval {
     let start_seconds = clip.samples[first].time.min(clip.duration);
-    let end_seconds = (clip.samples[last].time + STEP).min(clip.duration);
+    let end_seconds = (clip.samples[last].time + step).min(clip.duration);
     VisualInterval {
         start_seconds,
         end_seconds,
@@ -391,12 +512,14 @@ fn interval(clip: &Clip, first: usize, last: usize) -> VisualInterval {
 }
 
 fn finish_run(
-    left: &Clip,
-    right: &Clip,
+    left: &ClipView<'_>,
+    right: &ClipView<'_>,
     transform: VisualTransform,
     run: &[(usize, usize)],
     matches: &mut Vec<IntervalMatch>,
+    sampling_hz: u32,
 ) {
+    let step = 1.0 / f64::from(sampling_hz);
     // Require temporal change as well as spatial contrast. Repeated static
     // slides and black screens are not sufficient matching evidence.
     if run.len() < 8 {
@@ -410,13 +533,13 @@ fn finish_run(
     }) {
         return;
     }
-    let left_interval = interval(left, a, c);
-    let right_interval = interval(right, b, d);
+    let left_interval = interval(left, a, c, step);
+    let right_interval = interval(right, b, d, step);
     // A single missed sample is tolerated, but sparse hits cannot imply a
     // continuous matching interval.
     let span = (left_interval.end_seconds - left_interval.start_seconds)
         .max(right_interval.end_seconds - right_interval.start_seconds);
-    if run.len() as f64 * STEP < 0.75 * span {
+    if run.len() as f64 * step < 0.75 * span {
         return;
     }
     let relationship = match (
@@ -429,10 +552,11 @@ fn finish_run(
         (false, false) => VisualRelationship::SharedMaterial,
     };
     matches.push(IntervalMatch {
-        left: left.path.clone(),
-        right: right.path.clone(),
+        left: left.path.to_path_buf(),
+        right: right.path.to_path_buf(),
         transform,
         relationship,
+        sampling_hz,
         left_interval,
         right_interval,
         aligned_positions: run
@@ -454,17 +578,44 @@ fn alignment_offset(m: &IntervalMatch) -> f64 {
     offsets[offsets.len() / 2]
 }
 
-fn retain_alignments(matches: &mut Vec<IntervalMatch>) {
-    // Nearby voting bins can describe the same interval. Keep the densest
-    // evidence, not just the first bin. Distinct repeated locations survive.
-    matches.sort_by_key(|m| std::cmp::Reverse(m.aligned_positions.len()));
+// Group by the actual pair before comparing alignments. Shared material
+// must never create a transitive link between other videos.
+fn coalesce(matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
+    let mut by_pair = BTreeMap::<_, Vec<_>>::new();
+    for m in matches {
+        by_pair
+            .entry((m.left.clone(), m.right.clone()))
+            .or_default()
+            .push(m);
+    }
+    by_pair.into_values().flat_map(retain_alignments).collect()
+}
+
+fn evidence_seconds(m: &IntervalMatch) -> f64 {
+    m.aligned_positions.len() as f64 / f64::from(m.sampling_hz)
+}
+
+fn comparison_step(a: &IntervalMatch, b: &IntervalMatch) -> f64 {
+    1.0 / f64::from(a.sampling_hz.min(b.sampling_hz))
+}
+
+fn retain_alignments(mut matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
+    // Nearby voting bins and different sampling rates can describe the
+    // same interval. Compare supported seconds, not raw sample counts,
+    // preferring denser evidence on a tie. Distinct repeated locations survive.
+    matches.sort_by(|a, b| {
+        evidence_seconds(b)
+            .total_cmp(&evidence_seconds(a))
+            .then_with(|| b.sampling_hz.cmp(&a.sampling_hz))
+    });
     let mut retained: Vec<(IntervalMatch, f64)> = Vec::new();
-    for m in matches.drain(..) {
+    for mut m in matches {
+        // Recompute ambiguity after coalescing the results of both passes.
+        m.ambiguous = false;
         let offset = alignment_offset(&m);
         if retained.iter().any(|(r, ro)| {
-            m.right == r.right
-                && m.transform == r.transform
-                && (offset - ro).abs() <= 2.0 * STEP
+            m.transform == r.transform
+                && (offset - ro).abs() <= 2.0 * comparison_step(&m, r)
                 && overlap(m.left_interval, r.left_interval)
                     >= 0.8 * (m.left_interval.end_seconds - m.left_interval.start_seconds)
                 && overlap(m.right_interval, r.right_interval)
@@ -478,16 +629,16 @@ fn retain_alignments(matches: &mut Vec<IntervalMatch>) {
         for j in i + 1..retained.len() {
             let a = &retained[i].0;
             let b = &retained[j].0;
-            if a.right == b.right
-                && (overlap(a.left_interval, b.left_interval) > STEP
-                    || overlap(a.right_interval, b.right_interval) > STEP)
+            let step = comparison_step(a, b);
+            if overlap(a.left_interval, b.left_interval) > step
+                || overlap(a.right_interval, b.right_interval) > step
             {
                 retained[i].0.ambiguous = true;
                 retained[j].0.ambiguous = true;
             }
         }
     }
-    matches.extend(retained.into_iter().map(|(m, _)| m));
+    retained.into_iter().map(|(m, _)| m).collect()
 }
 
 #[cfg(test)]
@@ -514,6 +665,42 @@ mod tests {
             VisualTransform::ReflectHorizontal.apply(&frame),
             VisualTransform::ReflectVertical.apply(&frame)
         );
+    }
+
+    #[test]
+    fn all_eight_transforms_are_distinct_and_diagonal_reflections_are_involutions() {
+        let frame = std::array::from_fn(|i| (i / 3) as u8);
+        let variants: BTreeSet<_> = VisualTransform::ALL
+            .into_iter()
+            .map(|t| t.apply(&frame))
+            .collect();
+        assert_eq!(variants.len(), 8);
+        for transform in [
+            VisualTransform::ReflectMainDiagonal,
+            VisualTransform::ReflectAntiDiagonal,
+        ] {
+            assert_eq!(transform.apply(&transform.apply(&frame)), frame);
+        }
+        assert_eq!(
+            VisualTransform::ReflectMainDiagonal.apply(&frame),
+            VisualTransform::ReflectHorizontal
+                .apply(&VisualTransform::Rotate90Clockwise.apply(&frame))
+        );
+        assert_eq!(
+            VisualTransform::ReflectAntiDiagonal.apply(&frame),
+            VisualTransform::ReflectVertical
+                .apply(&VisualTransform::Rotate90Clockwise.apply(&frame))
+        );
+    }
+
+    #[test]
+    fn adaptive_sampling_uses_dense_rate_only_for_short_clips() {
+        assert_eq!(ExcerptSampling::Adaptive.rate(3.999), 8);
+        assert_eq!(ExcerptSampling::Adaptive.rate(4.0), 4);
+        assert_eq!(ExcerptSampling::Adaptive.rate(6.0), 4);
+        assert_eq!(ExcerptSampling::Adaptive.rate(f64::INFINITY), 4);
+        assert_eq!(ExcerptSampling::Standard.rate(1.0), 4);
+        assert_eq!(ExcerptSampling::Dense.rate(1200.0), 8);
     }
 
     #[test]
