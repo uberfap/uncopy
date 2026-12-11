@@ -629,6 +629,9 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
     for stage in &metrics.stages {
         println!("  {}: {:.3}s", stage.stage, stage.elapsed.as_secs_f64());
     }
+    for pass in &metrics.matching {
+        println!("  {} Hz matching: index {:.3}s, parallel query/verify {:.3}s; {} informative query samples, {} retrieval RGB comparisons, {} verified offset candidates, {} suppressed lookups", pass.sampling_hz, pass.index_time.as_secs_f64(), pass.query_time.as_secs_f64(), pass.query_samples, pass.rgb_comparisons, pass.offset_candidates, pass.suppressed_lookups);
+    }
     println!(
         "  Total scan wall time: {:.3}s",
         metrics.elapsed.as_secs_f64()
