@@ -343,7 +343,7 @@ fn verify_rate(
             let span = left.samples[c].time - left.samples[a].time;
             let right_span = right.samples[d].time - right.samples[b].time;
             if (fitted.rate - 1.0).abs() < 0.08
-                || (fitted.rate - 1.0).abs() * span < 1.5 * step
+                || (fitted.rate - 1.0).abs() * span < 3.0 * step
                 || refined.len() as f64 * step
                     < 0.75 * (span + step).max(right_span / fitted.rate + step)
             {

@@ -1162,25 +1162,45 @@ fn rate_pair(root: &Path, a: &str, b: &str) -> uncopy_core::ExcerptReport {
     report
 }
 
-fn rate_copy(root: &Path, name: &str, start: f64, duration: f64, filter: &str) {
+fn rate_copy(root: &Path, name: &str, start: f64, duration: f64, rate: f64, filter: &str) {
+    // Trim before scaling timestamps, and preserve the encoder time base.
+    // Input seeking plus the default encoder cadence can produce a
+    // different timeline from the intended constant-rate fixture.
+    let filter = format!(
+        "trim=start={start}:end={},settb=1/1200,setpts=(PTS-STARTPTS)/{rate},{filter}",
+        start + duration * rate
+    );
     ffmpeg(&[
-        "-ss",
-        &start.to_string(),
         "-i",
         root.join("a-source.mp4").to_str().unwrap(),
         "-an",
-        "-t",
-        &duration.to_string(),
         "-vf",
-        filter,
+        &filter,
         "-fps_mode",
-        "vfr",
+        "passthrough",
+        "-enc_time_base",
+        "1:1200",
         "-c:v",
         "mpeg4",
         "-q:v",
         "4",
         root.join(name).to_str().unwrap(),
     ]);
+    // Independently verify the decoded PTS cadence, not the header's
+    // nominal frame rate or the filter expression.
+    let pts = ffprobe(
+        &root.join(name),
+        &["-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0"],
+    );
+    let times: Vec<f64> = pts
+        .lines()
+        .filter_map(|line| line.split(',').next()?.parse().ok())
+        .collect();
+    assert!(times.len() >= 8);
+    assert!(times[0].abs() < 0.001);
+    assert!(times.windows(2).all(|w| {
+        ((w[1] - w[0]) - 0.125 / rate).abs() <= 0.002
+    }), "{name}: {times:?}");
 }
 
 #[test]
@@ -1213,7 +1233,7 @@ fn constant_rates_find_short_rotated_and_nonstandard_speed_excerpts() {
             "b-fast.mp4",
             2.0,
             1.5,
-            "settb=1/1200,setpts=PTS/2,transpose=clock",
+            "transpose=clock",
             2.0,
             VisualTransform::Rotate270Clockwise,
         ),
@@ -1221,7 +1241,7 @@ fn constant_rates_find_short_rotated_and_nonstandard_speed_excerpts() {
             "c-slow.mp4",
             6.0,
             6.0,
-            "settb=1/1200,setpts=PTS*2",
+            "null",
             0.5,
             VisualTransform::Identity,
         ),
@@ -1229,14 +1249,14 @@ fn constant_rates_find_short_rotated_and_nonstandard_speed_excerpts() {
             "d-nonstandard.mp4",
             10.0,
             5.0,
-            "settb=1/1200,setpts=PTS/1.37,hflip",
+            "hflip",
             1.37,
             VisualTransform::ReflectHorizontal,
         ),
     ];
     let begin = std::time::Instant::now();
     for (name, start, duration, filter, rate, transform) in cases {
-        rate_copy(root, name, start, duration, filter);
+        rate_copy(root, name, start, duration, rate, filter);
         let report = rate_pair(root, "a-source.mp4", name);
         let expected = report.matches.iter().find(|m| {
             m.transform == transform
@@ -1252,6 +1272,10 @@ fn constant_rates_find_short_rotated_and_nonstandard_speed_excerpts() {
         );
         assert!(
             (m.right_interval.end_seconds - (start + duration * rate)).abs() <= 0.6,
+            "{m:?}"
+        );
+        assert!(
+            (m.temporal.right_time(0.0) - start).abs() <= 0.35,
             "{m:?}"
         );
         assert!(!m.ambiguous, "{:?}", report.matches);
