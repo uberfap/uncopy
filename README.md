@@ -1,27 +1,75 @@
 # uncopy
 
-Uncopy is a Rust project for finding duplicate media and reviewing the
-differences between copies. The Cargo workspace contains the reusable
-`uncopy-core` crate and the `uncopy` command-line app.
+Find exact duplicates in a local media library, even when someone has renamed a
+file or moved it to another folder. Uncopy scans read-only and lists matching
+paths together. You can use the command-line app on its own or embed the scanner
+in a Rust application.
 
-## Find exact duplicates
+## Get started
 
-```sh
-cargo run --bin uncopy -- scan ~/Videos ~/Downloads
-```
-
-The scanner walks folders recursively, selects common video, audio, and
-image extensions, and hashes files that share a byte size. Explicit file
-arguments work with any extension. Results list matching paths, including
-any hard links. Scans are read-only.
-
-If a path cannot be read, Uncopy prints the error to stderr, reports any
-matches it found, and exits with status 1.
-
-## Development
+With a current stable Rust toolchain installed, clone the repo and install the CLI.
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
+git clone https://github.com/uberfap/uncopy.git
+cd uncopy
+cargo install --locked --path crates/uncopy-cli
+uncopy scan ~/Videos ~/Downloads
 ```
+
+To try it directly from the checkout, run
+`cargo run --locked --bin uncopy -- scan ~/Videos`.
+
+## Choose what to scan
+
+| Command | What it checks |
+| --- | --- |
+| `uncopy scan ./Videos ./Music` | Common video, audio, and image extensions, recursively and case-insensitively |
+| `uncopy scan --all-files ./Archive` | Every regular file, including extensionless files and sidecars |
+| `uncopy scan ./clip.mp4 ./backup.bin` | The named files, regardless of extension |
+
+A scan groups candidates by size, then streams matching-size files through BLAKE3.
+Files must have identical lengths and content hashes to appear together. A
+re-encode or a metadata edit changes the bytes and requires a different kind
+of comparison. Perceptual matching and a desktop review app are planned.
+
+For example, two matching files produce output like this:
+
+```text
+2 matching paths (4096 bytes each)
+  "/media/backup/clip.mp4"
+  "/media/video/clip.mp4"
+```
+
+On Unix, groups with hard links also show the number of distinct files. Several
+paths can point to the same file, so multiplying path count by file size can
+overstate the space you could recover. Overlapping scan roots count each path
+once. Directory walks skip symbolic links encountered inside a root.
+
+Results go to stdout. If a file or directory cannot be read, Uncopy reports the
+path on stderr, keeps matches from the rest of the scan, and exits with status 1.
+A completed scan exits with status 0, including when it finds duplicates.
+
+## Use the Rust crate
+
+From another crate in this checkout, add a path dependency on
+`crates/uncopy-core` (adjust the relative path for your manifest).
+
+```rust
+use uncopy_core::scan_exact;
+
+let report = scan_exact(["./Videos", "./Downloads"]);
+for group in report.groups {
+    println!("{} matching paths, {} bytes each", group.paths.len(), group.size_bytes);
+}
+for issue in report.issues {
+    eprintln!("{}: {}", issue.path.display(), issue.error);
+}
+```
+
+For all extensions, call `uncopy_core::scan(roots, FileSelection::All)` with
+`uncopy_core::FileSelection` in scope.
+
+## Development and license
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for workspace checks and the contribution
+workflow. Uncopy is licensed under the [MIT License](LICENSE).
