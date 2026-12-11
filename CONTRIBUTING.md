@@ -51,14 +51,8 @@ across the 1.x series.
    -- --version` prints the intended version.
 4. Include any migration steps in the merged PR description so they appear
    with the changes linked by the generated release notes.
-5. On the release commit, create and push its annotated tag. For 0.1.0:
-
-   ```sh
-   git tag -a v0.1.0 -m "Release 0.1.0"
-   git push origin v0.1.0
-   ```
-
-The Release workflow verifies the tag against Cargo, runs the workspace CI
-matrix, and publishes a GitHub Release with generated notes. Prerelease versions
-such as `v0.2.0-beta.1` are marked as prereleases. GitHub provides source
-archives. A rerun skips an already published release for the tag.
+5. Push a release commit on main with the exact subject `Release vX.Y.Z`.
+   The workflow checks the version, tests the release commit on all three
+   platforms, then creates an annotated tag and publishes generated notes.
+   A manually pushed version tag also runs release validation. Prerelease
+   tags produce prereleases. Published tags are immutable.
