@@ -12,7 +12,9 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod cache;
 mod crops;
+pub use cache::FingerprintCacheStats;
 mod overlays;
 mod rates;
 pub use overlays::OverlayEvidence;
@@ -214,6 +216,8 @@ pub struct ExcerptReport {
     /// Container durations of successfully decoded inputs, including files
     /// with no matching intervals. Failed decodes never enter this map.
     pub video_durations: BTreeMap<PathBuf, f64>,
+    /// Present only when a persistent cache was requested.
+    pub cache: Option<FingerprintCacheStats>,
     pub issues: Vec<ScanIssue>,
     /// Lookups omitted because their fingerprint band was too common.
     /// A nonzero value means discovery may have missed candidates.
@@ -509,6 +513,25 @@ pub fn scan_excerpts_with_options(
     roots: impl IntoIterator<Item = impl AsRef<Path>>,
     options: ExcerptOptions,
 ) -> ExcerptReport {
+    scan_internal(roots, options, None)
+}
+
+/// Reuse content-addressed fingerprints from a persistent directory.
+/// Cache failures are reported separately and fall back to ordinary decoding.
+/// Arbitrary crop search needs larger raw grids and bypasses this cache.
+pub fn scan_excerpts_cached(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    options: ExcerptOptions,
+    cache_dir: impl AsRef<Path>,
+) -> ExcerptReport {
+    scan_internal(roots, options, Some(cache_dir.as_ref()))
+}
+
+fn scan_internal(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    options: ExcerptOptions,
+    cache_dir: Option<&Path>,
+) -> ExcerptReport {
     let mut discovery = ScanReport::default();
     let paths = discover(roots, video_extension, &mut discovery);
     let mut report = ExcerptReport {
@@ -533,15 +556,38 @@ pub fn scan_excerpts_with_options(
     } else {
         options.sampling.rate(shortest)
     };
+    let mut cache = cache_dir.and_then(|dir| {
+        let stats = report.cache.get_or_insert_with(FingerprintCacheStats::default);
+        if options.crop_search {
+            stats.bypass_reason = Some("crop search requires raw analysis grids".into());
+            return None;
+        }
+        match cache::Store::open(dir) {
+            Ok(store) => Some(store),
+            Err(error) => {
+                stats.warnings.push(ScanIssue { path: dir.to_owned(), error });
+                None
+            }
+        }
+    });
     let mut clips = Vec::new();
     let mut crop_sources = Vec::new();
     for (path, duration) in probed {
-        match decode(
-            path.clone(),
-            duration,
-            report.sampling_hz,
-            options.crop_search,
-        ) {
+        let decoded = if let Some(store) = &mut cache {
+            store.get_or_decode(
+                &path,
+                duration,
+                report.sampling_hz,
+                report.cache.as_mut().unwrap(),
+            )
+        } else {
+            if let Some(stats) = &mut report.cache {
+                stats.bypassed += 1;
+                stats.decode_attempts += 1;
+            }
+            decode(path.clone(), duration, report.sampling_hz, options.crop_search)
+        };
+        match decoded {
             Ok(decoded) => {
                 report.video_durations.insert(path, duration);
                 clips.extend(decoded.clips);
