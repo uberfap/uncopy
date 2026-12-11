@@ -195,6 +195,10 @@ fn find_excerpts(paths: Vec<PathBuf>, options: ExcerptOptions) -> ExitCode {
                 "  Left playback speed relative to right: {:.3}x (estimated)",
                 pair.temporal.rate
             );
+            println!(
+                "  Maximum aligned timestamp residual: {:.3}s",
+                pair.max_time_residual_seconds()
+            );
         }
         if pair.spatial_match != SpatialMatch::FullFrame {
             let mode = match pair.spatial_match {

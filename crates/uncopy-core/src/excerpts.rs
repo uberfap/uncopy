@@ -161,6 +161,17 @@ pub struct IntervalMatch {
     pub ambiguous: bool,
 }
 
+impl IntervalMatch {
+    /// Largest absolute discrepancy between the fitted time map and the
+    /// actual aligned timestamps. This is sampling evidence, not confidence.
+    pub fn max_time_residual_seconds(&self) -> f64 {
+        self.aligned_positions
+            .iter()
+            .map(|&(left, right)| (self.temporal.right_time(left) - right).abs())
+            .fold(0.0, f64::max)
+    }
+}
+
 /// Target sample cadence. Both files need comparable temporal density, so a
 /// scan uses one shared rate, not a higher rate only for its shortest files.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

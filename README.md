@@ -174,9 +174,11 @@ rate and offset, and the engine verifies monotonic visual correspondences
 throughout each interval. Reports use `right = rate × left + offset`,
 so a rate of 2 means the left video plays twice as fast as the right.
 The estimate is approximate, not a measured container frame-rate ratio.
+The report includes the maximum timestamp residual among matched samples.
 Adaptive sampling targets 8 Hz for this mode, and both 4 and 8 Hz passes
 reuse the same thumbnails. At least eight actual aligned samples and
-observable temporal drift are required; small speed changes in short
+observable temporal drift of at least three sample intervals are required;
+small speed changes in short
 clips, low-frame-rate footage and repetitive scenes can be missed.
 The bounded search reports suppressed candidate groups. Constant-rate
 search supports orientation and border-normalized views, but does not
