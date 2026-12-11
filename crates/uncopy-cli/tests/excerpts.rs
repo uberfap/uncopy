@@ -1190,7 +1190,12 @@ fn rate_copy(root: &Path, name: &str, start: f64, duration: f64, rate: f64, filt
     // nominal frame rate or the filter expression.
     let pts = ffprobe(
         &root.join(name),
-        &["-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0"],
+        &[
+            "-show_entries",
+            "frame=best_effort_timestamp_time",
+            "-of",
+            "csv=p=0",
+        ],
     );
     let times: Vec<f64> = pts
         .lines()
@@ -1198,9 +1203,12 @@ fn rate_copy(root: &Path, name: &str, start: f64, duration: f64, rate: f64, filt
         .collect();
     assert!(times.len() >= 8);
     assert!(times[0].abs() < 0.001);
-    assert!(times.windows(2).all(|w| {
-        ((w[1] - w[0]) - 0.125 / rate).abs() <= 0.002
-    }), "{name}: {times:?}");
+    assert!(
+        times
+            .windows(2)
+            .all(|w| { ((w[1] - w[0]) - 0.125 / rate).abs() <= 0.002 }),
+        "{name}: {times:?}"
+    );
 }
 
 #[test]
@@ -1274,10 +1282,7 @@ fn constant_rates_find_short_rotated_and_nonstandard_speed_excerpts() {
             (m.right_interval.end_seconds - (start + duration * rate)).abs() <= 0.6,
             "{m:?}"
         );
-        assert!(
-            (m.temporal.right_time(0.0) - start).abs() <= 0.35,
-            "{m:?}"
-        );
+        assert!((m.temporal.right_time(0.0) - start).abs() <= 0.35, "{m:?}");
         assert!(!m.ambiguous, "{:?}", report.matches);
         assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
         eprintln!(
