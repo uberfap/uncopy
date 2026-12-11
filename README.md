@@ -30,7 +30,7 @@ To try it directly from the checkout, run
 A scan groups candidates by size, then streams matching-size files through BLAKE3.
 Files must have identical lengths and content hashes to appear together. A
 re-encode or a metadata edit changes the bytes and requires a different kind
-of comparison. Perceptual matching and a desktop review app are planned.
+of comparison. Use the visual scan below to look for full-length re-encodes.
 
 For example, two matching files produce output like this:
 
@@ -48,6 +48,17 @@ once. Directory walks skip symbolic links encountered inside a root.
 Results go to stdout. If a file or directory cannot be read, Uncopy reports the
 path on stderr, keeps matches from the rest of the scan, and exits with status 1.
 A completed scan exits with status 0, including when it finds duplicates.
+
+## Find resized or re-encoded videos
+
+Run `uncopy similar-videos ./Videos ./Backups` with FFmpeg and ffprobe on PATH.
+Uncopy compares files within 2.5% duration and half a second of each other.
+It seeks to six positions spread across each candidate and compares 16×16
+grayscale thumbnails. At least five samples must match, with visible contrast
+and some variation over time. The CLI lists matching pairs and playback times
+for review. A pair can have different audio or subtitles. Static slides,
+cropped videos, and edited timelines can be missed. Changes between samples
+can also go undetected.
 
 ## Compare audio across containers
 

@@ -6,3 +6,6 @@ mod exact;
 pub use audio::compare_audio;
 
 pub use exact::{DuplicateGroup, FileSelection, ScanIssue, ScanReport, scan, scan_exact};
+
+mod video;
+pub use video::{VideoReport, VisualMatch, scan_videos};

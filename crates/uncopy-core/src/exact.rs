@@ -55,15 +55,11 @@ pub fn scan(
     selection: FileSelection,
 ) -> ScanReport {
     let mut report = ScanReport::default();
-    let mut paths = BTreeSet::new();
-    for root in roots {
-        let root = root.as_ref();
-        match root.canonicalize() {
-            Ok(path) => collect_paths(path, selection, &mut paths, &mut report),
-            Err(error) => report.record_issue(root.to_owned(), error),
-        }
-    }
-
+    let paths = discover(
+        roots,
+        |path| selection == FileSelection::All || is_media(path),
+        &mut report,
+    );
     // Only files with another candidate of the same size need to be read.
     let mut by_size = BTreeMap::<u64, Vec<PathBuf>>::new();
     for path in paths {
@@ -118,9 +114,26 @@ pub fn scan(
     report
 }
 
+pub(crate) fn discover(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    include: impl Fn(&Path) -> bool + Copy,
+    report: &mut ScanReport,
+) -> BTreeSet<PathBuf> {
+    let mut paths = BTreeSet::new();
+    for root in roots {
+        let root = root.as_ref();
+        match root.canonicalize() {
+            Ok(path) => collect_paths(path, include, &mut paths, report),
+            Err(error) => report.record_issue(root.to_owned(), error),
+        }
+    }
+
+    paths
+}
+
 fn collect_paths(
     root: PathBuf,
-    selection: FileSelection,
+    include: impl Fn(&Path) -> bool,
     paths: &mut BTreeSet<PathBuf>,
     report: &mut ScanReport,
 ) {
@@ -131,10 +144,7 @@ fn collect_paths(
         Ok(metadata) if metadata.is_dir() => {
             for entry in WalkDir::new(&root).min_depth(1) {
                 match entry {
-                    Ok(entry)
-                        if entry.file_type().is_file()
-                            && (selection == FileSelection::All || is_media(entry.path())) =>
-                    {
+                    Ok(entry) if entry.file_type().is_file() && include(entry.path()) => {
                         paths.insert(entry.into_path());
                     }
                     Ok(_) => {}
