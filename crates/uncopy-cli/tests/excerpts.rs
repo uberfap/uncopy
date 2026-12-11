@@ -1104,3 +1104,48 @@ fn overlay_search_rejects_shared_logos_and_excessive_changes() {
     assert!(report.matches[0].overlay.is_none());
     assert!(!report.matches[0].ambiguous);
 }
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn translucent_watermark_on_dense_short_excerpt() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    episode(root, "a-source.mp4", &[(31711, 16)]);
+    ffmpeg(&[
+        "-ss",
+        "2",
+        "-i",
+        root.join("a-source.mp4").to_str().unwrap(),
+        "-t",
+        "1.5",
+        "-vf",
+        "drawbox=x=72:y=48:w=24:h=16:color=white@0.7:t=fill,drawtext=text=TV:fontsize=10:fontcolor=black@0.7:x=78:y=50",
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "4",
+        "-an",
+        root.join("b-watermark.mp4").to_str().unwrap(),
+    ]);
+    let report = overlay_pair(root, "a-source.mp4", "b-watermark.mp4");
+    assert_eq!(report.sampling_hz, 8);
+    assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+    let m = &report.matches[0];
+    assert_eq!(m.sampling_hz, 8);
+    assert_eq!(m.relationship, VisualRelationship::LeftExcerpt);
+    assert_eq!(m.transform, VisualTransform::Identity);
+    assert!(!m.ambiguous);
+    assert!(m.left_interval.coverage >= 0.9);
+    assert!((m.right_interval.start_seconds - 2.0).abs() <= 0.25);
+    assert!((m.right_interval.end_seconds - 3.5).abs() <= 0.25);
+    let overlay = m.overlay.expect("localized translucent watermark");
+    assert_eq!(overlay.differing_tiles, 1 << 15, "{m:?}");
+    assert_eq!(overlay.retained_fraction(), 0.9375);
+    eprintln!(
+        "1.5-second watermark: {} aligned samples, retained {:.1}% area, raw RGB error {:.2}, retained error {:.2}",
+        m.aligned_positions.len(),
+        overlay.retained_fraction() * 100.0,
+        m.mean_rgb_error,
+        overlay.retained_mean_rgb_error,
+    );
+}
