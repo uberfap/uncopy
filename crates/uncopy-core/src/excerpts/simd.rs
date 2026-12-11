@@ -29,7 +29,7 @@ pub(super) fn distance(a: &Frame, b: &Frame) -> u32 {
 unsafe fn avx2(a: &Frame, b: &Frame) -> u32 {
     use std::arch::x86_64::*;
     let mut total = _mm256_setzero_si256();
-    for (x, y) in a.chunks_exact(32).zip(b.chunks_exact(32)) {
+    for (x, y) in a.as_chunks::<32>().0.iter().zip(b.as_chunks::<32>().0) {
         // SAFETY: each slice contains 32 bytes; unaligned loads are allowed.
         let (x, y) = unsafe {
             (
@@ -50,7 +50,7 @@ unsafe fn avx2(a: &Frame, b: &Frame) -> u32 {
 unsafe fn sse2(a: &Frame, b: &Frame) -> u32 {
     use std::arch::x86_64::*;
     let mut total = _mm_setzero_si128();
-    for (x, y) in a.chunks_exact(16).zip(b.chunks_exact(16)) {
+    for (x, y) in a.as_chunks::<16>().0.iter().zip(b.as_chunks::<16>().0) {
         // SAFETY: each slice contains 16 bytes; unaligned loads are allowed.
         let (x, y) = unsafe {
             (
