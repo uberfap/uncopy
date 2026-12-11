@@ -18,3 +18,38 @@ cargo test --locked --workspace
 Keep each commit buildable. In the pull request, describe the user-visible
 change and how you checked it. For scanner bugs, include the operating system,
 command, expected grouping, and a small example directory layout.
+
+## Versioning
+
+The CLI and core crate ship together. Both inherit `workspace.package.version`
+from the root Cargo.toml, and `uncopy --version` uses that same value. The
+first release target is **0.1.0**, covering the read-only exact-match scanner.
+Git tags identify releases. Use a commit SHA to identify a development build.
+
+Choose one version bump per release, based on the largest change since the
+previous tag. The compatibility contract covers the public Rust API, CLI
+commands and flags, exit codes, and any documented machine-readable formats.
+
+| Change | Before 1.0 | From 1.0 onward |
+| --- | --- | --- |
+| Compatible fix, such as correcting duplicate counts | Patch | Patch |
+| New capability, such as an optional scan mode | Minor | Minor |
+| Incompatible change, such as removing a flag or changing a public return type | Minor, with migration notes | Major, with migration notes |
+
+Routine documentation, tests, and refactoring can ride with the next release.
+For a planned preview, append a prerelease suffix such as `0.2.0-beta.1`.
+Choose 1.0.0 when the project is ready to support the documented interfaces
+across the 1.x series.
+
+### Cutting a release
+
+1. Review the changes since the last tag and choose the version. For the first
+   release, review the history from the initial commit.
+2. Set the workspace version, run `cargo check --workspace` to refresh
+   Cargo.lock, and commit any manifest and lockfile changes together.
+3. Run the workspace checks above and confirm `cargo run --locked --bin uncopy
+   -- --version` prints the intended version.
+4. Once CI passes on the release commit, create an annotated tag named
+   `vX.Y.Z` (for example `v0.1.0`). Publish release notes with the tag,
+   including migration steps for breaking changes. Treat published tags as
+   immutable.

@@ -73,3 +73,6 @@ For all extensions, call `uncopy_core::scan(roots, FileSelection::All)` with
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for workspace checks and the contribution
 workflow. Uncopy is licensed under the [MIT License](LICENSE).
+
+The CLI and Rust crate share one version. See the [versioning policy](CONTRIBUTING.md#versioning)
+for compatibility rules and release tags.
