@@ -84,6 +84,12 @@ fn source(root: &Path) {
 // segment layouts and audio. It is not representative of natural footage.
 fn episode(root: &Path, name: &str, segments: &[(u32, usize)]) {
     write_scenes(root, segments, 4);
+    // Each scene is four frames at 8 Hz. Bound both streams explicitly:
+    // -shortest with an unbounded audio input can leave scheduler-dependent
+    // audio tails, changing container duration and coverage assertions.
+    let seconds = segments.iter().map(|&(_, count)| count).sum::<usize>() as f64 / 2.0;
+    let duration = seconds.to_string();
+    let tone = format!("sine=frequency=440:sample_rate=48000:duration={duration}");
     ffmpeg(&[
         "-f",
         "rawvideo",
@@ -98,8 +104,9 @@ fn episode(root: &Path, name: &str, segments: &[(u32, usize)]) {
         "-f",
         "lavfi",
         "-i",
-        "sine=frequency=440:sample_rate=48000",
-        "-shortest",
+        &tone,
+        "-t",
+        &duration,
         "-c:a",
         "aac",
         "-c:v",
@@ -108,6 +115,15 @@ fn episode(root: &Path, name: &str, segments: &[(u32, usize)]) {
         "3",
         root.join(name).to_str().unwrap(),
     ]);
+    let measured = ffprobe(
+        &root.join(name),
+        &["-show_entries", "format=duration", "-of", "csv=p=0"],
+    );
+    let measured: f64 = measured.trim().parse().unwrap();
+    assert!(
+        (measured - seconds).abs() <= 0.05,
+        "{name}: expected {seconds}s, measured {measured}s"
+    );
 }
 
 fn ffprobe(path: &Path, args: &[&str]) -> String {
@@ -408,7 +424,7 @@ fn shared_intros_and_repeated_material_do_not_imply_duplicate_files() {
     assert_eq!(report.matches.len(), 2, "{:?}", report.matches);
     let mut starts = Vec::new();
     for m in report.matches {
-        assert_eq!(m.relationship, VisualRelationship::RightExcerpt);
+        assert_eq!(m.relationship, VisualRelationship::RightExcerpt, "{m:?}");
         assert!(m.ambiguous);
         assert_eq!(m.transform, VisualTransform::Identity);
         assert!(m.right_interval.coverage >= 0.9);
