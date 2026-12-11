@@ -14,6 +14,7 @@ use std::{
 
 mod crops;
 mod overlays;
+mod rates;
 pub use overlays::OverlayEvidence;
 
 const SIDE: usize = 16;
@@ -112,12 +113,35 @@ pub enum SpatialMatch {
     Crop,
 }
 
+/// Maps a decoded timestamp in the left file to a timestamp in the right:
+/// right_seconds = rate * left_seconds + offset_seconds.
+/// The rate is a ratio of timeline durations, not a frame-rate ratio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TemporalAlignment {
+    pub rate: f64,
+    pub offset_seconds: f64,
+}
+
+impl TemporalAlignment {
+    pub fn right_time(self, left_seconds: f64) -> f64 {
+        self.rate * left_seconds + self.offset_seconds
+    }
+
+    fn inverse(self) -> Self {
+        Self {
+            rate: self.rate.recip(),
+            offset_seconds: -self.offset_seconds / self.rate,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct IntervalMatch {
     pub left: PathBuf,
     pub right: PathBuf,
     pub transform: VisualTransform,
     pub relationship: VisualRelationship,
+    pub temporal: TemporalAlignment,
     /// Rate of the verification pass that produced this interval.
     pub sampling_hz: u32,
     /// Displayed-frame regions used before orientation and temporal matching.
@@ -167,6 +191,8 @@ pub struct ExcerptOptions {
     pub crop_search: bool,
     /// Search for matching footage with bounded localized differences.
     pub overlay_search: bool,
+    /// Search constant playback-rate changes, using actual decoded PTS.
+    pub rate_search: bool,
 }
 
 #[derive(Debug, Default)]
@@ -178,6 +204,8 @@ pub struct ExcerptReport {
     /// Lookups omitted because their fingerprint band was too common.
     /// A nonzero value means discovery may have missed candidates.
     pub suppressed_lookups: usize,
+    /// Local rate-vote groups truncated by a bounded candidate budget.
+    pub suppressed_rate_groups: usize,
 }
 
 struct Sample {
@@ -443,7 +471,7 @@ fn video_extension(path: &Path) -> bool {
 /// timestamps are real decoded PTS, but the interval boundaries are approximate.
 /// Low-information frames and very common fingerprint bands are suppressed.
 /// Stable black-border regions are considered alongside the full frame.
-/// General crop search is opt-in. No audio, subtitle, speed-change or deletion claims are made.
+/// Crop, overlay and constant-rate searches are opt-in. No audio, subtitle or deletion claims are made.
 pub fn scan_excerpts(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> ExcerptReport {
     scan_excerpts_with_sampling(roots, ExcerptSampling::Adaptive)
 }
@@ -486,7 +514,11 @@ pub fn scan_excerpts_with_options(
             Err(error) => report.issues.push(ScanIssue { path, error }),
         }
     }
-    report.sampling_hz = options.sampling.rate(shortest);
+    report.sampling_hz = if options.rate_search && options.sampling == ExcerptSampling::Adaptive {
+        DENSE_HZ
+    } else {
+        options.sampling.rate(shortest)
+    };
     let mut clips = Vec::new();
     let mut crop_sources = Vec::new();
     for (path, duration) in probed {
@@ -516,6 +548,12 @@ pub fn scan_excerpts_with_options(
         overlays::search(&clips, STANDARD_HZ, decoded_hz, &mut report);
         if decoded_hz == DENSE_HZ {
             overlays::search(&clips, DENSE_HZ, decoded_hz, &mut report);
+        }
+    }
+    if options.rate_search {
+        rates::search(&clips, STANDARD_HZ, decoded_hz, &mut report);
+        if decoded_hz == DENSE_HZ {
+            rates::search(&clips, DENSE_HZ, decoded_hz, &mut report);
         }
     }
     if options.crop_search {
@@ -756,6 +794,39 @@ fn finish_run(
     if run.len() as f64 * step < 0.75 * span {
         return;
     }
+    let mut offsets: Vec<_> = run
+        .iter()
+        .map(|&(i, j)| right.samples[j].time - left.samples[i].time)
+        .collect();
+    offsets.sort_by(f64::total_cmp);
+    matches.push(build_match(
+        left,
+        right,
+        transform,
+        run,
+        sampling_hz,
+        overlay,
+        TemporalAlignment {
+            rate: 1.0,
+            offset_seconds: offsets[offsets.len() / 2],
+        },
+    ));
+}
+
+fn build_match(
+    left: &ClipView<'_>,
+    right: &ClipView<'_>,
+    transform: VisualTransform,
+    run: &[(usize, usize)],
+    sampling_hz: u32,
+    overlay: Option<OverlayEvidence>,
+    temporal: TemporalAlignment,
+) -> IntervalMatch {
+    let step = 1.0 / f64::from(sampling_hz);
+    let (a, b) = run[0];
+    let (c, d) = run[run.len() - 1];
+    let left_interval = interval(left, a, c, step * temporal.rate.recip().max(1.0));
+    let right_interval = interval(right, b, d, step * temporal.rate.max(1.0));
     let relationship = match (
         left_interval.coverage >= 0.9,
         right_interval.coverage >= 0.9,
@@ -765,11 +836,12 @@ fn finish_run(
         (false, true) => VisualRelationship::RightExcerpt,
         (false, false) => VisualRelationship::SharedMaterial,
     };
-    matches.push(IntervalMatch {
+    IntervalMatch {
         left: left.path.to_path_buf(),
         right: right.path.to_path_buf(),
         transform,
         relationship,
+        temporal,
         sampling_hz,
         left_region: left.region,
         right_region: right.region,
@@ -798,7 +870,7 @@ fn finish_run(
             .map(|&(i, j)| (left.samples[i].time, right.samples[j].time))
             .collect(),
         ambiguous: false,
-    });
+    }
 }
 
 fn overlap(a: VisualInterval, b: VisualInterval) -> f64 {
@@ -836,6 +908,7 @@ fn canonicalize_match(m: &mut IntervalMatch) {
         for (left, right) in &mut m.aligned_positions {
             std::mem::swap(left, right);
         }
+        m.temporal = m.temporal.inverse();
         m.transform = m.transform.inverse();
         if let Some(overlay) = &mut m.overlay {
             overlay.reorient(m.transform);
@@ -870,6 +943,20 @@ fn comparison_step(a: &IntervalMatch, b: &IntervalMatch) -> f64 {
     1.0 / f64::from(a.sampling_hz.min(b.sampling_hz))
 }
 
+fn same_time_map(a: &IntervalMatch, b: &IntervalMatch) -> bool {
+    if a.temporal.rate == 1.0 && b.temporal.rate == 1.0 {
+        return (a.temporal.offset_seconds - b.temporal.offset_seconds).abs()
+            <= 2.0 * comparison_step(a, b);
+    }
+    let start = a.left_interval.start_seconds.max(b.left_interval.start_seconds);
+    let end = a.left_interval.end_seconds.min(b.left_interval.end_seconds);
+    let tolerance = 2.0 * comparison_step(a, b) * a.temporal.rate.max(b.temporal.rate).max(1.0);
+    end > start
+        && [start, end].into_iter().all(|t| {
+            (a.temporal.right_time(t) - b.temporal.right_time(t)).abs() <= tolerance
+        })
+}
+
 fn retain_alignments(mut matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
     // Nearby voting bins and different sampling rates can describe the
     // same interval. Compare supported seconds, not raw sample counts,
@@ -893,18 +980,18 @@ fn retain_alignments(mut matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
                 let area = |m: &IntervalMatch| m.left_region.area() * m.right_region.area();
                 area(b).cmp(&area(a))
             })
+            .then_with(|| (a.temporal.rate != 1.0).cmp(&(b.temporal.rate != 1.0)))
             .then_with(|| b.overlay.is_some().cmp(&a.overlay.is_some()))
             .then_with(|| b.sampling_hz.cmp(&a.sampling_hz))
     });
-    let mut retained: Vec<(IntervalMatch, f64)> = Vec::new();
+    let mut retained: Vec<IntervalMatch> = Vec::new();
     for mut m in matches {
         // Recompute ambiguity after coalescing the results of both passes.
         m.ambiguous = false;
-        let offset = alignment_offset(&m);
-        if retained.iter().any(|(r, ro)| {
+        if retained.iter().any(|r| {
             m.transform == r.transform
                 && same_crop_geometry(&m, r)
-                && (offset - ro).abs() <= 2.0 * comparison_step(&m, r)
+                && same_time_map(&m, r)
                 && overlap(m.left_interval, r.left_interval)
                     >= 0.8 * (m.left_interval.end_seconds - m.left_interval.start_seconds)
                 && overlap(m.right_interval, r.right_interval)
@@ -912,22 +999,22 @@ fn retain_alignments(mut matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
         }) {
             continue;
         }
-        retained.push((m, offset));
+        retained.push(m);
     }
     for i in 0..retained.len() {
         for j in i + 1..retained.len() {
-            let a = &retained[i].0;
-            let b = &retained[j].0;
+            let a = &retained[i];
+            let b = &retained[j];
             let step = comparison_step(a, b);
             if overlap(a.left_interval, b.left_interval) > step
                 || overlap(a.right_interval, b.right_interval) > step
             {
-                retained[i].0.ambiguous = true;
-                retained[j].0.ambiguous = true;
+                retained[i].ambiguous = true;
+                retained[j].ambiguous = true;
             }
         }
     }
-    retained.into_iter().map(|(m, _)| m).collect()
+    retained
 }
 
 #[cfg(test)]

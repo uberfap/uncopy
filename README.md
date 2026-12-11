@@ -133,7 +133,7 @@ more comparisons. Use it on smaller collections for now.
 
 Crop hypotheses report spatial regions and mean RGB error, not calibrated
 confidence. A full-duration crop match can omit real visual content.
-Changing borders, non-black frames, captions in bars, and speed changes
+Changing borders, non-black frames and captions in bars
 can be missed. Sampling, repetitive content, common-band suppression and
 re-encoding can also cause misses or false positives. Times are relative to
 the first decoded video frame and are not frame-exact.
@@ -159,6 +159,29 @@ arbitrary crops and overlays. Large, diffuse or moving differences can be
 missed, and shared backgrounds or compression may produce false positives.
 Small differences below the local threshold may not be marked. The retained
 area is measured within the matched rectangle, not the entire source image.
+
+
+### Constant playback-rate changes (experimental)
+
+```sh
+uncopy find-excerpts --rate-search ./Videos
+```
+
+This optional pass searches constant time scaling from 0.5× to 2×, in
+addition to the original fixed-speed search. Local fingerprint votes
+propose time maps; aligned decoded presentation timestamps refine the
+rate and offset, and the engine verifies monotonic visual correspondences
+throughout each interval. Reports use `right = rate × left + offset`,
+so a rate of 2 means the left video plays twice as fast as the right.
+The estimate is approximate, not a measured container frame-rate ratio.
+Adaptive sampling targets 8 Hz for this mode, and both 4 and 8 Hz passes
+reuse the same thumbnails. At least eight actual aligned samples and
+observable temporal drift are required; small speed changes in short
+clips, low-frame-rate footage and repetitive scenes can be missed.
+The bounded search reports suppressed candidate groups. Constant-rate
+search supports orientation and border-normalized views, but does not
+jointly search arbitrary crops or overlays, reverse playback, variable
+speed ramps or cuts. Results remain visual evidence only.
 
 ## Compare audio across containers
 

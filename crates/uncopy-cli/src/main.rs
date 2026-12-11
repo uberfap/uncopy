@@ -25,6 +25,9 @@ enum Command {
         /// Search bounded localized visual differences (experimental).
         #[arg(long)]
         overlay_search: bool,
+        /// Search constant playback speed changes (experimental).
+        #[arg(long)]
+        rate_search: bool,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
@@ -69,12 +72,14 @@ fn main() -> ExitCode {
             sampling,
             crop_search,
             overlay_search,
+            rate_search,
         } => find_excerpts(
             paths,
             ExcerptOptions {
                 sampling: sampling.into(),
                 crop_search,
                 overlay_search,
+                rate_search,
             },
         ),
         Command::SimilarVideos { paths } => {
@@ -181,6 +186,16 @@ fn find_excerpts(paths: Vec<PathBuf>, options: ExcerptOptions) -> ExitCode {
             pair.left, pair.right, pair.relationship
         );
         println!("  Transform left to right: {:?}", pair.transform);
+        println!(
+            "  Time map: right = {:.4} × left {:+.3}s",
+            pair.temporal.rate, pair.temporal.offset_seconds
+        );
+        if pair.temporal.rate != 1.0 {
+            println!(
+                "  Left playback speed relative to right: {:.3}x (estimated)",
+                pair.temporal.rate
+            );
+        }
         if pair.spatial_match != SpatialMatch::FullFrame {
             let mode = match pair.spatial_match {
                 SpatialMatch::FullFrame => unreachable!(),
@@ -256,6 +271,12 @@ fn find_excerpts(paths: Vec<PathBuf>, options: ExcerptOptions) -> ExitCode {
         eprintln!(
             "uncopy: {} common fingerprint lookups suppressed; matches may be incomplete",
             report.suppressed_lookups
+        );
+    }
+    if report.suppressed_rate_groups > 0 {
+        eprintln!(
+            "uncopy: {} rate-vote groups exceeded candidate limits; matches may be incomplete",
+            report.suppressed_rate_groups
         );
     }
     println!("Visual evidence only; audio and subtitle tracks have not been compared.");
