@@ -19,6 +19,7 @@ pub use excerpts::{
     IntervalMatch, OverlayEvidence, SpatialMatch, TemporalAlignment, VisualInterval,
     VisualRelationship, VisualTransform, scan_excerpts, scan_excerpts_cached,
     scan_excerpts_cached_with_validation, scan_excerpts_with_options, scan_excerpts_with_sampling,
+    scan_excerpts_with_execution, ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming,
 };
 
 mod timelines;

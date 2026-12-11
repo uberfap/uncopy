@@ -41,6 +41,22 @@ pub struct FingerprintCacheStats {
     pub warnings: Vec<ScanIssue>,
 }
 
+impl FingerprintCacheStats {
+    pub(super) fn merge(&mut self, other: Self) {
+        self.inventory_hits += other.inventory_hits;
+        self.source_hashes += other.source_hashes;
+        self.source_bytes_hashed = self.source_bytes_hashed.saturating_add(other.source_bytes_hashed);
+        self.duration_probes += other.duration_probes;
+        self.inventory_writes += other.inventory_writes;
+        self.hits += other.hits;
+        self.misses += other.misses;
+        self.decode_attempts += other.decode_attempts;
+        self.writes += other.writes;
+        self.bypassed += other.bypassed;
+        self.warnings.extend(other.warnings);
+    }
+}
+
 pub(super) struct Store {
     dir: PathBuf,
     decoder: blake3::Hash,
@@ -206,6 +222,10 @@ pub(super) struct ContentIdentity {
 }
 
 impl ContentIdentity {
+    pub(super) fn hash_key(self) -> [u8; 32] {
+        *self.hash.as_bytes()
+    }
+
     fn check(self, path: &Path) -> io::Result<()> {
         let metadata = path.metadata()?;
         if metadata.len() != self.len

@@ -101,6 +101,7 @@ pub(super) fn search(
     hz: u32,
     decoded_hz: u32,
     report: &mut ExcerptReport,
+    stage: &Stage<'_>,
 ) {
     let views: Vec<_> = clips
         .iter()
@@ -124,6 +125,7 @@ pub(super) fn search(
         }
     }
     for source in sources {
+        stage.start(&source.path);
         match search_source(source, &views, &index, hz, &mut report.suppressed_lookups) {
             Ok(matches) => report.matches.extend(matches),
             Err(error) => report.issues.push(ScanIssue {
@@ -131,6 +133,7 @@ pub(super) fn search(
                 error,
             }),
         }
+        stage.complete(&source.path);
     }
 }
 

@@ -26,13 +26,14 @@ impl Anchors {
     }
 }
 
-pub(super) fn search(clips: &[Clip], hz: u32, decoded_hz: u32, report: &mut ExcerptReport) {
+pub(super) fn search(clips: &[Clip], hz: u32, decoded_hz: u32, report: &mut ExcerptReport, stage: &Stage<'_>) {
     let views: Vec<_> = clips
         .iter()
         .map(|clip| ClipView::new(clip, hz, decoded_hz))
         .collect();
     let mut index: HashMap<u16, Vec<Posting>> = HashMap::new();
     for (current, clip) in views.iter().enumerate() {
+        stage.start(clip.path);
         let mut groups: BTreeMap<Group, Anchors> = BTreeMap::new();
         for (i, sample) in clip.samples.iter().enumerate() {
             if !informative(&sample.frame) {
@@ -148,6 +149,7 @@ pub(super) fn search(clips: &[Clip], hz: u32, decoded_hz: u32, report: &mut Exce
                 }
             }
         }
+        stage.complete(clip.path);
     }
 }
 

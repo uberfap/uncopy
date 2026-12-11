@@ -163,7 +163,7 @@ fn regional_keys(frame: &Frame) -> Vec<u16> {
     result
 }
 
-pub(super) fn search(clips: &[Clip], hz: u32, decoded_hz: u32, report: &mut ExcerptReport) {
+pub(super) fn search(clips: &[Clip], hz: u32, decoded_hz: u32, report: &mut ExcerptReport, stage: &Stage<'_>) {
     let views: Vec<_> = clips
         .iter()
         .map(|clip| ClipView::new(clip, hz, decoded_hz))
@@ -171,6 +171,7 @@ pub(super) fn search(clips: &[Clip], hz: u32, decoded_hz: u32, report: &mut Exce
     let step = 1.0 / f64::from(hz);
     let mut index: HashMap<u16, Vec<Posting>> = HashMap::new();
     for (current, clip) in views.iter().enumerate() {
+        stage.start(clip.path);
         let mut votes: BTreeMap<Vote, usize> = BTreeMap::new();
         for sample in &clip.samples {
             if !informative(&sample.frame) {
@@ -224,6 +225,7 @@ pub(super) fn search(clips: &[Clip], hz: u32, decoded_hz: u32, report: &mut Exce
                 }
             }
         }
+        stage.complete(clip.path);
     }
 }
 
