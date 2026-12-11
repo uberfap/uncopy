@@ -54,7 +54,10 @@ fn key(store: &Store, path: &Path) -> blake3::Hash {
 }
 
 fn location(store: &Store, key: blake3::Hash) -> PathBuf {
-    store.dir.join("inventory-v1").join(format!("{}.ucin", key.to_hex()))
+    store
+        .dir
+        .join("inventory-v1")
+        .join(format!("{}.ucin", key.to_hex()))
 }
 
 pub(super) fn load(store: &Store, path: &Path) -> io::Result<Option<(ContentIdentity, f64)>> {
@@ -71,7 +74,10 @@ pub(super) fn load(store: &Store, path: &Path) -> io::Result<Option<(ContentIden
         || &bytes[8..40] != key.as_bytes()
         || &bytes[SIZE - 32..] != blake3::hash(&bytes[..SIZE - 32]).as_bytes()
     {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid inventory record"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid inventory record",
+        ));
     }
     let meta = path.metadata()?;
     let stamp = metadata_stamp(&meta)?;

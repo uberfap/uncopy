@@ -1,8 +1,8 @@
 //! Pairwise edit maps built only from verified visual interval evidence.
 //! No transitive grouping or inference of deletion safety is performed.
 use crate::{
-    CacheValidation, ExcerptOptions, ExcerptReport, ExcerptSampling, IntervalMatch, SpatialMatch, VisualInterval,
-    scan_excerpts_cached_with_validation, scan_excerpts_with_options,
+    CacheValidation, ExcerptOptions, ExcerptReport, ExcerptSampling, IntervalMatch, SpatialMatch,
+    VisualInterval, scan_excerpts_cached_with_validation, scan_excerpts_with_options,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},

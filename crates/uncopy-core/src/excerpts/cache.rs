@@ -176,7 +176,10 @@ impl Store {
     }
 }
 
-fn measured_identity(path: &Path, stats: &mut FingerprintCacheStats) -> io::Result<ContentIdentity> {
+fn measured_identity(
+    path: &Path,
+    stats: &mut FingerprintCacheStats,
+) -> io::Result<ContentIdentity> {
     stats.source_hashes += 1;
     let identity = content_identity(path)?;
     stats.source_bytes_hashed = stats.source_bytes_hashed.saturating_add(identity.len);

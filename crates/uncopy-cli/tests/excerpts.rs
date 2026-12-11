@@ -1834,27 +1834,71 @@ fn incremental_inventory_skips_hashes_and_probes_and_recovers() {
     };
     let strict = scan(&[&a, &b], CacheValidation::Strict);
     let stats = strict.cache.as_ref().unwrap();
-    assert_eq!((stats.inventory_hits, stats.source_hashes, stats.duration_probes), (0, 3, 2));
+    assert_eq!(
+        (
+            stats.inventory_hits,
+            stats.source_hashes,
+            stats.duration_probes
+        ),
+        (0, 3, 2)
+    );
     assert_eq!(stats.inventory_writes, 2);
 
     let begin = std::time::Instant::now();
     let fast = scan(&[&a, &b], CacheValidation::Fast);
     let stats = fast.cache.as_ref().unwrap();
-    assert_eq!((stats.inventory_hits, stats.hits, stats.decode_attempts), (2, 2, 0));
-    assert_eq!((stats.source_hashes, stats.source_bytes_hashed, stats.duration_probes), (0, 0, 0));
-    assert_eq!(format!("{:?}", fast.matches), format!("{:?}", strict.matches));
-    eprintln!("Fast inventory warm scan: {} inventory hits, {} source bytes hashed, {} probes, {} decodes, {:?}", stats.inventory_hits, stats.source_bytes_hashed, stats.duration_probes, stats.decode_attempts, begin.elapsed());
+    assert_eq!(
+        (stats.inventory_hits, stats.hits, stats.decode_attempts),
+        (2, 2, 0)
+    );
+    assert_eq!(
+        (
+            stats.source_hashes,
+            stats.source_bytes_hashed,
+            stats.duration_probes
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        format!("{:?}", fast.matches),
+        format!("{:?}", strict.matches)
+    );
+    eprintln!(
+        "Fast inventory warm scan: {} inventory hits, {} source bytes hashed, {} probes, {} decodes, {:?}",
+        stats.inventory_hits,
+        stats.source_bytes_hashed,
+        stats.duration_probes,
+        stats.decode_attempts,
+        begin.elapsed()
+    );
 
     let renamed = root.join("z-renamed.mp4");
     std::fs::rename(&b, &renamed).unwrap();
     let report = scan(&[&a, &renamed], CacheValidation::Fast);
     let stats = report.cache.as_ref().unwrap();
-    assert_eq!((stats.inventory_hits, stats.source_hashes, stats.duration_probes, stats.hits, stats.decode_attempts), (1, 1, 1, 2, 0));
+    assert_eq!(
+        (
+            stats.inventory_hits,
+            stats.source_hashes,
+            stats.duration_probes,
+            stats.hits,
+            stats.decode_attempts
+        ),
+        (1, 1, 1, 2, 0)
+    );
 
     rate_fixture_source(root, &[(87271, 56)]);
     let changed = scan(&[&a, &renamed], CacheValidation::Fast);
     let stats = changed.cache.as_ref().unwrap();
-    assert_eq!((stats.inventory_hits, stats.source_hashes, stats.duration_probes, stats.decode_attempts), (1, 2, 1, 1));
+    assert_eq!(
+        (
+            stats.inventory_hits,
+            stats.source_hashes,
+            stats.duration_probes,
+            stats.decode_attempts
+        ),
+        (1, 2, 1, 1)
+    );
     assert!(changed.matches.is_empty());
 
     for entry in std::fs::read_dir(cache_dir.join("inventory-v1")).unwrap() {
@@ -1862,7 +1906,16 @@ fn incremental_inventory_skips_hashes_and_probes_and_recovers() {
     }
     let recovered = scan(&[&a, &renamed], CacheValidation::Fast);
     let stats = recovered.cache.as_ref().unwrap();
-    assert_eq!((stats.inventory_hits, stats.source_hashes, stats.duration_probes, stats.hits, stats.decode_attempts), (0, 2, 2, 2, 0));
+    assert_eq!(
+        (
+            stats.inventory_hits,
+            stats.source_hashes,
+            stats.duration_probes,
+            stats.hits,
+            stats.decode_attempts
+        ),
+        (0, 2, 2, 2, 0)
+    );
     assert_eq!(stats.warnings.len(), 2);
 
     // A missing thumbnail entry must rehash and probe before rebuilding,
@@ -1875,7 +1928,15 @@ fn incremental_inventory_skips_hashes_and_probes_and_recovers() {
     }
     let rebuilt = scan(&[&a, &renamed], CacheValidation::Fast);
     let stats = rebuilt.cache.as_ref().unwrap();
-    assert_eq!((stats.inventory_hits, stats.source_hashes, stats.duration_probes, stats.decode_attempts), (2, 4, 2, 2));
+    assert_eq!(
+        (
+            stats.inventory_hits,
+            stats.source_hashes,
+            stats.duration_probes,
+            stats.decode_attempts
+        ),
+        (2, 4, 2, 2)
+    );
 
     // Inventory records do not resurrect deleted inputs or add files
     // outside the requested roots.
@@ -1886,7 +1947,13 @@ fn incremental_inventory_skips_hashes_and_probes_and_recovers() {
     assert_eq!(only.cache.as_ref().unwrap().inventory_hits, 1);
 
     let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
-        .args(["find-excerpts", "--sampling", "dense", "--fast-cache", "--cache-dir"])
+        .args([
+            "find-excerpts",
+            "--sampling",
+            "dense",
+            "--fast-cache",
+            "--cache-dir",
+        ])
         .arg(&cache_dir)
         .arg(&a)
         .output()

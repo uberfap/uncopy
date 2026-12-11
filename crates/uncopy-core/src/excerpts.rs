@@ -552,12 +552,10 @@ fn scan_internal(
     // Probe once per file before choosing the common cadence. A dense short
     // query cannot recover fine-grained offsets from a sparsely sampled source.
     let cache = cache_dir.and_then(|dir| {
-        let stats = report
-            .cache
-            .get_or_insert_with(|| FingerprintCacheStats {
-                validation,
-                ..Default::default()
-            });
+        let stats = report.cache.get_or_insert_with(|| FingerprintCacheStats {
+            validation,
+            ..Default::default()
+        });
         if options.crop_search {
             stats.bypass_reason = Some("crop search requires raw analysis grids".into());
             return None;
@@ -577,7 +575,8 @@ fn scan_internal(
     let mut shortest = f64::INFINITY;
     for path in paths {
         let inspected = if let Some(store) = &cache {
-            store.inspect(&path, report.cache.as_mut().unwrap())
+            store
+                .inspect(&path, report.cache.as_mut().unwrap())
                 .map(|(identity, duration, reused)| (duration, Some((identity, reused))))
         } else {
             if let Some(stats) = &mut report.cache {

@@ -4,7 +4,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use uncopy_core::{
-    CacheValidation, ExcerptOptions, ExcerptSampling, FileSelection, ScanReport, SpatialMatch, TimelineSide, scan,
+    CacheValidation, ExcerptOptions, ExcerptSampling, FileSelection, ScanReport, SpatialMatch,
+    TimelineSide, scan,
 };
 
 #[derive(Parser)]
@@ -248,7 +249,9 @@ fn find_excerpts(
         CacheValidation::Strict
     };
     let report = match cache_dir {
-        Some(dir) => uncopy_core::scan_excerpts_cached_with_validation(paths, options, dir, validation),
+        Some(dir) => {
+            uncopy_core::scan_excerpts_cached_with_validation(paths, options, dir, validation)
+        }
         None => uncopy_core::scan_excerpts_with_options(paths, options),
     };
     println!("Target visual sampling: {} Hz", report.sampling_hz);
@@ -354,11 +357,17 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
         );
         println!(
             "  {:?} validation: {} inventory hits, {} source hashes, {} bytes hashed, {} duration probes, {} inventory writes",
-            cache.validation, cache.inventory_hits, cache.source_hashes, cache.source_bytes_hashed,
-            cache.duration_probes, cache.inventory_writes
+            cache.validation,
+            cache.inventory_hits,
+            cache.source_hashes,
+            cache.source_bytes_hashed,
+            cache.duration_probes,
+            cache.inventory_writes
         );
         if cache.validation == CacheValidation::Fast {
-            println!("  Fast cache trusts file metadata; use strict validation to verify source bytes.");
+            println!(
+                "  Fast cache trusts file metadata; use strict validation to verify source bytes."
+            );
         }
         if let Some(reason) = &cache.bypass_reason {
             println!("  Cache bypass: {reason}");
@@ -403,7 +412,9 @@ fn compare_timelines(
         CacheValidation::Strict
     };
     let report = match cache_dir {
-        Some(dir) => uncopy_core::scan_timelines_cached_with_validation(paths, options, dir, validation),
+        Some(dir) => {
+            uncopy_core::scan_timelines_cached_with_validation(paths, options, dir, validation)
+        }
         None => uncopy_core::scan_timelines_with_options(paths, options),
     };
     println!("Target visual sampling: {} Hz", report.evidence.sampling_hz);
