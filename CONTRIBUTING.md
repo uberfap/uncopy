@@ -52,7 +52,15 @@ across the 1.x series.
 4. Include any migration steps in the merged PR description so they appear
    with the changes linked by the generated release notes.
 5. Push a release commit on main with the exact subject `Release vX.Y.Z`.
-   The workflow checks the version, tests the release commit on all three
-   platforms, then creates an annotated tag and publishes generated notes.
+   The workflow checks the version, tests the release commit on Linux and Windows, then creates an annotated tag and publishes generated notes.
    A manually pushed version tag also runs release validation. Prerelease
    tags produce prereleases. Published tags are immutable.
+
+### Platform validation
+
+Linux and Windows are required for merges and release publication. The macOS
+runner has repeatedly remained queued without executing checks. macOS is now
+an independent, manually triggered compatibility workflow; a missing run is
+not a pass. Do not claim macOS support is validated unless that workflow has
+actually succeeded for the relevant commit. Restore a required macOS gate
+when reliable runner capacity is available.
