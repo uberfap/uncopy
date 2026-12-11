@@ -249,7 +249,6 @@ fn discovers_disjoint_short_excerpts_with_orientation_and_coverage() {
     assert!(text.contains("Visual evidence only"));
 }
 
-
 #[test]
 #[ignore = "requires FFmpeg and ffprobe; run explicitly"]
 fn display_rotation_and_variable_frame_rate_use_displayed_pixels_and_pts() {
