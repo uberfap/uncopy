@@ -1561,3 +1561,62 @@ fn edited_timelines_detect_short_isolated_segments_and_repeated_occurrences() {
         .unwrap();
     assert_eq!(shared.match_indices.len(), 2);
 }
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn compilation_coverage_combines_direct_peers_without_transitive_links() {
+    use uncopy_core::{TimelineOrder, build_library_timelines};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Two independent sources; the compilation retains only a portion of
+    // each, has an unrelated insert, and uses the sources in reverse order.
+    rate_fixture_source(root, &[(75171, 40), (75271, 16)]);
+    std::fs::rename(root.join("a-source.mp4"), root.join("a-first.mp4")).unwrap();
+    rate_fixture_source(root, &[(75371, 32), (75471, 24)]);
+    std::fs::rename(root.join("a-source.mp4"), root.join("b-second.mp4")).unwrap();
+    rate_fixture_source(root, &[(75371, 32), (75571, 16), (75171, 40)]);
+    std::fs::rename(root.join("a-source.mp4"), root.join("c-compilation.mp4")).unwrap();
+    rate_fixture_source(root, &[(75671, 40)]);
+    std::fs::rename(root.join("a-source.mp4"), root.join("d-isolated.mp4")).unwrap();
+
+    let report = uncopy_core::scan_timelines([root]);
+    assert!(report.evidence.issues.is_empty());
+    assert_eq!(report.pairs.len(), 2, "{:?}", report.evidence.matches);
+    assert!(report.pairs.iter().all(|p| {
+        p.left.path.ends_with("c-compilation.mp4")
+            && p.order == TimelineOrder::SingleInterval
+            && !p.has_ambiguity
+    }));
+    let library = build_library_timelines(&report.evidence);
+    assert_eq!(library.len(), 4);
+    let compilation = library
+        .iter()
+        .find(|side| side.path.ends_with("c-compilation.mp4"))
+        .unwrap();
+    assert!((compilation.matched_seconds() - 9.0).abs() <= 0.25);
+    assert!((compilation.unmatched_seconds() - 2.0).abs() <= 0.25);
+    assert_eq!(compilation.ambiguous_seconds(), 0.0);
+    let isolated = library
+        .iter()
+        .find(|side| side.path.ends_with("d-isolated.mp4"))
+        .unwrap();
+    assert_eq!(isolated.matched_seconds(), 0.0);
+    assert_eq!(isolated.unmatched_seconds(), isolated.duration_seconds);
+    eprintln!(
+        "Compilation: {:.3}s matched across two independent peers, {:.3}s unmatched; isolated file remains unmatched",
+        compilation.matched_seconds(),
+        compilation.unmatched_seconds()
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args(["compare-timelines", "--library-summary"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Library-wide direct evidence (not transitive)"));
+    assert!(text.contains("Across peers:"));
+    assert!(text.contains("d-isolated.mp4"));
+}

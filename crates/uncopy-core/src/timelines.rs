@@ -172,8 +172,18 @@ pub fn build_timelines(report: &ExcerptReport) -> Vec<TimelinePair> {
                     .total_cmp(&report.matches[b].left_interval.start_seconds)
                     .then_with(|| a.cmp(&b))
             });
-            let left = build_side(left, left_duration, &indices, &report.matches, true);
-            let right = build_side(right, right_duration, &indices, &report.matches, false);
+            let left = build_side(
+                left,
+                left_duration,
+                indices.iter().map(|&i| (i, true)),
+                &report.matches,
+            );
+            let right = build_side(
+                right,
+                right_duration,
+                indices.iter().map(|&i| (i, false)),
+                &report.matches,
+            );
             let has_ambiguity = left.ambiguous_seconds() > 0.0 || right.ambiguous_seconds() > 0.0;
             let order = classify_order(&indices, &report.matches, has_ambiguity);
             Some(TimelinePair {
@@ -183,6 +193,54 @@ pub fn build_timelines(report: &ExcerptReport) -> Vec<TimelinePair> {
                 has_ambiguity,
                 match_indices: indices,
             })
+        })
+        .collect()
+}
+
+/// Build a union map across all directly matched peers for every decoded
+/// file, including isolated inputs. Candidate indices still refer to the
+/// original pairwise evidence. Multiple peers are alternatives, not proof
+/// of provenance or a transitive duplicate group.
+pub fn build_library_timelines(report: &ExcerptReport) -> Vec<TimelineSide> {
+    let mut groups: BTreeMap<&Path, Vec<(usize, bool)>> = report
+        .video_durations
+        .iter()
+        .filter(|&(_, &duration)| valid_duration(duration))
+        .map(|(path, _)| (path.as_path(), Vec::new()))
+        .collect();
+    for (i, m) in report.matches.iter().enumerate() {
+        if m.left == m.right {
+            continue;
+        }
+        let Some(&left_duration) = report.video_durations.get(&m.left) else {
+            continue;
+        };
+        let Some(&right_duration) = report.video_durations.get(&m.right) else {
+            continue;
+        };
+        if !valid_duration(left_duration)
+            || !valid_duration(right_duration)
+            || clipped(m.left_interval, left_duration).is_none()
+            || clipped(m.right_interval, right_duration).is_none()
+        {
+            continue;
+        }
+        if let Some(indices) = groups.get_mut(m.left.as_path()) {
+            indices.push((i, true));
+        }
+        if let Some(indices) = groups.get_mut(m.right.as_path()) {
+            indices.push((i, false));
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(path, indices)| {
+            build_side(
+                path,
+                report.video_durations[path],
+                indices.into_iter(),
+                &report.matches,
+            )
         })
         .collect()
 }
@@ -210,12 +268,11 @@ struct Event {
 fn build_side(
     path: &Path,
     duration: f64,
-    indices: &[usize],
+    indices: impl Iterator<Item = (usize, bool)>,
     matches: &[IntervalMatch],
-    left: bool,
 ) -> TimelineSide {
-    let mut events = Vec::with_capacity(indices.len() * 2);
-    for &index in indices {
+    let mut events = Vec::new();
+    for (index, left) in indices {
         let m = &matches[index];
         let interval = if left {
             m.left_interval

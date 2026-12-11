@@ -23,5 +23,5 @@ pub use excerpts::{
 mod timelines;
 pub use timelines::{
     TimelineOrder, TimelinePair, TimelineReport, TimelineSide, TimelineSpan, TimelineStatus,
-    build_timelines, scan_timelines, scan_timelines_with_options,
+    build_library_timelines, build_timelines, scan_timelines, scan_timelines_with_options,
 };

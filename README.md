@@ -190,6 +190,7 @@ speed ramps or cuts. Results remain visual evidence only.
 ```sh
 uncopy compare-timelines original.mp4 alternate-cut.mp4
 uncopy compare-timelines --rate-search --overlay-search ./Videos
+uncopy compare-timelines --library-summary ./Videos
 ```
 
 This command reconstructs a pairwise edit map from directly verified
@@ -218,8 +219,15 @@ of editing is inferred. A two-file scan returns a gap map even when no
 match is found. Library scans report only directly evidenced pairs, never
 a transitive group of files sharing different material.
 
+Use `--library-summary` to additionally map each file against the union
+of all directly matched peers, useful for compilations assembled from
+multiple sources. The summary includes isolated decoded files and never
+double-counts overlapping intervals. Multiple candidate peers remain
+ambiguous; this is not source attribution or proof of provenance.
+
 The Rust API exposes `scan_timelines`, `scan_timelines_with_options` and
-`build_timelines(&ExcerptReport)` (no additional media I/O). Span match
+`build_timelines(&ExcerptReport)` and `build_library_timelines(&ExcerptReport)`
+(no additional media I/O). Span match
 indices reference the original evidence vector; the CLI displays them
 as one-based IDs.
 

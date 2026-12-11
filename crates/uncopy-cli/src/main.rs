@@ -47,6 +47,9 @@ enum Command {
         /// Search constant playback speed changes (experimental).
         #[arg(long)]
         rate_search: bool,
+        /// Also summarize coverage against all directly matched library peers.
+        #[arg(long)]
+        library_summary: bool,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
@@ -107,6 +110,7 @@ fn main() -> ExitCode {
             crop_search,
             overlay_search,
             rate_search,
+            library_summary,
         } => compare_timelines(
             paths,
             ExcerptOptions {
@@ -115,6 +119,7 @@ fn main() -> ExitCode {
                 overlay_search,
                 rate_search,
             },
+            library_summary,
         ),
         Command::SimilarVideos { paths } => {
             let report = uncopy_core::scan_videos(paths);
@@ -332,7 +337,11 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
     }
 }
 
-fn compare_timelines(paths: Vec<PathBuf>, options: ExcerptOptions) -> ExitCode {
+fn compare_timelines(
+    paths: Vec<PathBuf>,
+    options: ExcerptOptions,
+    library_summary: bool,
+) -> ExitCode {
     let report = uncopy_core::scan_timelines_with_options(paths, options);
     println!("Target visual sampling: {} Hz", report.evidence.sampling_hz);
     for pair in &report.pairs {
@@ -374,6 +383,13 @@ fn compare_timelines(paths: Vec<PathBuf>, options: ExcerptOptions) -> ExitCode {
                     overlay.differing_tiles,
                 );
             }
+        }
+    }
+    if library_summary {
+        println!("Library-wide direct evidence (not transitive):");
+        for side in uncopy_core::build_library_timelines(&report.evidence) {
+            println!("  {:?}", side.path);
+            write_timeline_side("Across peers", &side);
         }
     }
     if report.pairs.is_empty() {
