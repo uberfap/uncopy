@@ -60,17 +60,17 @@ impl Covered {
     }
 
     fn insert(&mut self, interval: VisualInterval) {
-        let mut start = interval.start_seconds;
+        let mut start = interval.start_seconds.max(0.0) + 0.0;
         let mut end = interval.end_seconds - 0.25;
         if end <= start {
             return;
         }
-        if let Some((&s, &e)) = self.0.range(..=start.to_bits()).next_back() {
-            if e >= start {
-                self.0.remove(&s);
-                start = f64::from_bits(s);
-                end = end.max(e);
-            }
+        if let Some((&s, &e)) = self.0.range(..=start.to_bits()).next_back()
+            && e >= start
+        {
+            self.0.remove(&s);
+            start = f64::from_bits(s);
+            end = end.max(e);
         }
         while let Some((&s, &e)) = self.0.range(start.to_bits()..).next() {
             if f64::from_bits(s) > end {

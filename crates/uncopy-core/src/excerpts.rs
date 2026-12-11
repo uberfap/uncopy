@@ -234,8 +234,8 @@ pub struct ExcerptReport {
     pub sampling_hz: u32,
     pub metrics: ScanMetrics,
     pub matches: Vec<IntervalMatch>,
-    /// Container durations of successfully decoded inputs, including files
-    /// with no matching intervals. Failed decodes never enter this map.
+    /// Container durations of complete decodes and explicitly recovered
+    /// prefixes, including files with no matching intervals.
     pub video_durations: BTreeMap<PathBuf, f64>,
     /// Incomplete inputs with a safely paired prefix. Also reported as scan issues.
     pub partial_videos: BTreeMap<PathBuf, PartialDecode>,

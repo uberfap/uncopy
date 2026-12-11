@@ -186,10 +186,10 @@ pub(super) fn motion(
                 .into_iter()
                 .flatten()
                 .min_by(|x, y| ((x.0 - time - lag).abs()).total_cmp(&(y.0 - time - lag).abs()));
-            if let Some(&(t, b, d)) = best {
-                if (t - time - lag).abs() <= lag * 0.25 {
-                    stats.add(a, b, c, d);
-                }
+            if let Some(&(t, b, d)) = best
+                && (t - time - lag).abs() <= lag * 0.25
+            {
+                stats.add(a, b, c, d);
             }
         }
         stats.finish()
