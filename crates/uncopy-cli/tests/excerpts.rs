@@ -1410,3 +1410,106 @@ fn rate_search_extends_across_windows_and_preserves_repeated_locations() {
     assert!((offsets[0] - 1.0).abs() <= 0.25);
     assert!((offsets[1] - 13.0).abs() <= 0.25);
 }
+
+fn timeline_pair(root: &Path, a: &str, b: &str) -> uncopy_core::TimelineReport {
+    let report = uncopy_core::scan_timelines([root.join(a), root.join(b)]);
+    assert!(report.evidence.issues.is_empty(), "{:?}", report.evidence.issues);
+    assert_eq!(report.pairs.len(), 1);
+    report
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn edited_timelines_reconstruct_insertions_deletions_and_reordering() {
+    use uncopy_core::{TimelineOrder, TimelineStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Independently generated scenes, with distinct content on every
+    // decoded frame. Source A(4s), B(1.5s), C(5s), D(3s).
+    rate_fixture_source(root, &[(50171, 32), (50271, 12), (50371, 40), (50471, 24)]);
+    std::fs::rename(root.join("a-source.mp4"), root.join("a-original.mp4")).unwrap();
+    // Alternate cut C(5s), new X(2s), A(4s), B(1.5s), with D removed.
+    // The short B segment is present inside two long inputs.
+    rate_fixture_source(root, &[(50371, 40), (50571, 16), (50171, 32), (50271, 12)]);
+    std::fs::rename(root.join("a-source.mp4"), root.join("b-edit.mp4")).unwrap();
+    let begin = std::time::Instant::now();
+    let report = timeline_pair(root, "a-original.mp4", "b-edit.mp4");
+    assert_eq!(report.evidence.sampling_hz, 8);
+    let pair = &report.pairs[0];
+    assert_eq!(pair.order, TimelineOrder::Reordered, "{:?}", report.evidence.matches);
+    assert!(!pair.has_ambiguity, "{:?}", report.evidence.matches);
+    assert_eq!(pair.match_indices.len(), 2, "{:?}", report.evidence.matches);
+    assert!((pair.left.matched_seconds() - 10.5).abs() <= 0.25, "{pair:?}");
+    assert!((pair.right.matched_seconds() - 10.5).abs() <= 0.25, "{pair:?}");
+    assert!((pair.left.unmatched_seconds() - 2.0).abs() <= 0.25, "{pair:?}");
+    assert!((pair.right.unmatched_seconds() - 3.0).abs() <= 0.25, "{pair:?}");
+    assert_eq!(pair.left.ambiguous_seconds(), 0.0);
+    assert!((pair.left.unambiguous_full_frame_seconds() - 10.5).abs() <= 0.25);
+    for side in [&pair.left, &pair.right] {
+        assert!((side.matched_seconds() + side.unmatched_seconds() - side.duration_seconds).abs() < 1e-8);
+        assert!(side.spans.windows(2).all(|s| s[0].end_seconds == s[1].start_seconds));
+    }
+    let gap = pair.left.spans.iter().find(|s| s.status == TimelineStatus::Unmatched).unwrap();
+    assert!((gap.start_seconds - 5.0).abs() <= 0.25);
+    assert!((gap.end_seconds - 7.0).abs() <= 0.25);
+    eprintln!(
+        "Reordered cut: left {:.3}s matched / {:.3}s unmatched, right {:.3}s matched / {:.3}s unmatched; scan {:?}",
+        pair.left.matched_seconds(),
+        pair.left.unmatched_seconds(),
+        pair.right.matched_seconds(),
+        pair.right.unmatched_seconds(),
+        begin.elapsed(),
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .arg("compare-timelines")
+        .arg(root.join("a-original.mp4"))
+        .arg(root.join("b-edit.mp4"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Reordered"));
+    assert!(text.contains("Unmatched"));
+    assert!(text.contains("not proven unique"));
+    assert!(text.contains("#1"));
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn edited_timelines_detect_short_isolated_segments_and_repeated_occurrences() {
+    use uncopy_core::{TimelineOrder, TimelineStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // A 1.5s shared segment embedded in much longer unrelated material.
+    rate_fixture_source(root, &[(61171, 40), (61271, 12), (61371, 40)]);
+    std::fs::rename(root.join("a-source.mp4"), root.join("a-original.mp4")).unwrap();
+    rate_fixture_source(root, &[(61471, 32), (61271, 12), (61571, 32)]);
+    std::fs::rename(root.join("a-source.mp4"), root.join("b-edit.mp4")).unwrap();
+    let report = timeline_pair(root, "a-original.mp4", "b-edit.mp4");
+    let pair = &report.pairs[0];
+    assert_eq!(pair.order, TimelineOrder::SingleInterval, "{:?}", report.evidence.matches);
+    assert_eq!(pair.match_indices.len(), 1);
+    assert!((pair.left.matched_seconds() - 1.5).abs() <= 0.125);
+    assert!((pair.right.matched_seconds() - 1.5).abs() <= 0.125);
+    let m = &report.evidence.matches[pair.match_indices[0]];
+    assert_eq!(m.sampling_hz, 8);
+    assert!((m.left_interval.start_seconds - 4.0).abs() <= 0.125);
+    assert!((m.right_interval.start_seconds - 5.0).abs() <= 0.125);
+
+    // Repeated occurrence on one side must not double-count the other.
+    rate_fixture_source(root, &[(61271, 12), (61671, 16), (61271, 12)]);
+    std::fs::rename(root.join("a-source.mp4"), root.join("c-repeat.mp4")).unwrap();
+    let report = timeline_pair(root, "a-original.mp4", "c-repeat.mp4");
+    let pair = &report.pairs[0];
+    assert_eq!(pair.order, TimelineOrder::Undetermined, "{:?}", report.evidence.matches);
+    assert!(pair.has_ambiguity);
+    assert_eq!(pair.match_indices.len(), 2);
+    assert!((pair.left.matched_seconds() - 3.0).abs() <= 0.125);
+    assert!((pair.right.matched_seconds() - 1.5).abs() <= 0.125);
+    assert!((pair.right.ambiguous_seconds() - 1.5).abs() <= 0.125);
+    let shared = pair.right.spans.iter().find(|s| s.status == TimelineStatus::Ambiguous).unwrap();
+    assert_eq!(shared.match_indices.len(), 2);
+}

@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use uncopy_core::{ExcerptOptions, ExcerptSampling, FileSelection, ScanReport, SpatialMatch, scan};
+use uncopy_core::{
+    ExcerptOptions, ExcerptSampling, FileSelection, ScanReport, SpatialMatch, TimelineSide, scan,
+};
 
 #[derive(Parser)]
 #[command(name = "uncopy", version, about = "Find duplicate media files")]
@@ -17,6 +19,23 @@ enum Command {
     /// Find overlapping video intervals, including short rotated excerpts.
     FindExcerpts {
         /// Control the target visual sampling rate across the scan.
+        #[arg(long, value_enum, default_value = "adaptive")]
+        sampling: SamplingArg,
+        /// Search moderate asymmetric crops (slower, experimental).
+        #[arg(long)]
+        crop_search: bool,
+        /// Search bounded localized visual differences (experimental).
+        #[arg(long)]
+        overlay_search: bool,
+        /// Search constant playback speed changes (experimental).
+        #[arg(long)]
+        rate_search: bool,
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+    },
+    /// Map shared, reordered and unmatched ranges between edited videos.
+    CompareTimelines {
+        /// Adaptive targets 8 Hz for short edits inside longer videos.
         #[arg(long, value_enum, default_value = "adaptive")]
         sampling: SamplingArg,
         /// Search moderate asymmetric crops (slower, experimental).
@@ -74,6 +93,21 @@ fn main() -> ExitCode {
             overlay_search,
             rate_search,
         } => find_excerpts(
+            paths,
+            ExcerptOptions {
+                sampling: sampling.into(),
+                crop_search,
+                overlay_search,
+                rate_search,
+            },
+        ),
+        Command::CompareTimelines {
+            paths,
+            sampling,
+            crop_search,
+            overlay_search,
+            rate_search,
+        } => compare_timelines(
             paths,
             ExcerptOptions {
                 sampling: sampling.into(),
@@ -271,6 +305,10 @@ fn find_excerpts(paths: Vec<PathBuf>, options: ExcerptOptions) -> ExitCode {
     if report.matches.is_empty() {
         println!("No visual intervals found.");
     }
+    report_excerpt_diagnostics(&report)
+}
+
+fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
     if report.suppressed_lookups > 0 {
         eprintln!(
             "uncopy: {} common fingerprint lookups suppressed; matches may be incomplete",
@@ -291,5 +329,85 @@ fn find_excerpts(paths: Vec<PathBuf>, options: ExcerptOptions) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+fn compare_timelines(paths: Vec<PathBuf>, options: ExcerptOptions) -> ExitCode {
+    let report = uncopy_core::scan_timelines_with_options(paths, options);
+    println!("Target visual sampling: {} Hz", report.evidence.sampling_hz);
+    for pair in &report.pairs {
+        println!(
+            "{:?} and {:?}: {:?}",
+            pair.left.path, pair.right.path, pair.order
+        );
+        if pair.has_ambiguity {
+            println!("  Ambiguous correspondence(s) retained");
+        }
+        write_timeline_side("Left", &pair.left);
+        write_timeline_side("Right", &pair.right);
+        println!("  Verified interval candidates:");
+        for &i in &pair.match_indices {
+            let m = &report.evidence.matches[i];
+            println!(
+                "    #{}: left {:.3}–{:.3}s ↔ right {:.3}–{:.3}s; {:?}; right = {:.4} × left {:+.3}s; {} samples{}",
+                i + 1,
+                m.left_interval.start_seconds,
+                m.left_interval.end_seconds,
+                m.right_interval.start_seconds,
+                m.right_interval.end_seconds,
+                m.transform,
+                m.temporal.rate,
+                m.temporal.offset_seconds,
+                m.aligned_positions.len(),
+                if m.ambiguous { " (ambiguous)" } else { "" },
+            );
+            if m.spatial_match != SpatialMatch::FullFrame {
+                println!(
+                    "      {:?}: left {:?}; right {:?}; excluded regions not compared",
+                    m.spatial_match, m.left_region, m.right_region
+                );
+            }
+            if let Some(overlay) = m.overlay {
+                println!(
+                    "      Localized differences: {:.1}% of matched rectangle retained; differing tile mask 0x{:04x}",
+                    overlay.retained_fraction() * 100.0,
+                    overlay.differing_tiles,
+                );
+            }
+        }
+    }
+    if report.pairs.is_empty() {
+        println!("No pairwise timeline maps; fewer than two decoded inputs or no shared intervals detected.");
+    }
+    println!("Coverage is the union of approximate interval extents, not a count of verified frames.");
+    println!("Unmatched means no match detected, not proven unique. No edit history or deletion safety is inferred.");
+    report_excerpt_diagnostics(&report.evidence)
+}
+
+fn write_timeline_side(label: &str, side: &TimelineSide) {
+    println!(
+        "  {label}: {:.3}s total; {:.3}s matched ({:.1}%); {:.3}s unmatched; {:.3}s ambiguous; {:.3}s unambiguous full-frame evidence",
+        side.duration_seconds,
+        side.matched_seconds(),
+        side.matched_fraction() * 100.0,
+        side.unmatched_seconds(),
+        side.ambiguous_seconds(),
+        side.unambiguous_full_frame_seconds(),
+    );
+    for span in &side.spans {
+        let ids = span
+            .match_indices
+            .iter()
+            .map(|&i| format!("#{}", i + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "    {:.3}–{:.3}s: {:?}{}{}",
+            span.start_seconds,
+            span.end_seconds,
+            span.status,
+            if ids.is_empty() { "" } else { " " },
+            ids,
+        );
     }
 }
