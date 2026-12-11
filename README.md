@@ -139,6 +139,26 @@ re-encoding can also cause misses or false positives. Times are relative to the 
 not frame-exact.
 Coverage is relative to container duration.
 
+### Localized visual differences (experimental)
+
+```sh
+uncopy find-excerpts --overlay-search ./Videos
+```
+
+This optional pass retrieves candidates from independent quadrant and global
+fingerprint bands. It verifies at least 12 of 16 image tiles per aligned
+sample, requires a consistent set of at least 12 tiles throughout the
+interval, and requires temporal variation in that retained area. The report
+includes a 4×4 map of differing tiles in the right-hand matched rectangle,
+the retained area fraction and retained mean RGB error. Full-frame RGB
+error is still reported. A localized difference might be a logo, subtitle,
+watermark, edit, or genuine changed content; it is not classified or safe
+to discard. The extra pass uses the existing decoded thumbnails, including
+border-normalized views, without another decode. It does not jointly search
+arbitrary crops and overlays. Large, diffuse or moving differences can be
+missed, and shared backgrounds or compression may produce false positives.
+
+
 ## Compare audio across containers
 
 ```sh
@@ -179,22 +199,3 @@ workflow. Uncopy is licensed under the [MIT License](LICENSE).
 
 The CLI and Rust crate share one version. See the [versioning policy](CONTRIBUTING.md#versioning)
 for compatibility rules and release tags.
-
-### Localized visual differences (experimental)
-
-```sh
-uncopy find-excerpts --overlay-search ./Videos
-```
-
-This optional pass retrieves candidates from independent quadrant and global
-fingerprint bands. It verifies at least 12 of 16 image tiles per aligned
-sample, requires a consistent set of at least 12 tiles throughout the
-interval, and requires temporal variation in that retained area. The report
-includes a 4×4 map of differing tiles in the right-hand matched rectangle,
-the retained area fraction and retained mean RGB error. Full-frame RGB
-error is still reported. A localized difference might be a logo, subtitle,
-watermark, edit, or genuine changed content; it is not classified or safe
-to discard. The extra pass uses the existing decoded thumbnails, including
-border-normalized views, without another decode. It does not jointly search
-arbitrary crops and overlays. Large, diffuse or moving differences can be
-missed, and shared backgrounds or compression may produce false positives.

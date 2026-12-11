@@ -141,9 +141,8 @@ fn regional_keys(frame: &Frame) -> Vec<u16> {
         for y in 0..8 {
             for x in 0..8 {
                 let i = ((oy + y) * SIDE + ox + x) * 3;
-                cells[y / 2 * 4 + x / 2] += 2 * u32::from(frame[i])
-                    + 5 * u32::from(frame[i + 1])
-                    + u32::from(frame[i + 2]);
+                cells[y / 2 * 4 + x / 2] +=
+                    2 * u32::from(frame[i]) + 5 * u32::from(frame[i + 1]) + u32::from(frame[i + 2]);
             }
         }
         if cells.iter().max().unwrap() - cells.iter().min().unwrap() < 12 * 8 * 4 {
@@ -231,6 +230,33 @@ pub(super) fn search(clips: &[Clip], hz: u32, decoded_hz: u32, report: &mut Exce
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_overlays_alone_are_not_temporal_evidence() {
+        let make = |name: &str, invert: bool| Clip {
+            path: PathBuf::from(name),
+            duration: 2.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..8)
+                .map(|i| {
+                    let mut frame = std::array::from_fn(|j| ((j / 3) % 192) as u8);
+                    let value = if (i % 2 == 0) != invert { 0 } else { 255 };
+                    frame[..SIDE * 4 * 3].fill(value);
+                    Sample {
+                        time: f64::from(i) / 4.0,
+                        frame,
+                    }
+                })
+                .collect(),
+        };
+        let a = make("a", false);
+        let b = make("b", true);
+        let left = ClipView::new(&a, 4, 4);
+        let right = ClipView::new(&b, 4, 4);
+        let run: Vec<_> = (0..8).map(|i| (i, i)).collect();
+        assert!(evidence(&left, &right, VisualTransform::Identity, &run).is_none());
+    }
 
     #[test]
     fn tile_admission_is_bounded_and_orientation_is_explicit() {
