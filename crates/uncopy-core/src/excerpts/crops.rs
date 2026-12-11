@@ -1,0 +1,348 @@
+//! Opt-in, bounded crop retrieval against the library's full-frame index.
+use super::*;
+use crate::spatial::{GRID, GridFrame};
+use std::fs::File;
+
+pub(super) struct CropSource {
+    pub(super) path: PathBuf,
+    pub(super) duration: f64,
+    pub(super) times: Vec<f64>,
+    pub(super) raw: tempfile::TempPath,
+}
+
+fn region_from_edges([left, top, right, bottom]: [u8; 4]) -> Option<VisualRegion> {
+    let size = GRID as u8;
+    if [left, top, right, bottom].iter().any(|&v| v > 24)
+        || left + right > size / 2
+        || top + bottom > size / 2
+    {
+        return None;
+    }
+    let region = VisualRegion {
+        x: left,
+        y: top,
+        width: size - left - right,
+        height: size - top - bottom,
+    };
+    (!region.is_full_frame()).then_some(region)
+}
+
+fn edges(region: VisualRegion) -> [u8; 4] {
+    [
+        region.x,
+        region.y,
+        GRID as u8 - region.x - region.width,
+        GRID as u8 - region.y - region.height,
+    ]
+}
+
+fn hypotheses() -> Vec<VisualRegion> {
+    let mut regions = Vec::new();
+    for left in [0, 8, 16] {
+        for top in [0, 8, 16] {
+            for right in [0, 8, 16] {
+                for bottom in [0, 8, 16] {
+                    regions.extend(region_from_edges([left, top, right, bottom]));
+                }
+            }
+        }
+    }
+    regions
+}
+
+fn selected_indices(times: &[f64], hz: u32) -> Vec<usize> {
+    let mut last_bucket = -1.0;
+    times
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &time)| {
+            let bucket = (time * f64::from(hz)).floor();
+            if bucket <= last_bucket {
+                return None;
+            }
+            last_bucket = bucket;
+            Some(i)
+        })
+        .collect()
+}
+
+fn read_grid(reader: &mut BufReader<File>, i: usize, grid: &mut GridFrame) -> io::Result<()> {
+    reader.seek(SeekFrom::Start(i as u64 * GRID_BYTES as u64))?;
+    reader.read_exact(grid)
+}
+
+fn region_clip(
+    source: &CropSource,
+    reader: &mut BufReader<File>,
+    indices: &[usize],
+    region: VisualRegion,
+) -> io::Result<Clip> {
+    let mut grid = [0; GRID_BYTES];
+    let mut samples = Vec::with_capacity(indices.len());
+    for &i in indices {
+        read_grid(reader, i, &mut grid)?;
+        samples.push(Sample {
+            time: source.times[i],
+            frame: thumbnail(&grid, region),
+        });
+    }
+    Ok(Clip {
+        path: source.path.clone(),
+        duration: source.duration,
+        region,
+        is_crop: true,
+        samples,
+    })
+}
+
+pub(super) fn search(
+    sources: &[CropSource],
+    clips: &[Clip],
+    hz: u32,
+    decoded_hz: u32,
+    report: &mut ExcerptReport,
+) {
+    let views: Vec<_> = clips
+        .iter()
+        .filter(|clip| clip.region.is_full_frame())
+        .map(|clip| ClipView::new(clip, hz, decoded_hz))
+        .collect();
+    if views.len() < 2 {
+        return;
+    }
+    let mut index: HashMap<u16, Vec<Posting>> = HashMap::new();
+    for (other, clip) in views.iter().enumerate() {
+        for (pos, sample) in clip.samples.iter().enumerate() {
+            if informative(&sample.frame) {
+                for key in keys(&sample.frame) {
+                    let bucket = index.entry(key).or_default();
+                    if bucket.len() <= MAX_POSTINGS {
+                        bucket.push((other, pos));
+                    }
+                }
+            }
+        }
+    }
+    for source in sources {
+        match search_source(source, &views, &index, hz, &mut report.suppressed_lookups) {
+            Ok(matches) => report.matches.extend(matches),
+            Err(error) => report.issues.push(ScanIssue {
+                path: source.path.clone(),
+                error,
+            }),
+        }
+    }
+}
+
+fn search_source(
+    source: &CropSource,
+    views: &[ClipView<'_>],
+    index: &HashMap<u16, Vec<Posting>>,
+    hz: u32,
+    suppressed: &mut usize,
+) -> io::Result<Vec<IntervalMatch>> {
+    let mut reader = BufReader::new(File::open(&source.raw)?);
+    let indices = selected_indices(&source.times, hz);
+    if indices.len() < 8 {
+        return Ok(Vec::new());
+    }
+    let regions = hypotheses();
+    let step = 1.0 / f64::from(hz);
+    // Keep only offset votes per region, not a complete fingerprint library
+    // for every geometric hypothesis. Only surviving regions are reread.
+    let mut votes: Vec<BTreeMap<Vote, usize>> =
+        (0..regions.len()).map(|_| BTreeMap::new()).collect();
+    let mut grid = [0; GRID_BYTES];
+    for &i in &indices {
+        read_grid(&mut reader, i, &mut grid)?;
+        for (&region, votes) in regions.iter().zip(&mut votes) {
+            let sample = Sample {
+                time: source.times[i],
+                frame: thumbnail(&grid, region),
+            };
+            for vote in vote_sample(&sample, &source.path, views, index, step, suppressed) {
+                *votes.entry(vote).or_default() += 1;
+            }
+        }
+    }
+    let mut matches = Vec::new();
+    for (region, votes) in regions.into_iter().zip(votes) {
+        if !votes.values().any(|&n| n >= 6) {
+            continue;
+        }
+        let clip = region_clip(source, &mut reader, &indices, region)?;
+        let view = ClipView::new(&clip, hz, hz);
+        for ((other, transform, bin), _) in votes.into_iter().filter(|(_, n)| *n >= 6) {
+            let right = &views[other];
+            let coarse = verify(&view, right, transform, bin as f64 * step, hz);
+            for m in coarse {
+                matches.push(refine_match(source, &mut reader, &indices, right, m)?);
+            }
+        }
+    }
+    Ok(matches)
+}
+
+struct Anchor {
+    source: GridFrame,
+    target: Frame,
+}
+
+fn region_score(region: VisualRegion, transform: VisualTransform, anchors: &[Anchor]) -> u64 {
+    anchors
+        .iter()
+        .map(|a| {
+            u64::from(distance(
+                &transform.apply(&thumbnail(&a.source, region)),
+                &a.target,
+            ))
+        })
+        .sum()
+}
+
+fn refine_region(
+    initial: VisualRegion,
+    transform: VisualTransform,
+    anchors: &[Anchor],
+) -> VisualRegion {
+    let mut best = initial;
+    let mut score = region_score(best, transform, anchors);
+    // Search coordinated moves as well as single-edge moves. Changing
+    // both opposing edges together avoids local minima when position
+    // and size are correlated. Start with a two-cell neighborhood so a
+    // nearly correct coarse rectangle is not lost to a large step.
+    for delta in [2_i16, 4, 2, 1] {
+        if score == 0 {
+            break;
+        }
+        let center = edges(best);
+        for first in 0..4 {
+            for second in first..4 {
+                for sign_a in [-1, 1] {
+                    for sign_b in [-1, 1] {
+                        let mut candidate = center;
+                        let a = i16::from(candidate[first]) + sign_a * delta;
+                        let Ok(a) = u8::try_from(a) else {
+                            continue;
+                        };
+                        candidate[first] = a;
+                        if first != second {
+                            let b = i16::from(candidate[second]) + sign_b * delta;
+                            let Ok(b) = u8::try_from(b) else {
+                                continue;
+                            };
+                            candidate[second] = b;
+                        } else if sign_b == 1 {
+                            continue;
+                        }
+                        if let Some(region) = region_from_edges(candidate) {
+                            let next = region_score(region, transform, anchors);
+                            if next < score {
+                                score = next;
+                                best = region;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+fn refine_match(
+    source: &CropSource,
+    reader: &mut BufReader<File>,
+    indices: &[usize],
+    target: &ClipView<'_>,
+    coarse: IntervalMatch,
+) -> io::Result<IntervalMatch> {
+    let count = coarse.aligned_positions.len();
+    let mut anchors = Vec::new();
+    for n in 0..count.min(6) {
+        let (a, b) = coarse.aligned_positions[n * (count - 1) / (count.min(6) - 1)];
+        let i = source
+            .times
+            .binary_search_by(|time| time.total_cmp(&a))
+            .map_err(|_| io::Error::other("missing crop source timestamp"))?;
+        let j = target
+            .samples
+            .binary_search_by(|sample| sample.time.total_cmp(&b))
+            .map_err(|_| io::Error::other("missing crop target timestamp"))?;
+        let mut grid = [0; GRID_BYTES];
+        read_grid(reader, i, &mut grid)?;
+        anchors.push(Anchor {
+            source: grid,
+            target: target.samples[j].frame,
+        });
+    }
+    let refined = refine_region(coarse.left_region, coarse.transform, &anchors);
+    if refined == coarse.left_region {
+        return Ok(coarse);
+    }
+    // A lower anchor error alone is not evidence of a matching video.
+    // Reverify the entire interval with the refined fixed geometry.
+    let hz = coarse.sampling_hz;
+    let clip = region_clip(source, reader, indices, refined)?;
+    let view = ClipView::new(&clip, hz, hz);
+    let candidate = verify(
+        &view,
+        target,
+        coarse.transform,
+        alignment_offset(&coarse),
+        hz,
+    )
+    .into_iter()
+    .filter(|m| {
+        overlap(m.left_interval, coarse.left_interval)
+            >= 0.8 * (coarse.left_interval.end_seconds - coarse.left_interval.start_seconds)
+            && overlap(m.right_interval, coarse.right_interval)
+                >= 0.8 * (coarse.right_interval.end_seconds - coarse.right_interval.start_seconds)
+            && m.aligned_positions.len() >= coarse.aligned_positions.len()
+            && m.mean_rgb_error < coarse.mean_rgb_error
+    })
+    .min_by(|a, b| a.mean_rgb_error.total_cmp(&b.mean_rgb_error));
+    Ok(candidate.unwrap_or(coarse))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_hypotheses_include_asymmetric_rectangles() {
+        let regions = hypotheses();
+        assert_eq!(regions.len(), 80);
+        assert!(regions.contains(&VisualRegion {
+            x: 8,
+            y: 16,
+            width: 48,
+            height: 48,
+        }));
+        assert!(regions.iter().all(|r| r.width >= 32 && r.height >= 32));
+        assert!(regions.iter().all(|r| !r.is_full_frame()));
+    }
+
+    #[test]
+    fn refinement_recovers_non_grid_aligned_geometry() {
+        let grid = std::array::from_fn(|i| {
+            let pixel = i / 3;
+            ((pixel / GRID * 3 + pixel % GRID * 2 + i % 3 * 41) % 256) as u8
+        });
+        let expected = VisualRegion {
+            x: 8,
+            y: 10,
+            width: 48,
+            height: 44,
+        };
+        let anchors = [Anchor {
+            source: grid,
+            target: thumbnail(&grid, expected),
+        }];
+        let initial = region_from_edges([8, 8, 8, 8]).unwrap();
+        assert_eq!(
+            refine_region(initial, VisualTransform::Identity, &anchors),
+            expected
+        );
+    }
+}

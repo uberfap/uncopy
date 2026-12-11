@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use uncopy_core::{ExcerptSampling, FileSelection, ScanReport, scan};
+use uncopy_core::{ExcerptOptions, ExcerptSampling, FileSelection, ScanReport, SpatialMatch, scan};
 
 #[derive(Parser)]
 #[command(name = "uncopy", version, about = "Find duplicate media files")]
@@ -19,6 +19,9 @@ enum Command {
         /// Control the target visual sampling rate across the scan.
         #[arg(long, value_enum, default_value = "adaptive")]
         sampling: SamplingArg,
+        /// Search moderate asymmetric crops (slower, experimental).
+        #[arg(long)]
+        crop_search: bool,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
@@ -58,7 +61,17 @@ impl From<SamplingArg> for ExcerptSampling {
 
 fn main() -> ExitCode {
     match Cli::parse().command {
-        Command::FindExcerpts { paths, sampling } => find_excerpts(paths, sampling.into()),
+        Command::FindExcerpts {
+            paths,
+            sampling,
+            crop_search,
+        } => find_excerpts(
+            paths,
+            ExcerptOptions {
+                sampling: sampling.into(),
+                crop_search,
+            },
+        ),
         Command::SimilarVideos { paths } => {
             let report = uncopy_core::scan_videos(paths);
             for pair in &report.matches {
@@ -154,8 +167,8 @@ fn write_matches(report: &ScanReport, mut output: impl Write) -> io::Result<()> 
     Ok(())
 }
 
-fn find_excerpts(paths: Vec<PathBuf>, sampling: ExcerptSampling) -> ExitCode {
-    let report = uncopy_core::scan_excerpts_with_sampling(paths, sampling);
+fn find_excerpts(paths: Vec<PathBuf>, options: ExcerptOptions) -> ExitCode {
+    let report = uncopy_core::scan_excerpts_with_options(paths, options);
     println!("Target visual sampling: {} Hz", report.sampling_hz);
     for pair in &report.matches {
         println!(
@@ -163,8 +176,13 @@ fn find_excerpts(paths: Vec<PathBuf>, sampling: ExcerptSampling) -> ExitCode {
             pair.left, pair.right, pair.relationship
         );
         println!("  Transform left to right: {:?}", pair.transform);
-        if !pair.left_region.is_full_frame() || !pair.right_region.is_full_frame() {
-            println!("  Black-border normalization (displayed coordinates before transform):");
+        if pair.spatial_match != SpatialMatch::FullFrame {
+            let mode = match pair.spatial_match {
+                SpatialMatch::FullFrame => unreachable!(),
+                SpatialMatch::BlackBorder => "Black-border normalization",
+                SpatialMatch::Crop => "Crop hypothesis",
+            };
+            println!("  {mode} (displayed coordinates before transform):");
             for (label, region) in [("Left", pair.left_region), ("Right", pair.right_region)] {
                 println!(
                     "    {label}: x={} y={} w={} h={} on 64x64 grid ({:.1}% area)",
@@ -189,6 +207,7 @@ fn find_excerpts(paths: Vec<PathBuf>, sampling: ExcerptSampling) -> ExitCode {
             pair.right_interval.end_seconds,
             pair.right_interval.coverage * 100.0
         );
+        println!("  Mean RGB error: {:.2}/255", pair.mean_rgb_error);
         if pair.ambiguous {
             println!("  Ambiguous: overlapping alternative alignment(s)");
         }

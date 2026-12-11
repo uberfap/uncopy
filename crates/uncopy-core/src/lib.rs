@@ -15,6 +15,7 @@ pub use spatial::VisualRegion;
 
 mod excerpts;
 pub use excerpts::{
-    ExcerptReport, ExcerptSampling, IntervalMatch, VisualInterval, VisualRelationship,
-    VisualTransform, scan_excerpts, scan_excerpts_with_sampling,
+    ExcerptOptions, ExcerptReport, ExcerptSampling, IntervalMatch, SpatialMatch, VisualInterval,
+    VisualRelationship, VisualTransform, scan_excerpts, scan_excerpts_with_options,
+    scan_excerpts_with_sampling,
 };
