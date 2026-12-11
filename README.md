@@ -249,9 +249,30 @@ checks; a corrupt entry is rebuilt. Writes use same-directory temporary
 files and atomic replacement. Cache warnings do not prevent a normal
 scan when decoding is possible.
 
-This correctness-first preview still reads every source byte to hash
-it and probes its duration; a warm hit avoids FFmpeg frame decoding,
-not all source I/O. New entries are rehashed after decoding to reject
+Strict validation (the default) reads every source byte to hash it and
+probes its duration; a warm hit avoids FFmpeg frame decoding, not all
+source I/O. Both strict and fast scans populate a separate, checksummed,
+versioned per-path inventory with the source hash and duration. A fast
+scan can reuse that record without opening the source or invoking
+ffprobe for that file:
+
+```sh
+uncopy find-excerpts --cache-dir ./uncopy-cache --fast-cache ./Videos
+uncopy compare-timelines --cache-dir ./uncopy-cache --fast-cache ./Videos
+```
+
+Fast validation trusts the canonical path, size, modification time and
+creation time where available, plus device/inode and change time on Unix.
+It is a heuristic: filesystems may have coarse or unreliable metadata,
+and content changes preserving the observed metadata can evade detection.
+Omit `--fast-cache` to verify every byte. A missing inventory record,
+rename, decoder version change or metadata change triggers strict
+inspection. A missing fingerprint after an inventory hit also requires
+fresh hashing and probing before decoding; if the fresh identity or
+duration disagrees, the file is reported as an issue and should be
+rescanned strictly. Only successfully decoded or validated cached files
+populate inventory records. Removed files are not included in subsequent
+discovery, but their old records remain until cache maintenance. New entries are rehashed after decoding to reject
 ordinary concurrent file changes. Do not edit source files during
 a scan. The cache is not a security boundary: use a trusted local
 directory, since thumbnails reveal image content. No original media is
@@ -259,13 +280,16 @@ written. Matching postings are rebuilt in RAM each scan. Arbitrary
 crop search bypasses this cache because it requires 64×64 raw grids;
 other matching modes reuse the stored thumbnails. The cache retains
 old and unreferenced entries until manually removed; there is no
-automatic pruning, quota, metadata-only fast path or persistent
-posting database yet. Use a dedicated cache directory outside the
+automatic pruning, quota or persistent posting database yet. Use a dedicated cache directory outside the
 media library, especially when using the all-files exact scanner.
 
 The CLI reports hits, misses, decode attempts, writes, bypasses and
 nonfatal cache warnings. The Rust API exposes `scan_excerpts_cached`
 and `scan_timelines_cached`, accepting a cache directory explicitly.
+The `*_cached_with_validation` variants accept `CacheValidation::Strict`
+or `CacheValidation::Fast`. Cache statistics include inventory hits,
+source hash attempts, bytes hashed, duration probes and inventory writes.
+The decoder version commands still run once per cached scan.
 
 ## Compare audio across containers
 

@@ -14,7 +14,7 @@ use std::{
 
 mod cache;
 mod crops;
-pub use cache::FingerprintCacheStats;
+pub use cache::{CacheValidation, FingerprintCacheStats};
 mod overlays;
 mod rates;
 pub use overlays::OverlayEvidence;
@@ -513,7 +513,7 @@ pub fn scan_excerpts_with_options(
     roots: impl IntoIterator<Item = impl AsRef<Path>>,
     options: ExcerptOptions,
 ) -> ExcerptReport {
-    scan_internal(roots, options, None)
+    scan_internal(roots, options, None, CacheValidation::Strict)
 }
 
 /// Reuse content-addressed fingerprints from a persistent directory.
@@ -524,13 +524,24 @@ pub fn scan_excerpts_cached(
     options: ExcerptOptions,
     cache_dir: impl AsRef<Path>,
 ) -> ExcerptReport {
-    scan_internal(roots, options, Some(cache_dir.as_ref()))
+    scan_excerpts_cached_with_validation(roots, options, cache_dir, CacheValidation::Strict)
+}
+
+/// Select strict content validation or opt-in metadata-only reuse.
+pub fn scan_excerpts_cached_with_validation(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    options: ExcerptOptions,
+    cache_dir: impl AsRef<Path>,
+    validation: CacheValidation,
+) -> ExcerptReport {
+    scan_internal(roots, options, Some(cache_dir.as_ref()), validation)
 }
 
 fn scan_internal(
     roots: impl IntoIterator<Item = impl AsRef<Path>>,
     options: ExcerptOptions,
     cache_dir: Option<&Path>,
+    validation: CacheValidation,
 ) -> ExcerptReport {
     let mut discovery = ScanReport::default();
     let paths = discover(roots, video_extension, &mut discovery);
@@ -541,9 +552,10 @@ fn scan_internal(
     // Probe once per file before choosing the common cadence. A dense short
     // query cannot recover fine-grained offsets from a sparsely sampled source.
     let cache = cache_dir.and_then(|dir| {
-        let stats = report
-            .cache
-            .get_or_insert_with(FingerprintCacheStats::default);
+        let stats = report.cache.get_or_insert_with(|| FingerprintCacheStats {
+            validation,
+            ..Default::default()
+        });
         if options.crop_search {
             stats.bypass_reason = Some("crop search requires raw analysis grids".into());
             return None;
@@ -562,19 +574,18 @@ fn scan_internal(
     let mut probed = Vec::new();
     let mut shortest = f64::INFINITY;
     for path in paths {
-        let identity = if cache.is_some() {
-            match cache::content_identity(&path) {
-                Ok(identity) => Some(identity),
-                Err(error) => {
-                    report.issues.push(ScanIssue { path, error });
-                    continue;
-                }
-            }
+        let inspected = if let Some(store) = &cache {
+            store
+                .inspect(&path, report.cache.as_mut().unwrap())
+                .map(|(identity, duration, reused)| (duration, Some((identity, reused))))
         } else {
-            None
+            if let Some(stats) = &mut report.cache {
+                stats.duration_probes += 1;
+            }
+            probe_duration(&path).map(|duration| (duration, None))
         };
-        match probe_duration(&path) {
-            Ok(duration) => {
+        match inspected {
+            Ok((duration, identity)) => {
                 shortest = shortest.min(duration);
                 probed.push((path, duration, identity));
             }
@@ -589,12 +600,13 @@ fn scan_internal(
     let mut clips = Vec::new();
     let mut crop_sources = Vec::new();
     for (path, duration, identity) in probed {
-        let decoded = if let (Some(store), Some(identity)) = (&cache, identity) {
+        let decoded = if let (Some(store), Some((identity, reused))) = (&cache, identity) {
             store.get_or_decode(
                 &path,
                 identity,
                 duration,
                 report.sampling_hz,
+                reused,
                 report.cache.as_mut().unwrap(),
             )
         } else {

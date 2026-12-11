@@ -7,9 +7,30 @@ const MAGIC: &[u8; 8] = b"UNCPFP01";
 // Change this when decoding, spatial normalization or the stored layout changes.
 const FINGERPRINT_VERSION: &[u8] = b"uncopy-rgb64-area16-border-v1";
 const RECORD_BYTES: u64 = 8 + BYTES as u64;
+mod inventory;
+
+/// Source validation policy for persistent cached scans.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CacheValidation {
+    /// Hash all source bytes and probe duration on each scan.
+    #[default]
+    Strict,
+    /// Trust a matching path and filesystem metadata to reuse source identity.
+    /// This can miss changes that preserve the observed metadata.
+    Fast,
+}
 
 #[derive(Debug, Default)]
 pub struct FingerprintCacheStats {
+    pub validation: CacheValidation,
+    /// Successful metadata-only identity and duration lookups.
+    pub inventory_hits: usize,
+    /// Source hash attempts, including the guard after a fresh decode.
+    pub source_hashes: usize,
+    /// Bytes read by completed source hashing operations.
+    pub source_bytes_hashed: u64,
+    pub duration_probes: usize,
+    pub inventory_writes: usize,
     pub hits: usize,
     pub misses: usize,
     pub decode_attempts: usize,
@@ -44,6 +65,29 @@ impl Store {
         })
     }
 
+    /// Resolve the source before choosing the common sampling cadence.
+    pub(super) fn inspect(
+        &self,
+        path: &Path,
+        stats: &mut FingerprintCacheStats,
+    ) -> io::Result<(ContentIdentity, f64, bool)> {
+        if stats.validation == CacheValidation::Fast {
+            match inventory::load(self, path) {
+                Ok(Some((identity, duration))) => {
+                    stats.inventory_hits += 1;
+                    return Ok((identity, duration, true));
+                }
+                Ok(None) => {}
+                Err(error) => stats.warnings.push(ScanIssue {
+                    path: path.to_owned(),
+                    error,
+                }),
+            }
+        }
+        let (identity, duration) = inspect_source(path, stats)?;
+        Ok((identity, duration, false))
+    }
+
     fn key(&self, content: blake3::Hash, hz: u32) -> blake3::Hash {
         let mut hash = blake3::Hasher::new();
         hash.update(self.decoder.as_bytes());
@@ -58,10 +102,11 @@ impl Store {
         identity: ContentIdentity,
         duration: f64,
         hz: u32,
+        reused_inventory: bool,
         stats: &mut FingerprintCacheStats,
     ) -> io::Result<Decoded> {
-        // Hash every byte rather than trusting path, size or mtime.
-        // This is intentionally a correctness-first cache, not a cheap stat cache.
+        // A metadata-only identity can only be used to load a valid existing
+        // fingerprint. A miss must rehash and probe before decoding or writing.
         identity.check(path)?;
         let key = self.key(identity.hash, hz);
         let entry = self.dir.join(format!("{}.ucfp", key.to_hex()));
@@ -69,6 +114,9 @@ impl Store {
             Ok(clips) => {
                 identity.check(path)?;
                 stats.hits += 1;
+                if !reused_inventory {
+                    self.record(path, identity, duration, stats);
+                }
                 return Ok(Decoded {
                     clips,
                     crop_source: None,
@@ -80,12 +128,25 @@ impl Store {
                 error,
             }),
         }
+        // A missing/corrupt fingerprint or a new cadence needs a fresh
+        // identity, even in fast mode. Do not write under a trusted old hash.
+        let (identity, duration) = if reused_inventory {
+            let (fresh, fresh_duration) = inspect_source(path, stats)?;
+            if fresh.hash != identity.hash || fresh_duration != duration {
+                return Err(io::Error::other(
+                    "source content changed despite matching inventory metadata; retry with strict validation",
+                ));
+            }
+            (fresh, fresh_duration)
+        } else {
+            (identity, duration)
+        };
         stats.misses += 1;
         stats.decode_attempts += 1;
         let decoded = decode(path.to_owned(), duration, hz, false)?;
         // Do not publish a fingerprint under the old identity if the file
         // changed during the decode. The same guard also prevents returning it.
-        if content_identity(path)? != identity {
+        if measured_identity(path, stats)? != identity {
             return Err(io::Error::other(
                 "source changed during fingerprint generation",
             ));
@@ -94,8 +155,46 @@ impl Store {
             Ok(()) => stats.writes += 1,
             Err(error) => stats.warnings.push(ScanIssue { path: entry, error }),
         }
+        self.record(path, identity, duration, stats);
         Ok(decoded)
     }
+
+    fn record(
+        &self,
+        path: &Path,
+        identity: ContentIdentity,
+        duration: f64,
+        stats: &mut FingerprintCacheStats,
+    ) {
+        match inventory::save(self, path, identity, duration) {
+            Ok(()) => stats.inventory_writes += 1,
+            Err(error) => stats.warnings.push(ScanIssue {
+                path: path.to_owned(),
+                error,
+            }),
+        }
+    }
+}
+
+fn measured_identity(
+    path: &Path,
+    stats: &mut FingerprintCacheStats,
+) -> io::Result<ContentIdentity> {
+    stats.source_hashes += 1;
+    let identity = content_identity(path)?;
+    stats.source_bytes_hashed = stats.source_bytes_hashed.saturating_add(identity.len);
+    Ok(identity)
+}
+
+fn inspect_source(
+    path: &Path,
+    stats: &mut FingerprintCacheStats,
+) -> io::Result<(ContentIdentity, f64)> {
+    let identity = measured_identity(path, stats)?;
+    stats.duration_probes += 1;
+    let duration = probe_duration(path)?;
+    identity.check(path)?;
+    Ok((identity, duration))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,12 +202,16 @@ pub(super) struct ContentIdentity {
     hash: blake3::Hash,
     len: u64,
     modified: std::time::SystemTime,
+    stamp: blake3::Hash,
 }
 
 impl ContentIdentity {
     fn check(self, path: &Path) -> io::Result<()> {
         let metadata = path.metadata()?;
-        if metadata.len() != self.len || metadata.modified()? != self.modified {
+        if metadata.len() != self.len
+            || metadata.modified()? != self.modified
+            || inventory::metadata_stamp(&metadata)? != self.stamp
+        {
             return Err(io::Error::other("source changed during cached scan"));
         }
         Ok(())
@@ -124,6 +227,7 @@ pub(super) fn content_identity(path: &Path) -> io::Result<ContentIdentity> {
     if bytes != before.len()
         || before.len() != after.len()
         || before.modified()? != after.modified()?
+        || inventory::metadata_stamp(&before)? != inventory::metadata_stamp(&after)?
     {
         return Err(io::Error::other("source changed while hashing"));
     }
@@ -131,6 +235,7 @@ pub(super) fn content_identity(path: &Path) -> io::Result<ContentIdentity> {
         hash: hash.finalize(),
         len: before.len(),
         modified: before.modified()?,
+        stamp: inventory::metadata_stamp(&before)?,
     })
 }
 

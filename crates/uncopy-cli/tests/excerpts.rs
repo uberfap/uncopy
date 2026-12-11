@@ -1714,7 +1714,9 @@ fn persistent_fingerprints_reuse_content_and_recover_corrupt_entries() {
     // Every corrupt entry must be treated as a miss, not stale evidence.
     for entry in std::fs::read_dir(&cache_dir).unwrap() {
         let path = entry.unwrap().path();
-        std::fs::write(path, b"truncated").unwrap();
+        if path.extension().is_some_and(|ext| ext == "ucfp") {
+            std::fs::write(path, b"truncated").unwrap();
+        }
     }
     let recovered = scan_excerpts_cached([&a, &renamed], options, &cache_dir);
     assert!(recovered.issues.is_empty());
@@ -1807,4 +1809,157 @@ fn persistent_cache_preserves_border_variants_and_has_safe_fallbacks() {
         (0, 2, 2)
     );
     assert!(stats.bypass_reason.is_some());
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn incremental_inventory_skips_hashes_and_probes_and_recovers() {
+    use uncopy_core::{CacheValidation, scan_excerpts_cached_with_validation};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache_dir = root.join("cache");
+    rate_fixture_source(root, &[(87171, 48)]);
+    let a = root.join("a-source.mp4");
+    let b = root.join("b-copy.mp4");
+    std::fs::copy(&a, &b).unwrap();
+    let options = ExcerptOptions {
+        sampling: ExcerptSampling::Dense,
+        ..Default::default()
+    };
+    let scan = |paths: &[&Path], validation| {
+        let report = scan_excerpts_cached_with_validation(paths, options, &cache_dir, validation);
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
+        report
+    };
+    let strict = scan(&[&a, &b], CacheValidation::Strict);
+    let stats = strict.cache.as_ref().unwrap();
+    assert_eq!(
+        (
+            stats.inventory_hits,
+            stats.source_hashes,
+            stats.duration_probes
+        ),
+        (0, 3, 2)
+    );
+    assert_eq!(stats.inventory_writes, 2);
+
+    let begin = std::time::Instant::now();
+    let fast = scan(&[&a, &b], CacheValidation::Fast);
+    let stats = fast.cache.as_ref().unwrap();
+    assert_eq!(
+        (stats.inventory_hits, stats.hits, stats.decode_attempts),
+        (2, 2, 0)
+    );
+    assert_eq!(
+        (
+            stats.source_hashes,
+            stats.source_bytes_hashed,
+            stats.duration_probes
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        format!("{:?}", fast.matches),
+        format!("{:?}", strict.matches)
+    );
+    eprintln!(
+        "Fast inventory warm scan: {} inventory hits, {} source bytes hashed, {} probes, {} decodes, {:?}",
+        stats.inventory_hits,
+        stats.source_bytes_hashed,
+        stats.duration_probes,
+        stats.decode_attempts,
+        begin.elapsed()
+    );
+
+    let renamed = root.join("z-renamed.mp4");
+    std::fs::rename(&b, &renamed).unwrap();
+    let report = scan(&[&a, &renamed], CacheValidation::Fast);
+    let stats = report.cache.as_ref().unwrap();
+    assert_eq!(
+        (
+            stats.inventory_hits,
+            stats.source_hashes,
+            stats.duration_probes,
+            stats.hits,
+            stats.decode_attempts
+        ),
+        (1, 1, 1, 2, 0)
+    );
+
+    rate_fixture_source(root, &[(87271, 56)]);
+    let changed = scan(&[&a, &renamed], CacheValidation::Fast);
+    let stats = changed.cache.as_ref().unwrap();
+    assert_eq!(
+        (
+            stats.inventory_hits,
+            stats.source_hashes,
+            stats.duration_probes,
+            stats.decode_attempts
+        ),
+        (1, 2, 1, 1)
+    );
+    assert!(changed.matches.is_empty());
+
+    for entry in std::fs::read_dir(cache_dir.join("inventory-v1")).unwrap() {
+        std::fs::write(entry.unwrap().path(), b"broken inventory").unwrap();
+    }
+    let recovered = scan(&[&a, &renamed], CacheValidation::Fast);
+    let stats = recovered.cache.as_ref().unwrap();
+    assert_eq!(
+        (
+            stats.inventory_hits,
+            stats.source_hashes,
+            stats.duration_probes,
+            stats.hits,
+            stats.decode_attempts
+        ),
+        (0, 2, 2, 2, 0)
+    );
+    assert_eq!(stats.warnings.len(), 2);
+
+    // A missing thumbnail entry must rehash and probe before rebuilding,
+    // even if the inventory was otherwise valid.
+    for entry in std::fs::read_dir(&cache_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "ucfp") {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let rebuilt = scan(&[&a, &renamed], CacheValidation::Fast);
+    let stats = rebuilt.cache.as_ref().unwrap();
+    assert_eq!(
+        (
+            stats.inventory_hits,
+            stats.source_hashes,
+            stats.duration_probes,
+            stats.decode_attempts
+        ),
+        (2, 4, 2, 2)
+    );
+
+    // Inventory records do not resurrect deleted inputs or add files
+    // outside the requested roots.
+    std::fs::remove_file(&renamed).unwrap();
+    let only = scan(&[root], CacheValidation::Fast);
+    assert_eq!(only.video_durations.len(), 1);
+    assert!(only.matches.is_empty());
+    assert_eq!(only.cache.as_ref().unwrap().inventory_hits, 1);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args([
+            "find-excerpts",
+            "--sampling",
+            "dense",
+            "--fast-cache",
+            "--cache-dir",
+        ])
+        .arg(&cache_dir)
+        .arg(&a)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("1 inventory hits, 0 source hashes, 0 bytes hashed, 0 duration probes"));
+    assert!(text.contains("Fast cache trusts file metadata"));
 }

@@ -1,8 +1,8 @@
 //! Pairwise edit maps built only from verified visual interval evidence.
 //! No transitive grouping or inference of deletion safety is performed.
 use crate::{
-    ExcerptOptions, ExcerptReport, ExcerptSampling, IntervalMatch, SpatialMatch, VisualInterval,
-    scan_excerpts_cached, scan_excerpts_with_options,
+    CacheValidation, ExcerptOptions, ExcerptReport, ExcerptSampling, IntervalMatch, SpatialMatch,
+    VisualInterval, scan_excerpts_cached_with_validation, scan_excerpts_with_options,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -138,13 +138,23 @@ pub fn scan_timelines_with_options(
 /// Reconstruct timelines while reusing persistent decoded fingerprints.
 pub fn scan_timelines_cached(
     roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    options: ExcerptOptions,
+    cache_dir: impl AsRef<Path>,
+) -> TimelineReport {
+    scan_timelines_cached_with_validation(roots, options, cache_dir, CacheValidation::Strict)
+}
+
+/// Reconstruct timelines with an explicit persistent-cache validation policy.
+pub fn scan_timelines_cached_with_validation(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
     mut options: ExcerptOptions,
     cache_dir: impl AsRef<Path>,
+    validation: CacheValidation,
 ) -> TimelineReport {
     if options.sampling == ExcerptSampling::Adaptive {
         options.sampling = ExcerptSampling::Dense;
     }
-    let evidence = scan_excerpts_cached(roots, options, cache_dir);
+    let evidence = scan_excerpts_cached_with_validation(roots, options, cache_dir, validation);
     let pairs = build_timelines(&evidence);
     TimelineReport { evidence, pairs }
 }
