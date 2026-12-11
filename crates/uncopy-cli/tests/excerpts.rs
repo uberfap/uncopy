@@ -7,7 +7,7 @@ use std::{
 };
 
 use uncopy_core::{
-    ExcerptSampling, VisualRelationship, VisualTransform, scan_excerpts,
+    ExcerptSampling, VisualRegion, VisualRelationship, VisualTransform, scan_excerpts,
     scan_excerpts_with_sampling,
 };
 
@@ -650,4 +650,209 @@ fn dense_sampling_preserves_four_fps_matches_in_mixed_library() {
     assert!(!m.ambiguous);
     assert!(m.left_interval.coverage >= 0.9);
     assert!(m.right_interval.coverage >= 0.9);
+}
+
+fn filtered_copy(root: &Path, input: &str, output: &str, filter: &str) {
+    ffmpeg(&[
+        "-i",
+        root.join(input).to_str().unwrap(),
+        "-vf",
+        filter,
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "4",
+        "-an",
+        root.join(output).to_str().unwrap(),
+    ]);
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn stable_black_borders_report_matched_spatial_regions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Different seeds from the temporal regression suite.
+    episode(root, "a.mp4", &[(8161, 24)]);
+    let cases = [
+        (
+            "b.mp4",
+            "pad=96:96:0:16:black",
+            VisualRegion {
+                x: 0,
+                y: 10,
+                width: 64,
+                height: 44,
+            },
+            VisualTransform::Identity,
+        ),
+        (
+            "c.mp4",
+            "pad=192:64:48:0:black",
+            VisualRegion {
+                x: 16,
+                y: 0,
+                width: 32,
+                height: 64,
+            },
+            VisualTransform::Identity,
+        ),
+        (
+            "d.mp4",
+            "transpose=clock,pad=128:96:32:0:black",
+            VisualRegion {
+                x: 16,
+                y: 0,
+                width: 32,
+                height: 64,
+            },
+            VisualTransform::Rotate270Clockwise,
+        ),
+        (
+            "e.mp4",
+            "pad=128:96:16:16:black",
+            VisualRegion {
+                x: 8,
+                y: 10,
+                width: 48,
+                height: 44,
+            },
+            VisualTransform::Identity,
+        ),
+        (
+            "f.mp4",
+            "scale=128:72",
+            VisualRegion::FULL,
+            VisualTransform::Identity,
+        ),
+    ];
+    let begin = std::time::Instant::now();
+    for (name, filter, expected, transform) in cases {
+        filtered_copy(root, "a.mp4", name, filter);
+        let report = compare_pair(root, "a.mp4", name);
+        assert_eq!(report.matches.len(), 1, "{name}: {:?}", report.matches);
+        let m = &report.matches[0];
+        assert_eq!(m.transform, transform);
+        assert_eq!(
+            m.relationship,
+            VisualRelationship::FullLengthVisualCandidate
+        );
+        assert!(!m.ambiguous);
+        assert!(m.left_interval.coverage >= 0.9);
+        assert!(m.right_interval.coverage >= 0.9);
+        assert_eq!(m.right_region, VisualRegion::FULL);
+        // Downsampling a padded edge to the normalized grid may straddle
+        // a pixel; allow one grid cell of error at each boundary.
+        for (observed, expected) in [
+            (m.left_region.x, expected.x),
+            (m.left_region.y, expected.y),
+            (
+                m.left_region.x + m.left_region.width,
+                expected.x + expected.width,
+            ),
+            (
+                m.left_region.y + m.left_region.height,
+                expected.y + expected.height,
+            ),
+        ] {
+            assert!(observed.abs_diff(expected) <= 1, "{name}: {m:?}");
+        }
+        assert_eq!(
+            m.left_region.is_full_frame(),
+            expected.is_full_frame(),
+            "{name}: {m:?}"
+        );
+    }
+
+    // Exercise an actual short rotated and padded excerpt at a nonzero offset.
+    ffmpeg(&[
+        "-ss",
+        "2.375",
+        "-i",
+        root.join("a.mp4").to_str().unwrap(),
+        "-t",
+        "5",
+        "-vf",
+        "transpose=clock,pad=128:96:32:0:black",
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "5",
+        "-an",
+        root.join("g.mp4").to_str().unwrap(),
+    ]);
+    let report = compare_pair(root, "a.mp4", "g.mp4");
+    assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+    let m = &report.matches[0];
+    assert_eq!(m.relationship, VisualRelationship::LeftExcerpt);
+    assert_eq!(m.transform, VisualTransform::Rotate270Clockwise);
+    assert!(!m.ambiguous);
+    assert!(!m.left_region.is_full_frame());
+    assert!(m.right_region.is_full_frame());
+    assert!(m.left_interval.coverage >= 0.9);
+    assert!((m.right_interval.start_seconds - 2.375).abs() <= 0.5);
+    assert!((m.right_interval.end_seconds - 7.375).abs() <= 0.5);
+    eprintln!(
+        "5 spatial full-length cases and 1 rotated 5s excerpt passed; fixture generation and scans {:?}",
+        begin.elapsed()
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .arg("find-excerpts")
+        .arg(root.join("a.mp4"))
+        .arg(root.join("g.mp4"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Black-border normalization"));
+    assert!(text.contains("64x64 grid"));
+    assert!(text.contains("Excluded regions were not compared"));
+    assert!(text.contains("LeftExcerpt"));
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn border_hypotheses_do_not_replace_full_frame_or_link_unrelated_material() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    episode(root, "a.mp4", &[(7161, 12)]);
+    episode(root, "unrelated.mp4", &[(7261, 12)]);
+    filtered_copy(root, "a.mp4", "b.mp4", "pad=96:128:0:32:black");
+    filtered_copy(root, "unrelated.mp4", "c.mp4", "pad=96:128:0:32:black");
+    assert!(compare_pair(root, "b.mp4", "c.mp4").matches.is_empty());
+    assert!(compare_pair(root, "a.mp4", "c.mp4").matches.is_empty());
+
+    // Identical framing should keep the larger full-frame evidence rather
+    // than return duplicate raw/normalized pairs or spurious ambiguity.
+    std::fs::copy(root.join("b.mp4"), root.join("d.mp4")).unwrap();
+    let report = compare_pair(root, "b.mp4", "d.mp4");
+    assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+    let m = &report.matches[0];
+    assert!(!m.ambiguous);
+    assert!(m.left_region.is_full_frame());
+    assert!(m.right_region.is_full_frame());
+
+    // A bright mark inside one bar invalidates that opposing strip.
+    filtered_copy(
+        root,
+        "a.mp4",
+        "e.mp4",
+        "pad=96:128:0:32:black,drawbox=x=12:y=8:w=24:h=12:color=white:t=fill",
+    );
+    let report = compare_pair(root, "a.mp4", "e.mp4");
+    assert!(
+        report
+            .matches
+            .iter()
+            .all(|m| m.left_region.is_full_frame() && m.right_region.is_full_frame()),
+        "{:?}",
+        report.matches
+    );
+
+    // A single padded input has no pairwise match, even though its raw
+    // and normalized spatial views are both present in the index.
+    let report = scan_excerpts([root.join("b.mp4")]);
+    assert!(report.issues.is_empty());
+    assert!(report.matches.is_empty());
 }

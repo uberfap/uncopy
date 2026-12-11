@@ -1,11 +1,15 @@
 //! Indexed visual interval discovery. All times are relative to the first
 //! decoded video frame, and orientations refer to displayed (autorotated) pixels.
-use crate::{ScanIssue, ScanReport, exact::discover};
+use crate::{
+    ScanIssue, ScanReport,
+    exact::discover,
+    spatial::{BorderDetector, GRID_BYTES, VisualRegion, thumbnail},
+};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    io,
+    io::{self, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 const SIDE: usize = 16;
@@ -95,6 +99,9 @@ pub struct IntervalMatch {
     pub relationship: VisualRelationship,
     /// Rate of the verification pass that produced this interval.
     pub sampling_hz: u32,
+    /// Displayed-frame regions used before orientation and temporal matching.
+    pub left_region: VisualRegion,
+    pub right_region: VisualRegion,
     pub left_interval: VisualInterval,
     pub right_interval: VisualInterval,
     /// Matched decoded presentation timestamps, relative to each first frame.
@@ -145,6 +152,7 @@ struct Sample {
 struct Clip {
     path: PathBuf,
     duration: f64,
+    region: VisualRegion,
     samples: Vec<Sample>,
 }
 
@@ -153,6 +161,7 @@ struct Clip {
 struct ClipView<'a> {
     path: &'a Path,
     duration: f64,
+    region: VisualRegion,
     samples: Vec<&'a Sample>,
 }
 
@@ -177,6 +186,7 @@ impl<'a> ClipView<'a> {
         Self {
             path: &clip.path,
             duration: clip.duration,
+            region: clip.region,
             samples,
         }
     }
@@ -202,12 +212,16 @@ fn probe_duration(path: &Path) -> io::Result<f64> {
         .ok_or_else(|| io::Error::other("could not probe positive container duration"))
 }
 
-fn decode(path: PathBuf, duration: f64, sampling_hz: u32) -> io::Result<Clip> {
+fn decode(path: PathBuf, duration: f64, sampling_hz: u32) -> io::Result<Vec<Clip>> {
     // Select the first decoded frame in each PTS bucket.
     // Unlike the fps filter, select does not synthesize duplicate frames.
     // FFmpeg applies display metadata once, before the filter graph.
     // Convert to RGB before resizing to avoid orientation-dependent chroma
     // resampling in subsampled YUV formats.
+    // Keep the 64x64 analysis frames in an anonymous temporary file rather
+    // than collecting a potentially multi-gigabyte stdout buffer. The
+    // decoder still runs only once per input.
+    let spool = tempfile::tempfile()?;
     let output = Command::new("ffmpeg")
         .args([
             "-hide_banner",
@@ -228,7 +242,7 @@ fn decode(path: PathBuf, duration: f64, sampling_hz: u32) -> io::Result<Clip> {
             "-dn",
             "-vf",
             &format!(
-                r"setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*{sampling_hz})\,floor(prev_selected_t*{sampling_hz})),format=rgb24,scale=16:16:flags=area,showinfo"
+                r"setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*{sampling_hz})\,floor(prev_selected_t*{sampling_hz})),format=rgb24,scale=64:64:flags=area,showinfo"
             ),
             "-fps_mode",
             "passthrough",
@@ -238,6 +252,7 @@ fn decode(path: PathBuf, duration: f64, sampling_hz: u32) -> io::Result<Clip> {
             "rawvideo",
             "pipe:1",
         ])
+        .stdout(Stdio::from(spool.try_clone()?))
         .output()?;
     if !output.status.success() {
         return Err(io::Error::other(
@@ -250,8 +265,11 @@ fn decode(path: PathBuf, duration: f64, sampling_hz: u32) -> io::Result<Clip> {
         .filter_map(|line| line.split_once("pts_time:"))
         .filter_map(|(_, tail)| tail.split_whitespace().next()?.parse().ok())
         .collect();
+    let expected_bytes = (times.len() as u64)
+        .checked_mul(GRID_BYTES as u64)
+        .ok_or_else(|| io::Error::other("decoded frame size overflow"))?;
     if times.is_empty()
-        || output.stdout.len() != times.len() * BYTES
+        || spool.metadata()?.len() != expected_bytes
         || times.iter().any(|t| !t.is_finite() || *t < 0.0)
         || times.windows(2).any(|w| w[0] >= w[1])
     {
@@ -259,19 +277,45 @@ fn decode(path: PathBuf, duration: f64, sampling_hz: u32) -> io::Result<Clip> {
             "invalid decoded frame timestamps or sizes",
         ));
     }
-    let samples = times
-        .into_iter()
-        .zip(output.stdout.as_chunks::<BYTES>().0)
-        .map(|(time, bytes)| Sample {
+    let mut reader = BufReader::new(spool);
+    reader.seek(SeekFrom::Start(0))?;
+    let mut detector = BorderDetector::new();
+    let mut grid = [0; GRID_BYTES];
+    let mut samples = Vec::with_capacity(times.len());
+    for &time in &times {
+        reader.read_exact(&mut grid)?;
+        detector.observe(&grid);
+        samples.push(Sample {
             time,
-            frame: *bytes,
-        })
-        .collect();
-    Ok(Clip {
-        path,
+            frame: thumbnail(&grid, VisualRegion::FULL),
+        });
+    }
+    // Always retain the original spatial evidence. Only reread the
+    // temporary samples if a stable border hypothesis survived.
+    let mut clips = vec![Clip {
+        path: path.clone(),
         duration,
+        region: VisualRegion::FULL,
         samples,
-    })
+    }];
+    if let Some(region) = detector.region() {
+        reader.seek(SeekFrom::Start(0))?;
+        let mut samples = Vec::with_capacity(times.len());
+        for time in times {
+            reader.read_exact(&mut grid)?;
+            samples.push(Sample {
+                time,
+                frame: thumbnail(&grid, region),
+            });
+        }
+        clips.push(Clip {
+            path,
+            duration,
+            region,
+            samples,
+        });
+    }
+    Ok(clips)
 }
 
 fn distance(a: &Frame, b: &Frame) -> u32 {
@@ -334,7 +378,8 @@ fn video_extension(path: &Path) -> bool {
 /// RGB thumbnails. Adaptive sampling uses a nominal 125 or 250 ms interval;
 /// timestamps are real decoded PTS, but the interval boundaries are approximate.
 /// Low-information frames and very common fingerprint bands are suppressed.
-/// No audio, subtitle, crop, speed-change or deletion claims are made.
+/// Stable black-border regions are considered alongside the full frame.
+/// No audio, subtitle, general crop, speed-change or deletion claims are made.
 pub fn scan_excerpts(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> ExcerptReport {
     scan_excerpts_with_sampling(roots, ExcerptSampling::Adaptive)
 }
@@ -367,7 +412,7 @@ pub fn scan_excerpts_with_sampling(
     let mut clips = Vec::new();
     for (path, duration) in probed {
         match decode(path.clone(), duration, report.sampling_hz) {
-            Ok(clip) => clips.push(clip),
+            Ok(variants) => clips.extend(variants),
             Err(error) => report.issues.push(ScanIssue { path, error }),
         }
     }
@@ -379,8 +424,8 @@ pub fn scan_excerpts_with_sampling(
     match_clips(&clips, STANDARD_HZ, decoded_hz, &mut report);
     if decoded_hz == DENSE_HZ {
         match_clips(&clips, DENSE_HZ, decoded_hz, &mut report);
-        report.matches = coalesce(std::mem::take(&mut report.matches));
     }
+    report.matches = coalesce(std::mem::take(&mut report.matches));
     report
 }
 
@@ -411,6 +456,11 @@ fn match_clips(clips: &[Clip], sampling_hz: u32, decoded_hz: u32, report: &mut E
                     }
                 }
                 for (other, pos) in postings {
+                    // The index may contain two spatial views of one file.
+                    // Never compare those views as if they were distinct files.
+                    if clip.path == clips[other].path {
+                        continue;
+                    }
                     let target = &clips[other].samples[pos];
                     if distance(&frame, &target.frame) <= MAX_DISTANCE {
                         let bin = ((target.time - sample.time) / step).round() as i64;
@@ -557,6 +607,8 @@ fn finish_run(
         transform,
         relationship,
         sampling_hz,
+        left_region: left.region,
+        right_region: right.region,
         left_interval,
         right_interval,
         aligned_positions: run
@@ -606,6 +658,12 @@ fn retain_alignments(mut matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
     matches.sort_by(|a, b| {
         evidence_seconds(b)
             .total_cmp(&evidence_seconds(a))
+            .then_with(|| {
+                // Prefer the widest spatial evidence for equivalent temporal
+                // support; a full-frame match needs no border hypothesis.
+                let area = |m: &IntervalMatch| m.left_region.area() * m.right_region.area();
+                area(b).cmp(&area(a))
+            })
             .then_with(|| b.sampling_hz.cmp(&a.sampling_hz))
     });
     let mut retained: Vec<(IntervalMatch, f64)> = Vec::new();
