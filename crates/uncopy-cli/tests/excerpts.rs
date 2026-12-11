@@ -404,3 +404,48 @@ fn shared_intros_and_repeated_material_do_not_imply_duplicate_files() {
     // An informative but static picture is not temporal evidence.
     assert!(compare_pair(root, "f.mp4", "g.mp4").matches.is_empty());
 }
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn detects_both_diagonal_reflections_of_rectangular_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    episode(root, "a.mp4", &[(911, 12)]);
+    for (name, filter, transform) in [
+        (
+            "b.mp4",
+            "transpose=clock,hflip",
+            VisualTransform::ReflectMainDiagonal,
+        ),
+        (
+            "c.mp4",
+            "transpose=clock,vflip",
+            VisualTransform::ReflectAntiDiagonal,
+        ),
+    ] {
+        ffmpeg(&[
+            "-i",
+            root.join("a.mp4").to_str().unwrap(),
+            "-vf",
+            filter,
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "3",
+            "-c:a",
+            "copy",
+            root.join(name).to_str().unwrap(),
+        ]);
+        let report = compare_pair(root, "a.mp4", name);
+        assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+        let m = &report.matches[0];
+        assert_eq!(m.transform, transform);
+        assert_eq!(
+            m.relationship,
+            VisualRelationship::FullLengthVisualCandidate
+        );
+        assert!(!m.ambiguous);
+        assert!(m.left_interval.coverage >= 0.9);
+        assert!(m.right_interval.coverage >= 0.9);
+    }
+}

@@ -27,16 +27,22 @@ pub enum VisualTransform {
     Rotate270Clockwise,
     ReflectHorizontal,
     ReflectVertical,
+    /// Reflect across the top-left to bottom-right diagonal (transpose).
+    ReflectMainDiagonal,
+    /// Reflect across the top-right to bottom-left diagonal.
+    ReflectAntiDiagonal,
 }
 
 impl VisualTransform {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::Identity,
         Self::Rotate90Clockwise,
         Self::Rotate180,
         Self::Rotate270Clockwise,
         Self::ReflectHorizontal,
         Self::ReflectVertical,
+        Self::ReflectMainDiagonal,
+        Self::ReflectAntiDiagonal,
     ];
 
     fn apply(self, frame: &Frame) -> Frame {
@@ -50,6 +56,8 @@ impl VisualTransform {
                     Self::Rotate270Clockwise => (SIDE - 1 - y, x),
                     Self::ReflectHorizontal => (SIDE - 1 - x, y),
                     Self::ReflectVertical => (x, SIDE - 1 - y),
+                    Self::ReflectMainDiagonal => (y, x),
+                    Self::ReflectAntiDiagonal => (SIDE - 1 - y, SIDE - 1 - x),
                 };
                 let from = (sy * SIDE + sx) * 3;
                 let to = (y * SIDE + x) * 3;
@@ -513,6 +521,32 @@ mod tests {
         assert_ne!(
             VisualTransform::ReflectHorizontal.apply(&frame),
             VisualTransform::ReflectVertical.apply(&frame)
+        );
+    }
+
+    #[test]
+    fn all_eight_transforms_are_distinct_and_diagonal_reflections_are_involutions() {
+        let frame = std::array::from_fn(|i| (i / 3) as u8);
+        let variants: BTreeSet<_> = VisualTransform::ALL
+            .into_iter()
+            .map(|t| t.apply(&frame))
+            .collect();
+        assert_eq!(variants.len(), 8);
+        for transform in [
+            VisualTransform::ReflectMainDiagonal,
+            VisualTransform::ReflectAntiDiagonal,
+        ] {
+            assert_eq!(transform.apply(&transform.apply(&frame)), frame);
+        }
+        assert_eq!(
+            VisualTransform::ReflectMainDiagonal.apply(&frame),
+            VisualTransform::ReflectHorizontal
+                .apply(&VisualTransform::Rotate90Clockwise.apply(&frame))
+        );
+        assert_eq!(
+            VisualTransform::ReflectAntiDiagonal.apply(&frame),
+            VisualTransform::ReflectVertical
+                .apply(&VisualTransform::Rotate90Clockwise.apply(&frame))
         );
     }
 
