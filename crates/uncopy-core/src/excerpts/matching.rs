@@ -361,5 +361,4 @@ mod tests {
         assert_eq!(stats.posting_candidates, stats.lower_bound_rejections);
         assert_eq!(stats.rgb_comparisons, 0);
     }
-
 }

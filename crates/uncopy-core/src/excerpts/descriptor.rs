@@ -195,10 +195,14 @@ mod tests {
             duration: 0.75,
             region: VisualRegion::FULL,
             is_crop: false,
-            samples: values.into_iter().enumerate().map(|(i, value)| Sample {
-                time: i as f64 * 0.25,
-                frame: [value; BYTES],
-            }).collect(),
+            samples: values
+                .into_iter()
+                .enumerate()
+                .map(|(i, value)| Sample {
+                    time: i as f64 * 0.25,
+                    frame: [value; BYTES],
+                })
+                .collect(),
         };
         let a = make("a", [20, 40, 60]);
         let b = make("b", [30, 50, 70]);
@@ -212,8 +216,13 @@ mod tests {
         let same = motion(&a, &b, VisualTransform::Identity, &run);
         assert_eq!(same.mean_change, 20.0);
         assert_eq!(same.relative_error, Some(0.0));
-        assert_eq!(motion(&a, &c, VisualTransform::Identity, &run).relative_error, Some(1.0));
-        assert_eq!(motion(&still, &still, VisualTransform::Identity, &run).relative_error, None);
+        assert_eq!(
+            motion(&a, &c, VisualTransform::Identity, &run).relative_error,
+            Some(1.0)
+        );
+        assert_eq!(
+            motion(&still, &still, VisualTransform::Identity, &run).relative_error,
+            None
+        );
     }
-
 }
