@@ -264,13 +264,7 @@ mod tests {
             }
             let mut matches = Vec::new();
             for ((other, transform, bin), _) in votes.into_iter().filter(|(_, n)| *n >= 6) {
-                matches.extend(verify(
-                    clip,
-                    &views[other],
-                    transform,
-                    bin as f64 * 0.25,
-                    4,
-                ));
+                matches.extend(verify(clip, &views[other], transform, bin as f64 * 0.25, 4));
             }
             reference.matches.extend(coalesce(matches));
             insert(&mut index, current, clip);
@@ -332,5 +326,4 @@ mod tests {
         assert!(suppressed > 0);
         assert_eq!(suppressed, stats.suppressed_lookups);
     }
-
 }
