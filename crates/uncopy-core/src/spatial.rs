@@ -8,7 +8,7 @@ pub(crate) type Thumbnail = [u8; THUMB_SIDE * THUMB_SIDE * 3];
 
 /// Region used for matching, in a 64 by 64 normalized displayed-frame grid.
 /// Coordinates are measured before applying the reported visual transform.
-/// A non-full region is a black-border hypothesis, not a content-loss proof.
+/// A non-full region is a spatial hypothesis, not a content-loss proof.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VisualRegion {
     pub x: u8,

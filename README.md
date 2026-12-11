@@ -113,8 +113,27 @@ displayed frame. Spatial area is separate from temporal coverage. Regions
 are approximate and excluded pixels have not been compared; a dark scene
 or intentionally black framing is not proof that those pixels are disposable.
 
-Only clip-wide stable, near-black borders are supported. Changing borders,
-non-black frames, captions in the bars, arbitrary crops and speed changes
+For moderate fixed crops, opt into a more expensive search:
+
+```sh
+uncopy find-excerpts --crop-search ./Videos
+```
+
+This searches a bounded set of asymmetric source rectangles against whole
+frames in the library, then refines promising rectangles using aligned
+RGB samples and verifies the refined geometry across the matched interval.
+The coarse grid considers 0%, 12.5% and 25% insets per edge; refinement
+can move edges at 1/64-frame increments. At least half of each dimension
+must remain. This is not exhaustive arbitrary cropping: a coarse candidate
+must first survive fingerprint retrieval and temporal verification. Two
+independently cropped versions, moving crops, and crop-plus-border
+combinations are not yet searched. The opt-in mode retains the temporary
+64×64 grids for the library until crop search finishes and performs many
+more comparisons. Use it on smaller collections for now.
+
+Crop hypotheses report spatial regions and mean RGB error, not calibrated
+confidence. A full-duration crop match can omit real visual content.
+Changing borders, non-black frames, captions in bars, and speed changes
 can be missed. Sampling, repetitive content, common-band suppression and
 re-encoding can also cause misses or false positives. Times are relative to the first decoded video frame and are
 not frame-exact.

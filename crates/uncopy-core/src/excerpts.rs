@@ -12,6 +12,8 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod crops;
+
 const SIDE: usize = 16;
 const BYTES: usize = SIDE * SIDE * 3;
 const STANDARD_HZ: u32 = 4;
@@ -50,6 +52,14 @@ impl VisualTransform {
         Self::ReflectMainDiagonal,
         Self::ReflectAntiDiagonal,
     ];
+
+    fn inverse(self) -> Self {
+        match self {
+            Self::Rotate90Clockwise => Self::Rotate270Clockwise,
+            Self::Rotate270Clockwise => Self::Rotate90Clockwise,
+            other => other,
+        }
+    }
 
     fn apply(self, frame: &Frame) -> Frame {
         let mut result = [0; BYTES];
@@ -91,6 +101,15 @@ pub enum VisualRelationship {
     SharedMaterial,
 }
 
+/// How the spatial comparison was constructed. This is separate from the
+/// temporal relationship and never establishes that excluded pixels are safe to lose.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpatialMatch {
+    FullFrame,
+    BlackBorder,
+    Crop,
+}
+
 #[derive(Debug)]
 pub struct IntervalMatch {
     pub left: PathBuf,
@@ -102,6 +121,10 @@ pub struct IntervalMatch {
     /// Displayed-frame regions used before orientation and temporal matching.
     pub left_region: VisualRegion,
     pub right_region: VisualRegion,
+    pub spatial_match: SpatialMatch,
+    /// Mean absolute RGB-channel difference of the aligned thumbnails (0–255).
+    /// A matching error measurement, not a calibrated probability.
+    pub mean_rgb_error: f64,
     pub left_interval: VisualInterval,
     pub right_interval: VisualInterval,
     /// Matched decoded presentation timestamps, relative to each first frame.
@@ -133,6 +156,13 @@ impl ExcerptSampling {
     }
 }
 
+/// Optional expensive spatial search. Disabled by default.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExcerptOptions {
+    pub sampling: ExcerptSampling,
+    pub crop_search: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct ExcerptReport {
     /// Maximum target samples per second; dense scans also check at 4 Hz.
@@ -153,6 +183,7 @@ struct Clip {
     path: PathBuf,
     duration: f64,
     region: VisualRegion,
+    is_crop: bool,
     samples: Vec<Sample>,
 }
 
@@ -162,6 +193,7 @@ struct ClipView<'a> {
     path: &'a Path,
     duration: f64,
     region: VisualRegion,
+    is_crop: bool,
     samples: Vec<&'a Sample>,
 }
 
@@ -187,6 +219,7 @@ impl<'a> ClipView<'a> {
             path: &clip.path,
             duration: clip.duration,
             region: clip.region,
+            is_crop: clip.is_crop,
             samples,
         }
     }
@@ -212,7 +245,17 @@ fn probe_duration(path: &Path) -> io::Result<f64> {
         .ok_or_else(|| io::Error::other("could not probe positive container duration"))
 }
 
-fn decode(path: PathBuf, duration: f64, sampling_hz: u32) -> io::Result<Vec<Clip>> {
+struct Decoded {
+    clips: Vec<Clip>,
+    crop_source: Option<crops::CropSource>,
+}
+
+fn decode(
+    path: PathBuf,
+    duration: f64,
+    sampling_hz: u32,
+    crop_search: bool,
+) -> io::Result<Decoded> {
     // Select the first decoded frame in each PTS bucket.
     // Unlike the fps filter, select does not synthesize duplicate frames.
     // FFmpeg applies display metadata once, before the filter graph.
@@ -221,7 +264,13 @@ fn decode(path: PathBuf, duration: f64, sampling_hz: u32) -> io::Result<Vec<Clip
     // Keep the 64x64 analysis frames in an anonymous temporary file rather
     // than collecting a potentially multi-gigabyte stdout buffer. The
     // decoder still runs only once per input.
-    let spool = tempfile::tempfile()?;
+    // Crop search needs to revisit the decoded grid after the library's
+    // full-frame index is built. Only opt-in scans keep named spools alive.
+    let named = crop_search.then(tempfile::NamedTempFile::new).transpose()?;
+    let spool = match &named {
+        Some(file) => file.reopen()?,
+        None => tempfile::tempfile()?,
+    };
     let output = Command::new("ffmpeg")
         .args([
             "-hide_banner",
@@ -296,12 +345,13 @@ fn decode(path: PathBuf, duration: f64, sampling_hz: u32) -> io::Result<Vec<Clip
         path: path.clone(),
         duration,
         region: VisualRegion::FULL,
+        is_crop: false,
         samples,
     }];
     if let Some(region) = detector.region() {
         reader.seek(SeekFrom::Start(0))?;
         let mut samples = Vec::with_capacity(times.len());
-        for time in times {
+        for &time in &times {
             reader.read_exact(&mut grid)?;
             samples.push(Sample {
                 time,
@@ -309,13 +359,21 @@ fn decode(path: PathBuf, duration: f64, sampling_hz: u32) -> io::Result<Vec<Clip
             });
         }
         clips.push(Clip {
-            path,
+            path: path.clone(),
             duration,
             region,
+            is_crop: false,
             samples,
         });
     }
-    Ok(clips)
+    drop(reader);
+    let crop_source = named.map(|file| crops::CropSource {
+        path,
+        duration,
+        times,
+        raw: file.into_temp_path(),
+    });
+    Ok(Decoded { clips, crop_source })
 }
 
 fn distance(a: &Frame, b: &Frame) -> u32 {
@@ -379,7 +437,7 @@ fn video_extension(path: &Path) -> bool {
 /// timestamps are real decoded PTS, but the interval boundaries are approximate.
 /// Low-information frames and very common fingerprint bands are suppressed.
 /// Stable black-border regions are considered alongside the full frame.
-/// No audio, subtitle, general crop, speed-change or deletion claims are made.
+/// General crop search is opt-in. No audio, subtitle, speed-change or deletion claims are made.
 pub fn scan_excerpts(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> ExcerptReport {
     scan_excerpts_with_sampling(roots, ExcerptSampling::Adaptive)
 }
@@ -388,6 +446,20 @@ pub fn scan_excerpts(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> Excer
 pub fn scan_excerpts_with_sampling(
     roots: impl IntoIterator<Item = impl AsRef<Path>>,
     sampling: ExcerptSampling,
+) -> ExcerptReport {
+    scan_excerpts_with_options(
+        roots,
+        ExcerptOptions {
+            sampling,
+            ..Default::default()
+        },
+    )
+}
+
+/// Discover intervals with explicit sampling and optional spatial crop search.
+pub fn scan_excerpts_with_options(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    options: ExcerptOptions,
 ) -> ExcerptReport {
     let mut discovery = ScanReport::default();
     let paths = discover(roots, video_extension, &mut discovery);
@@ -408,11 +480,15 @@ pub fn scan_excerpts_with_sampling(
             Err(error) => report.issues.push(ScanIssue { path, error }),
         }
     }
-    report.sampling_hz = sampling.rate(shortest);
+    report.sampling_hz = options.sampling.rate(shortest);
     let mut clips = Vec::new();
+    let mut crop_sources = Vec::new();
     for (path, duration) in probed {
-        match decode(path.clone(), duration, report.sampling_hz) {
-            Ok(variants) => clips.extend(variants),
+        match decode(path.clone(), duration, report.sampling_hz, options.crop_search) {
+            Ok(decoded) => {
+                clips.extend(decoded.clips);
+                crop_sources.extend(decoded.crop_source);
+            }
             Err(error) => report.issues.push(ScanIssue { path, error }),
         }
     }
@@ -424,6 +500,12 @@ pub fn scan_excerpts_with_sampling(
     match_clips(&clips, STANDARD_HZ, decoded_hz, &mut report);
     if decoded_hz == DENSE_HZ {
         match_clips(&clips, DENSE_HZ, decoded_hz, &mut report);
+    }
+    if options.crop_search {
+        crops::search(&crop_sources, &clips, STANDARD_HZ, decoded_hz, &mut report);
+        if decoded_hz == DENSE_HZ {
+            crops::search(&crop_sources, &clips, DENSE_HZ, decoded_hz, &mut report);
+        }
     }
     report.matches = coalesce(std::mem::take(&mut report.matches));
     report
@@ -439,35 +521,14 @@ fn match_clips(clips: &[Clip], sampling_hz: u32, decoded_hz: u32, report: &mut E
     for (current, clip) in clips.iter().enumerate() {
         let mut votes: BTreeMap<Vote, usize> = BTreeMap::new();
         for sample in &clip.samples {
-            if !informative(&sample.frame) {
-                continue;
-            }
-            let mut voted = BTreeSet::new();
-            for transform in VisualTransform::ALL {
-                let frame = transform.apply(&sample.frame);
-                let mut postings = HashSet::new();
-                for key in keys(&frame) {
-                    if let Some(bucket) = index.get(&key) {
-                        if bucket.len() > MAX_POSTINGS {
-                            report.suppressed_lookups += 1;
-                        } else {
-                            postings.extend(bucket.iter().copied());
-                        }
-                    }
-                }
-                for (other, pos) in postings {
-                    // The index may contain two spatial views of one file.
-                    // Never compare those views as if they were distinct files.
-                    if clip.path == clips[other].path {
-                        continue;
-                    }
-                    let target = &clips[other].samples[pos];
-                    if distance(&frame, &target.frame) <= MAX_DISTANCE {
-                        let bin = ((target.time - sample.time) / step).round() as i64;
-                        voted.insert((other, transform, bin));
-                    }
-                }
-            }
+            let voted = vote_sample(
+                sample,
+                clip.path,
+                &clips,
+                &index,
+                step,
+                &mut report.suppressed_lookups,
+            );
             // Multiple bands or repeated target frames cannot multiply the
             // vote from one query sample for the same offset.
             for vote in voted {
@@ -499,6 +560,46 @@ fn match_clips(clips: &[Clip], sampling_hz: u32, decoded_hz: u32, report: &mut E
             }
         }
     }
+}
+
+// The same indexed retrieval and RGB filter is used for full-frame,
+// border-normalized and crop candidates. A hit is never sufficient alone.
+fn vote_sample(
+    sample: &Sample,
+    path: &Path,
+    clips: &[ClipView<'_>],
+    index: &HashMap<u16, Vec<Posting>>,
+    step: f64,
+    suppressed_lookups: &mut usize,
+) -> BTreeSet<Vote> {
+    let mut voted = BTreeSet::new();
+    if !informative(&sample.frame) {
+        return voted;
+    }
+    for transform in VisualTransform::ALL {
+        let frame = transform.apply(&sample.frame);
+        let mut postings = HashSet::new();
+        for key in keys(&frame) {
+            if let Some(bucket) = index.get(&key) {
+                if bucket.len() > MAX_POSTINGS {
+                    *suppressed_lookups += 1;
+                } else {
+                    postings.extend(bucket.iter().copied());
+                }
+            }
+        }
+        for (other, pos) in postings {
+            if path == clips[other].path {
+                continue;
+            }
+            let target = &clips[other].samples[pos];
+            if distance(&frame, &target.frame) <= MAX_DISTANCE {
+                let bin = ((target.time - sample.time) / step).round() as i64;
+                voted.insert((other, transform, bin));
+            }
+        }
+    }
+    voted
 }
 
 fn verify(
@@ -609,6 +710,23 @@ fn finish_run(
         sampling_hz,
         left_region: left.region,
         right_region: right.region,
+        spatial_match: if left.is_crop || right.is_crop {
+            SpatialMatch::Crop
+        } else if left.region.is_full_frame() && right.region.is_full_frame() {
+            SpatialMatch::FullFrame
+        } else {
+            SpatialMatch::BlackBorder
+        },
+        mean_rgb_error: run
+            .iter()
+            .map(|&(i, j)| {
+                f64::from(distance(
+                    &transform.apply(&left.samples[i].frame),
+                    &right.samples[j].frame,
+                ))
+            })
+            .sum::<f64>()
+            / (run.len() * BYTES) as f64,
         left_interval,
         right_interval,
         aligned_positions: run
@@ -634,13 +752,47 @@ fn alignment_offset(m: &IntervalMatch) -> f64 {
 // must never create a transitive link between other videos.
 fn coalesce(matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
     let mut by_pair = BTreeMap::<_, Vec<_>>::new();
-    for m in matches {
+    for mut m in matches {
+        canonicalize_match(&mut m);
         by_pair
             .entry((m.left.clone(), m.right.clone()))
             .or_default()
             .push(m);
     }
     by_pair.into_values().flat_map(retain_alignments).collect()
+}
+
+fn canonicalize_match(m: &mut IntervalMatch) {
+    // Preserve the existing descending path order even when a crop query
+    // must search a full-frame index in both directions.
+    if m.left < m.right {
+        std::mem::swap(&mut m.left, &mut m.right);
+        std::mem::swap(&mut m.left_region, &mut m.right_region);
+        std::mem::swap(&mut m.left_interval, &mut m.right_interval);
+        for (left, right) in &mut m.aligned_positions {
+            std::mem::swap(left, right);
+        }
+        m.transform = m.transform.inverse();
+        m.relationship = match m.relationship {
+            VisualRelationship::LeftExcerpt => VisualRelationship::RightExcerpt,
+            VisualRelationship::RightExcerpt => VisualRelationship::LeftExcerpt,
+            other => other,
+        };
+    }
+}
+
+fn same_crop_geometry(a: &IntervalMatch, b: &IntervalMatch) -> bool {
+    if a.spatial_match != SpatialMatch::Crop || b.spatial_match != SpatialMatch::Crop {
+        return true;
+    }
+    let close = |x: VisualRegion, y: VisualRegion| {
+        x.is_full_frame() == y.is_full_frame()
+            && x.x.abs_diff(y.x) <= 4
+            && x.y.abs_diff(y.y) <= 4
+            && (x.x + x.width).abs_diff(y.x + y.width) <= 4
+            && (x.y + x.height).abs_diff(y.y + y.height) <= 4
+    };
+    close(a.left_region, b.left_region) && close(a.right_region, b.right_region)
 }
 
 fn evidence_seconds(m: &IntervalMatch) -> f64 {
@@ -656,8 +808,18 @@ fn retain_alignments(mut matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
     // same interval. Compare supported seconds, not raw sample counts,
     // preferring denser evidence on a tie. Distinct repeated locations survive.
     matches.sort_by(|a, b| {
-        evidence_seconds(b)
-            .total_cmp(&evidence_seconds(a))
+        // A whole-frame or border match takes priority over an equivalent
+        // crop hypothesis. For crop alternatives, compare geometric error.
+        (a.spatial_match == SpatialMatch::Crop)
+            .cmp(&(b.spatial_match == SpatialMatch::Crop))
+            .then_with(|| evidence_seconds(b).total_cmp(&evidence_seconds(a)))
+            .then_with(|| {
+                if a.spatial_match == SpatialMatch::Crop && b.spatial_match == SpatialMatch::Crop {
+                    a.mean_rgb_error.total_cmp(&b.mean_rgb_error)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
             .then_with(|| {
                 // Prefer the widest spatial evidence for equivalent temporal
                 // support; a full-frame match needs no border hypothesis.
@@ -673,6 +835,7 @@ fn retain_alignments(mut matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
         let offset = alignment_offset(&m);
         if retained.iter().any(|(r, ro)| {
             m.transform == r.transform
+                && same_crop_geometry(&m, r)
                 && (offset - ro).abs() <= 2.0 * comparison_step(&m, r)
                 && overlap(m.left_interval, r.left_interval)
                     >= 0.8 * (m.left_interval.end_seconds - m.left_interval.start_seconds)
