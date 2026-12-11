@@ -165,10 +165,7 @@ fn find_excerpts(paths: Vec<PathBuf>, sampling: ExcerptSampling) -> ExitCode {
         println!("  Transform left to right: {:?}", pair.transform);
         if !pair.left_region.is_full_frame() || !pair.right_region.is_full_frame() {
             println!("  Black-border normalization (displayed coordinates before transform):");
-            for (label, region) in [
-                ("Left", pair.left_region),
-                ("Right", pair.right_region),
-            ] {
+            for (label, region) in [("Left", pair.left_region), ("Right", pair.right_region)] {
                 println!(
                     "    {label}: x={} y={} w={} h={} on 64x64 grid ({:.1}% area)",
                     region.x,

@@ -819,12 +819,7 @@ fn border_hypotheses_do_not_replace_full_frame_or_link_unrelated_material() {
     episode(root, "a.mp4", &[(7161, 12)]);
     episode(root, "unrelated.mp4", &[(7261, 12)]);
     filtered_copy(root, "a.mp4", "b.mp4", "pad=96:128:0:32:black");
-    filtered_copy(
-        root,
-        "unrelated.mp4",
-        "c.mp4",
-        "pad=96:128:0:32:black",
-    );
+    filtered_copy(root, "unrelated.mp4", "c.mp4", "pad=96:128:0:32:black");
     assert!(compare_pair(root, "b.mp4", "c.mp4").matches.is_empty());
     assert!(compare_pair(root, "a.mp4", "c.mp4").matches.is_empty());
 

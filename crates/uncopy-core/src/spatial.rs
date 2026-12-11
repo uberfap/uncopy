@@ -108,10 +108,8 @@ pub(crate) fn thumbnail(frame: &GridFrame, region: VisualRegion) -> Thumbnail {
                 let wy = y1.min((sy + 1) * THUMB_SIDE) - y0.max(sy * THUMB_SIDE);
                 for sx in x0 / THUMB_SIDE..x1.div_ceil(THUMB_SIDE) {
                     let wx = x1.min((sx + 1) * THUMB_SIDE) - x0.max(sx * THUMB_SIDE);
-                    let src = ((sy + usize::from(region.y)) * GRID
-                        + sx
-                        + usize::from(region.x))
-                        * 3;
+                    let src =
+                        ((sy + usize::from(region.y)) * GRID + sx + usize::from(region.x)) * 3;
                     for c in 0..3 {
                         sum[c] += usize::from(frame[src + c]) * wx * wy;
                     }
@@ -186,8 +184,8 @@ mod tests {
             width: 64,
             height: 56,
         };
-        assert_eq!(black_border_region(&vec![frame(asymmetric, 128); 8]), None);
-        assert_eq!(black_border_region(&vec![[0; GRID_BYTES]; 8]), None);
+        assert_eq!(black_border_region(&[frame(asymmetric, 128); 8]), None);
+        assert_eq!(black_border_region(&[[0; GRID_BYTES]; 8]), None);
         assert_eq!(black_border_region(&samples[..7]), None);
     }
 
