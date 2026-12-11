@@ -541,7 +541,9 @@ fn scan_internal(
     // Probe once per file before choosing the common cadence. A dense short
     // query cannot recover fine-grained offsets from a sparsely sampled source.
     let cache = cache_dir.and_then(|dir| {
-        let stats = report.cache.get_or_insert_with(FingerprintCacheStats::default);
+        let stats = report
+            .cache
+            .get_or_insert_with(FingerprintCacheStats::default);
         if options.crop_search {
             stats.bypass_reason = Some("crop search requires raw analysis grids".into());
             return None;
@@ -549,7 +551,10 @@ fn scan_internal(
         match cache::Store::open(dir) {
             Ok(store) => Some(store),
             Err(error) => {
-                stats.warnings.push(ScanIssue { path: dir.to_owned(), error });
+                stats.warnings.push(ScanIssue {
+                    path: dir.to_owned(),
+                    error,
+                });
                 None
             }
         }
@@ -597,7 +602,12 @@ fn scan_internal(
                 stats.bypassed += 1;
                 stats.decode_attempts += 1;
             }
-            decode(path.clone(), duration, report.sampling_hz, options.crop_search)
+            decode(
+                path.clone(),
+                duration,
+                report.sampling_hz,
+                options.crop_search,
+            )
         };
         match decoded {
             Ok(decoded) => {

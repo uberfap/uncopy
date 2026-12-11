@@ -1656,11 +1656,22 @@ fn persistent_fingerprints_reuse_content_and_recover_corrupt_entries() {
     let cold = scan_excerpts_cached([&a, &b], options, &cache_dir);
     assert!(cold.issues.is_empty(), "{:?}", cold.issues);
     let stats = cold.cache.as_ref().unwrap();
-    assert_eq!((stats.hits, stats.misses, stats.decode_attempts, stats.writes), (1, 1, 1, 1));
+    assert_eq!(
+        (
+            stats.hits,
+            stats.misses,
+            stats.decode_attempts,
+            stats.writes
+        ),
+        (1, 1, 1, 1)
+    );
     assert!(stats.warnings.is_empty(), "{:?}", stats.warnings);
     assert_eq!(cold.matches.len(), 1);
     let baseline = scan_excerpts_with_options([&a, &b], options);
-    assert_eq!(format!("{:?}", cold.matches), format!("{:?}", baseline.matches));
+    assert_eq!(
+        format!("{:?}", cold.matches),
+        format!("{:?}", baseline.matches)
+    );
 
     let begin = std::time::Instant::now();
     let warm = scan_excerpts_cached([&a, &b], options, &cache_dir);
@@ -1668,7 +1679,12 @@ fn persistent_fingerprints_reuse_content_and_recover_corrupt_entries() {
     assert!(warm.issues.is_empty());
     assert_eq!((stats.hits, stats.misses, stats.decode_attempts), (2, 0, 0));
     assert_eq!(format!("{:?}", warm.matches), format!("{:?}", cold.matches));
-    eprintln!("Warm scan: {} hits, {} decodes, {:?}", stats.hits, stats.decode_attempts, begin.elapsed());
+    eprintln!(
+        "Warm scan: {} hits, {} decodes, {:?}",
+        stats.hits,
+        stats.decode_attempts,
+        begin.elapsed()
+    );
 
     let renamed = root.join("z-renamed.mp4");
     std::fs::rename(&b, &renamed).unwrap();
@@ -1684,7 +1700,15 @@ fn persistent_fingerprints_reuse_content_and_recover_corrupt_entries() {
     let changed = scan_excerpts_cached([&a, &renamed], options, &cache_dir);
     assert!(changed.issues.is_empty(), "{:?}", changed.issues);
     let stats = changed.cache.as_ref().unwrap();
-    assert_eq!((stats.hits, stats.misses, stats.decode_attempts, stats.writes), (1, 1, 1, 1));
+    assert_eq!(
+        (
+            stats.hits,
+            stats.misses,
+            stats.decode_attempts,
+            stats.writes
+        ),
+        (1, 1, 1, 1)
+    );
     assert!(changed.matches.is_empty(), "{:?}", changed.matches);
 
     // Every corrupt entry must be treated as a miss, not stale evidence.
@@ -1695,7 +1719,15 @@ fn persistent_fingerprints_reuse_content_and_recover_corrupt_entries() {
     let recovered = scan_excerpts_cached([&a, &renamed], options, &cache_dir);
     assert!(recovered.issues.is_empty());
     let stats = recovered.cache.as_ref().unwrap();
-    assert_eq!((stats.hits, stats.misses, stats.decode_attempts, stats.writes), (0, 2, 2, 2));
+    assert_eq!(
+        (
+            stats.hits,
+            stats.misses,
+            stats.decode_attempts,
+            stats.writes
+        ),
+        (0, 2, 2, 2)
+    );
     assert_eq!(stats.warnings.len(), 2);
     assert!(recovered.matches.is_empty());
     let warm_again = scan_excerpts_cached([&a, &renamed], options, &cache_dir);
@@ -1703,7 +1735,10 @@ fn persistent_fingerprints_reuse_content_and_recover_corrupt_entries() {
 
     let standard = scan_excerpts_cached(
         [&a, &renamed],
-        ExcerptOptions { sampling: ExcerptSampling::Standard, ..Default::default() },
+        ExcerptOptions {
+            sampling: ExcerptSampling::Standard,
+            ..Default::default()
+        },
         &cache_dir,
     );
     assert!(standard.issues.is_empty());
@@ -1718,7 +1753,9 @@ fn persistent_fingerprints_reuse_content_and_recover_corrupt_entries() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{:?}", output);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("2 hits, 0 misses, 0 decode attempts"));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("2 hits, 0 misses, 0 decode attempts")
+    );
 }
 
 #[test]
@@ -1750,15 +1787,24 @@ fn persistent_cache_preserves_border_variants_and_has_safe_fallbacks() {
     assert_eq!(stats.bypassed, 2);
     assert_eq!(stats.decode_attempts, 2);
     assert_eq!(stats.warnings.len(), 1);
-    assert_eq!(format!("{:?}", fallback.matches), format!("{:?}", cold.matches));
+    assert_eq!(
+        format!("{:?}", fallback.matches),
+        format!("{:?}", cold.matches)
+    );
 
     let bypass = scan_excerpts_cached(
         &paths,
-        ExcerptOptions { crop_search: true, ..Default::default() },
+        ExcerptOptions {
+            crop_search: true,
+            ..Default::default()
+        },
         &cache_dir,
     );
     assert!(bypass.issues.is_empty());
     let stats = bypass.cache.as_ref().unwrap();
-    assert_eq!((stats.hits, stats.bypassed, stats.decode_attempts), (0, 2, 2));
+    assert_eq!(
+        (stats.hits, stats.bypassed, stats.decode_attempts),
+        (0, 2, 2)
+    );
     assert!(stats.bypass_reason.is_some());
 }

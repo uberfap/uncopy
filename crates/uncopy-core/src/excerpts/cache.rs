@@ -69,10 +69,16 @@ impl Store {
             Ok(clips) => {
                 identity.check(path)?;
                 stats.hits += 1;
-                return Ok(Decoded { clips, crop_source: None });
+                return Ok(Decoded {
+                    clips,
+                    crop_source: None,
+                });
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => stats.warnings.push(ScanIssue { path: entry.clone(), error }),
+            Err(error) => stats.warnings.push(ScanIssue {
+                path: entry.clone(),
+                error,
+            }),
         }
         stats.misses += 1;
         stats.decode_attempts += 1;
@@ -80,7 +86,9 @@ impl Store {
         // Do not publish a fingerprint under the old identity if the file
         // changed during the decode. The same guard also prevents returning it.
         if content_identity(path)? != identity {
-            return Err(io::Error::other("source changed during fingerprint generation"));
+            return Err(io::Error::other(
+                "source changed during fingerprint generation",
+            ));
         }
         match write_entry(&self.dir, &entry, key, hz, &decoded.clips) {
             Ok(()) => stats.writes += 1,
@@ -119,11 +127,18 @@ pub(super) fn content_identity(path: &Path) -> io::Result<ContentIdentity> {
     {
         return Err(io::Error::other("source changed while hashing"));
     }
-    Ok(ContentIdentity { hash: hash.finalize(), len: before.len(), modified: before.modified()? })
+    Ok(ContentIdentity {
+        hash: hash.finalize(),
+        len: before.len(),
+        modified: before.modified()?,
+    })
 }
 
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "invalid fingerprint cache entry")
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid fingerprint cache entry",
+    )
 }
 
 struct CheckedReader<R> {
@@ -162,7 +177,10 @@ fn read_entry(
 ) -> io::Result<Vec<Clip>> {
     let file = File::open(entry)?;
     let size = file.metadata()?.len();
-    let mut reader = CheckedReader { inner: BufReader::new(file), hash: blake3::Hasher::new() };
+    let mut reader = CheckedReader {
+        inner: BufReader::new(file),
+        hash: blake3::Hasher::new(),
+    };
     if reader.take::<8>()? != *MAGIC
         || reader.take::<32>()? != *key.as_bytes()
         || u32::from_le_bytes(reader.take()?) != hz
@@ -191,8 +209,14 @@ fn read_entry(
     let mut clips: Vec<Clip> = Vec::new();
     for variant in 0..variants {
         let [x, y, width, height] = reader.take()?;
-        let region = VisualRegion { x, y, width, height };
-        if width == 0 || height == 0
+        let region = VisualRegion {
+            x,
+            y,
+            width,
+            height,
+        };
+        if width == 0
+            || height == 0
             || u16::from(x) + u16::from(width) > 64
             || u16::from(y) + u16::from(height) > 64
             || region.is_full_frame() != (variant == 0)
@@ -203,13 +227,17 @@ fn read_entry(
         let mut samples: Vec<Sample> = Vec::new();
         for i in 0..count {
             let time = f64::from_le_bytes(reader.take()?);
-            if !time.is_finite() || time < 0.0
+            if !time.is_finite()
+                || time < 0.0
                 || samples.last().is_some_and(|s| s.time >= time)
                 || (variant != 0 && clips[0].samples[i as usize].time != time)
             {
                 return Err(invalid());
             }
-            samples.push(Sample { time, frame: reader.take()? });
+            samples.push(Sample {
+                time,
+                frame: reader.take()?,
+            });
         }
         clips.push(Clip {
             path: source.to_path_buf(),
@@ -279,10 +307,12 @@ mod tests {
             duration: 2.0,
             region: VisualRegion::FULL,
             is_crop: false,
-            samples: (0..8).map(|i| Sample {
-                time: f64::from(i) / 4.0,
-                frame: [i as u8; BYTES],
-            }).collect(),
+            samples: (0..8)
+                .map(|i| Sample {
+                    time: f64::from(i) / 4.0,
+                    frame: [i as u8; BYTES],
+                })
+                .collect(),
         }];
         write_entry(dir.path(), &entry, key, 4, &clips).unwrap();
         let decoded = read_entry(&entry, key, Path::new("renamed.mp4"), 2.0, 4).unwrap();
