@@ -135,8 +135,8 @@ Crop hypotheses report spatial regions and mean RGB error, not calibrated
 confidence. A full-duration crop match can omit real visual content.
 Changing borders, non-black frames, captions in bars, and speed changes
 can be missed. Sampling, repetitive content, common-band suppression and
-re-encoding can also cause misses or false positives. Times are relative to the first decoded video frame and are
-not frame-exact.
+re-encoding can also cause misses or false positives. Times are relative to
+the first decoded video frame and are not frame-exact.
 Coverage is relative to container duration.
 
 ### Localized visual differences (experimental)
@@ -157,7 +157,8 @@ to discard. The extra pass uses the existing decoded thumbnails, including
 border-normalized views, without another decode. It does not jointly search
 arbitrary crops and overlays. Large, diffuse or moving differences can be
 missed, and shared backgrounds or compression may produce false positives.
-
+Small differences below the local threshold may not be marked. The retained
+area is measured within the matched rectangle, not the entire source image.
 
 ## Compare audio across containers
 
