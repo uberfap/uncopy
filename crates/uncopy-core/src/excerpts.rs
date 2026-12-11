@@ -133,6 +133,8 @@ fn decode(path: PathBuf) -> io::Result<Clip> {
     // Select the first decoded frame in each quarter-second PTS bucket.
     // Unlike the fps filter, select does not synthesize duplicate frames.
     // FFmpeg applies display metadata once, before the filter graph.
+    // Convert to RGB before resizing to avoid orientation-dependent chroma
+    // resampling in subsampled YUV formats.
     let output = Command::new("ffmpeg")
         .args([
             "-hide_banner",
@@ -152,7 +154,7 @@ fn decode(path: PathBuf) -> io::Result<Clip> {
             "-sn",
             "-dn",
             "-vf",
-            r"setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*4)\,floor(prev_selected_t*4)),scale=16:16:flags=area,format=rgb24,showinfo",
+            r"setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*4)\,floor(prev_selected_t*4)),format=rgb24,scale=16:16:flags=area,showinfo",
             "-fps_mode",
             "passthrough",
             "-threads",
@@ -347,7 +349,15 @@ fn verify(left: &Clip, right: &Clip, transform: VisualTransform, offset: f64) ->
             })
             .map(|(j, s)| (start + j, distance(&frame, &s.frame)))
             .filter(|&(_, d)| d <= MAX_DISTANCE)
-            .min_by_key(|&(j, d)| (d, j));
+            // Among visually plausible frames prefer the voted offset.
+            // Choosing solely by RGB distance can drift between adjacent
+            // nearly identical frames and fragment an otherwise valid run.
+            .min_by(|&(j, d), &(k, e)| {
+                (right.samples[j].time - target)
+                    .abs()
+                    .total_cmp(&(right.samples[k].time - target).abs())
+                    .then_with(|| (d, j).cmp(&(e, k)))
+            });
         if let Some((j, _)) = best {
             if let Some(&(pi, pj)) = run.last()
                 && (sample.time - left.samples[pi].time > 2.1 * STEP
