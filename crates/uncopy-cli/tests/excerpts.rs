@@ -370,7 +370,23 @@ fn shared_intros_and_repeated_material_do_not_imply_duplicate_files() {
     let root = dir.path();
     episode(root, "a.mp4", &[(201, 12), (301, 16)]);
     episode(root, "b.mp4", &[(201, 12), (401, 16)]);
-    episode(root, "c.mp4", &[(501, 28)]);
+    episode(root, "unrelated.mp4", &[(501, 28)]);
+    // Copy the same encoded audio stream, rather than relying on separate
+    // AAC encoders and -shortest to generate exactly equal PCM lengths.
+    ffmpeg(&[
+        "-i",
+        root.join("unrelated.mp4").to_str().unwrap(),
+        "-i",
+        root.join("a.mp4").to_str().unwrap(),
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-c",
+        "copy",
+        root.join("c.mp4").to_str().unwrap(),
+    ]);
+    std::fs::remove_file(root.join("unrelated.mp4")).unwrap();
 
     let report = compare_pair(root, "a.mp4", "b.mp4");
     assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
