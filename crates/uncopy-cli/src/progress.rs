@@ -114,7 +114,12 @@ impl Display {
                 self.stage, seconds, self.jobs
             );
         } else {
-            let filled = self.completed.min(self.total) * 20 / self.total;
+            let filled = self
+                .completed
+                .min(self.total)
+                .saturating_mul(20)
+                .checked_div(self.total)
+                .unwrap_or(0);
             let bar = format!("{}{}", "#".repeat(filled), "-".repeat(20 - filled));
             let eta = if self.completed == 0 {
                 "estimating".to_owned()
