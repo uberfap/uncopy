@@ -49,6 +49,19 @@ Results go to stdout. If a file or directory cannot be read, Uncopy reports the
 path on stderr, keeps matches from the rest of the scan, and exits with status 1.
 A completed scan exits with status 0, including when it finds duplicates.
 
+## Compare audio across containers
+
+```sh
+uncopy compare-audio original.wav backup.flac
+```
+
+With FFmpeg on PATH, this command decodes the first audio track of each file
+to 48 kHz mono 16-bit PCM and compares the sample hashes. Use it to compare
+a lossless conversion or a remux. Downmixing discards channel differences.
+A match applies only to the normalized audio. Video, additional tracks and
+metadata can differ. Lossy re-encoding can change the samples. Both comparison
+outcomes exit successfully. Missing tracks and decoding errors exit with status 1.
+
 ## Use the Rust crate
 
 From another crate in this checkout, add a path dependency on

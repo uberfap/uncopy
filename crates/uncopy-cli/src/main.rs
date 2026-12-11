@@ -14,6 +14,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Compare normalized audio in the first audio track of two files (requires ffmpeg).
+    CompareAudio { left: PathBuf, right: PathBuf },
     /// Find exact matches in local folders or among explicitly named files.
     Scan {
         /// Include every regular file in scanned directories.
@@ -25,7 +27,26 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let Command::Scan { paths, all_files } = Cli::parse().command;
+    match Cli::parse().command {
+        Command::Scan { paths, all_files } => scan_paths(paths, all_files),
+        Command::CompareAudio { left, right } => match uncopy_core::compare_audio(&left, &right) {
+            Ok(true) => {
+                println!("Normalized audio matches.");
+                ExitCode::SUCCESS
+            }
+            Ok(false) => {
+                println!("Normalized audio differs.");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("uncopy: {error}");
+                ExitCode::FAILURE
+            }
+        },
+    }
+}
+
+fn scan_paths(paths: Vec<PathBuf>, all_files: bool) -> ExitCode {
     let report = scan(
         paths,
         if all_files {
