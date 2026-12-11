@@ -47,7 +47,7 @@ enum Command {
         output: OutputArgs,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
-,
+    },
     /// Map shared, reordered and unmatched ranges between edited videos.
     CompareTimelines {
         /// Adaptive targets 8 Hz for short edits inside longer videos.
