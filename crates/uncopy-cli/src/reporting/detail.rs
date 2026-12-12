@@ -4,8 +4,10 @@ use std::{
     fs::OpenOptions,
     io::{self, BufWriter, Write},
     path::Path,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    time::Instant,
 };
-use uncopy_core::{DetailSample, ExcerptReport, verify_detail};
+use uncopy_core::{DetailFrameCache, DetailSample, ExcerptReport, verify_detail_cached};
 
 fn optional(v: Option<f64>) -> String {
     v.map_or_else(|| "null".into(), number)
@@ -45,22 +47,27 @@ pub(crate) fn detail_export(path: &Path, report: &ExcerptReport, jobs: usize) ->
         indices.len(),
         jobs
     );
-    let completed = std::sync::atomic::AtomicUsize::new(0);
+    let started = Instant::now();
+    let completed = AtomicUsize::new(0);
+    let next = AtomicUsize::new(0);
+    let cache = DetailFrameCache::default();
     let results = std::thread::scope(|scope| {
         let mut workers = Vec::new();
-        for worker in 0..jobs.max(1) {
+        for _ in 0..jobs.max(1).min(indices.len()) {
             let indices = &indices;
             let completed = &completed;
+            let next = &next;
+            let cache = &cache;
             workers.push(scope.spawn(move || {
                 let mut results = Vec::new();
-                for &i in indices.iter().skip(worker).step_by(jobs.max(1)) {
+                while let Some(&i) = indices.get(next.fetch_add(1, Relaxed)) {
                     let m = &report.matches[i];
                     let result = report
                         .video_durations
                         .get(&m.right)
                         .ok_or_else(|| io::Error::other("missing source duration"))
-                        .and_then(|&duration| verify_detail(m, duration));
-                    let n = completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        .and_then(|&duration| verify_detail_cached(m, duration, cache));
+                    let n = completed.fetch_add(1, Relaxed) + 1;
                     eprintln!(
                         "Detail verification: {n}/{} (match index {i})",
                         indices.len()
@@ -134,7 +141,11 @@ pub(crate) fn detail_export(path: &Path, report: &ExcerptReport, jobs: usize) ->
             }
         }
     }
-    writeln!(out, "],\"complete\":{complete}}}")?;
+    let elapsed = started.elapsed().as_secs_f64();
+    let stats = cache.stats();
+    writeln!(out, "],\"complete\":{complete},\"metrics\":{{\"elapsed_seconds\":{},\"frame_requests\":{},\"decode_attempts\":{},\"cache_hits\":{},\"retained_frames\":{}}}}}",
+        number(elapsed), stats.requests, stats.decodes, stats.hits, stats.retained_frames)?;
+    println!("Detail verification finished in {elapsed:.3}s; {} frame requests, {} decode attempts, {} cache hits", stats.requests, stats.decodes, stats.hits);
     out.flush()?;
     Ok(complete)
 }

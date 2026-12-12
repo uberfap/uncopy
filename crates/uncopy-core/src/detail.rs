@@ -1,8 +1,10 @@
 //! Optional high-resolution corroboration. Never filters or rewrites candidates.
 use crate::{IntervalMatch, VisualRegion, VisualTransform};
 use std::{
+    collections::HashMap,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -77,6 +79,113 @@ fn filter(region: VisualRegion, transform: VisualTransform) -> io::Result<String
     Ok(graph)
 }
 
+// Run-local cache only: no persisted frames or changes to fingerprint identity.
+// Entries are bounded by count; when full, new keys are decoded without caching.
+const MAX_CACHED_FRAMES: usize = 2048;
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct FrameKey {
+    path: PathBuf,
+    seek: String,
+    graph: String,
+}
+
+type SharedFrame = Arc<Vec<u8>>;
+type FrameSlot = Arc<OnceLock<Result<SharedFrame, String>>>;
+
+/// Share exact successful decode requests during a single verification run.
+/// Simultaneous requests for the same key share one in-flight decode.
+/// Failed requests are removed, so a later request can retry.
+#[derive(Default)]
+pub struct DetailFrameCache {
+    frames: Mutex<HashMap<FrameKey, FrameSlot>>,
+    requests: std::sync::atomic::AtomicUsize,
+    decodes: std::sync::atomic::AtomicUsize,
+    hits: std::sync::atomic::AtomicUsize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DetailCacheStats {
+    pub requests: usize,
+    pub decodes: usize,
+    pub hits: usize,
+    pub retained_frames: usize,
+}
+
+impl DetailFrameCache {
+    pub fn stats(&self) -> DetailCacheStats {
+        use std::sync::atomic::Ordering::Relaxed;
+        DetailCacheStats {
+            requests: self.requests.load(Relaxed),
+            decodes: self.decodes.load(Relaxed),
+            hits: self.hits.load(Relaxed),
+            retained_frames: self.frames.lock().expect("detail cache").len(),
+        }
+    }
+
+    fn get(&self, path: &Path, time: f64, graph: &str) -> io::Result<SharedFrame> {
+        self.get_with(path, time, graph, frame)
+    }
+
+    fn get_with(
+        &self,
+        path: &Path,
+        time: f64,
+        graph: &str,
+        decode: impl FnOnce(&Path, f64, &str) -> io::Result<Vec<u8>>,
+    ) -> io::Result<SharedFrame> {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.requests.fetch_add(1, Relaxed);
+        if !time.is_finite() || time < 0.0 {
+            return Err(invalid("invalid detail timestamp"));
+        }
+        let key = FrameKey {
+            path: path.to_owned(),
+            seek: seek_argument(time),
+            graph: graph.to_owned(),
+        };
+        let slot = {
+            let mut frames = self.frames.lock().expect("detail cache");
+            if let Some(slot) = frames.get(&key) {
+                Some(Arc::clone(slot))
+            } else if frames.len() < MAX_CACHED_FRAMES {
+                let slot = Arc::new(OnceLock::new());
+                frames.insert(key.clone(), Arc::clone(&slot));
+                Some(slot)
+            } else {
+                None
+            }
+        };
+        let Some(slot) = slot else {
+            self.decodes.fetch_add(1, Relaxed);
+            return decode(path, time, graph).map(Arc::new);
+        };
+        let mut decoded = false;
+        let result = slot.get_or_init(|| {
+            decoded = true;
+            self.decodes.fetch_add(1, Relaxed);
+            decode(path, time, graph).map(Arc::new).map_err(|e| e.to_string())
+        });
+        if !decoded {
+            self.hits.fetch_add(1, Relaxed);
+        }
+        match result {
+            Ok(bytes) => Ok(Arc::clone(bytes)),
+            Err(error) => {
+                let mut frames = self.frames.lock().expect("detail cache");
+                if frames.get(&key).is_some_and(|v| Arc::ptr_eq(v, &slot)) {
+                    frames.remove(&key);
+                }
+                Err(io::Error::other(error.clone()))
+            }
+        }
+    }
+}
+
+fn seek_argument(time: f64) -> String {
+    format!("{:.6}", (time - 0.000002).max(0.0))
+}
+
 fn frame(path: &Path, time: f64, graph: &str) -> io::Result<Vec<u8>> {
     if !time.is_finite() || time < 0.0 || !path.is_absolute() || !path.is_file() {
         return Err(invalid("invalid detail frame source or timestamp"));
@@ -87,7 +196,7 @@ fn frame(path: &Path, time: f64, graph: &str) -> io::Result<Vec<u8>> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let seek = format!("{:.6}", (time - 0.000002).max(0.0));
+    let seek = seek_argument(time);
     let mut child = command
         .args([
             "-nostdin",
@@ -260,6 +369,15 @@ fn choose(trials: &[DetailTrial]) -> Option<usize> {
 /// corrections using alternating calibration and held-out samples.
 /// Seeks are approximate; results are corroboration, not calibrated confidence.
 pub fn verify_detail(m: &IntervalMatch, right_duration: f64) -> io::Result<DetailEvidence> {
+    verify_detail_cached(m, right_duration, &DetailFrameCache::default())
+}
+
+/// Reuse exact frame requests across candidates in the same scan.
+pub fn verify_detail_cached(
+    m: &IntervalMatch,
+    right_duration: f64,
+    cache: &DetailFrameCache,
+) -> io::Result<DetailEvidence> {
     if m.overlay.is_some() {
         return Err(invalid(
             "overlay exclusions are not supported by detail verification",
@@ -277,8 +395,9 @@ pub fn verify_detail(m: &IntervalMatch, right_duration: f64) -> io::Result<Detai
     let mut left = Vec::with_capacity(times.len());
     let mut baseline = Vec::with_capacity(times.len());
     for &(a, b) in &times {
-        let image = frame(&m.left, a, &lf)?;
-        baseline.push(sample(&image, &frame(&m.right, b, &rf)?, a, b));
+        let image = cache.get(&m.left, a, &lf)?;
+        let other = cache.get(&m.right, b, &rf)?;
+        baseline.push(sample(&image, &other, a, b));
         left.push(image);
     }
     let baseline_cosine = median(baseline.iter().map(|s| s.gradient_cosine));
@@ -310,7 +429,7 @@ pub fn verify_detail(m: &IntervalMatch, right_duration: f64) -> io::Result<Detai
             if k == 0 {
                 samples.push(result.baseline[i]);
             } else {
-                match frame(&m.right, b + shift, &rf) {
+                match cache.get(&m.right, b + shift, &rf) {
                     Ok(other) => samples.push(sample(&left[i], &other, a, b + shift)),
                     Err(error) => {
                         result.refinement_issue = Some(error.to_string());
@@ -337,6 +456,47 @@ pub fn verify_detail(m: &IntervalMatch, right_duration: f64) -> io::Result<Detai
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_requests_share_frames_but_distinct_geometry_does_not() {
+        let cache = DetailFrameCache::default();
+        let path = Path::new("fixture");
+        let a = cache.get_with(path, 1.0, "a", |_, _, _| Ok(vec![42])).unwrap();
+        let b = cache.get_with(path, 1.0, "a", |_, _, _| panic!("duplicate decode")).unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        let c = cache.get_with(path, 1.0, "b", |_, _, _| Ok(vec![43])).unwrap();
+        assert_eq!(*c, vec![43]);
+        let stats = cache.stats();
+        assert_eq!((stats.requests, stats.decodes, stats.hits, stats.retained_frames), (3, 2, 1, 2));
+    }
+
+    #[test]
+    fn failed_requests_are_retryable() {
+        let cache = DetailFrameCache::default();
+        let path = Path::new("fixture");
+        assert!(cache.get_with(path, 1.0, "a", |_, _, _| Err(io::Error::other("failure"))).is_err());
+        assert_eq!(cache.stats().retained_frames, 0);
+        assert!(cache.get_with(path, 1.0, "a", |_, _, _| Ok(vec![1])).is_ok());
+        assert_eq!(cache.stats().decodes, 2);
+    }
+
+    #[test]
+    fn concurrent_duplicate_requests_decode_once() {
+        let cache = DetailFrameCache::default();
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8).map(|_| scope.spawn(|| {
+                cache.get_with(Path::new("fixture"), 1.0, "a", |_, _, _| {
+                    std::thread::sleep(Duration::from_millis(5));
+                    Ok(vec![42])
+                }).unwrap()
+            })).collect();
+            for thread in threads {
+                assert_eq!(*thread.join().unwrap(), vec![42]);
+            }
+        });
+        let stats = cache.stats();
+        assert_eq!((stats.requests, stats.decodes, stats.hits), (8, 1, 7));
+    }
 
     #[test]
     fn signed_edges_discriminate_equal_coarse_averages() {

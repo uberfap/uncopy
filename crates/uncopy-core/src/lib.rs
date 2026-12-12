@@ -32,4 +32,7 @@ pub use timelines::{
 };
 
 mod detail;
-pub use detail::{DetailEvidence, DetailSample, DetailTrial, verify_detail};
+pub use detail::{
+    DetailCacheStats, DetailEvidence, DetailFrameCache, DetailSample, DetailTrial, verify_detail,
+    verify_detail_cached,
+};

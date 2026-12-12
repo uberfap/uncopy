@@ -618,3 +618,12 @@ probability is implied. Overlay hypotheses are unsupported; incomplete or
 undefined measurements are reported explicitly and produce a nonzero exit.
 FFmpeg seeks are approximate. At most eight detail workers run concurrently;
 this extra stage is intentionally opt-in and may be slow on long-GOP footage.
+
+Detail verification reports its own elapsed time (separate from the original
+scan wall time), frame requests, decode attempts and cache hits. Successful
+identical seek/geometry requests share decoded frames within a run, including
+concurrent requests. This transient cache retains at most 2,048 RGB frames
+(96 MiB of pixel data); additional keys bypass it, and failed requests can
+be retried. As with the fingerprint scan, do not modify sources during a run.
+Dynamic worker dispatch reduces idle time near the end. No permanent frame
+cache or report schema changes beyond additive sidecar metrics.
