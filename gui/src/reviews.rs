@@ -27,21 +27,22 @@ struct Decision {
 #[derive(Default)]
 pub struct ReviewSession {
     entries: BTreeMap<usize, Decision>,
+    unrelated: BTreeMap<usize, String>,
     pub dirty: bool,
     pub confirm_clear: bool,
 }
 
 impl ReviewSession {
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.len() + self.unrelated.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.unrelated.is_empty()
     }
 
     pub fn has_pair(&self, pair: usize) -> bool {
-        self.entries.values().any(|d| d.pair == pair)
+        self.unrelated.contains_key(&pair) || self.entries.values().any(|d| d.pair == pair)
     }
 
     pub fn marker(&self, index: usize) -> &'static str {
@@ -53,7 +54,48 @@ impl ReviewSession {
         }
     }
 
+    pub fn is_unrelated(&self, pair: usize) -> bool {
+        self.unrelated.contains_key(&pair)
+    }
+
+    fn set_unrelated(&mut self, pair: usize) -> bool {
+        if self.entries.values().any(|d| d.pair == pair && d.verdict == Verdict::Confirmed) {
+            return false;
+        }
+        self.unrelated.entry(pair).or_default();
+        self.dirty = true;
+        true
+    }
+
+    pub fn show_pair(&mut self, ui: &mut egui::Ui, pair: usize) {
+        ui.strong("Whole-pair review");
+        ui.small("Only mark unrelated if neither video shares any footage with the other.");
+        let conflict = self.entries.values().any(|d| d.pair == pair && d.verdict == Verdict::Confirmed);
+        if self.is_unrelated(pair) {
+            ui.horizontal(|ui| {
+                ui.colored_label(egui::Color32::from_rgb(240, 150, 100), "Unrelated pair — all candidates rejected by reviewer");
+                if ui.button("Undo pair label").clicked() {
+                    self.unrelated.remove(&pair);
+                    self.dirty = !self.is_empty();
+                }
+            });
+            if let Some(note) = self.unrelated.get_mut(&pair)
+                && ui.text_edit_singleline(note).changed()
+            {
+                self.dirty = true;
+            }
+        } else if ui.add_enabled(!conflict, egui::Button::new("Mark entire pair unrelated")).on_hover_text("Explicit negative label: no shared footage anywhere in this pair.").clicked() {
+            self.set_unrelated(pair);
+        }
+        if conflict {
+            ui.small("Clear confirmed alignments before labeling this pair unrelated.");
+        }
+    }
+
     fn set(&mut self, pair: usize, index: usize, verdict: Verdict) {
+        if verdict == Verdict::Confirmed && self.is_unrelated(pair) {
+            return;
+        }
         self.entries
             .entry(index)
             .and_modify(|d| d.verdict = verdict)
@@ -76,27 +118,29 @@ impl ReviewSession {
                 (Verdict::Uncertain, "Uncertain"),
             ] {
                 if ui
-                    .selectable_label(selected == Some(verdict), label)
+                    .add_enabled(
+                        verdict != Verdict::Confirmed || !self.is_unrelated(pair),
+                        egui::Button::new(label).selected(selected == Some(verdict)),
+                    )
                     .clicked()
                 {
                     self.set(pair, index, verdict);
                 }
             }
             if ui.button("Unreviewed").clicked() && self.entries.remove(&index).is_some() {
-                self.dirty = !self.entries.is_empty();
+                self.dirty = !self.is_empty();
             }
         });
-        if let Some(d) = self.entries.get_mut(&index) {
-            if ui
+        if let Some(d) = self.entries.get_mut(&index)
+            && ui
                 .add(
                     egui::TextEdit::multiline(&mut d.note)
                         .hint_text("Optional reason or observation")
                         .desired_rows(2),
                 )
                 .changed()
-            {
-                self.dirty = true;
-            }
+        {
+            self.dirty = true;
         }
         ui.small("Decisions are local session annotations. Export them to save; source evidence stays unchanged.");
     }
@@ -114,6 +158,7 @@ impl ReviewSession {
                         }
                         if ui.button("Clear all").clicked() {
                             self.entries.clear();
+                            self.unrelated.clear();
                             self.dirty = false;
                             self.confirm_clear = false;
                         }
@@ -136,12 +181,40 @@ impl ReviewSession {
                 record(index, d, candidate)
             })
             .collect::<Vec<_>>();
+        let pairs = self.unrelated.iter().map(|(&i, note)| {
+            let pair = &evidence.pairs[i];
+            serde_json::json!({
+                "left": pair.left,
+                "right": pair.right,
+                "stratum": "hard-negative",
+                "intervals": [],
+                "note": note
+            })
+        }).collect::<Vec<_>>();
+        let diagnostics = self.unrelated.keys().map(|&i| {
+            let pair = &evidence.pairs[i];
+            let mut representatives: Vec<_> = pair.groups.iter().map(|g| g.representative).collect();
+            representatives.sort_unstable_by_key(|&j| (evidence.matches[j].review.pair_rank, j));
+            let samples: Vec<_> = representatives.into_iter().take(20).map(|j| {
+                record(j, &Decision { pair: i, verdict: Verdict::FalsePositive, note: String::new() }, &evidence.matches[j])
+            }).collect();
+            serde_json::json!({
+                "left": pair.left,
+                "right": pair.right,
+                "candidate_count": pair.count,
+                "group_count": pair.groups.len(),
+                "representative_samples": samples
+            })
+        }).collect::<Vec<_>>();
         let doc = serde_json::json!({
             "review_schema_version": 1,
             "source_report": source.to_string_lossy(),
             "uncopy_version": evidence.version,
             "source_match_count": evidence.matches.len(),
-            "scope": "individual_alignment_only",
+            "scope": "explicit_pair_negatives_and_individual_alignments",
+            "schema_version": 1,
+            "pairs": pairs,
+            "negative_pair_diagnostics": diagnostics,
             "decisions": records
         });
         let file = OpenOptions::new()
@@ -174,13 +247,30 @@ fn record(index: usize, d: &Decision, m: &Candidate) -> serde_json::Value {
         "review_score": m.review.score,
         "pair_rank": m.review.pair_rank,
         "mean_rgb_error": m.mean_rgb_error,
-        "ambiguous": m.ambiguous
+        "ambiguous": m.ambiguous,
+        "sampling_hz": m.sampling_hz,
+        "motion": m.motion,
+        "higher_scored_overlap": m.review.higher_scored_overlap
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unrelated_pair_cannot_conflict_with_confirmed_alignment() {
+        let mut session = ReviewSession::default();
+        session.set(2, 10, Verdict::Confirmed);
+        assert!(!session.set_unrelated(2));
+        assert!(session.set_unrelated(3));
+        session.set(3, 11, Verdict::Confirmed);
+        assert!(!session.entries.contains_key(&11));
+        session.set(3, 11, Verdict::FalsePositive);
+        assert!(session.has_pair(3));
+        assert!(session.is_unrelated(3));
+        assert_eq!(session.len(), 3);
+    }
 
     #[test]
     fn changing_decisions_keeps_one_entry_and_note() {

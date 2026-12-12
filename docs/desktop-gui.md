@@ -52,3 +52,20 @@ Do not treat these annotations alone as a precision/recall truth manifest.
 UI modules: app (navigation/session), theme (style), widgets (reusable
 components), preview_panel (frame interaction), preview (media worker),
 model (evidence), reviews (annotations/export). No new dependencies.
+
+## Whole-pair hard-negative labels
+
+Use **Mark entire pair unrelated** only after determining that no footage
+is shared anywhere in that direct pair. This is separate from rejecting a
+single interval. Conflicting confirmed alignment annotations are blocked.
+Review exports now also contain a schema-1 `pairs` list of explicit negative
+labels (empty `intervals`), and diagnostic samples of up to 20 highest-ranked
+group representatives per negative pair. The existing offline evaluator can
+consume the same export directly:
+
+    python tools/evidence.py evaluate evidence.json uncopy-review.json
+
+Only the explicitly unrelated pairs enter this negative-only evaluation;
+individual annotations are not treated as exhaustive positive labels. Results
+on selected hard negatives cannot estimate general library precision or recall.
+Source reports and matcher behavior remain unchanged.

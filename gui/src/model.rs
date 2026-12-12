@@ -47,6 +47,8 @@ pub struct Candidate {
     pub offset_seconds: f64,
     pub mean_rgb_error: f64,
     pub ambiguous: bool,
+    #[serde(default)]
+    pub motion: Option<serde_json::Value>,
     pub review: Review,
 }
 

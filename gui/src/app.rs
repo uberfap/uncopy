@@ -142,7 +142,7 @@ impl eframe::App for App {
                     metric(ui, "Pairs", e.pairs.len());
                     metric(ui, "Groups", e.group_count);
                     metric(ui, "Candidates", e.matches.len());
-                    metric(ui, "Reviewed", self.reviews.len());
+                    metric(ui, "Labels", self.reviews.len());
                     ui.small(format!("{} · {} Hz", e.version, e.hz));
                 });
                 if !e.incomplete.is_empty()
@@ -202,7 +202,8 @@ impl eframe::App for App {
                         let i = visible[row];
                         let p = &e.pairs[i];
                         let label = format!(
-                            "{} ↔ {}\n{} groups · {} candidates",
+                            "{}{} ↔ {}\n{} groups · {} candidates",
+                            if self.reviews.is_unrelated(i) { "[FP] " } else { "" },
                             filename(&p.left),
                             filename(&p.right),
                             p.groups.len(),
@@ -299,6 +300,8 @@ impl eframe::App for App {
                 });
                 ui.add_space(6.0);
                 self.preview.show(ui, index, m);
+                ui.separator();
+                self.reviews.show_pair(ui, self.pair);
                 ui.separator();
                 self.reviews.show(ui, self.pair, index);
                 for (title, path, interval) in [
