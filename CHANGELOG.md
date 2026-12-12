@@ -1,14 +1,19 @@
 # Changelog
 
-## Unreleased
-
-- Reject existing or conflicting evidence output paths before visual scanning.
-- Preserve evidence and log export when terminal output is closed; report other output errors without panicking.
-- Run desktop compatibility checks when CLI report code changes.
-
 Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
+
+## 0.6.0-alpha.4 — 2026-12-12
+
+- Validate evidence, detail and log destinations before visual scans; preserve create-new protection at export.
+- Handle closed terminal pipes without panicking or losing requested evidence and native logs; report other output errors.
+- Bound stalled visual and normalized-audio decoding with progress-based watchdogs, and apply fixed timeouts to metadata and single-frame requests.
+- Restrict core FFmpeg input protocols to local files. Timeouts reject visual fingerprints rather than caching them as complete evidence.
+- Reject non-Unicode native paths before creating schema-1 evidence. Reviewers reject potentially ambiguous legacy path strings and duplicate video identities.
+- Extract the schema-1 reader, grouping and bounded local preview helpers into the unpublished `uncopy-review` crate, shared by both GUI applications.
+- Enforce Tauri Rust formatting and strict Clippy, run desktop compatibility checks on CLI report changes, and test the actual CLI exporter against the shared reader.
+- No intended matching, fingerprint cache or review schema changes. Experimental acoustic retrieval is not included in this release.
 
 ## 0.6.0-alpha.3 — 2026-12-12
 

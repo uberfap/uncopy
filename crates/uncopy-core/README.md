@@ -7,7 +7,7 @@ provide review evidence rather than deletion recommendations.
 
 ```toml
 [dependencies]
-uncopy-core = "=0.6.0-alpha.3"
+uncopy-core = "=0.6.0-alpha.4"
 ```
 
 ```rust
