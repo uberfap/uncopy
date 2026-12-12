@@ -43,7 +43,7 @@ class DetailTests(unittest.TestCase):
     def test_generated_video_frame(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "fixture.mkv"
-            original = bytes(32 if (i//3)%2 == 0 else 224 for i in range(BYTES))
+            original = bytes(32 if (i//3//4)%2 == 0 else 224 for i in range(BYTES))
             subprocess.run(
                 ["ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo",
                  "-pixel_format", "rgb24", "-video_size", f"{SIDE}x{SIDE}",

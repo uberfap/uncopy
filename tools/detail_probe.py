@@ -32,6 +32,8 @@ def filter_graph(region, transform):
     require(all(type(v) is int for v in (x, y, w, h)), "invalid region")
     require(0 <= x < x + w <= 64 and 0 <= y < y + h <= 64, "invalid region")
     require(transform in TRANSFORMS, "unknown transform")
+    if (x, y, w, h) == (0, 0, 64, 64):
+        return f"format=rgb24,scale={SIDE}:{SIDE}:flags=area,setsar=1" + TRANSFORMS[transform]
     return ("format=rgb24,scale=256:256:flags=area,"
             f"crop={w*4}:{h*4}:{x*4}:{y*4},"
             f"scale={SIDE}:{SIDE}:flags=area,setsar=1" + TRANSFORMS[transform])
