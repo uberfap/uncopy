@@ -712,8 +712,13 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
             pass.suppressed_lookups
         );
         println!(
-            "    {} posting candidates; {} exact lower-bound rejections",
+            "    {} unique postings reached; {} individual lower-bound rejections",
             pass.posting_candidates, pass.lower_bound_rejections
+        );
+        println!(
+            "    Tree: {} nodes tested; {} pruned; {} band memberships skipped; {} leaf memberships visited; {:.2} MiB estimated posting/tree buffers",
+            pass.tree_nodes_tested, pass.tree_nodes_pruned, pass.tree_pruned_memberships, pass.tree_leaf_memberships,
+            pass.index_bytes as f64 / (1024.0 * 1024.0)
         );
     }
     println!(
@@ -721,8 +726,8 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
         metrics.elapsed.as_secs_f64()
     );
     println!(
-        "  Source duration: {:.1}s; observed decoded timestamp extent: {:.1}s",
-        metrics.source_video_seconds, metrics.decoded_video_seconds
+        "  Source duration: {:.1}s; cumulative positive timestamp advance: {:.1}s; {} FFmpeg decoder processes; {} sampled frames observed",
+        metrics.source_video_seconds, metrics.decoded_video_seconds, metrics.decoder_processes, metrics.decoded_samples
     );
     println!(
         "  Fingerprint buffers: {} samples, {:.2} MiB (estimated; excludes index, FFmpeg and other memory)",

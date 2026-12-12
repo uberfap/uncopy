@@ -50,6 +50,8 @@ struct Display {
     decoded_video: f64,
     decoded_samples: usize,
     failed_video: usize,
+    partial_video: usize,
+    completed_video: usize,
     video: BTreeMap<PathBuf, VideoProgress>,
     last_rate_at: Instant,
     last_rate_seconds: f64,
@@ -63,6 +65,8 @@ struct VideoProgress {
     duration: f64,
     samples: usize,
     updated: Instant,
+    attempt: u8,
+    work_seconds: f64,
 }
 
 pub(super) fn display_path(path: &std::path::Path) -> String {
@@ -100,6 +104,8 @@ impl Display {
             decoded_video: 0.0,
             decoded_samples: 0,
             failed_video: 0,
+            partial_video: 0,
+            completed_video: 0,
             video: BTreeMap::new(),
             last_rate_at: Instant::now(),
             last_rate_seconds: 0.0,
@@ -123,6 +129,8 @@ impl Display {
                 self.decoded_video = 0.0;
                 self.decoded_samples = 0;
                 self.failed_video = 0;
+                self.partial_video = 0;
+                self.completed_video = 0;
                 self.last_rate_at = Instant::now();
                 self.last_rate_seconds = 0.0;
                 self.last_rate_samples = 0;
@@ -163,33 +171,37 @@ impl Display {
             ScanProgress::VideoPlan { total_seconds } => {
                 self.total_video = total_seconds;
             }
-            ScanProgress::VideoProgress {
-                path,
-                duration,
-                seconds,
-                samples,
-            } => {
-                self.video.insert(
-                    path,
-                    VideoProgress {
-                        duration,
-                        seconds,
-                        samples,
-                        updated: Instant::now(),
-                    },
-                );
+            ScanProgress::VideoAttempt { path, duration, attempt } => {
+                if let Some(video) = self.video.remove(&path) {
+                    self.decoded_video += video.work_seconds;
+                    self.decoded_samples += video.samples;
+                }
+                self.video.insert(path, VideoProgress {
+                    duration, seconds: 0.0, samples: 0, updated: Instant::now(), attempt, work_seconds: 0.0,
+                });
             }
-            ScanProgress::VideoCompleted {
-                path,
-                duration,
-                success,
-            } => {
+            ScanProgress::VideoProgress { path, duration, seconds, samples } => {
+                let video = self.video.entry(path).or_insert_with(|| VideoProgress {
+                    duration, seconds: 0.0, samples: 0, updated: Instant::now(), attempt: 1, work_seconds: 0.0,
+                });
+                video.work_seconds += (seconds - video.seconds).max(0.0);
+                if samples > video.samples {
+                    video.updated = Instant::now();
+                }
+                video.seconds = seconds;
+                video.samples = samples;
+            }
+            ScanProgress::VideoCompleted { path, duration, success, partial } => {
                 self.resolved_video += duration;
-                if !success {
+                if success {
+                    self.completed_video += 1;
+                } else if partial {
+                    self.partial_video += 1;
+                } else {
                     self.failed_video += 1;
                 }
                 if let Some(video) = self.video.remove(&path) {
-                    self.decoded_video += video.seconds;
+                    self.decoded_video += video.work_seconds;
                     self.decoded_samples += video.samples;
                 }
             }
@@ -275,13 +287,15 @@ impl Display {
 
     fn print_video(&mut self, elapsed: f64) {
         let active_seconds: f64 = self.video.values().map(|v| v.seconds).sum();
-        let decoded = self.decoded_video + active_seconds;
+        let decoded = self.decoded_video + self.video.values().map(|v| v.work_seconds).sum::<f64>();
         let samples = self.decoded_samples + self.video.values().map(|v| v.samples).sum::<usize>();
         let delta = self.last_rate_at.elapsed().as_secs_f64();
         // Recent throughput is actual observed timestamp advance, not credit
         // from cache hits or completed-file counts. Smooth over recent prints.
+        let mut advancing = self.video_rate > 0.01;
         if delta >= 1.0 {
             let video_rate = (decoded - self.last_rate_seconds).max(0.0) / delta;
+            advancing = video_rate > 0.01;
             let sample_rate = samples.saturating_sub(self.last_rate_samples) as f64 / delta;
             self.video_rate = if self.video_rate == 0.0 {
                 video_rate
@@ -298,7 +312,11 @@ impl Display {
             self.last_rate_samples = samples;
         }
         let resolved = (self.resolved_video + active_seconds).min(self.total_video);
-        let fraction = (resolved / self.total_video).clamp(0.0, 1.0);
+        let fraction = if self.completed == self.total {
+            1.0
+        } else {
+            (resolved / self.total_video).clamp(0.0, 0.999)
+        };
         let filled = (fraction * 20.0) as usize;
         let bar = format!("{}{}", "#".repeat(filled), "-".repeat(20 - filled));
         let recent = self
@@ -307,13 +325,13 @@ impl Display {
             .any(|v| v.updated.elapsed() < Duration::from_secs(10));
         let eta = if self.completed == self.total {
             "0s".to_owned()
-        } else if self.video_rate > 0.01 && recent {
+        } else if advancing && self.video_rate > 0.01 && recent && resolved < self.total_video {
             format!("~{:.0}s", (self.total_video - resolved) / self.video_rate)
         } else {
             "estimating".to_owned()
         };
         eprintln!(
-            "uncopy: {} [{bar}] {:.1}% footage | {}/{} files | {:.1}s elapsed | decode ETA {eta} | {:.1}x aggregate | {:.1} sampled fps | {} active | {} failed",
+            "uncopy: {} [{bar}] {:.1}% duration-weighted work | {}/{} files | {:.1}s elapsed | decode ETA {eta} | {:.1}x timestamp advance | {:.1} sampled fps | {} active | {} complete | {} partial | {} failed",
             self.stage,
             fraction * 100.0,
             self.completed,
@@ -322,14 +340,18 @@ impl Display {
             self.video_rate,
             self.sample_rate,
             self.active.len(),
+            self.completed_video,
+            self.partial_video,
             self.failed_video,
         );
         for path in self.active.iter().take(3) {
             if let Some(v) = self.video.get(path) {
                 eprintln!(
-                    "  {:.1}/{:.1}s | {}",
+                    "  {:.1}/{:.1}s | attempt {}{} | {}",
                     v.seconds,
                     v.duration,
+                    v.attempt,
+                    if v.attempt > 1 { " (timeline retry)" } else { "" },
                     display_path(path)
                 );
             } else {
@@ -346,6 +368,27 @@ impl Display {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn retry_resets_display_position_but_keeps_cumulative_work() {
+        let mut display = Display::new(1);
+        let path = PathBuf::from("a.mp4");
+        display.update(ScanProgress::VideoAttempt { path: path.clone(), duration: 100.0, attempt: 1 });
+        display.update(ScanProgress::VideoProgress { path: path.clone(), duration: 100.0, seconds: 80.0, samples: 640 });
+        display.update(ScanProgress::VideoAttempt { path: path.clone(), duration: 100.0, attempt: 2 });
+        assert_eq!(display.video[&path].seconds, 0.0);
+        assert_eq!(display.decoded_video, 80.0);
+        assert_eq!(display.decoded_samples, 640);
+        display.update(ScanProgress::VideoProgress { path: path.clone(), duration: 100.0, seconds: 10.0, samples: 80 });
+        assert_eq!(display.video[&path].seconds, 10.0);
+        assert_eq!(display.video[&path].attempt, 2);
+        assert_eq!(display.video[&path].work_seconds, 10.0);
+        display.update(ScanProgress::VideoCompleted { path, duration: 100.0, success: false, partial: true });
+        assert_eq!(display.decoded_video, 90.0);
+        assert_eq!(display.decoded_samples, 720);
+        assert_eq!(display.partial_video, 1);
+        assert_eq!(display.failed_video, 0);
+    }
 
     #[test]
     fn windows_paths_are_not_double_escaped() {
@@ -374,6 +417,7 @@ mod tests {
             path: "cached.mp4".into(),
             duration: 10.0,
             success: true,
+            partial: false,
         });
         display.update(ScanProgress::VideoProgress {
             path: "long.mp4".into(),
@@ -388,6 +432,7 @@ mod tests {
             path: "long.mp4".into(),
             duration: 90.0,
             success: true,
+            partial: false,
         });
         assert_eq!(display.resolved_video, 100.0);
         assert_eq!(display.decoded_video, 45.0);

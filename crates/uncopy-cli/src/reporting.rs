@@ -270,12 +270,15 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
     }
     writeln!(
         out,
-        "],\"metrics\":{{\"jobs\":{},\"discovered_files\":{},\"fingerprint_samples\":{},\"fingerprint_bytes\":{},\"elapsed_seconds\":{},\"stages\":[",
+        "],\"metrics\":{{\"jobs\":{},\"discovered_files\":{},\"fingerprint_samples\":{},\"fingerprint_bytes\":{},\"elapsed_seconds\":{},\"decoder_processes\":{},\"decoded_samples\":{},\"decoded_video_seconds\":{},\"stages\":[",
         report.metrics.jobs,
         report.metrics.discovered_files,
         report.metrics.fingerprint_samples,
         report.metrics.fingerprint_bytes,
-        number(report.metrics.elapsed.as_secs_f64())
+        number(report.metrics.elapsed.as_secs_f64()),
+        report.metrics.decoder_processes,
+        report.metrics.decoded_samples,
+        number(report.metrics.decoded_video_seconds)
     )?;
     for (i, stage) in report.metrics.stages.iter().enumerate() {
         if i > 0 {
@@ -295,12 +298,17 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
         }
         write!(
             out,
-            "{{\"sampling_hz\":{},\"index_seconds\":{},\"query_seconds\":{},\"query_samples\":{},\"posting_candidates\":{},\"lower_bound_rejections\":{},\"rgb_comparisons\":{},\"offset_candidates\":{},\"suppressed_lookups\":{}}}",
+            "{{\"sampling_hz\":{},\"index_seconds\":{},\"query_seconds\":{},\"query_samples\":{},\"posting_candidates\":{},\"tree_nodes_tested\":{},\"tree_nodes_pruned\":{},\"tree_pruned_memberships\":{},\"tree_leaf_memberships\":{},\"index_bytes\":{},\"lower_bound_rejections\":{},\"rgb_comparisons\":{},\"offset_candidates\":{},\"suppressed_lookups\":{}}}",
             pass.sampling_hz,
             number(pass.index_time.as_secs_f64()),
             number(pass.query_time.as_secs_f64()),
             pass.query_samples,
             pass.posting_candidates,
+            pass.tree_nodes_tested,
+            pass.tree_nodes_pruned,
+            pass.tree_pruned_memberships,
+            pass.tree_leaf_memberships,
+            pass.index_bytes,
             pass.lower_bound_rejections,
             pass.rgb_comparisons,
             pass.offset_candidates,
