@@ -1,0 +1,101 @@
+# Evidence evaluation
+
+Run with Python 3 (standard library only). These developer tools do not
+change matching, thresholds, the Rust API, or the fingerprint cache.
+
+## Exact parity between builds
+
+From the repository root:
+
+    python tools/evidence.py compare alpha8-evidence.json alpha9-evidence.json --require-counters
+
+Exit 0 means the same evidence multisets and, with the flag, the same
+historically invariant matching counters. Exit 1 means a difference; exit 2
+means invalid input. Paths, timestamps, motion, review scores, ambiguity,
+aligned positions and spatial evidence must agree exactly. Array ordering of
+matches and input records is ignored, but multiplicity is not. Issues and
+partial decode reasons are compared too; a changed input/decoder can cause
+differences that are not matcher regressions.
+
+Timing, memory and pruning telemetry are reported separately for each cadence.
+The old and new posting-candidate counters are intentionally not compared:
+alpha.9 counts reached unique eligible postings, whereas the old engine
+counted candidates before group pruning. The tree-pruned fraction is based
+on visited/pruned band memberships, including future and duplicate entries,
+not the fraction of unique candidates eliminated.
+
+## Accuracy against independent truth
+
+A label manifest identifies **exhaustively annotated direct file pairs**.
+For each pair, list all true shared intervals and the expected left-to-right
+time map. Empty intervals explicitly identify a negative pair. Paths must
+match the JSON report exactly (including case and separators).
+
+Example manifest:
+
+    {
+      "schema_version": 1,
+      "pairs": [
+        {
+          "left": "source.mp4",
+          "right": "excerpt.mp4",
+          "stratum": "1-3s",
+          "intervals": [
+            {
+              "left_interval": [12, 14],
+              "right_interval": [0, 2],
+              "rate": 1,
+              "offset_seconds": -12,
+              "transform": "Identity",
+              "spatial_match": "FullFrame"
+            }
+          ]
+        },
+        {
+          "left": "source.mp4",
+          "right": "unrelated.mp4",
+          "stratum": "hard-negative",
+          "intervals": []
+        }
+      ]
+    }
+
+Intervals are start/end seconds. The affine map is right = rate * left +
+offset. Transform and spatial match are optional exact requirements; omit
+them if the label concerns only temporal evidence. Paths may be in either
+order; the evaluator inverts the map and orientation when necessary.
+A stratum groups pairs for separate metrics. Include repeated occurrences
+as separate true alignments. Never infer labels from Uncopy's predictions.
+
+    python tools/evidence.py evaluate evidence.json labels.json
+    python tools/evidence.py evaluate evidence.json labels.json --threshold 0 --threshold 2 --minimum-iou 0.5 --time-tolerance 0.5
+
+A candidate must pass interval IoU on **both** sides and agree with the
+annotated time map within the stated tolerance at both ends of their common
+left interval. Defaults are IoU 0.5 and 0.5 seconds. Maximum-cardinality
+one-to-one assignment prevents duplicate predictions from inflating recall
+and avoids greedy-assignment artifacts. Unassigned predictions on labeled
+pairs count as false positives; unassigned truths count as false negatives.
+This is interval detection accuracy, not duration-weighted coverage or
+deletion safety. The negative-pair alert rate counts each explicit negative
+pair once, regardless of how many predictions it produces.
+
+The output includes precision/recall by score threshold and by stratum,
+counts of predictions outside labeled pairs, and missing/partial/failed
+labeled inputs. Affected pairs are excluded, explicitly listed, and cause
+exit 1 so a decoder failure cannot silently improve the reported metrics.
+Undefined ratios are null. A successful evaluation does not imply good
+accuracy. The review score is a duration-sensitive ranking heuristic, not
+a calibrated confidence probability.
+
+Use independent natural footage, with held-out sources split before
+threshold selection. Include short excerpts, all orientations, lossy
+re-encodes, crops, overlays, rate changes, repetitive/static scenes, shared
+intros, and hard negatives. Report each stratum separately; do not treat
+synthetic regressions as evidence of population-wide accuracy. Avoid
+publishing private media paths or truth annotations without permission.
+
+## Tests
+
+    python -m unittest discover -s tools -p "test_*.py"
+
