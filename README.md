@@ -41,7 +41,7 @@ scan a library, the desktop reviewer to inspect the evidence, or
 
 Crop, overlay, rate and micro-excerpt detection are bounded experimental modes,
 not exhaustive searches over every combination of transformations. Audio
-comparison is supported; audio-assisted candidate retrieval is not yet available.
+comparison is supported, and experimental standalone acoustic retrieval is under development. Shared audio is not visual match evidence.
 
 ## Quick start
 

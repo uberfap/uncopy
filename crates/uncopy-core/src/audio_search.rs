@@ -116,7 +116,7 @@ impl Spectrum {
         let mut result = Peaks::default();
         for (slot, (power, bin)) in top.into_iter().enumerate() {
             if power > 0.0 && power >= top[0].0 * 0.03 {
-                result.0[slot] = ((bin + 1) / 2) as u16;
+                result.0[slot] = bin.div_ceil(2) as u16;
             }
         }
         result
@@ -170,11 +170,7 @@ fn decode(path: &Path, cap: usize) -> io::Result<Vec<Peaks>> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break Ok(s),
-            Ok(None) if !worker.is_finished() && started.elapsed() < Duration::from_secs(1800) => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) if worker.is_finished() && started.elapsed() < Duration::from_secs(1800) => {
-                // Pipe closure also occurs on budget/error. Bound child shutdown.
+            Ok(None) if started.elapsed() < Duration::from_secs(1800) => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             Ok(None) => break Err(io::Error::other("audio decode timed out")),
@@ -266,8 +262,8 @@ struct Run {
 }
 
 fn verify(left: &[Peaks], right: &[Peaks], offset: i32) -> Vec<Run> {
-    let mut a = 0_usize.max((-i64::from(offset)).max(0) as usize);
-    let mut b = (i64::from(a as u32) + i64::from(offset)) as usize;
+    let mut a = (-i64::from(offset)).max(0) as usize;
+    let mut b = (a as i64 + i64::from(offset)) as usize;
     let mut result = Vec::new();
     let mut start = None;
     let mut last = 0;
