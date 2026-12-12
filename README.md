@@ -1,727 +1,196 @@
-# uncopy
+# Uncopy
 
-Find exact duplicates in a local media library, even when someone has renamed a
-file or moved it to another folder. Uncopy scans read-only and lists matching
-paths together. You can use the command-line app on its own or embed the scanner
-in a Rust application.
+**Find duplicated footage, not just duplicated files.**
 
-## Get started
+[![Release](https://img.shields.io/github/v/release/uberfap/uncopy?include_prereleases&sort=semver&label=release)](https://github.com/uberfap/uncopy/releases)
+[![Rust checks](https://github.com/uberfap/uncopy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/uberfap/uncopy/actions/workflows/ci.yml)
+[![Desktop preview](https://github.com/uberfap/uncopy/actions/workflows/desktop-preview.yml/badge.svg?branch=main)](https://github.com/uberfap/uncopy/actions/workflows/desktop-preview.yml)
+[![Rust 2024](https://img.shields.io/badge/Rust-2024-orange?logo=rust)](https://www.rust-lang.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-With a current stable Rust toolchain installed, clone the repo and install the CLI.
+[Quick start](#quick-start) · [Features](#features) · [Desktop](#desktop-reviewer) · [Rust API](#rust-api) · [Documentation](#documentation)
+
+Uncopy is a local, read-only media deduplication toolkit written in Rust. It
+finds byte-identical files, visually similar videos and shared excerpts across
+different cuts, resolutions, orientations and playback speeds. Use the CLI to
+scan a library, the desktop reviewer to inspect the evidence, or
+`uncopy-core` to embed the engine in your own Rust application.
+
+> **Alpha software.** Matching results are candidates for review, not deletion
+> instructions. Uncopy does not automatically delete, move or modify source media.
+
+## Features
+
+| Capability | Description |
+| --- | --- |
+| Exact duplicates | BLAKE3 content hashing, including renamed files |
+| Visual duplicates | Find resized and re-encoded videos |
+| Excerpt detection | Match short clips inside longer recordings |
+| Orientation | Quarter-turn rotations and horizontal, vertical and diagonal reflections |
+| Spatial changes | Black-border normalization; opt-in fixed crop and localized overlay search |
+| Time changes | Opt-in constant-rate matching and reconstruction of edited timelines |
+| Short clips | Dense sampling and experimental sub-second matching |
+| Verification | High-resolution gradients, timing and spatial refinement, local motion consistency |
+| Review | Synchronized playback, comparison tools, audio audition and persistent annotations |
+| Performance | Parallel decoding and matching, SIMD distance checks and reusable fingerprint caches |
+| Export | Versioned JSON evidence, review sidecars and diagnostic logs |
+
+Crop, overlay, rate and micro-excerpt detection are bounded experimental modes,
+not exhaustive searches over every combination of transformations. Audio
+comparison is supported; audio-assisted candidate retrieval is not yet available.
+
+## Quick start
+
+### Install from source
+
+Install current stable [Rust](https://rustup.rs/). Install
+[FFmpeg](https://ffmpeg.org/download.html) and make sure `ffmpeg` and
+`ffprobe` are on PATH for media analysis. Exact file scanning does not require FFmpeg.
+
+```sh
+cargo install --locked --git https://github.com/uberfap/uncopy.git --tag v0.6.0-alpha.2 uncopy-cli
+uncopy --help
+```
+
+Alternatively, build the development version:
 
 ```sh
 git clone https://github.com/uberfap/uncopy.git
 cd uncopy
 cargo install --locked --path crates/uncopy-cli
-uncopy scan ~/Videos ~/Downloads
 ```
 
-To try it directly from the checkout, run
-`cargo run --locked --bin uncopy -- scan ~/Videos`.
+The crates are not published to crates.io. Current releases are distributed as
+source through [GitHub Releases](https://github.com/uberfap/uncopy/releases).
 
-## Choose what to scan
-
-| Command | What it checks |
-| --- | --- |
-| `uncopy scan ./Videos ./Music` | Common video, audio, and image extensions, recursively and case-insensitively |
-| `uncopy scan --all-files ./Archive` | Every regular file, including extensionless files and sidecars |
-| `uncopy scan ./clip.mp4 ./backup.bin` | The named files, regardless of extension |
-
-A scan groups candidates by size, then streams matching-size files through BLAKE3.
-Files must have identical lengths and content hashes to appear together. A
-re-encode or a metadata edit changes the bytes and requires a different kind
-of comparison. Use the visual scan below to look for full-length re-encodes.
-
-For example, two matching files produce output like this:
-
-```text
-2 matching paths (4096 bytes each)
-  "/media/backup/clip.mp4"
-  "/media/video/clip.mp4"
-```
-
-On Unix, groups with hard links also show the number of distinct files. Several
-paths can point to the same file, so multiplying path count by file size can
-overstate the space you could recover. Overlapping scan roots count each path
-once. Directory walks skip symbolic links encountered inside a root.
-
-Results go to stdout. If a file or directory cannot be read, Uncopy reports the
-path on stderr, keeps matches from the rest of the scan, and exits with status 1.
-A completed scan exits with status 0, including when it finds duplicates.
-
-## Find resized or re-encoded videos
-
-Run `uncopy similar-videos ./Videos ./Backups` with FFmpeg and ffprobe on PATH.
-Uncopy compares files within 2.5% duration and half a second of each other.
-It seeks to six positions spread across each candidate and compares 16×16
-grayscale thumbnails. At least five samples must match, with visible contrast
-and some variation over time. The CLI lists matching pairs and playback times
-for review. A pair can have different audio or subtitles. Static slides,
-cropped videos, and edited timelines can be missed. Changes between samples
-can also go undetected.
-
-## Find shared video intervals and rotated excerpts
+### Scan a library
 
 ```sh
-uncopy find-excerpts ./Videos ./Backups
-```
+# Exact duplicate files
+uncopy scan ./Videos ./Backups
 
-With FFmpeg and ffprobe on PATH, this experimental scan decodes each video
-once and indexes timestamped RGB thumbnails (16×16, derived from 64×64
-samples for border analysis). By default it targets four
-samples per second, or eight when the shortest probed file is under four
-seconds. It searches for matching intervals without requiring similar
-durations and recognizes all eight orthogonal transformations of displayed
-pixels: identity, three quarter-turn rotations, horizontal and vertical
-reflections, and the two diagonal reflections (rotation combined with
-reflection). The transform describes how to align the left file with the
-right file, after applying each file's display metadata.
+# Visually similar full-length videos
+uncopy similar-videos ./Videos
 
-The report gives approximate intervals, separate coverage percentages and
-aligned playback positions, and flags overlapping alternative alignments.
-A short excerpt can have nearly complete coverage while its source has
-very little coverage. A shared intro alone is not a full-length match.
-Even a full-length visual candidate is not a deletion recommendation:
-audio, subtitles and differences between samples may be significant.
+# Shared video intervals, including rotated and reflected excerpts
+uncopy find-excerpts ./Videos
 
-There is no ten-second cutoff. The regression suite includes excerpts of
-1, 1.5, 2, 3.5, 5 and 6 seconds as well as longer clips. At least eight
-informative aligned samples and temporal variation are still required.
-Videos with too few actual decoded frames, static or low-detail scenes,
-or sub-second durations may be missed.
-
-Use `uncopy find-excerpts --sampling dense ./Videos` to target 8 Hz even
-when every input is long, or `--sampling standard` to force 4 Hz. Adaptive
-sampling chooses the maximum cadence for the whole library. Dense scans
-also check 4 Hz alignments using the same decoded thumbnails, preserving
-matches in lower-frame-rate videos. Equivalent intervals are coalesced, and
-each match reports the cadence of its evidence. A single short clip can
-increase fingerprint memory, index size and matching work across the scan.
-The dense option does not interpolate or synthesize missing frames.
-
-The scanner also considers persistent near-black borders (letterboxing,
-pillarboxing, or both). It measures opposing, approximately symmetric
-strips on a 64×64 grid of displayed pixels across the sampled video, then
-compares a normalized content thumbnail as an additional hypothesis. The
-full-frame fingerprint is retained. The larger analysis samples are spooled
-to an automatically removed temporary file, so their working memory does
-not grow with video duration. Temporary disk usage is about 48 KiB/s at
-4 Hz or 96 KiB/s at 8 Hz for the current video; the library still retains
-compact thumbnails and index entries in memory. Results identify the region used on
-each side, before applying the orientation, and its fraction of the
-displayed frame. Spatial area is separate from temporal coverage. Regions
-are approximate and excluded pixels have not been compared; a dark scene
-or intentionally black framing is not proof that those pixels are disposable.
-
-For moderate fixed crops, opt into a more expensive search:
-
-```sh
-uncopy find-excerpts --crop-search ./Videos
-```
-
-This searches a bounded set of asymmetric source rectangles against whole
-frames in the library, then refines promising rectangles using aligned
-RGB samples and verifies the refined geometry across the matched interval.
-The coarse grid considers 0%, 12.5% and 25% insets per edge; refinement
-can move edges at 1/64-frame increments. At least half of each dimension
-must remain. This is not exhaustive arbitrary cropping: a coarse candidate
-must first survive fingerprint retrieval and temporal verification. Two
-independently cropped versions, moving crops, and crop-plus-border
-combinations are not yet searched. The opt-in mode retains the temporary
-64×64 grids for the library until crop search finishes and performs many
-more comparisons. Use it on smaller collections for now.
-
-Crop hypotheses report spatial regions and mean RGB error, not calibrated
-confidence. A full-duration crop match can omit real visual content.
-Changing borders, non-black frames and captions in bars
-can be missed. Sampling, repetitive content, common-band suppression and
-re-encoding can also cause misses or false positives. Times are relative to
-the first decoded video frame and are not frame-exact.
-Coverage is relative to container duration.
-
-### Localized visual differences (experimental)
-
-```sh
-uncopy find-excerpts --overlay-search ./Videos
-```
-
-This optional pass retrieves candidates from independent quadrant and global
-fingerprint bands. It verifies at least 12 of 16 image tiles per aligned
-sample, requires a consistent set of at least 12 tiles throughout the
-interval, and requires temporal variation in that retained area. The report
-includes a 4×4 map of differing tiles in the right-hand matched rectangle,
-the retained area fraction and retained mean RGB error. Full-frame RGB
-error is still reported. A localized difference might be a logo, subtitle,
-watermark, edit, or genuine changed content; it is not classified or safe
-to discard. The extra pass uses the existing decoded thumbnails, including
-border-normalized views, without another decode. It does not jointly search
-arbitrary crops and overlays. Large, diffuse or moving differences can be
-missed, and shared backgrounds or compression may produce false positives.
-Small differences below the local threshold may not be marked. The retained
-area is measured within the matched rectangle, not the entire source image.
-
-
-### Constant playback-rate changes (experimental)
-
-```sh
-uncopy find-excerpts --rate-search ./Videos
-```
-
-This optional pass searches constant time scaling from 0.5× to 2×, in
-addition to the original fixed-speed search. Local fingerprint votes
-propose time maps; aligned decoded presentation timestamps refine the
-rate and offset, and the engine verifies monotonic visual correspondences
-throughout each interval. Reports use `right = rate × left + offset`,
-so a rate of 2 means the left video plays twice as fast as the right.
-The estimate is approximate, not a measured container frame-rate ratio.
-The report includes the maximum timestamp residual among matched samples.
-Adaptive sampling targets 8 Hz for this mode, and both 4 and 8 Hz passes
-reuse the same thumbnails. At least eight actual aligned samples and
-observable temporal drift of at least three sample intervals are required;
-small speed changes in short
-clips, low-frame-rate footage and repetitive scenes can be missed.
-The bounded search reports suppressed candidate groups. Constant-rate
-search supports orientation and border-normalized views, but does not
-jointly search arbitrary crops or overlays, reverse playback, variable
-speed ramps or cuts. Results remain visual evidence only.
-
-### Compare edited timelines (experimental)
-
-```sh
+# Reconstruct common and unmatched sections of two edits
 uncopy compare-timelines original.mp4 alternate-cut.mp4
-uncopy compare-timelines --rate-search --overlay-search ./Videos
-uncopy compare-timelines --library-summary ./Videos
 ```
 
-This command reconstructs a pairwise edit map from directly verified
-intervals. It partitions each container timeline into disjoint ranges
-with matching, unmatched or ambiguous evidence, counts overlapping
-intervals only once, and links every range to its original alignment
-candidate. Separate intervals may have different orientations or constant
-playback rates. If two unambiguous, disjoint intervals occur in opposite
-orders, the pair is marked reordered. Ambiguous correspondences are
-retained rather than choosing an arbitrary occurrence.
-
-Adaptive sampling targets 8 Hz here, including when both files are long,
-so short inserted or removed scenes can be distinguished where sampled
-evidence permits. The same decoded thumbnails support all requested
-matching passes; there is no extra decode for timeline reconstruction.
-The optional crop, overlay and rate flags retain their existing limits,
-and do not imply a joint search of every transformation combination.
-
-Coverage measures the union of approximate detected interval extents,
-not frame-exact equality. Ambiguous coverage is included in matched
-coverage; unambiguous full-frame evidence is reported separately from
-spatially restricted matches. Unmatched means no match detected, not
-proven unique: static footage, brief edits, missed candidates and decoder
-limitations can all leave gaps. No deletion recommendation or direction
-of editing is inferred. A two-file scan returns a gap map even when no
-match is found. Library scans report only directly evidenced pairs, never
-a transitive group of files sharing different material.
-
-Use `--library-summary` to additionally map each file against the union
-of all directly matched peers, useful for compilations assembled from
-multiple sources. The summary includes isolated decoded files and never
-double-counts overlapping intervals. Multiple candidate peers remain
-ambiguous; this is not source attribution or proof of provenance.
-
-The Rust API exposes `scan_timelines`, `scan_timelines_with_options` and
-`build_timelines(&ExcerptReport)` and `build_library_timelines(&ExcerptReport)`
-(no additional media I/O). Span match
-indices reference the original evidence vector; the CLI displays them
-as one-based IDs.
-
-### Persistent fingerprints (experimental)
+Use a fingerprint cache for repeated visual scans. Dense sampling improves
+coverage of short clips; micro sampling additionally enables stricter
+short-support verification.
 
 ```sh
-uncopy find-excerpts --cache-dir ./uncopy-cache ./Videos
-uncopy compare-timelines --cache-dir ./uncopy-cache --library-summary ./Videos
+uncopy find-excerpts --sampling micro --cache-dir ./uncopy-cache --summary --json-report evidence.json ./Videos
 ```
 
-The optional cache stores decoded 16×16 RGB thumbnails, their actual
-timestamps and any stable black-border region in a versioned,
-content-addressed directory. The key includes the full BLAKE3 hash of
-the source, target sampling cadence, fingerprint format version and
-FFmpeg/ffprobe version output. Renames and byte-identical copies can
-reuse entries, while edits, cadence changes and decoder-version changes
-cause misses. Entries are validated with a checksum and structural
-checks; a corrupt entry is rebuilt. Writes use same-directory temporary
-files and atomic replacement. Cache warnings do not prevent a normal
-scan when decoding is possible.
+Add `--detail-report detail.json` to the same invocation to produce optional
+high-resolution verification evidence for the top-ranked alignment of each
+direct pair. Reports are create-only: choose new output filenames for new scans.
+See the [technical guide](docs/README.md) for all scan modes and limitations.
 
-Strict validation (the default) reads every source byte to hash it and
-probes its duration; a warm hit avoids FFmpeg frame decoding, not all
-source I/O. Both strict and fast scans populate a separate, checksummed,
-versioned per-path inventory with the source hash and duration. A fast
-scan can reuse that record without opening the source or invoking
-ffprobe for that file:
+## Desktop reviewer
+
+The redesigned desktop preview uses a Rust/Tauri backend and Svelte frontend.
+It opens a CLI evidence report and provides:
+
+- Linked playback, zoom, pan, native frame stepping and filmstrips.
+- Side-by-side, wipe, overlay, blink and difference comparison.
+- A/B audio audition and waveforms.
+- Sampled source-quality and edge-detail diagnostics.
+- Matching verification evidence, notes, verdicts and automatic review restoration.
+
+From a repository checkout, with Node.js 22.12+, Rust, FFmpeg and the
+[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) installed:
 
 ```sh
-uncopy find-excerpts --cache-dir ./uncopy-cache --fast-cache ./Videos
-uncopy compare-timelines --cache-dir ./uncopy-cache --fast-cache ./Videos
+cd desktop
+npm ci
+npm run tauri dev
 ```
 
-Fast validation trusts the canonical path, size, modification time and
-creation time where available, plus device/inode and change time on Unix.
-It is a heuristic: filesystems may have coarse or unreliable metadata,
-and content changes preserving the observed metadata can evade detection.
-Omit `--fast-cache` to verify every byte. A missing inventory record,
-rename, decoder version change or metadata change triggers strict
-inspection. A missing fingerprint after an inventory hit also requires
-fresh hashing and probing before decoding; if the fresh identity or
-duration disagrees, the file is reported as an issue and should be
-rescanned strictly. Only successfully decoded or validated cached files
-populate inventory records. Removed files are not included in subsequent
-discovery, but their old records remain until cache maintenance. New entries are rehashed after decoding to reject
-ordinary concurrent file changes. Do not edit source files during
-a scan. The cache is not a security boundary: use a trusted local
-directory, since thumbnails reveal image content. No original media is
-written. Matching postings are rebuilt in RAM each scan. Arbitrary
-crop search bypasses this cache because it requires 64×64 raw grids;
-other matching modes reuse the stored thumbnails. The cache retains
-old and unreferenced entries until manually removed; there is no
-automatic pruning, quota or persistent posting database yet. Use a dedicated cache directory outside the
-media library, especially when using the all-files exact scanner.
+Open `evidence.json`. To inspect additional verification evidence, use
+**Load verification** with the corresponding `detail.json` from the same
+scan. See the [desktop guide](desktop/README.md) for controls and build instructions.
 
-The CLI reports hits, misses, decode attempts, writes, bypasses and
-nonfatal cache warnings. The Rust API exposes `scan_excerpts_cached`
-and `scan_timelines_cached`, accepting a cache directory explicitly.
-The `*_cached_with_validation` variants accept `CacheValidation::Strict`
-or `CacheValidation::Fast`. Cache statistics include inventory hits,
-source hash attempts, bytes hashed, duration probes and inventory writes.
-The decoder version commands still run once per cached scan.
+## Rust API
 
-## Inspect sampled video quality (experimental)
+Add the core crate as a Git dependency:
 
-Run `uncopy quality input.mp4 --start 2 --end 10` to inspect seconds 2–10.
-The library entry point is `uncopy_core::inspect_quality(path, start, end)`.
-Supply a range inside the source. FFmpeg must be on PATH.
-
-Three native grayscale frames are sampled at the midpoint of each third.
-Each position also starts a burst of up to 16 adjacent frames, bounded by
-one second and the end of that third. The native samples require at least
-48 pixels per axis and at most 8,847,360 pixels per frame.
-
-- **Sharpness** measures local changes in luma gradients. Noise, sharpening
-  and compression can all raise it. Compare similar content at the same scale.
-- **Block edges** measures excess luma contrast at 8-pixel boundaries. Graphics
-  can produce this pattern too. Other artifacts such as ringing are not measured.
-- **Possible source grid** is a hypothesis from periodic edge patterns on
-  both axes in all three frames. Re-encoding can erase the signal. No detection
-  does not establish native resolution.
-- **Repeats** count identical 160×90 grayscale thumbnails within each burst.
-  Still scenes count, and subtle changes may disappear at this size.
-
-These diagnostics never choose a keeper. Run the synthetic controls with
-`cargo test --locked -p uncopy-core --test quality -- --ignored --nocapture`.
-
-### Compare detail in matching regions
-
-`uncopy_core::compare_detail` takes two `DetailSource` values and a
-`DetailCorrection`. Supply each interval in playback order, reversing the
-endpoints for a backwards match. Regions use the report's 64×64 grid.
-The correction moves B in the 1920×1080 display plane.
-
-For each of three paired samples, Uncopy compares narrow and broad
-brightness gradients in corresponding patches at a common scale. It skips
-flat areas and rejects patches where edge directions disagree. A patch
-needs a ratio difference above 22% to favor either side. A frame needs
-at least six accepted patches, at least as many accepted as rejected,
-and a two-thirds majority with at most 10% opposing to favor one source.
-At least two frames must agree with no opposite vote. Similar means
-comparable edge definition in the sampled areas. Inconclusive means
-there is too little agreement or usable structure to decide.
-
-Sharpening and compression can change apparent detail. The comparison
-cannot prove provenance, identify lost content outside the overlap,
-or decide that either file is safe to remove.
-
-## Compare audio across containers
-
-```sh
-uncopy compare-audio original.wav backup.flac
+```toml
+[dependencies]
+uncopy-core = { git = "https://github.com/uberfap/uncopy.git", tag = "v0.6.0-alpha.2" }
 ```
-
-With FFmpeg on PATH, this command decodes the first audio track of each file
-to 48 kHz mono 16-bit PCM and compares the sample hashes. Use it to compare
-a lossless conversion or a remux. Downmixing discards channel differences.
-A match applies only to the normalized audio. Video, additional tracks and
-metadata can differ. Lossy re-encoding can change the samples. Both comparison
-outcomes exit successfully. Missing tracks and decoding errors exit with status 1.
-
-## Use the Rust crate
-
-From another crate in this checkout, add a path dependency on
-`crates/uncopy-core` (adjust the relative path for your manifest).
 
 ```rust
 use uncopy_core::scan_exact;
 
-let report = scan_exact(["./Videos", "./Downloads"]);
-for group in report.groups {
-    println!("{} matching paths, {} bytes each", group.paths.len(), group.size_bytes);
+fn main() {
+    let report = scan_exact(["./Videos", "./Backups"]);
+
+    for group in report.groups {
+        println!("{} matching paths, {} bytes each",
+            group.paths.len(), group.size_bytes);
+    }
+
+    for issue in report.issues {
+        eprintln!("{}: {}", issue.path.display(), issue.error);
+    }
 }
-for issue in report.issues {
-    eprintln!("{}: {}", issue.path.display(), issue.error);
-}
 ```
 
-For all extensions, call `uncopy_core::scan(roots, FileSelection::All)` with
-`uncopy_core::FileSelection` in scope.
-
-## Development and license
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for workspace checks and the contribution
-workflow. Uncopy is licensed under the [MIT License](LICENSE).
-
-The CLI and Rust crate share one version. See the [versioning policy](CONTRIBUTING.md#versioning)
-for compatibility rules and release tags.
-
-### Parallel scanning and progress
+The core also exposes visual interval matching, timeline reconstruction,
+cache configuration, progress observers, audio comparison, quality analysis
+and optional detail verification. Generate API documentation locally:
 
 ```sh
-uncopy find-excerpts --jobs 8 --sampling dense --cache-dir ./uncopy-cache ./Videos
-uncopy compare-timelines --jobs 4 --fast-cache --cache-dir ./uncopy-cache ./Videos
+cargo doc --locked -p uncopy-core --no-deps --open
 ```
 
-Source inspection (hashing and probing) and fingerprint loading/decoding
-use bounded independent-file workers. The CLI defaults to up to four
-logical CPUs; `--jobs 1` is the sequential reference and values from 1
-through 32 are accepted. Each FFmpeg decoder, filter and raw-video encoder
-uses one thread where supported, to limit oversubscription. Byte-identical
-files are kept in the same worker group for cache reuse. Matching still
-uses the original deterministic insertion order and sequential candidate
-retrieval. SSDs may benefit from more workers; HDDs or network drives may
-benefit from fewer. More workers increase concurrent decoder and temporary
-spool resource usage.
+## Project layout
 
-Live progress appears on stderr, with stage names, current paths,
-completed items, elapsed time, estimated stage ETA and periodic heartbeats
-during long work. Estimates use completed-item throughput, not remaining
-video duration; uneven files can make them inaccurate. Matching counts
-include spatial variants. `--no-progress` disables the live output, but
-final statistics still include per-stage wall time, file and interval counts,
-and estimated resident fingerprint buffers. This is not actual process
-RSS or peak memory; it excludes postings, candidate maps and FFmpeg.
-The library exposes `scan_excerpts_with_execution` with `ScanExecution`
-and a synchronous thread-safe progress observer. Existing library entry
-points remain sequential by default. No persistent index or cache pruning
-is introduced by this increment.
+| Path | Purpose |
+| --- | --- |
+| [`crates/uncopy-core`](crates/uncopy-core) | Reusable Rust matching and media-analysis library |
+| [`crates/uncopy-cli`](crates/uncopy-cli) | CLI, reporting and generated-media regression tests |
+| [`desktop/`](desktop) | Redesigned Tauri/Svelte desktop reviewer |
+| [`gui/`](gui) | Earlier experimental native Rust GUI |
+| [`tools/`](tools) | Evidence comparison and accuracy evaluation |
+| [`docs/`](docs) | Detailed usage and technical documentation |
 
-### Decoder performance experiments
+## Documentation
 
-The fingerprint stage reports duration-weighted footage progress using
-the actual sampled presentation timestamps emitted by FFmpeg. Completed
-cache hits and failures count as resolved work, but not decoded footage
-throughput. The ETA uses recent aggregate decoded video seconds per wall
-second; it is a stage-only estimate and assumes unresolved footage needs
-decoding, so future cache hits, uneven codecs and stream/container duration
-differences can change it. Sampled fps measures retained samples, not all
-frames decoded by FFmpeg. A quiet worker is not automatically killed.
+- [Complete usage and technical reference](docs/README.md)
+- [Desktop reviewer](desktop/README.md)
+- [Legacy native GUI](docs/desktop-gui.md)
+- [Benchmarks and evidence evaluation](tools/README.md)
+- [Contribution and release workflow](CONTRIBUTING.md)
 
-The default software RGB-first profile remains cache-compatible with
-alpha.3; its showinfo output is streamed and checksums are disabled
-because only timestamps are used. Two opt-in experimental controls:
+## Development
+
+Linux and Windows are covered by core CI. The redesigned desktop is built and
+tested on Windows; macOS compatibility is not yet a release-validated target.
 
 ```sh
-uncopy find-excerpts --jobs 8 --scale-first --cache-dir ./uncopy-cache ./Videos
-uncopy find-excerpts --jobs 4 --hwaccel d3d11va --cache-dir ./uncopy-cache ./Videos
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
 ```
 
-Scale-first allows FFmpeg to combine resizing and RGB conversion rather
-than forcing conversion at full resolution. It may change thumbnail
-pixels and matching recall, so the reference remains the default.
-Hardware modes request FFmpeg acceleration (auto, d3d11va, qsv, cuda,
-vaapi); support depends on the local build, codec, drivers and device.
-FFmpeg may fall back to software or reject a requested mode. Successful
-execution does not prove GPU decoding. Hardware and scale-first profiles
-have separate cache keys; use a consistent local device/driver setup
-and a separate experimental cache when comparing results. Hardware
-execution is not validated on CI GPU hardware.
-
-### Parallel matching
-
-The ordinary full-frame and black-border matching passes use the same
-bounded `--jobs` workers as source inspection and decoding. Each pass
-builds a read-only in-memory posting index, and each query sees only its
-original sorted-prefix postings. This preserves the existing overflow
-sentinel and suppression behavior, even for frequent fingerprints.
-Candidate retrieval and interval verification run independently per clip
-variant; results are restored to the original order before coalescing.
-The experimental crop, overlay and rate search passes remain sequential.
-
-RGB sum of absolute differences is exact: x86-64 uses runtime-selected
-AVX2 or SSE2, with a portable scalar fallback on other architectures.
-No change to the fingerprint format, thresholds or sample cadence is
-required. Verification skips nonoverlapping timestamp windows and reuses
-precomputed frame contrast flags. Matching progress includes per-clip
-retrieval samples and offset verification counts; a file-count ETA is
-not shown because candidate cost varies widely. Final statistics include
-index/query wall time, informative query samples, retrieval RGB comparisons,
-verified offsets and suppression counts. Additional worker-local candidate
-maps may increase peak memory; reduce --jobs if necessary. No new
-dependencies or persistent posting index are introduced.
-
-### Selective retrieval and review reports
-
-The ordinary matcher uses 4x4 RGB cell sums to reject impossible
-candidates before the 768-byte RGB distance. The sum of absolute
-differences of channel sums is a mathematical lower bound on the
-full distance, not a heuristic threshold. The original band keys,
-posting caps, distance threshold, cadence and alignment acceptance
-remain unchanged. The smaller descriptor is also used to derive
-transformed keys without rotating all pixels unless needed. The
-matching stats distinguish posting candidates, exact lower-bound
-rejections, and actual retrieval RGB comparisons. The descriptor
-adds 96 bytes per sampled thumbnail to each active matching view;
-cache reads reserve exact sample capacity instead of doubling vectors.
-
-Every retained alignment now includes signed coarse-cell temporal
-change evidence: mean change in RGB channel units and a normalized
-relative residual (0 = identical changes, 1 = maximally inconsistent,
-unavailable when there is no activity). This is diagnostic only;
-similar scenes, camera motion, sampling jitter and edits can affect
-it. It is not a calibrated probability or a rejection rule.
+With FFmpeg and ffprobe installed, run the generated-media regression suite:
 
 ```sh
-uncopy find-excerpts --jobs 8 --sampling dense --cache-dir ./uncopy-cache --fast-cache --summary --json-report ./evidence.json ./Videos
+cargo test --locked -p uncopy-cli --test excerpts -- --ignored --nocapture
 ```
 
-`--summary` groups direct file pairs and reports union coverage without
-counting overlapping alternatives twice; all candidates remain in the
-report. `--json-report FILE` exports versioned UTF-8 JSON, including
-every retained alignment and sampled timestamp pair, motion and spatial
-evidence, source durations, scan issues and matching metrics. It refuses
-existing files; use a new filename. Paths may be lossy for non-Unicode
-native names and are for review, not automatic deletion. An interrupted
-or failed export may leave a partial file. Terminal interval punctuation
-uses ASCII to avoid common Windows code-page mojibake; file paths may
-still contain Unicode. No persistent index or evidence acceptance
-change is introduced.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
+Report reproducible problems or feature requests in
+[GitHub Issues](https://github.com/uberfap/uncopy/issues).
+Do not include private media paths or sensitive footage in public reports.
 
-### Experimental micro-excerpt detection
+## License
 
-`--sampling micro` retains both ordinary dense passes and enables an extra
-short-support policy in the 8 Hz ordinary visual matcher. This can discover
-sub-second clips with four to seven distinct aligned samples, rather than
-the ordinary eight-sample minimum. Only pairs with a source duration at
-most two seconds are eligible for the reduced three-vote threshold. A short
-run must cover at least 90% of a source of at most two seconds, have no
-adjacent timestamp gap greater than 1.5 sample steps on either side, pass
-the ordinary contrast/change and density requirements, and have every
-aligned RGB mean error at most 10/255. Adjacent spatial-cell motion must
-have mean change at least 4/255 and relative disagreement at most 0.25.
-Extra low-vote offsets cannot emit ordinary eight-or-more-sample runs.
-
-This is opt-in and reuses dense fingerprints. It does not relax ordinary
-dense/standard scans, enable low-support overlay/rate search, guarantee
-half-second detection, recover suppressed postings, or certify duplicates.
-The thresholds are conservative engineering heuristics, not calibrated
-accuracy guarantees. Review all short evidence before acting.
-
-```sh
-uncopy find-excerpts --sampling micro --summary --json-report micro.json ./Videos
-```
-
-### Incomplete inputs and alignment review
-
-The decoder now reports the specific failure (missing or invalid timestamp,
-non-increasing timestamp, RGB-grid count mismatch, or FFmpeg exit failure).
-By default an invalid decode still fails. Use `--recover-partial` to retain
-the monotonic prefix when the number of timestamp slots exactly equals the
-number of complete raw RGB grids, with no trailing bytes and at least eight
-valid samples. Recovery stops at the first invalid timestamp; it does not
-guess the mapping when the counts differ, repair the source, or recover
-later segments. Recovered data is explicitly incomplete, is never saved
-as a complete fingerprint cache entry, and the scan still exits nonzero.
-Full valid cache entries remain compatible and reusable. The JSON report
-lists incomplete inputs under `partial_videos`.
-
-Each retained interval includes signed spatial-cell motion disagreement at
-adjacent samples and at approximate 0.5 s and 1 s separations (mean of the
-two aligned timelines, within 25% of target lag). Missing longer-lag
-observations are not negative evidence. Review rank uses supported seconds
-multiplied by the mean available motion agreement, downweighted by
-change/(change + 2). A score is a heuristic review priority, not a
-probability of duplication. Equal scores share rank within a direct pair.
-A flag indicates overlap greater than 0.25 s on either side with a strictly
-higher-scored alternative; no alignments are deleted or reclassified by
-ranking. Coverage still includes all retained evidence, including ambiguous
-alternatives. No deletion safety is implied.
-
-Review groups organize competing hypotheses within each direct file pair.
-Two candidates are connected when their intervals overlap by strictly more
-than 0.25 s on either timeline; transitive connections form a group. A
-group may contain multiple genuine occurrences, disconnected coverage on
-one side, or uncertain alternatives. The representative is the lowest
-pair rank, breaking ties by original match index; ties are counted and
-all members are retained. The summary shows a representative and union
-coverage for each group. Terminal representative numbers are one-based;
-JSON schema 1 adds `review_groups` with zero-based `representative_match_index`
-and `member_match_indices` into the unchanged `matches` array, plus
-`top_rank_count`, `left_union_seconds`, and `right_union_seconds`. Groups
-are ordered by direct pair, then representative rank/index. Union coverage
-is not an envelope or proof of a unique correspondence. Grouping takes
-O(n log n) time and O(n) auxiliary space per pair; it never alters matching
-or authorizes deletion.
-
-### Filter graph timestamp recovery
-
-FFmpeg may recreate its video filter graph when input dimensions or pixel
-format change. The reference `setpts=PTS-STARTPTS` filter then loses its
-original start timestamp. If the sampled showinfo counter restarts, Uncopy
-automatically retries without this filter and normalizes the FFmpeg
-playback timestamps once in Rust. It does not concatenate invented time
-offsets. The retry uses the first sample in each changed native time
-bucket and may have a different sampling phase for nonzero initial PTS.
-The original reference path and valid cached fingerprints are unchanged.
-Successful retries use a separate content-addressed fingerprint key, with
-the same binary format and source inventory. The report's
-`timeline_recovered` list includes successful retry cache hits.
-
-Non-increasing or invalid timestamps that remain after retry still fail
-validation, or retain an explicitly incomplete prefix with
-`--recover-partial`. Forward gaps are preserved, not filled with synthetic
-frames; ordinary verification breaks runs across unsupported gaps.
-This is based on FFmpeg's playback timeline (including its usual demuxer
-timestamp handling), not a guarantee of detecting every malformed source
-timestamp. It is not a general repair or corruption-concealment mode.
-A fresh affected file may require two decodes; old valid entries do not.
-
-### Prefix-scoped retrieval and native logs
-
-Ordinary matching uses the chronological capped posting lists and sorted
-four-way union from alpha.8. The original historical overflow sentinel,
-descriptor threshold and RGB verification remain unchanged. The alpha.9
-hierarchical experiment and the flat band-ownership experiment preserved
-all 37,224 matching records in the real-library benchmark, but took
-215.78 s and 194.57 s respectively, versus 174.70 s for alpha.8.
-The faster reference algorithm is restored without reverting the
-decoder, cache, progress and native logging improvements.
-
-Alpha.11 precomputes per-clip source-path eligibility and a dense
-14-bit table of historical bucket prefixes. This removes repeated
-filesystem path comparisons, hash lookups and prefix searches from the
-retrieval loop without changing the posting union or suppression rules.
-On one 297-file, 39.13-hour library with 20 workers and a warm cache,
-matching fell from 166.81 s in alpha.10 to 36.31 s (4.59x faster);
-total scan time fell from 169.40 s to 38.51 s. All 37,224 matching
-records, their ordering, and per-cadence retrieval counters were
-identical. This is a workload-specific measurement, not a universal
-speed guarantee. The transient prefix table uses about 256 KiB per
-active clip on 64-bit targets, outside persistent buffer estimates.
-
-The posting_candidates counter again counts unique eligible postings
-before individual descriptor rejection. Legacy tree telemetry remains
-in schema 1 with zero values for prefix retrieval. Index and view buffer
-estimates exclude map overhead, temporary build allocations, worker
-votes, fingerprints and total process memory. Experimental crop, overlay
-and rate retrieval retain their original indexes.
-
-Matching also reports summed per-clip elapsed retrieval, verification and
-coalescing times across workers, and the longest measured clip workload.
-These are elapsed worker durations, not CPU times or disjoint wall-clock
-stages: simultaneous workers contribute overlapping durations. Use them
-to distinguish work distribution and long tails from wall-clock speed.
-
-The decode display resets per-file positions at each FFmpeg attempt and
-tracks cumulative positive timestamp advances and sampled frames across
-retries separately from duration-weighted work resolution. Failed and
-partial decodes count as resolved work, not complete footage. ETA is
-omitted when there is no measured advance; it is still approximate
-because future retries, gaps, cache hits and postprocessing costs vary.
-
-```sh
-uncopy find-excerpts --jobs 8 --sampling dense --cache-dir ./uncopy-cache --fast-cache --recover-partial --summary --log-file ./scan.log --json-report ./evidence.json ./Videos
-```
-
-`--log-file` for `find-excerpts` and `compare-timelines` mirrors progress,
-text results and diagnostics to a new UTF-8 file. No shell stderr merge is
-necessary. It refuses to overwrite an existing file; `--no-progress`
-also suppresses the mirrored live progress lines. Logs may contain
-private source paths. An interrupted or failed write can leave a partial
-log, and a log write failure is reported with nonzero exit status.
-
-### Evidence regression and accuracy tools
-
-See [tools/README.md](tools/README.md) for exact JSON evidence comparison,
-per-cadence performance telemetry, and interval precision/recall against
-independently annotated video pairs. These tools require Python 3 only.
-
-### Native desktop preview
-
-The redesigned desktop reviewer lives in `desktop/` (Tauri/Rust backend and Svelte frontend). See [desktop preview](desktop/README.md) for build instructions, synchronized playback, local review persistence and comparison tools. The earlier Rust-only `gui/` workspace remains available; see [native GUI documentation](docs/desktop-gui.md). Both are experimental.
-
-### Experimental native detail verification
-
-Add `--detail-report detail-native.json` alongside `--json-report evidence.json`
-to a `find-excerpts` scan. The optional stage checks the top-ranked candidate
-of each direct pair using up to seven recorded timestamp pairs at 128×128,
-signed edge cosine and RGB MAE. Weak baseline agreement below 0.6 triggers
-five shared timing corrections; selection uses alternating calibration frames
-and separate held-out frames. The original report and cache remain unchanged.
-The new sidecar uses zero-based match indices into the evidence report from
-the same invocation. No threshold rejects candidates, and no confidence
-probability is implied. Overlay hypotheses are unsupported; incomplete or
-undefined measurements are reported explicitly and produce a nonzero exit.
-FFmpeg seeks are approximate. At most eight detail workers run concurrently;
-this extra stage is intentionally opt-in and may be slow on long-GOP footage.
-
-Detail verification reports its own elapsed time (separate from the original
-scan wall time), frame requests, decode attempts and cache hits. Successful
-identical seek/geometry requests share decoded frames within a run, including
-concurrent requests. This transient cache retains at most 2,048 RGB frames
-(96 MiB of pixel data); additional keys bypass it, and failed requests can
-be retried. As with the fingerprint scan, do not modify sources during a run.
-Dynamic worker dispatch reduces idle time near the end. No permanent frame
-cache or report schema changes beyond additive sidecar metrics.
-
-Weak baseline edge agreement also triggers a bounded spatial registration
-experiment on the original decoded frame pairs (no additional FFmpeg requests).
-It searches integer right-image sampling translations of ±4 normalized pixels
-at isotropic scales of 96%, 100% and 104%, using the same fixed interior and
-stride for every hypothesis. One geometry is chosen by median signed gradient
-cosine on alternating calibration frames; the remaining frames are held out.
-The sidecar adds optional `spatial_registration` evidence with both identity
-and registered scores on the same grid, the chosen geometry and validation
-sample scores. Undefined or insufficient registration is null, not rejection.
-Geometry maps left coordinates to right sampling coordinates around the frame
-center, after the reported orientation and region normalization. Timing and
-spatial refinement are evaluated independently, not jointly optimized. Existing
-matching and baseline/detail timing measurements are unchanged. This bounded
-search does not handle arbitrary rotation, perspective or large crop changes.
-
-The optional detail stage also exports `local_motion`: up to three short
-adjacent recorded transitions near alternating baseline anchors, with bounded
-cadence gaps (0.4–1.75 sample periods on each side after rate normalization).
-It compares signed luminance changes on a fixed interior grid after removing
-uniform brightness changes. A 4×4 tile grid reports joint motion, one-sided
-motion and quiet regions, alongside whole-grid and median active-tile cosine,
-RMS change and symmetric relative residual. RMS below 2/255 is uninformative
-rather than agreement. Baseline identity and previously selected fixed
-spatial/time corrections are evaluated independently on these transitions;
-there is no per-transition optimization. The aggregate medians exclude
-undefined values and report informative counts, so always compare support.
-Short windows can share calibration frames and approximate seeks can affect
-results. This is diagnostic change consistency, not optical flow or calibrated
-confidence. Extra adjacent-frame decoding is needed, with the same bounded
-run-local cache. Failed or unsupported motion observations are recorded
-separately and do not alter original matches or the existing detail completion
-flag. No candidate is rejected.
-
-Detail sidecars include an additive `review_hint` object (policy
-`experimental-v1`). It distinguishes corroborated, conflicting, weak and
-insufficient evidence. Static agreement uses the best available baseline
-(at least three samples) or selected timing/spatial validation cosine (at
-least two validation samples), with a descriptive threshold of 0.6. Motion
-agreement uses corrected median cosine >= 0.5, at least two informative
-transitions, and no motion decoding issues. Missing measurements are unknown,
-not negative. The best observed static score is not an independent estimate
-of generalization; the two channels can use different geometry/time mappings.
-These provisional labels are review aids only, not probabilities, verdicts,
-or deletion recommendations. The original rank and candidate set remain
-unchanged. No additional frame decoding is needed for this hint.
-
-New detail sidecars include `source_report_blake3`, the digest of the exact emitted
-main report bytes. The desktop inspector requires this binding before displaying
-verification evidence; version and match count alone are not sufficient.
+Uncopy is distributed under the [MIT License](LICENSE).
