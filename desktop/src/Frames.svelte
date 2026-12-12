@@ -30,6 +30,8 @@
   let gain = $state(1);
   let delay = $state(0);
   let mapped = $derived({ ...match, offset_seconds: match.offset_seconds + delay / 1000 });
+  import AudioCompare from "./AudioCompare.svelte";
+  let audio = $state(false);
   let strips = $state(false);
   const fps = 24;
   const width = 1920, height = 1080;
@@ -499,6 +501,7 @@
         onclick={toggleAlignment}>{aligned ? (hasCrop ? "Cropped & aligned" : "Aligned") : "Original"}</button>
     {/if}
     <button class="fine" aria-pressed={precision} onclick={() => precision = !precision}>Fine tune</button>
+    <button class="fine" aria-pressed={audio} disabled={!start} onclick={() => audio = !audio}>Audio</button>
     <button class="stripToggle" title="Dual filmstrip" disabled={!start}
       aria-pressed={strips} onclick={() => strips = !strips}><Film size={16} />Timeline</button>
     <button class="expand" title={expanded ? "Exit fullscreen" : "Fullscreen (F)"} onclick={fullscreen}>
@@ -581,6 +584,9 @@
 {#if detailUnavailable}<p role="status">Source detail unavailable. Showing 1080p previews.</p>{/if}
 {#if error}<p role="alert">{error}</p>{/if}
 {#if !start}<p>No shared playback range.</p>{:else}
+  {#if audio}
+    <AudioCompare match={mapped} {position} {duration} playing={playing && visible && !busy} {speed} {seek} />
+  {/if}
   {#if strips}<Filmstrip match={mapped} {aligned} {position} {seek} />{/if}
   <div class="scrub">
     <button

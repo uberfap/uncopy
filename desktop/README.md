@@ -37,7 +37,7 @@ to compile the native executable.
 ### Review playback
 
 Click Play or press Space outside an input or button to play both sources
-together. The preview is silent, at 1920×1080 and 24 samples per second.
+together. The preview starts muted, at 1920×1080 and 24 samples per second.
 Pausing or stepping loads both source frames as lossless PNGs, capped at
 3840 pixels on the longest edge. If either fails, both previews stay at 1080p.
 The right video follows the report's time offset and rate, including reverse
@@ -101,3 +101,23 @@ and arrow keys, including variable frame rates. B follows the adjusted time
 mapping. The lookup is bounded to 300 frames starting up to 750 ms earlier.
 **Loupe** samples both views around the cursor at the decoded A resolution.
 Difference gain ranges from 1× to 16× and can saturate bright differences.
+
+### Comparing audio
+
+Choose **Audio** to hear A during playback. Use **A** or **B** beside the
+waveforms to switch sources. Click the waveform to seek within the current
+window. The time labels are relative to the shared interval. Silence or an
+unavailable track does not prevent visual review.
+
+Audio uses the first audio stream, downmixed to 24 kHz mono in windows of
+up to eight seconds on A. Reverse matches reverse B audio as well. Speed
+changes alter pitch. Playback follows the displayed video and can briefly
+drop out during seeks or stalls. Use this for comparing content and timing.
+Check the originals separately for stereo imaging and fidelity.
+
+With FFmpeg on PATH, run the generated variable-frame-rate and audio test
+from the desktop directory with the following command.
+
+```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml generated_variable_frame_rate_and_audio -- --ignored
+```

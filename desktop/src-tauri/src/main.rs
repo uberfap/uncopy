@@ -203,6 +203,13 @@ async fn frame_times(path: String, seconds: f64) -> Result<Vec<f64>, String> {
         .await.map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn audio_clip(path: String, seconds: f64, duration: f64) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || inspection::audio_clip(&path, seconds, duration))
+        .await.map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -212,6 +219,7 @@ fn main() {
             still,
             thumbnail,
             frame_times,
+            audio_clip,
             save_review_session,
             import_reviews,
             export_reviews
