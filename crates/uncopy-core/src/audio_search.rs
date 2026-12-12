@@ -127,11 +127,7 @@ impl Spectrum {
     }
 }
 
-fn fingerprints(
-    mut input: impl Read,
-    cap: usize,
-    progress: &AtomicU64,
-) -> io::Result<Vec<Peaks>> {
+fn fingerprints(mut input: impl Read, cap: usize, progress: &AtomicU64) -> io::Result<Vec<Peaks>> {
     let spectrum = Spectrum::new();
     let mut bytes = [0_u8; WINDOW * 2];
     let mut filled = 0;
