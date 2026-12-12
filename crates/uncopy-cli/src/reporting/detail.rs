@@ -139,17 +139,30 @@ pub(crate) fn detail_export(path: &Path, report: &ExcerptReport, jobs: usize) ->
                 }
                 write!(out, "]")?;
                 if let Some(s) = &e.spatial {
-                    write!(out, ",\"spatial_registration\":{{\"dx\":{},\"dy\":{},\"scale_percent\":{},\"sample_count\":{},\"hypotheses\":{},\"baseline_calibration_cosine\":{},\"baseline_validation_cosine\":{},\"calibration_cosine\":{},\"validation_cosine\":{},\"baseline_validation_samples\":[",
-                        s.geometry.dx, s.geometry.dy, s.geometry.scale_percent, s.sample_count, s.hypotheses,
-                        number(s.baseline_calibration_cosine), number(s.baseline_validation_cosine),
-                        number(s.calibration_cosine), number(s.validation_cosine))?;
+                    write!(
+                        out,
+                        ",\"spatial_registration\":{{\"dx\":{},\"dy\":{},\"scale_percent\":{},\"sample_count\":{},\"hypotheses\":{},\"baseline_calibration_cosine\":{},\"baseline_validation_cosine\":{},\"calibration_cosine\":{},\"validation_cosine\":{},\"baseline_validation_samples\":[",
+                        s.geometry.dx,
+                        s.geometry.dy,
+                        s.geometry.scale_percent,
+                        s.sample_count,
+                        s.hypotheses,
+                        number(s.baseline_calibration_cosine),
+                        number(s.baseline_validation_cosine),
+                        number(s.calibration_cosine),
+                        number(s.validation_cosine)
+                    )?;
                     for (i, v) in s.baseline_validation_samples.iter().enumerate() {
-                        if i > 0 { write!(out, ",")?; }
+                        if i > 0 {
+                            write!(out, ",")?;
+                        }
                         write!(out, "{}", number(*v))?;
                     }
                     write!(out, "],\"validation_samples\":[")?;
                     for (i, v) in s.validation_samples.iter().enumerate() {
-                        if i > 0 { write!(out, ",")?; }
+                        if i > 0 {
+                            write!(out, ",")?;
+                        }
                         write!(out, "{}", number(*v))?;
                     }
                     write!(out, "]}}")?;

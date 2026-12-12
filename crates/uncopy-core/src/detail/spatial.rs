@@ -34,9 +34,13 @@ pub struct SpatialEvidence {
 }
 
 fn luminance(rgb: &[u8]) -> Vec<f64> {
-    rgb.as_chunks::<3>().0.iter().map(|p| {
-        (77.0 * f64::from(p[0]) + 150.0 * f64::from(p[1]) + 29.0 * f64::from(p[2])) / 256.0
-    }).collect()
+    rgb.as_chunks::<3>()
+        .0
+        .iter()
+        .map(|p| {
+            (77.0 * f64::from(p[0]) + 150.0 * f64::from(p[1]) + 29.0 * f64::from(p[2])) / 256.0
+        })
+        .collect()
 }
 
 fn bilinear(image: &[f64], x: f64, y: f64) -> f64 {
@@ -63,7 +67,10 @@ impl Pair {
                 left.push([a[i + 1] - a[i], a[i + SIDE] - a[i]]);
             }
         }
-        Self { left, right: luminance(b) }
+        Self {
+            left,
+            right: luminance(b),
+        }
     }
 
     fn cosine(&self, g: Geometry) -> Option<f64> {
@@ -92,7 +99,13 @@ impl Pair {
 }
 
 fn preference(g: Geometry) -> (u32, u32, i32, i32, u32) {
-    (g.scale_percent.abs_diff(100), g.dx.unsigned_abs() + g.dy.unsigned_abs(), g.dx, g.dy, g.scale_percent)
+    (
+        g.scale_percent.abs_diff(100),
+        g.dx.unsigned_abs() + g.dy.unsigned_abs(),
+        g.dx,
+        g.dy,
+        g.scale_percent,
+    )
 }
 
 fn calibration(pairs: &[Pair], g: Geometry) -> Option<f64> {
@@ -100,7 +113,12 @@ fn calibration(pairs: &[Pair], g: Geometry) -> Option<f64> {
 }
 
 fn validation(pairs: &[Pair], g: Geometry) -> Option<Vec<f64>> {
-    pairs.iter().skip(1).step_by(2).map(|p| p.cosine(g)).collect()
+    pairs
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .map(|p| p.cosine(g))
+        .collect()
 }
 
 fn search(pairs: &[Pair]) -> Option<SpatialEvidence> {
@@ -116,7 +134,11 @@ fn search(pairs: &[Pair]) -> Option<SpatialEvidence> {
     for scale_percent in [96, 100, 104] {
         for dy in -4..=4 {
             for dx in -4..=4 {
-                let g = Geometry { dx, dy, scale_percent };
+                let g = Geometry {
+                    dx,
+                    dy,
+                    scale_percent,
+                };
                 hypotheses += 1;
                 if let Some(value) = calibration(pairs, g)
                     && (value > best.1 || (value == best.1 && preference(g) < preference(best.0)))
@@ -145,7 +167,11 @@ pub(super) fn register(left: &[SharedFrame], right: &[SharedFrame]) -> Option<Sp
     if left.len() != right.len() || left.len() < 4 {
         return None;
     }
-    let pairs: Vec<_> = left.iter().zip(right).map(|(a, b)| Pair::new(a, b)).collect();
+    let pairs: Vec<_> = left
+        .iter()
+        .zip(right)
+        .map(|(a, b)| Pair::new(a, b))
+        .collect();
     search(&pairs)
 }
 
@@ -172,7 +198,14 @@ mod tests {
         let a: Vec<_> = (0..5).map(|i| fixture(i, 0, 0)).collect();
         let b: Vec<_> = (0..5).map(|i| fixture(i, 3, -2)).collect();
         let result = register(&a, &b).unwrap();
-        assert_eq!(result.geometry, Geometry { dx: 3, dy: -2, scale_percent: 100 });
+        assert_eq!(
+            result.geometry,
+            Geometry {
+                dx: 3,
+                dy: -2,
+                scale_percent: 100
+            }
+        );
         assert!(result.validation_cosine > 0.99999);
         assert!(result.baseline_validation_cosine < 0.8);
         assert_eq!(result.hypotheses, 243);
@@ -188,9 +221,18 @@ mod tests {
     #[test]
     fn held_out_frames_do_not_select_geometry() {
         let a: Vec<_> = (0..4).map(|i| fixture(i, 0, 0)).collect();
-        let b: Vec<_> = (0..4).map(|i| fixture(i, if i % 2 == 0 { 2 } else { -2 }, 0)).collect();
+        let b: Vec<_> = (0..4)
+            .map(|i| fixture(i, if i % 2 == 0 { 2 } else { -2 }, 0))
+            .collect();
         let result = register(&a, &b).unwrap();
-        assert_eq!(result.geometry, Geometry { dx: 2, dy: 0, scale_percent: 100 });
+        assert_eq!(
+            result.geometry,
+            Geometry {
+                dx: 2,
+                dy: 0,
+                scale_percent: 100
+            }
+        );
         assert!(result.calibration_cosine > 0.99999);
         assert!(result.validation_cosine < 0.8);
     }

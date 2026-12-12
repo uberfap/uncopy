@@ -33,6 +33,6 @@ pub use timelines::{
 
 mod detail;
 pub use detail::{
-    DetailCacheStats, DetailEvidence, DetailFrameCache, DetailSample, DetailTrial, Geometry, SpatialEvidence, verify_detail,
-    verify_detail_cached,
+    DetailCacheStats, DetailEvidence, DetailFrameCache, DetailSample, DetailTrial, Geometry,
+    SpatialEvidence, verify_detail, verify_detail_cached,
 };
