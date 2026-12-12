@@ -39,8 +39,8 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = file.path();
         let file = File::open(path).map_err(|e| e.to_string())?;
-        let mut reader = sessions::HashReader::new(BufReader::new(file));
-        let report = model::load_reader(&mut reader)?;
+        let mut reader = sessions::HashReader::new(file);
+        let report = model::load_reader(BufReader::new(&mut reader))?;
         let key = reader.finish();
         let saved = sessions::read(&root, &key)?;
         let mut warning = None;
