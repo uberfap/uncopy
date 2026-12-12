@@ -72,8 +72,8 @@ impl Spectrum {
         let mut re = [0.0_f32; WINDOW];
         let mut im = [0.0_f32; WINDOW];
         let mut energy = 0.0;
-        for (i, pair) in bytes.chunks_exact(2).enumerate() {
-            let v = f32::from(i16::from_le_bytes([pair[0], pair[1]]));
+        for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
+            let v = f32::from(i16::from_le_bytes(*pair));
             energy += v * v;
             re[self.reverse[i]] = v * self.window[i];
         }
@@ -346,13 +346,13 @@ fn verify(left: &[Peaks], right: &[Peaks], offset: i32) -> Vec<Run> {
     };
     while a < left.len() && b < right.len() {
         if left[a].agrees(right[b]) {
-            if let Some(s) = start {
-                if a - last > 3 {
-                    finish(s, last, support, &patterns, &mut result);
-                    start = None;
-                    support = 0;
-                    patterns.clear();
-                }
+            if let Some(s) = start
+                && a - last > 3
+            {
+                finish(s, last, support, &patterns, &mut result);
+                start = None;
+                support = 0;
+                patterns.clear();
             }
             start.get_or_insert(a);
             last = a;
