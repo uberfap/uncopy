@@ -26,13 +26,14 @@
 
 mod audio;
 mod audio_search;
+mod exact;
+mod media_process;
+
+pub use audio::compare_audio;
 pub use audio_search::{
     AudioIntervalMatch, AudioOffsetProbe, AudioSearchReport, probe_audio_alignment,
     scan_audio_intervals,
 };
-mod exact;
-
-pub use audio::compare_audio;
 
 pub use exact::{DuplicateGroup, FileSelection, ScanIssue, ScanReport, scan, scan_exact};
 

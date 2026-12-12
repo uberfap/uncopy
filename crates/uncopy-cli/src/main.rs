@@ -350,6 +350,10 @@ fn main() -> ExitCode {
         }
         Command::Scan { paths, all_files } => scan_paths(paths, all_files),
         Command::FindAudio { paths, json_report } => {
+            if let Err(error) = reporting::preflight_outputs([json_report.as_deref()]) {
+                eprintln!("uncopy: {error}");
+                return ExitCode::FAILURE;
+            }
             let report = uncopy_core::scan_audio_intervals(paths);
             for m in &report.matches {
                 println!("{:?} and {:?}: shared audio candidate", m.left, m.right);
@@ -398,15 +402,17 @@ fn main() -> ExitCode {
             offset,
         } => match uncopy_core::probe_audio_alignment(&left, &right, offset) {
             Ok(probes) => {
-                print!("[");
+                use std::fmt::Write as _;
+                let mut json = String::from("[");
                 for (i, p) in probes.iter().enumerate() {
                     if i != 0 {
-                        print!(",");
+                        json.push(',');
                     }
                     let rank = p
                         .pair_rank
                         .map_or_else(|| "null".to_owned(), |v| v.to_string());
-                    print!(
+                    write!(
+                        json,
                         "{{\"offset_frames\":{},\"offset_seconds\":{},\"overlapping_frames\":{},\"left_informative\":{},\"right_informative\":{},\"jointly_informative\":{},\"agreeing_frames\":{},\"landmark_votes\":{},\"pair_rank\":{},\"runs\":[",
                         p.offset_frames,
                         p.offset_seconds,
@@ -417,23 +423,27 @@ fn main() -> ExitCode {
                         p.agreeing_frames,
                         p.landmark_votes,
                         rank
-                    );
+                    )
+                    .expect("writing to a String cannot fail");
                     for (j, m) in p.verified_runs.iter().enumerate() {
                         if j != 0 {
-                            print!(",");
+                            json.push(',');
                         }
-                        print!(
+                        write!(
+                            json,
                             "{{\"left_start_seconds\":{},\"right_start_seconds\":{},\"duration_seconds\":{},\"matching_frames\":{},\"compared_frames\":{}}}",
                             m.left_start_seconds,
                             m.right_start_seconds,
                             m.duration_seconds,
                             m.matching_frames,
                             m.compared_frames
-                        );
+                        )
+                        .expect("writing to a String cannot fail");
                     }
-                    print!("]}}");
+                    json.push_str("]}");
                 }
-                println!("]");
+                json.push(']');
+                println!("{json}");
                 ExitCode::SUCCESS
             }
             Err(error) => {
@@ -457,7 +467,7 @@ fn main() -> ExitCode {
         },
     };
     if let Err(error) = logging::finish() {
-        std::eprintln!("uncopy: native log write failed: {error}");
+        let _ = writeln!(io::stderr().lock(), "uncopy: output write failed: {error}");
         return ExitCode::FAILURE;
     }
     status
@@ -523,6 +533,14 @@ fn find_excerpts(
     execution: ExecutionArgs,
     output: OutputArgs,
 ) -> ExitCode {
+    if let Err(error) = reporting::preflight_outputs([
+        output.json_report.as_deref(),
+        output.detail_report.as_deref(),
+        execution.log_file.as_deref(),
+    ]) {
+        eprintln!("uncopy: {error}");
+        return ExitCode::FAILURE;
+    }
     if !execution.start_log() {
         return ExitCode::FAILURE;
     }

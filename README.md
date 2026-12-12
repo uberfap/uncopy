@@ -56,7 +56,8 @@ cargo install --locked uncopy --version 0.6.0-alpha.3
 uncopy --help
 ```
 
-Alternatively, build the development version:
+Alternatively, build a release from source by selecting a published Git tag,
+or build the development version from `main`:
 
 ```sh
 git clone https://github.com/uberfap/uncopy.git
@@ -66,7 +67,9 @@ cargo install --locked --path crates/uncopy-cli
 
 Source releases are available through [GitHub Releases](https://github.com/uberfap/uncopy/releases).
 The CLI and core library are published on [crates.io](https://crates.io/crates/uncopy).
-The explicit version selects the current alpha release.
+The explicit version selects the most recently verified registry release.
+New GitHub source releases may precede their crates.io publication; see the
+[release notes](CHANGELOG.md).
 
 ### Scan a library
 

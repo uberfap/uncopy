@@ -1,6 +1,12 @@
 name: Registry installation
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: Published crates.io version to verify
+        required: true
+        default: '0.6.0-alpha.3'
+        type: string
   pull_request:
     paths: ['.github/workflows/registry-install.yml']
 permissions:
@@ -13,8 +19,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - run: rustup toolchain install stable --profile minimal
-      - run: cargo +stable install --locked uncopy --version 0.6.0-alpha.3
-      - run: uncopy --version
+      - name: Install and verify registry version
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version || '0.6.0-alpha.3' }}
+        run: |
+          set -eu
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          cargo +stable install --locked uncopy --version "$VERSION"
+          test "$(uncopy --version | tr -d '\r')" = "uncopy $VERSION"
       - run: uncopy --help
       - name: Verify the installed CLI scans without FFmpeg
         shell: bash

@@ -776,3 +776,30 @@ Strict runs survive unless fully covered by a valid longer run at the same
 constant offset. Missing windows never count as matching support. The original
 short-gap policy remains unchanged; this is not evidence that missing audio
 itself matches. Candidate retrieval is unchanged.
+
+## Media subprocess reliability
+
+Visual interval decoding and normalized audio hashing allow arbitrarily long
+inputs while useful progress advances. The watchdog terminates and reaps a
+stalled FFmpeg child after 120 seconds without new raw-frame bytes or advancing
+reported audio output time, respectively. Timeout is an input issue, not a
+successful partial decode; timed-out visual fingerprints are not cached.
+Metadata probes and the single-frame requests used by `similar-videos` have a
+30-second wall-clock limit and bounded captured output. The new limits are fixed
+for this alpha; unusually slow media or blocked storage can exceed them. Core
+media inputs use the local `file` protocol whitelist (not a complete sandbox).
+The watchdog manages the direct subprocess, not arbitrary descendant processes
+or uninterruptible operating-system I/O.
+
+## Report path identity
+
+Schema 1 identifies files by Unicode path strings. New visual evidence exports
+validate every source path before creating the report and set
+`paths_may_be_lossy: false`; non-Unicode native paths cause an explicit export
+error, not a replacement string. This is not a new scan filter: terminal results
+and cached fingerprints are unaffected. Rename unsupported filenames and rescan
+(or reuse the fingerprint cache) before exporting. Both reviewers reject duplicate
+video identities and reject potentially ambiguous U+FFFD paths in older reports
+whose flag is true or absent. A literal U+FFFD in a new lossless report is valid.
+This preserves schema 1 compatibility for ordinary Unicode paths but does not
+introduce a portable encoding for arbitrary native path bytes.

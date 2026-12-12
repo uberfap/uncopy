@@ -1,7 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
-mod model;
 mod preview;
 mod preview_panel;
 mod reviews;
@@ -12,6 +11,7 @@ use app::App;
 use eframe::egui;
 use std::path::PathBuf;
 use theme::configure_style;
+use uncopy_review::model;
 
 fn main() -> eframe::Result<()> {
     let initial = std::env::args_os().nth(1).map(PathBuf::from);

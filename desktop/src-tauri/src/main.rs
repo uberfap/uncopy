@@ -1,14 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[path = "../../../gui/src/frame.rs"]
-#[allow(dead_code)] // The legacy GUI uses the fixed-size frame wrapper.
-mod frame;
-#[path = "../../../gui/src/model.rs"]
-mod model;
+use uncopy_review::{frame, model};
 
-mod sessions;
 mod decoder;
 mod inspection;
+mod sessions;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -27,7 +23,10 @@ struct Opened {
 }
 
 fn session_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    app.path().app_data_dir().map(|p| p.join("reviews-v1")).map_err(|e| e.to_string())
+    app.path()
+        .app_data_dir()
+        .map(|p| p.join("reviews-v1"))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -79,7 +78,12 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
 }
 
 #[tauri::command]
-async fn save_review_session(app: tauri::AppHandle, key: String, revision: u64, data: Value) -> Result<u64, String> {
+async fn save_review_session(
+    app: tauri::AppHandle,
+    key: String,
+    revision: u64,
+    data: Value,
+) -> Result<u64, String> {
     let root = session_root(&app)?;
     tauri::async_runtime::spawn_blocking(move || sessions::save(&root, &key, revision, data))
         .await
@@ -124,9 +128,11 @@ async fn export_reviews(data: Value) -> Result<bool, String> {
     else {
         return Ok(false);
     };
-    tauri::async_runtime::spawn_blocking(move || sessions::export(file.path(), &data).map(|()| true))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        sessions::export(file.path(), &data).map(|()| true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -216,13 +222,21 @@ fn stop_preview(session: String) {
 #[tauri::command]
 async fn frame_times(path: String, seconds: f64) -> Result<Vec<f64>, String> {
     tauri::async_runtime::spawn_blocking(move || inspection::frame_times(&path, seconds))
-        .await.map_err(|e| e.to_string())?
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn audio_clip(path: String, seconds: f64, duration: f64) -> Result<tauri::ipc::Response, String> {
-    let bytes = tauri::async_runtime::spawn_blocking(move || inspection::audio_clip(&path, seconds, duration))
-        .await.map_err(|e| e.to_string())??;
+async fn audio_clip(
+    path: String,
+    seconds: f64,
+    duration: f64,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        inspection::audio_clip(&path, seconds, duration)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 

@@ -1,5 +1,10 @@
 //! Exact comparison of normalized audio from local files.
-use std::{io, path::Path, process::Command};
+use std::{
+    io::{self, BufRead, BufReader},
+    path::Path,
+    process::{Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 /// Compare the first audio stream of each file as 48 kHz mono signed 16-bit PCM.
 /// Container metadata, video, and other tracks are outside this comparison.
@@ -13,8 +18,20 @@ fn audio_hash(path: &Path) -> io::Result<String> {
     if !source.is_file() {
         return Err(io::Error::other(format!("expected a file: {path:?}")));
     }
-    let output = Command::new("ffmpeg")
-        .args(["-nostdin", "-v", "error", "-xerror", "-i"])
+    let stdout = tempfile::tempfile()?;
+    let mut child = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-xerror",
+            "-nostats",
+            "-progress",
+            "pipe:2",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+        ])
         .arg(&source)
         .args([
             "-map",
@@ -31,15 +48,30 @@ fn audio_hash(path: &Path) -> io::Result<String> {
             "sha256",
             "-",
         ])
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout.try_clone()?))
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("could not run ffmpeg: {e}")))?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "{path:?}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+    let progress = AtomicU64::new(0);
+    let stderr = child.stderr.take().expect("piped audio progress");
+    let (status, diagnostics) = std::thread::scope(|scope| {
+        let reader = scope.spawn(|| collect_progress(BufReader::new(stderr), &progress));
+        let status = crate::media_process::wait_with_idle(
+            &mut child,
+            crate::media_process::DECODE_IDLE,
+            || Ok(progress.load(Ordering::Relaxed)),
+        );
+        let diagnostics = reader
+            .join()
+            .map_err(|_| io::Error::other("audio progress reader stopped"))?;
+        Ok::<_, io::Error>((status?, diagnostics?))
+    })?;
+    if !status.success() {
+        return Err(io::Error::other(format!("{path:?}: {diagnostics}")));
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let bytes = crate::media_process::read_bounded(stdout, 4096)?;
+    let stdout = String::from_utf8_lossy(&bytes);
     let digest = stdout
         .trim()
         .strip_prefix("SHA256=")
@@ -52,4 +84,44 @@ fn audio_hash(path: &Path) -> io::Result<String> {
         )));
     }
     Ok(digest.to_owned())
+}
+
+fn collect_progress(mut input: impl BufRead, progress: &AtomicU64) -> io::Result<String> {
+    let mut tail = std::collections::VecDeque::new();
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        if input.read_until(b'\n', &mut buffer)? == 0 {
+            break;
+        }
+        let line = String::from_utf8_lossy(&buffer);
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("out_time_us=") {
+            if let Ok(value) = value.parse::<u64>() {
+                progress.fetch_max(value, Ordering::Relaxed);
+            }
+        } else {
+            if tail.len() == 32 {
+                tail.pop_front();
+            }
+            tail.push_back(line.to_owned());
+        }
+    }
+    Ok(tail.into_iter().collect::<Vec<_>>().join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_ignores_repeated_invalid_and_backward_timestamps() {
+        let progress = AtomicU64::new(0);
+        let diagnostics = collect_progress(
+            &b"out_time_us=100\nout_time_us=100\nout_time_us=N/A\nout_time_us=-20\nwarning\nout_time_us=50\n"[..],
+            &progress,
+        ).unwrap();
+        assert_eq!(progress.load(Ordering::Relaxed), 100);
+        assert!(diagnostics.contains("warning"));
+    }
 }

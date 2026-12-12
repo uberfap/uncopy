@@ -33,8 +33,14 @@ impl<R> HashReader<R> {
     }
 
     pub fn finish(self) -> (String, String) {
-        (self.hash.finalize().iter().map(|b| format!("{b:02x}")).collect(),
-         self.evidence_hash.finalize().to_hex().to_string())
+        (
+            self.hash
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+            self.evidence_hash.finalize().to_hex().to_string(),
+        )
     }
 }
 
@@ -48,7 +54,11 @@ impl<R: Read> Read for HashReader<R> {
 }
 
 fn location(root: &Path, key: &str) -> Result<PathBuf, String> {
-    if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if key.len() != 64
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return Err("Invalid report session key.".into());
     }
     Ok(root.join(format!("{key}.json")))
@@ -93,9 +103,13 @@ pub fn save(root: &Path, key: &str, expected: u64, data: Value) -> Result<u64, S
     lock.lock().map_err(|e| e.to_string())?;
     let revision = read(root, key)?.map_or(0, |s| s.revision);
     if revision != expected {
-        return Err("Review changed in another instance. Export unsaved edits before reopening.".into());
+        return Err(
+            "Review changed in another instance. Export unsaved edits before reopening.".into(),
+        );
     }
-    let revision = revision.checked_add(1).ok_or("Session revision overflow.")?;
+    let revision = revision
+        .checked_add(1)
+        .ok_or("Session revision overflow.")?;
     let mut temporary = NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
     let bytes = serde_json::to_vec(&Stored { revision, data }).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_SESSION_BYTES {
@@ -130,8 +144,20 @@ mod tests {
         let mut out = Vec::new();
         a.read_to_end(&mut out).unwrap();
         b.read_to_end(&mut out).unwrap();
-        assert_eq!(a.finish(), ("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(), blake3::hash(b"abc").to_hex().to_string()));
-        assert_eq!(b.finish(), ("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(), blake3::hash(b"abc").to_hex().to_string()));
+        assert_eq!(
+            a.finish(),
+            (
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+                blake3::hash(b"abc").to_hex().to_string()
+            )
+        );
+        assert_eq!(
+            b.finish(),
+            (
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+                blake3::hash(b"abc").to_hex().to_string()
+            )
+        );
     }
 
     #[test]
@@ -143,8 +169,14 @@ mod tests {
         assert_eq!(save(dir.path(), &key, 0, data.clone()).unwrap(), 1);
         assert_eq!(read(dir.path(), &key).unwrap().unwrap().data, data);
         assert!(save(dir.path(), &key, 0, json!({})).is_err());
-        assert_eq!(save(dir.path(), &key, 1, json!({"decisions":{}})).unwrap(), 2);
-        assert_eq!(read(dir.path(), &key).unwrap().unwrap().data, json!({"decisions":{}}));
+        assert_eq!(
+            save(dir.path(), &key, 1, json!({"decisions":{}})).unwrap(),
+            2
+        );
+        assert_eq!(
+            read(dir.path(), &key).unwrap().unwrap().data,
+            json!({"decisions":{}})
+        );
         assert!(read(dir.path(), "../review").is_err());
         assert!(read(dir.path(), &"b".repeat(64)).unwrap().is_none());
     }

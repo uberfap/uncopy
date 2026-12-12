@@ -6,7 +6,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{Duration, Instant},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 const RATE: usize = 8000;
@@ -127,7 +127,11 @@ impl Spectrum {
     }
 }
 
-fn fingerprints(mut input: impl Read, cap: usize) -> io::Result<Vec<Peaks>> {
+fn fingerprints(
+    mut input: impl Read,
+    cap: usize,
+    progress: &AtomicU64,
+) -> io::Result<Vec<Peaks>> {
     let spectrum = Spectrum::new();
     let mut bytes = [0_u8; WINDOW * 2];
     let mut filled = 0;
@@ -135,7 +139,10 @@ fn fingerprints(mut input: impl Read, cap: usize) -> io::Result<Vec<Peaks>> {
     loop {
         match input.read(&mut bytes[filled..]) {
             Ok(0) => break,
-            Ok(n) => filled += n,
+            Ok(n) => {
+                filled += n;
+                progress.fetch_add(n as u64, Ordering::Relaxed);
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         }
@@ -160,7 +167,11 @@ fn fingerprints(mut input: impl Read, cap: usize) -> io::Result<Vec<Peaks>> {
 }
 
 fn decode(path: &Path, cap: usize) -> io::Result<Vec<Peaks>> {
-    let before = path.metadata()?;
+    let source = path.canonicalize()?;
+    let before = source.metadata()?;
+    if !before.is_file() {
+        return Err(io::Error::other(format!("expected a file: {path:?}")));
+    }
     let mut child = Command::new("ffmpeg")
         .args([
             "-nostdin",
@@ -168,10 +179,10 @@ fn decode(path: &Path, cap: usize) -> io::Result<Vec<Peaks>> {
             "error",
             "-xerror",
             "-protocol_whitelist",
-            "file,pipe",
+            "file",
             "-i",
         ])
-        .arg(path)
+        .arg(&source)
         .args([
             "-map",
             "0:a:0",
@@ -195,26 +206,20 @@ fn decode(path: &Path, cap: usize) -> io::Result<Vec<Peaks>> {
         .stderr(Stdio::null())
         .spawn()?;
     let output = child.stdout.take().expect("piped audio output");
-    let worker = std::thread::spawn(move || fingerprints(output, cap));
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Ok(s),
-            Ok(None) if started.elapsed() < Duration::from_secs(1800) => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) => break Err(io::Error::other("audio decode timed out")),
-            Err(e) => break Err(e),
-        }
-    };
-    if status.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    let frames = worker
-        .join()
-        .map_err(|_| io::Error::other("audio fingerprint worker stopped"))??;
-    if !status?.success() {
+    let progress = AtomicU64::new(0);
+    let (status, frames) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| fingerprints(output, cap, &progress));
+        let status = crate::media_process::wait_with_idle(
+            &mut child,
+            crate::media_process::DECODE_IDLE,
+            || Ok(progress.load(Ordering::Relaxed)),
+        );
+        let frames = worker
+            .join()
+            .map_err(|_| io::Error::other("audio fingerprint worker stopped"))?;
+        Ok::<_, io::Error>((status?, frames?))
+    })?;
+    if !status.success() {
         return Err(io::Error::other(
             "FFmpeg audio decode failed or first audio stream unavailable",
         ));
@@ -716,9 +721,9 @@ mod tests {
     fn rejects_constant_tones_and_counts_budget() {
         let tone = vec![Peaks([20, 40, 60]); 100];
         assert!(verify(&tone, &tone, 0).is_empty());
-        assert!(fingerprints(&[0_u8; WINDOW * 2][..], 0).is_err());
+        assert!(fingerprints(&[0_u8; WINDOW * 2][..], 0, &AtomicU64::new(0)).is_err());
         assert_eq!(
-            fingerprints(&[0_u8; WINDOW * 2][..], 1).unwrap(),
+            fingerprints(&[0_u8; WINDOW * 2][..], 1, &AtomicU64::new(0)).unwrap(),
             vec![Peaks::default()]
         );
     }

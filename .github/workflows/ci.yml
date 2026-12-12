@@ -36,3 +36,15 @@ jobs:
       - name: Generated acoustic retrieval controls
         if: runner.os == 'Linux'
         run: cargo +stable test --locked -p uncopy-core --test audio_search -- --ignored --nocapture
+      - name: CLI and shared reader report contract
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -eu
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          mkdir "$fixture/media"
+          ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=128x96:rate=8:duration=12 -c:v mpeg4 -q:v 3 "$fixture/media/a.mp4"
+          cp "$fixture/media/a.mp4" "$fixture/media/b.mp4"
+          cargo +stable run --locked -p uncopy -- find-excerpts --no-progress --summary --json-report "$fixture/evidence.json" "$fixture/media"
+          cargo +stable run --locked -p uncopy-review --example check_report -- "$fixture/evidence.json"

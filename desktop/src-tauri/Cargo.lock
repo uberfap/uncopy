@@ -3972,7 +3972,7 @@ dependencies = [
 
 [[package]]
 name = "uncopy-core"
-version = "0.6.0-alpha.3"
+version = "0.6.0-alpha.4"
 dependencies = [
  "blake3",
  "tempfile",
@@ -3981,7 +3981,7 @@ dependencies = [
 
 [[package]]
 name = "uncopy-desktop"
-version = "0.6.0-alpha.3"
+version = "0.6.0-alpha.4"
 dependencies = [
  "blake3",
  "rfd",
@@ -3992,6 +3992,15 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "uncopy-core",
+ "uncopy-review",
+]
+
+[[package]]
+name = "uncopy-review"
+version = "0.6.0-alpha.4"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

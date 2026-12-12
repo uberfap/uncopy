@@ -4,12 +4,12 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
-pub(crate) const WIDTH: usize = 480;
-pub(crate) const HEIGHT: usize = 270;
-pub(crate) const BYTES: usize = WIDTH * HEIGHT * 3;
-pub(crate) const TIMEOUT: Duration = Duration::from_secs(12);
+pub const WIDTH: usize = 480;
+pub const HEIGHT: usize = 270;
+pub const BYTES: usize = WIDTH * HEIGHT * 3;
+pub const TIMEOUT: Duration = Duration::from_secs(12);
 
-pub(crate) fn local_source(path: &Path) -> bool {
+pub fn local_source(path: &Path) -> bool {
     if !path.is_absolute() {
         return false;
     }
@@ -28,7 +28,7 @@ pub(crate) fn local_source(path: &Path) -> bool {
     path.is_file()
 }
 
-pub(crate) fn frame(path: &str, seconds: f64) -> Result<Vec<u8>, String> {
+pub fn frame(path: &str, seconds: f64) -> Result<Vec<u8>, String> {
     let scale = "scale=480:270:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2,setsar=1";
     decode(
         path,
@@ -41,13 +41,13 @@ pub(crate) fn frame(path: &str, seconds: f64) -> Result<Vec<u8>, String> {
     )
 }
 
-pub(crate) fn input(path: &str, seconds: f64) -> Result<Command, String> {
+pub fn input(path: &str, seconds: f64) -> Result<Command, String> {
     let mut command = media_input(path, seconds)?;
     command.args(["-map", "0:v:0", "-an", "-sn", "-dn"]);
     Ok(command)
 }
 
-pub(crate) fn media_input(path: &str, seconds: f64) -> Result<Command, String> {
+pub fn media_input(path: &str, seconds: f64) -> Result<Command, String> {
     let path = Path::new(path);
     if !seconds.is_finite() || seconds < 0.0 || !local_source(path) {
         return Err("Source is not an available absolute local file.".into());
@@ -78,7 +78,7 @@ pub(crate) fn media_input(path: &str, seconds: f64) -> Result<Command, String> {
     Ok(command)
 }
 
-pub(crate) fn decode(
+pub fn decode(
     path: &str,
     seconds: f64,
     count: usize,
@@ -94,7 +94,7 @@ pub(crate) fn decode(
     capture(command, limit, exact)
 }
 
-pub(crate) fn capture(mut command: Command, limit: usize, exact: bool) -> Result<Vec<u8>, String> {
+pub fn capture(mut command: Command, limit: usize, exact: bool) -> Result<Vec<u8>, String> {
     let mut child = command
         .arg("pipe:1")
         .spawn()

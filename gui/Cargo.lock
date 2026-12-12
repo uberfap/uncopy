@@ -2697,10 +2697,19 @@ dependencies = [
 
 [[package]]
 name = "uncopy-gui"
-version = "0.6.0-alpha.3"
+version = "0.6.0-alpha.4"
 dependencies = [
  "eframe",
  "rfd",
+ "serde",
+ "serde_json",
+ "uncopy-review",
+]
+
+[[package]]
+name = "uncopy-review"
+version = "0.6.0-alpha.4"
+dependencies = [
  "serde",
  "serde_json",
 ]

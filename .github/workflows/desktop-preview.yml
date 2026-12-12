@@ -3,7 +3,7 @@ on:
   push:
     branches: [feature/desktop-redesign, fix/desktop-review-persistence, 'integration/**', main]
   pull_request:
-    paths: ['desktop/**', 'gui/**', 'crates/uncopy-core/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/desktop-preview.yml']
+    paths: ['desktop/**', 'gui/**', 'crates/uncopy-core/**', 'crates/uncopy-review/**', 'crates/uncopy-cli/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/desktop-preview.yml']
 permissions:
   contents: read
 jobs:
@@ -11,6 +11,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable fmt --manifest-path desktop/src-tauri/Cargo.toml -- --check
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -20,5 +22,6 @@ jobs:
         working-directory: desktop
       - run: npm run build
         working-directory: desktop
-      - run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
-      - run: cargo test --locked --manifest-path gui/Cargo.toml
+      - run: cargo +stable clippy --locked --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml
+      - run: cargo +stable test --locked --manifest-path gui/Cargo.toml
