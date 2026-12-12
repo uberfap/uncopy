@@ -406,7 +406,6 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
     )
 }
 
-
 pub(super) fn export_audio(path: &Path, report: &uncopy_core::AudioSearchReport) -> io::Result<()> {
     let file = OpenOptions::new().write(true).create_new(true).open(path)?;
     let mut out = BufWriter::new(file);
