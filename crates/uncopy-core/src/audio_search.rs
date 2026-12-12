@@ -688,7 +688,8 @@ mod tests {
         assert!(report.indexed_landmarks > MAX_POSTINGS);
         assert!(report.suppressed_lookups > 0);
         assert!(
-            report.index_capacity_bytes >= report.indexed_landmarks * std::mem::size_of::<Posting>()
+            report.index_capacity_bytes
+                >= report.indexed_landmarks * std::mem::size_of::<Posting>()
         );
         assert_eq!(report.peak_query_offsets, 0);
         assert_eq!(report.verified_hypotheses, 0);
