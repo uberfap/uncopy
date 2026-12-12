@@ -205,3 +205,16 @@ global retrieval limit caused the miss. Cases without such a run, cases with
 no jointly informative windows, digital silence, decode issues and unavailable
 diagnostics are counted separately. The probe tests only three adjacent
 offsets; absence of an aligned oracle run is not proof of impossibility.
+
+## Exact acoustic report comparison
+
+```sh
+python tools/audio_compare.py audio-before.json audio-after.json
+```
+
+Checks match records (including duplicates and order), issue records and
+retrieval counters, while separately reporting measured stage timings and
+cache telemetry. Exit status 1 means evidence differed; status 2 means an
+invalid input or output. The printed summary does not contain match or issue
+paths. Optional `--output comparison.json` writes a new file without overwriting.
+This compares two runs on the same inputs; equality is not a precision metric.

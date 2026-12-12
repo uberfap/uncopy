@@ -444,21 +444,18 @@ fn verify_runs(left: &[Peaks], right: &[Peaks], offset: i32, bridge: bool) -> Ve
     let mut gap_has_disagreement = false;
     let mut patterns = [Peaks::default(); 4];
     let mut pattern_count = 0;
-    let finish = |start: usize,
-                  last: usize,
-                  support: usize,
-                  pattern_count: usize,
-                  result: &mut Vec<Run>| {
-        let frames = last - start + 1;
-        if support >= MIN_RUN && support * 4 >= frames * 3 && pattern_count >= 4 {
-            result.push(Run {
-                left: start,
-                right: (start as i64 + i64::from(offset)) as usize,
-                frames,
-                support,
-            });
-        }
-    };
+    let finish =
+        |start: usize, last: usize, support: usize, pattern_count: usize, result: &mut Vec<Run>| {
+            let frames = last - start + 1;
+            if support >= MIN_RUN && support * 4 >= frames * 3 && pattern_count >= 4 {
+                result.push(Run {
+                    left: start,
+                    right: (start as i64 + i64::from(offset)) as usize,
+                    frames,
+                    support,
+                });
+            }
+        };
     while a < left.len() && b < right.len() {
         if left[a].agrees(right[b]) {
             if let Some(s) = start
