@@ -2488,6 +2488,9 @@ fn filter_graph_reinitialization_preserves_timestamps_and_cache() {
         assert!(native.contains("uncopy: Discovery"));
         assert!(native.contains("Timeline-preserving decodes: 2"));
         assert!(native.contains("Buffers:"));
+        assert!(native.contains("Worker elapsed sums:"));
+        assert!(evidence.contains("\"retrieve_worker_seconds\":"));
+        assert!(evidence.contains("\"verify_worker_seconds\":"));
         assert!(native.contains("JSON evidence written"));
         let refused = Command::new(env!("CARGO_BIN_EXE_uncopy"))
             .args(["find-excerpts", "--log-file"])

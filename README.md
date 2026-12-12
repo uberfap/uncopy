@@ -521,6 +521,12 @@ estimates exclude map overhead, temporary build allocations, worker
 votes, fingerprints and total process memory. Experimental crop, overlay
 and rate retrieval retain their original indexes.
 
+Matching also reports summed per-clip elapsed retrieval, verification and
+coalescing times across workers, and the longest measured clip workload.
+These are elapsed worker durations, not CPU times or disjoint wall-clock
+stages: simultaneous workers contribute overlapping durations. Use them
+to distinguish work distribution and long tails from wall-clock speed.
+
 The decode display resets per-file positions at each FFmpeg attempt and
 tracks cumulative positive timestamp advances and sampled frames across
 retries separately from duration-weighted work resolution. Failed and

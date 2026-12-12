@@ -298,10 +298,14 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
         }
         write!(
             out,
-            "{{\"sampling_hz\":{},\"index_seconds\":{},\"query_seconds\":{},\"query_samples\":{},\"posting_candidates\":{},\"tree_nodes_tested\":{},\"tree_nodes_pruned\":{},\"tree_pruned_memberships\":{},\"tree_leaf_memberships\":{},\"index_bytes\":{},\"view_bytes\":{},\"lower_bound_rejections\":{},\"rgb_comparisons\":{},\"offset_candidates\":{},\"suppressed_lookups\":{}}}",
+            "{{\"sampling_hz\":{},\"index_seconds\":{},\"query_seconds\":{},\"retrieve_worker_seconds\":{},\"verify_worker_seconds\":{},\"coalesce_worker_seconds\":{},\"max_clip_worker_seconds\":{},\"query_samples\":{},\"posting_candidates\":{},\"tree_nodes_tested\":{},\"tree_nodes_pruned\":{},\"tree_pruned_memberships\":{},\"tree_leaf_memberships\":{},\"index_bytes\":{},\"view_bytes\":{},\"lower_bound_rejections\":{},\"rgb_comparisons\":{},\"offset_candidates\":{},\"suppressed_lookups\":{}}}",
             pass.sampling_hz,
             number(pass.index_time.as_secs_f64()),
             number(pass.query_time.as_secs_f64()),
+            number(pass.retrieve_worker_time.as_secs_f64()),
+            number(pass.verify_worker_time.as_secs_f64()),
+            number(pass.coalesce_worker_time.as_secs_f64()),
+            number(pass.max_clip_worker_time.as_secs_f64()),
             pass.query_samples,
             pass.posting_candidates,
             pass.tree_nodes_tested,

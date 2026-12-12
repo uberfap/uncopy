@@ -7,6 +7,14 @@ pub struct MatchingStats {
     pub sampling_hz: u32,
     pub index_time: Duration,
     pub query_time: Duration,
+    /// Sum of elapsed retrieval/voting time across clip workers (not CPU time).
+    pub retrieve_worker_time: Duration,
+    /// Sum of elapsed offset verification time across clip workers.
+    pub verify_worker_time: Duration,
+    /// Sum of elapsed per-clip consolidation time across clip workers.
+    pub coalesce_worker_time: Duration,
+    /// Longest measured retrieval + verification + consolidation of one clip.
+    pub max_clip_worker_time: Duration,
     pub query_samples: u64,
     pub rgb_comparisons: u64,
     /// Unique eligible postings before descriptor rejection.
@@ -29,6 +37,10 @@ pub struct MatchingStats {
 
 impl MatchingStats {
     fn merge(&mut self, other: Self) {
+        self.retrieve_worker_time += other.retrieve_worker_time;
+        self.verify_worker_time += other.verify_worker_time;
+        self.coalesce_worker_time += other.coalesce_worker_time;
+        self.max_clip_worker_time = self.max_clip_worker_time.max(other.max_clip_worker_time);
         self.query_samples += other.query_samples;
         self.rgb_comparisons += other.rgb_comparisons;
         self.posting_candidates += other.posting_candidates;
@@ -164,6 +176,7 @@ pub(super) fn search(
         let clip = &views[current];
         stage.start(clip.path);
         let mut stats = MatchingStats::default();
+        let started = Instant::now();
         let mut votes = BTreeMap::<Vote, usize>::new();
         for i in 0..clip.samples.len() {
             if clip.informative[i] {
@@ -176,6 +189,8 @@ pub(super) fn search(
                 stage.match_progress(current, clip.path, "retrieve", i + 1, clip.samples.len());
             }
         }
+        stats.retrieve_worker_time = started.elapsed();
+        let started = Instant::now();
         let count = votes.values().filter(|&&n| n >= 6).count();
         let mut candidates = Vec::new();
         for (i, ((other, transform, bin), _)) in
@@ -193,7 +208,12 @@ pub(super) fn search(
                 stage.match_progress(current, clip.path, "verify", i + 1, count);
             }
         }
+        stats.verify_worker_time = started.elapsed();
+        let started = Instant::now();
         let matches = coalesce(candidates);
+        stats.coalesce_worker_time = started.elapsed();
+        stats.max_clip_worker_time =
+            stats.retrieve_worker_time + stats.verify_worker_time + stats.coalesce_worker_time;
         stage.match_progress(current, clip.path, "done", 0, 0);
         stage.complete(clip.path);
         (matches, stats)
