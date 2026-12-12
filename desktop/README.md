@@ -80,3 +80,9 @@ footage. These regions are estimates and may include or omit content.
 Forward playback keeps one FFmpeg process per source and transfers compressed
 JPEG previews in blocks of up to six. Reverse playback seeks per reversed
 block. Actual cadence depends on decoding speed. Paused frames bypass JPEG.
+
+Open **Timeline** to load two filmstrips on demand. A is above B. Each
+column samples the midpoint of one tenth of the shared interval using the
+report's time mapping. A left arrow beside B indicates reverse playback.
+Hover to inspect both timestamps, then click or drag to seek. Missing
+thumbnails are marked with a dash and do not block playback.

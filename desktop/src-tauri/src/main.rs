@@ -113,18 +113,52 @@ async fn export_reviews(data: Value) -> Result<bool, String> {
 }
 
 #[tauri::command]
-async fn still(path: String, seconds: f64, transform: String, region: Option<model::Region>) -> Result<tauri::ipc::Response, String> {
+async fn still(
+    path: String,
+    seconds: f64,
+    transform: String,
+    region: Option<model::Region>,
+) -> Result<tauri::ipc::Response, String> {
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         // Preserve native pixels up to 4K in either orientation.
-        let filter = "scale='min(iw,3840)':'min(ih,3840)':force_original_aspect_ratio=decrease,setsar=1";
+        let filter =
+            "scale='min(iw,3840)':'min(ih,3840)':force_original_aspect_ratio=decrease,setsar=1";
         frame::decode(
-            &path, seconds, 1, &format!("{}{filter}", decoder::filters(region, &transform)?),
-            &["-c:v", "png", "-pix_fmt", "rgb24", "-compression_level", "1", "-f", "image2pipe"],
-            48 << 20, false,
+            &path,
+            seconds,
+            1,
+            &format!("{}{filter}", decoder::filters(region, &transform)?),
+            &[
+                "-c:v",
+                "png",
+                "-pix_fmt",
+                "rgb24",
+                "-compression_level",
+                "1",
+                "-f",
+                "image2pipe",
+            ],
+            48 << 20,
+            false,
         )
     })
     .await
     .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+async fn thumbnail(
+    path: String,
+    seconds: f64,
+    transform: String,
+    region: Option<model::Region>,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let prefix = decoder::filters(region, &transform)?;
+        let filter = format!("{prefix}scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2");
+        frame::decode(&path, seconds, 1, &filter, &["-c:v","mjpeg","-threads","1","-q:v","4","-f","image2pipe"], 256 << 10, false)
+    }).await.map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -164,7 +198,16 @@ fn stop_preview(session: String) {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![open_report, preview, stop_preview, still, save_review_session, import_reviews, export_reviews])
+        .invoke_handler(tauri::generate_handler![
+            open_report,
+            preview,
+            stop_preview,
+            still,
+            thumbnail,
+            save_review_session,
+            import_reviews,
+            export_reviews
+        ])
         .run(tauri::generate_context!())
         .expect("could not launch Uncopy");
 }

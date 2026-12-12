@@ -12,6 +12,8 @@
   import { nameOf, clock, times, type Match } from "./report";
   let { match }: { match: Match } = $props();
   import { crop, unpack } from "./playback";
+  import Filmstrip from "./Filmstrip.svelte";
+  let strips = $state(false);
   const fps = 24;
   const width = 1920, height = 1080;
   let session = "";
@@ -338,7 +340,7 @@
 
 <svelte:window onkeydown={shortcut} />
 <svelte:document onfullscreenchange={() => expanded = document.fullscreenElement === viewer} />
-<div class="viewer" bind:this={viewer} class:expanded>
+<div class="viewer" bind:this={viewer} class:expanded class:strips>
   <div class="tools">
     <div class="modes" role="group" aria-label="Comparison mode">
       {#each modes as item, i}
@@ -350,6 +352,8 @@
       <button class="align" aria-pressed={aligned} title={(hasCrop ? "Match reported regions · " : "") + match.transform}
         onclick={toggleAlignment}>{aligned ? (hasCrop ? "Cropped & aligned" : "Aligned") : "Original"}</button>
     {/if}
+    <button class="stripToggle" title="Dual filmstrip" disabled={!start}
+      aria-pressed={strips} onclick={() => strips = !strips}><Film size={16} />Timeline</button>
     <button class="expand" title={expanded ? "Exit fullscreen" : "Fullscreen (F)"} onclick={fullscreen}>
       {#if expanded}<Minimize size={17} />{:else}<Maximize size={17} />{/if}
     </button>
@@ -399,6 +403,7 @@
 {#if detailUnavailable}<p role="status">Source detail unavailable. Showing 1080p previews.</p>{/if}
 {#if error}<p role="alert">{error}</p>{/if}
 {#if !start}<p>No shared playback range.</p>{:else}
+  {#if strips}<Filmstrip {match} {aligned} {position} {seek} />{/if}
   <div class="scrub">
     <button
       title="Step backward"
@@ -465,7 +470,9 @@
     display: flex; align-items: center; gap: 8px; min-width: 0;
   }
   .tools { flex-wrap: wrap; }
-  .expand { margin-left: auto; }
+  .stripToggle { margin-left: auto; font-size: 13px; }
+  .stripToggle[aria-pressed=true] { color: var(--blue); background: var(--tint); }
+  .expanded.strips { --reserve: 370px; }
   .modes { background: var(--side); padding: 4px; border-radius: 12px; gap: 2px; flex-wrap: wrap; }
   .modes button, .align { font-size: 13px; padding: 6px 10px; color: var(--muted); }
   .modes button[aria-pressed=true], .align[aria-pressed=true] {
@@ -483,9 +490,9 @@
     position: relative; isolation: isolate; overflow: hidden; border-radius: 12px;
     width: 100%; align-self: center; flex-shrink: 0;
   }
-  .expanded .stage { max-width: calc((100vh - 230px) * 32 / 9); }
+  .expanded .stage { max-width: calc((100vh - var(--reserve, 230px)) * 32 / 9); }
   .stacked { grid-template-columns: minmax(0,1fr); max-width: 112vh; }
-  .expanded .stacked { max-width: calc((100vh - 230px) * 16 / 9); }
+  .expanded .stacked { max-width: calc((100vh - var(--reserve, 230px)) * 16 / 9); }
   .pane { background: black; aspect-ratio: 16/9; overflow: hidden; position: relative; border-radius: 10px; }
   .stacked .pane { grid-area: 1 / 1; }
   .difference { mix-blend-mode: difference; }
