@@ -59,7 +59,11 @@ impl ReviewSession {
     }
 
     fn set_unrelated(&mut self, pair: usize) -> bool {
-        if self.entries.values().any(|d| d.pair == pair && d.verdict == Verdict::Confirmed) {
+        if self
+            .entries
+            .values()
+            .any(|d| d.pair == pair && d.verdict == Verdict::Confirmed)
+        {
             return false;
         }
         self.unrelated.entry(pair).or_default();
@@ -70,10 +74,16 @@ impl ReviewSession {
     pub fn show_pair(&mut self, ui: &mut egui::Ui, pair: usize) {
         ui.strong("Whole-pair review");
         ui.small("Only mark unrelated if neither video shares any footage with the other.");
-        let conflict = self.entries.values().any(|d| d.pair == pair && d.verdict == Verdict::Confirmed);
+        let conflict = self
+            .entries
+            .values()
+            .any(|d| d.pair == pair && d.verdict == Verdict::Confirmed);
         if self.is_unrelated(pair) {
             ui.horizontal(|ui| {
-                ui.colored_label(egui::Color32::from_rgb(240, 150, 100), "Unrelated pair — all candidates rejected by reviewer");
+                ui.colored_label(
+                    egui::Color32::from_rgb(240, 150, 100),
+                    "Unrelated pair — all candidates rejected by reviewer",
+                );
                 if ui.button("Undo pair label").clicked() {
                     self.unrelated.remove(&pair);
                     self.dirty = !self.is_empty();
@@ -84,7 +94,11 @@ impl ReviewSession {
             {
                 self.dirty = true;
             }
-        } else if ui.add_enabled(!conflict, egui::Button::new("Mark entire pair unrelated")).on_hover_text("Explicit negative label: no shared footage anywhere in this pair.").clicked() {
+        } else if ui
+            .add_enabled(!conflict, egui::Button::new("Mark entire pair unrelated"))
+            .on_hover_text("Explicit negative label: no shared footage anywhere in this pair.")
+            .clicked()
+        {
             self.set_unrelated(pair);
         }
         if conflict {
@@ -181,31 +195,53 @@ impl ReviewSession {
                 record(index, d, candidate)
             })
             .collect::<Vec<_>>();
-        let pairs = self.unrelated.iter().map(|(&i, note)| {
-            let pair = &evidence.pairs[i];
-            serde_json::json!({
-                "left": pair.left,
-                "right": pair.right,
-                "stratum": "hard-negative",
-                "intervals": [],
-                "note": note
+        let pairs = self
+            .unrelated
+            .iter()
+            .map(|(&i, note)| {
+                let pair = &evidence.pairs[i];
+                serde_json::json!({
+                    "left": pair.left,
+                    "right": pair.right,
+                    "stratum": "hard-negative",
+                    "intervals": [],
+                    "note": note
+                })
             })
-        }).collect::<Vec<_>>();
-        let diagnostics = self.unrelated.keys().map(|&i| {
-            let pair = &evidence.pairs[i];
-            let mut representatives: Vec<_> = pair.groups.iter().map(|g| g.representative).collect();
-            representatives.sort_unstable_by_key(|&j| (evidence.matches[j].review.pair_rank, j));
-            let samples: Vec<_> = representatives.into_iter().take(20).map(|j| {
-                record(j, &Decision { pair: i, verdict: Verdict::FalsePositive, note: String::new() }, &evidence.matches[j])
-            }).collect();
-            serde_json::json!({
-                "left": pair.left,
-                "right": pair.right,
-                "candidate_count": pair.count,
-                "group_count": pair.groups.len(),
-                "representative_samples": samples
+            .collect::<Vec<_>>();
+        let diagnostics = self
+            .unrelated
+            .keys()
+            .map(|&i| {
+                let pair = &evidence.pairs[i];
+                let mut representatives: Vec<_> =
+                    pair.groups.iter().map(|g| g.representative).collect();
+                representatives
+                    .sort_unstable_by_key(|&j| (evidence.matches[j].review.pair_rank, j));
+                let samples: Vec<_> = representatives
+                    .into_iter()
+                    .take(20)
+                    .map(|j| {
+                        record(
+                            j,
+                            &Decision {
+                                pair: i,
+                                verdict: Verdict::FalsePositive,
+                                note: String::new(),
+                            },
+                            &evidence.matches[j],
+                        )
+                    })
+                    .collect();
+                serde_json::json!({
+                    "left": pair.left,
+                    "right": pair.right,
+                    "candidate_count": pair.count,
+                    "group_count": pair.groups.len(),
+                    "representative_samples": samples
+                })
             })
-        }).collect::<Vec<_>>();
+            .collect::<Vec<_>>();
         let doc = serde_json::json!({
             "review_schema_version": 1,
             "source_report": source.to_string_lossy(),

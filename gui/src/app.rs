@@ -203,7 +203,11 @@ impl eframe::App for App {
                         let p = &e.pairs[i];
                         let label = format!(
                             "{}{} ↔ {}\n{} groups · {} candidates",
-                            if self.reviews.is_unrelated(i) { "[FP] " } else { "" },
+                            if self.reviews.is_unrelated(i) {
+                                "[FP] "
+                            } else {
+                                ""
+                            },
                             filename(&p.left),
                             filename(&p.right),
                             p.groups.len(),
