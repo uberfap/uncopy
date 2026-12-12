@@ -19,7 +19,7 @@ For changes to video matching, also run the generated-media regression
 suite with FFmpeg and ffprobe installed:
 
 ```sh
-cargo test --locked -p uncopy-cli --test excerpts -- --ignored --nocapture
+cargo test --locked -p uncopy --test excerpts -- --ignored --nocapture
 ```
 
 These tests are explicitly ignored in the default suite because they require
@@ -61,8 +61,10 @@ across the 1.x series.
 
 1. Review the changes since the last tag and choose the version. For the first
    release, review the history from the initial commit.
-2. Set the workspace version, run `cargo check --workspace` to refresh
-   Cargo.lock, and commit any manifest and lockfile changes together.
+2. Synchronize the workspace version, the exact version in `workspace.dependencies.uncopy-core`,
+   the desktop and legacy GUI manifests, and their lockfiles. Run `cargo check --workspace`
+   to refresh Cargo.lock and commit manifest and lockfile changes together. Update CHANGELOG.md
+   and versioned installation examples when cutting a release.
 3. Run the workspace checks above and confirm `cargo run --locked --bin uncopy
    -- --version` prints the intended version.
 4. Include any migration steps in the merged PR description so they appear
@@ -71,6 +73,10 @@ across the 1.x series.
    The workflow checks the version, tests the release commit on Linux and Windows, then creates an annotated tag and publishes generated notes.
    A manually pushed version tag also runs release validation. Prerelease
    tags produce prereleases. Published tags are immutable.
+
+For crates.io packages, follow [the publication guide](docs/publishing.md).
+The public CLI package is named `uncopy`; its source remains in `crates/uncopy-cli`.
+The desktop and legacy GUI packages are not published to crates.io.
 
 ### Platform validation
 

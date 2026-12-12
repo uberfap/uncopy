@@ -15,7 +15,7 @@
 //! for group in report.groups {
 //!     println!("{} matching paths", group.paths.len());
 //! }
-//! # ```
+//! ```
 //!
 //! # Requirements and limitations
 //!

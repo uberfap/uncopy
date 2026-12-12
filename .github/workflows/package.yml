@@ -1,0 +1,45 @@
+name: Crate packaging
+on:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - '.github/workflows/package.yml'
+  push:
+    branches: [main, 'release/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Confirm first-publication names
+        if: github.ref == 'refs/heads/release/crates-io-alpha3'
+        run: |
+          for name in uncopy-core uncopy; do
+            code=$(curl --silent --show-error --retry 3 --output /dev/null --write-out '%{http_code}' "https://index.crates.io/un/co/$name")
+            case "$code" in
+              404) echo "$name: absent from registry index" ;;
+              200) echo "::error::$name is already registered; verify ownership before publishing"; exit 1 ;;
+              *) echo "::error::Registry lookup returned HTTP $code for $name"; exit 1 ;;
+            esac
+          done
+      - name: Package and verify both workspace crates
+        run: cargo +stable package --workspace --locked
+      - name: Inspect distributable archives
+        run: |
+          set -eu
+          for archive in target/package/*.crate; do
+            echo "Archive: $archive"
+            tar -tzf "$archive"
+            tar -tzf "$archive" | grep -qE '^[^/]+/LICENSE$'
+            tar -tzf "$archive" | grep -qE '^[^/]+/README.md$'
+          done
+      - name: Build public API documentation
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo +stable doc --locked -p uncopy-core --no-deps

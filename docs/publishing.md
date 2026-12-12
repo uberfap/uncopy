@@ -1,0 +1,58 @@
+# Publishing to crates.io
+
+The public packages are `uncopy-core` (library) and `uncopy` (CLI).
+The desktop and legacy GUI are private Cargo packages. The directory
+`crates/uncopy-cli` is retained; the executable and all commands are unchanged.
+
+## Initial publication (owner only)
+
+1. Check that the names are available in the registry and that the GitHub
+   release is published. Do not publish from an unreviewed development checkout.
+2. Authenticate locally with `cargo login`. Never share a token in chat, logs,
+   source code or a command-line argument.
+3. In a clean checkout of the released tag, use the current stable toolchain:
+
+```sh
+cargo package --workspace --locked
+cargo publish --locked -p uncopy-core --dry-run
+cargo publish --locked -p uncopy-core
+```
+
+Wait for the core version to appear in the registry index. Then:
+
+```sh
+cargo publish --locked -p uncopy --dry-run
+cargo publish --locked -p uncopy
+```
+
+Do not use `--no-verify` or `--allow-dirty` to bypass a packaging problem.
+If an upload times out, check the registry before retrying. Do not republish a
+version that already exists.
+
+Verify a fresh installation with `cargo install --locked uncopy --version 0.6.0-alpha.3`.
+After publication, update the main README to use the verified registry links
+and crates.io/docs.rs badges.
+
+## Subsequent releases: Trusted Publishing
+
+After the first successful upload of **each** crate, open its settings on crates.io
+and register a Trusted Publisher with:
+
+- GitHub repository owner: `uberfap`
+- Repository: `uncopy`
+- Workflow filename: `crates-publish.yml`
+- Environment: `crates-io`
+
+Create the matching GitHub Actions environment and restrict its deployment
+branches to main. Enable required reviewer protection where available.
+Do not add a long-lived registry token to the repository.
+
+The manually dispatched **Publish crates.io** workflow is intentionally separate
+from the GitHub tag/release workflow. Select main, the already published release
+tag and `uncopy-core`. After it succeeds and the version is indexed, run the
+workflow again for `uncopy`. This preserves dependency order and permits
+retrying only the failed crate. The workflow validates release ancestry,
+version and package verification before requesting a short-lived credential.
+
+See the [Cargo publishing guide](https://doc.rust-lang.org/cargo/reference/publishing.html)
+and [Trusted Publishing announcement](https://blog.rust-lang.org/2025/07/11/crates-io-development-update-2025-07/).

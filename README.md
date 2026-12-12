@@ -48,7 +48,7 @@ Install current stable [Rust](https://rustup.rs/). Install
 `ffprobe` are on PATH for media analysis. Exact file scanning does not require FFmpeg.
 
 ```sh
-cargo install --locked --git https://github.com/uberfap/uncopy.git --tag v0.6.0-alpha.2 uncopy-cli
+cargo install --locked --git https://github.com/uberfap/uncopy.git --tag v0.6.0-alpha.3 uncopy
 uncopy --help
 ```
 
@@ -60,8 +60,9 @@ cd uncopy
 cargo install --locked --path crates/uncopy-cli
 ```
 
-The crates are not published to crates.io. Current releases are distributed as
-source through [GitHub Releases](https://github.com/uberfap/uncopy/releases).
+Source releases are available through [GitHub Releases](https://github.com/uberfap/uncopy/releases).
+The first crates.io publication is planned for 0.6.0-alpha.3; see the
+[publication guide](docs/publishing.md) for registry status and release instructions.
 
 ### Scan a library
 
@@ -122,7 +123,7 @@ Add the core crate as a Git dependency:
 
 ```toml
 [dependencies]
-uncopy-core = { git = "https://github.com/uberfap/uncopy.git", tag = "v0.6.0-alpha.2" }
+uncopy-core = { git = "https://github.com/uberfap/uncopy.git", tag = "v0.6.0-alpha.3" }
 ```
 
 ```rust
@@ -168,6 +169,8 @@ cargo doc --locked -p uncopy-core --no-deps --open
 - [Legacy native GUI](docs/desktop-gui.md)
 - [Benchmarks and evidence evaluation](tools/README.md)
 - [Contribution and release workflow](CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)
+- [Crate publication](docs/publishing.md)
 
 ## Development
 
@@ -183,7 +186,7 @@ cargo test --locked --workspace
 With FFmpeg and ffprobe installed, run the generated-media regression suite:
 
 ```sh
-cargo test --locked -p uncopy-cli --test excerpts -- --ignored --nocapture
+cargo test --locked -p uncopy --test excerpts -- --ignored --nocapture
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
