@@ -112,6 +112,9 @@ struct OutputArgs {
     /// Write all evidence to a new UTF-8 JSON file (never overwrite).
     #[arg(long, value_name = "FILE")]
     json_report: Option<PathBuf>,
+    /// Experimental high-resolution evidence for the top-ranked alignment of each direct pair.
+    #[arg(long, requires = "json_report", value_name = "FILE")]
+    detail_report: Option<PathBuf>,
 }
 
 #[derive(Args, Clone)]
@@ -412,6 +415,19 @@ fn find_excerpts(
             return ExitCode::FAILURE;
         }
         println!("JSON evidence written to {}", progress::display_path(&path));
+    }
+    if let Some(path) = output.detail_report {
+        match reporting::detail_export(&path, &report, execution.jobs().min(8)) {
+            Ok(true) => println!("Detail evidence written to {}", progress::display_path(&path)),
+            Ok(false) => {
+                eprintln!("uncopy: detail verification incomplete; partial measurements exported.");
+                return ExitCode::FAILURE;
+            }
+            Err(error) => {
+                eprintln!("uncopy: detail export failed: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
     }
     status
 }

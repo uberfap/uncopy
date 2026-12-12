@@ -602,3 +602,19 @@ log, and a log write failure is reported with nonzero exit status.
 See [tools/README.md](tools/README.md) for exact JSON evidence comparison,
 per-cadence performance telemetry, and interval precision/recall against
 independently annotated video pairs. These tools require Python 3 only.
+
+
+### Experimental native detail verification
+
+Add `--detail-report detail-native.json` alongside `--json-report evidence.json`
+to a `find-excerpts` scan. The optional stage checks the top-ranked candidate
+of each direct pair using up to seven recorded timestamp pairs at 128×128,
+signed edge cosine and RGB MAE. Weak baseline agreement below 0.6 triggers
+five shared timing corrections; selection uses alternating calibration frames
+and separate held-out frames. The original report and cache remain unchanged.
+The new sidecar uses zero-based match indices into the evidence report from
+the same invocation. No threshold rejects candidates, and no confidence
+probability is implied. Overlay hypotheses are unsupported; incomplete or
+undefined measurements are reported explicitly and produce a nonzero exit.
+FFmpeg seeks are approximate. At most eight detail workers run concurrently;
+this extra stage is intentionally opt-in and may be slow on long-GOP footage.

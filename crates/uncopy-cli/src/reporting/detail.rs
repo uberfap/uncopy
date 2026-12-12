@@ -1,0 +1,99 @@
+//! Separate opt-in sidecar: existing schema-1 matching records stay untouched.
+use super::{groups, number, quoted};
+use std::{
+    fs::OpenOptions,
+    io::{self, BufWriter, Write},
+    path::Path,
+};
+use uncopy_core::{DetailSample, ExcerptReport, verify_detail};
+
+fn optional(v: Option<f64>) -> String {
+    v.map_or_else(|| "null".into(), number)
+}
+
+fn samples_json(out: &mut impl Write, samples: &[DetailSample]) -> io::Result<()> {
+    write!(out, "[")?;
+    for (i, s) in samples.iter().enumerate() {
+        if i > 0 {
+            write!(out, ",")?;
+        }
+        write!(
+            out,
+            "{{\"left_time\":{},\"right_time\":{},\"rgb_mae_128\":{},\"gradient_cosine\":{}}}",
+            number(s.left_time), number(s.right_time), number(s.rgb_mae), optional(s.gradient_cosine)
+        )?;
+    }
+    write!(out, "]")
+}
+
+pub(crate) fn detail_export(path: &Path, report: &ExcerptReport, jobs: usize) -> io::Result<bool> {
+    let mut out = BufWriter::new(OpenOptions::new().write(true).create_new(true).open(path)?);
+    let mut indices: Vec<_> = groups::pairs(report)
+        .into_values()
+        .filter_map(|indices| indices.into_iter().min_by_key(|&i| (report.matches[i].review.pair_rank, i)))
+        .collect();
+    indices.sort_unstable();
+    println!("Detail verification: {} top-ranked direct-pair candidates; {} workers", indices.len(), jobs);
+    let completed = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for worker in 0..jobs.max(1) {
+            let indices = &indices;
+            let completed = &completed;
+            workers.push(scope.spawn(move || {
+                let mut results = Vec::new();
+                for &i in indices.iter().skip(worker).step_by(jobs.max(1)) {
+                    let m = &report.matches[i];
+                    let result = report.video_durations.get(&m.right)
+                        .ok_or_else(|| io::Error::other("missing source duration"))
+                        .and_then(|&duration| verify_detail(m, duration));
+                    let n = completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    eprintln!("Detail verification: {n}/{} (match index {i})", indices.len());
+                    results.push((i, result));
+                }
+                results
+            }));
+        }
+        workers.into_iter().flat_map(|w| w.join().expect("detail worker")).collect::<Vec<_>>()
+    });
+    let mut results = results;
+    results.sort_by_key(|(i, _)| *i);
+    writeln!(out, "{{\"schema_version\":1,\"uncopy_version\":{},\"source_match_count\":{},\"selection\":\"highest_ranked_per_direct_pair\",\"records\":[",
+        quoted(env!("CARGO_PKG_VERSION")), report.matches.len())?;
+    let mut complete = true;
+    for (j, (i, result)) in results.into_iter().enumerate() {
+        if j > 0 {
+            writeln!(out, ",")?;
+        }
+        write!(out, "{{\"match_index\":{i}")?;
+        match result {
+            Err(error) => {
+                complete = false;
+                write!(out, ",\"complete\":false,\"error\":{}}}", quoted(&error.to_string()))?;
+            }
+            Ok(e) => {
+                let ok = e.refinement_issue.is_none() && e.baseline_cosine.is_some();
+                complete &= ok;
+                write!(out, ",\"complete\":{ok},\"baseline_cosine\":{},\"baseline\":",
+                    optional(e.baseline_cosine))?;
+                samples_json(&mut out, &e.baseline)?;
+                write!(out, ",\"chosen_trial\":{},\"refinement_issue\":{},\"trials\":[",
+                    e.chosen_trial.map_or_else(|| "null".into(), |i| i.to_string()),
+                    e.refinement_issue.as_deref().map_or_else(|| "null".into(), quoted))?;
+                for (j, t) in e.trials.iter().enumerate() {
+                    if j > 0 {
+                        write!(out, ",")?;
+                    }
+                    write!(out, "{{\"offset_seconds\":{},\"calibration_cosine\":{},\"validation_cosine\":{},\"samples\":",
+                        number(t.offset_seconds), optional(t.calibration_cosine), optional(t.validation_cosine))?;
+                    samples_json(&mut out, &t.samples)?;
+                    write!(out, "}}")?;
+                }
+                write!(out, "]}}")?;
+            }
+        }
+    }
+    writeln!(out, "],\"complete\":{complete}}}")?;
+    out.flush()?;
+    Ok(complete)
+}

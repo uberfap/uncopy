@@ -30,3 +30,6 @@ pub use timelines::{
     build_library_timelines, build_timelines, scan_timelines, scan_timelines_cached,
     scan_timelines_cached_with_validation, scan_timelines_with_options,
 };
+
+mod detail;
+pub use detail::{DetailEvidence, DetailSample, DetailTrial, verify_detail};
