@@ -141,3 +141,24 @@ count and worker count bound the experiment; avoid untrusted reports,
 which specify local files to decode. A negative candidate does not establish
 a negative pair. Evaluate held-out labeled examples before changing matcher
 defaults.
+
+### Timing refinement for weak spatial agreement
+
+```sh
+python tools/detail_refine.py evidence.json uncopy-review.json detail-evidence.json --jobs 4 --output refined-detail.json
+```
+
+This optional follow-up selects complete baseline records with median gradient
+cosine below 0.6 (adjustable using `--max-cosine`), independent of verdict.
+The exact report-byte digest and annotation identities are checked. It reuses
+the recorded timestamp pairs, excluding any that cannot support every trial
+within the right source's duration. Five fixed right-time corrections cover
+plus/minus one matching sample period, at half-period increments. A single
+offset is chosen using alternating calibration samples; remaining samples
+are held out to test that offset against zero correction. No per-frame
+optimization is allowed. At least four common samples are required, and
+incomplete or undefined calibration trials are not used to select an offset.
+The output contains numerical diagnostics and match indices, not file paths.
+This is a timing sensitivity experiment, not evidence that the revised
+alignment is globally correct or that any particular threshold generalizes.
+It does not modify scan evidence, cache or media.
