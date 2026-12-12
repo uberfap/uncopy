@@ -96,7 +96,8 @@ impl Preview {
                 self.pending = None;
                 if !self.discard_pending && self.selected == Some(request.index) {
                     self.left = Some(left.map(|data| preview::texture(ctx, "left-frame", &data)));
-                    self.right = Some(right.map(|data| preview::texture(ctx, "right-frame", &data)));
+                    self.right =
+                        Some(right.map(|data| preview::texture(ctx, "right-frame", &data)));
                     self.shown = Some(request);
                 }
             }
@@ -120,7 +121,11 @@ impl Preview {
         // A report replacement may reuse an index. Require matching paths and
         // discard frames while switching rather than mislabeling a preview.
         self.poll(ui.ctx());
-        if self.shown.as_ref().is_some_and(|r| r.left != m.left || r.right != m.right) {
+        if self
+            .shown
+            .as_ref()
+            .is_some_and(|r| r.left != m.left || r.right != m.right)
+        {
             self.shown = None;
             self.left = None;
             self.right = None;
@@ -134,13 +139,17 @@ impl Preview {
                 ui.small(title);
                 let width = ui.available_width().max(40.0);
                 if let Some(Ok(texture)) = result {
-                    ui.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(width, width * 9.0 / 16.0)));
+                    ui.add(
+                        egui::Image::new(texture)
+                            .fit_to_exact_size(egui::vec2(width, width * 9.0 / 16.0)),
+                    );
                 } else {
                     let (rect, _) = ui.allocate_exact_size(
                         egui::vec2(width, width * 9.0 / 16.0),
                         egui::Sense::hover(),
                     );
-                    ui.painter().rect_filled(rect, 8.0, egui::Color32::from_rgb(12, 16, 23));
+                    ui.painter()
+                        .rect_filled(rect, 8.0, egui::Color32::from_rgb(12, 16, 23));
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
@@ -163,10 +172,20 @@ impl Preview {
         // Do not request exactly the exclusive end of an interval.
         let last = (end - 0.000001).max(start);
         self.time = self.time.clamp(start, last);
-        ui.add(egui::Slider::new(&mut self.time, start..=last).text("Left time").suffix(" s"));
+        ui.add(
+            egui::Slider::new(&mut self.time, start..=last)
+                .text("Left time")
+                .suffix(" s"),
+        );
         let target = self.time.mul_add(m.rate, m.offset_seconds).max(0.0);
         ui.horizontal(|ui| {
-            if ui.add_enabled(self.pending.is_none(), egui::Button::new("Load aligned frames")).clicked() {
+            if ui
+                .add_enabled(
+                    self.pending.is_none(),
+                    egui::Button::new("Load aligned frames"),
+                )
+                .clicked()
+            {
                 self.discard_pending = false;
                 self.pending = Some(preview::start(
                     preview::Request {
@@ -202,9 +221,17 @@ fn configure_style(ctx: &egui::Context) {
     style.visuals.widgets.active.bg_fill = Color32::from_rgb(41, 101, 146);
     style.spacing.item_spacing = egui::vec2(10.0, 8.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
-    style.text_styles.insert(TextStyle::Heading, FontId::new(23.0, FontFamily::Proportional));
-    style.text_styles.insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
-    style.text_styles.insert(TextStyle::Button, FontId::new(14.0, FontFamily::Proportional));
+    style.text_styles.insert(
+        TextStyle::Heading,
+        FontId::new(23.0, FontFamily::Proportional),
+    );
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
+    style.text_styles.insert(
+        TextStyle::Button,
+        FontId::new(14.0, FontFamily::Proportional),
+    );
     ctx.set_style(style);
 }
 
@@ -310,7 +337,9 @@ impl eframe::App for App {
             .default_width(275.0)
             .show(ctx, |ui| {
                 ui.heading("Library");
-                ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Search file paths…"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter).hint_text("Search file paths…"),
+                );
                 let filter = self.filter.to_lowercase();
                 let visible: Vec<_> = e
                     .pairs

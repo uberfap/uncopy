@@ -202,14 +202,19 @@ mod tests {
     #[test]
     #[ignore = "requires FFmpeg"]
     fn generated_frame_preview() {
-        let path = std::env::temp_dir().join(format!(
-            "uncopy-preview-{}.mp4",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir().join(format!("uncopy-preview-{}.mp4", std::process::id()));
         let status = Command::new("ffmpeg")
             .args([
-                "-nostdin", "-v", "error", "-n", "-f", "lavfi", "-i",
-                "testsrc2=size=96x64:rate=8:duration=1", "-c:v", "mpeg4",
+                "-nostdin",
+                "-v",
+                "error",
+                "-n",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=96x64:rate=8:duration=1",
+                "-c:v",
+                "mpeg4",
             ])
             .arg(&path)
             .status()
