@@ -3992,6 +3992,15 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "uncopy-core",
+ "uncopy-review",
+]
+
+[[package]]
+name = "uncopy-review"
+version = "0.6.0-alpha.3"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

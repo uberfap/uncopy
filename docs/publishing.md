@@ -18,7 +18,7 @@ already published version.
 3. In a clean checkout of the released tag, use the current stable toolchain:
 
 ```sh
-cargo package --workspace --locked
+cargo package -p uncopy-core -p uncopy --locked
 cargo publish --locked -p uncopy-core --dry-run
 cargo publish --locked -p uncopy-core
 ```

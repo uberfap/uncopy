@@ -29,7 +29,7 @@ jobs:
             esac
           done
       - name: Package and verify both workspace crates
-        run: cargo +stable package --workspace --locked
+        run: cargo +stable package -p uncopy-core -p uncopy --locked
       - name: Inspect distributable archives
         run: |
           set -eu

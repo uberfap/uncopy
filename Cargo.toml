@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/uncopy-core", "crates/uncopy-cli"]
+members = ["crates/uncopy-core", "crates/uncopy-cli", "crates/uncopy-review"]
 resolver = "3"
 
 [workspace.package]
