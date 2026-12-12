@@ -762,3 +762,8 @@ and gain adjustment with unrelated and silent negative controls. Run:
 ```sh
 cargo test --locked -p uncopy-core --test audio_search -- --ignored --nocapture
 ```
+
+The low-signal experiment reduces the absolute PCM16 RMS gate from 32 to 8;
+all spectral peak, retrieval and verification requirements are unchanged.
+Digital silence remains excluded. Low-amplitude noise may become informative,
+so measure negative controls and held-out natural audio before adoption.

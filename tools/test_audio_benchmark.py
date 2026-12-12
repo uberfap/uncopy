@@ -1,5 +1,5 @@
 import unittest
-from audio_benchmark import evaluate, signal_stats
+from audio_benchmark import evaluate, signal_stats, stratify_signal
 
 
 class AudioBenchmarkTest(unittest.TestCase):
@@ -12,9 +12,23 @@ class AudioBenchmarkTest(unittest.TestCase):
     def test_signal_statistics(self):
         import struct
         self.assertEqual(signal_stats(bytes(2048)), {"rms_pcm16": 0.0,
-                         "zero_sample_fraction": 1.0, "quiet_windows": 1, "windows": 1})
+                         "zero_sample_fraction": 1.0, "digital_silence": True,
+                         "quiet_windows": 1, "quiet_windows_rms8": 1, "windows": 1})
         loud = struct.pack("<h", 1000) * 1024
         self.assertEqual(signal_stats(loud)["quiet_windows"], 0)
+
+    def test_silence_strata_keep_unknown_separate(self):
+        def row(silent, detected):
+            s = {"digital_silence": silent}
+            return {"duration_seconds": 1.5, "detected": detected, "decode_issue": False,
+                    "diagnostics": {"reference_signal": s, "excerpt_signal": s}}
+        result = stratify_signal([row(True, False), row(False, True),
+                                 row(False, False), {"duration_seconds": 1.5,
+                                 "detected": False, "decode_issue": False}])
+        self.assertEqual(result["non_silent"]["recall"], 0.5)
+        self.assertEqual(result["digital_silence"]["cases"], 1)
+        self.assertIsNone(result["digital_silence"]["recall"])
+        self.assertEqual(result["unknown"]["cases"], 1)
 
     def test_reverse_path_order_and_duplicate_candidates(self):
         m = dict(left="excerpt-000-0.m4a", right="ref-000.wav",

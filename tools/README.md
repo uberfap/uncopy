@@ -190,3 +190,9 @@ from the unchanged verifier even when retrieval would not select them. PCM
 energy and quiet-window counts help distinguish silence from fingerprinting
 failures. The probe does not alter discovery. Only generated IDs and measurements
 are exported, and probe time is excluded from scan timing.
+
+The diagnostic summary separates exactly zero decoded PCM on both sides from
+non-silent cases and unknown/one-sided silence. Silent cases remain in the original
+all-case strata; the signal strata report non-silent recall separately. Quiet-window
+counts retain the historical RMS 32 definition and add an RMS 8 count for the
+low-signal experiment. No benchmark thresholds depend on these counts.

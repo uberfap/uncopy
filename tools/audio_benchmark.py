@@ -130,10 +130,14 @@ def signal_stats(raw):
         return None
     rms = math.sqrt(sum(v * v for v in samples) / len(samples))
     windows = [samples[i:i + 1024] for i in range(0, len(samples) - 1023, 512)]
-    quiet = sum(sum(v * v for v in w) < 1024 * 32 * 32 for w in windows)
+    energies = [sum(v * v for v in w) for w in windows]
+    quiet = sum(e < 1024 * 32 * 32 for e in energies)
     return {"rms_pcm16": round(rms, 3),
             "zero_sample_fraction": round(samples.count(0) / len(samples), 5),
-            "quiet_windows": quiet, "windows": len(windows)}
+            "digital_silence": not any(samples),
+            "quiet_windows": quiet,
+            "quiet_windows_rms8": sum(e < 1024 * 8 * 8 for e in energies),
+            "windows": len(windows)}
 
 
 def diagnose(exe, fixtures, truths, summary):
@@ -155,6 +159,36 @@ def diagnose(exe, fixtures, truths, summary):
                 wave.Error, EOFError, OSError):
             row["diagnostic_issue"] = True
         print(f"Diagnosed {row['case']}", flush=True)
+
+
+def stratify_signal(rows):
+    groups = {"non_silent": [], "digital_silence": [], "unknown": []}
+    for row in rows:
+        d = row.get("diagnostics", {})
+        ref, excerpt = d.get("reference_signal"), d.get("excerpt_signal")
+        if not ref or not excerpt:
+            kind = "unknown"
+        elif ref["digital_silence"] and excerpt["digital_silence"]:
+            kind = "digital_silence"
+        elif not ref["digital_silence"] and not excerpt["digital_silence"]:
+            kind = "non_silent"
+        else:
+            # One-sided silence may indicate an encoding/fixture issue.
+            kind = "unknown"
+        groups[kind].append(row)
+    result = {}
+    for kind, group in groups.items():
+        by_duration = {}
+        for duration, _ in VARIANTS:
+            cases = [r for r in group if r["duration_seconds"] == duration]
+            detected = sum(r["detected"] and not r["decode_issue"] for r in cases)
+            by_duration[str(duration)] = {"cases": len(cases), "detected": detected,
+                                          "recall": detected / len(cases) if cases and kind == "non_silent" else None}
+        detected = sum(r["detected"] and not r["decode_issue"] for r in group)
+        result[kind] = {"cases": len(group), "detected": detected,
+                        "recall": detected / len(group) if group and kind == "non_silent" else None,
+                        "by_duration": by_duration}
+    return result
 
 
 def main():
@@ -220,6 +254,7 @@ def main():
         summary = evaluate(report, truths)
         if args.diagnostics:
             diagnose(exe, fixtures, truths, summary)
+            summary["signal_strata"] = stratify_signal(summary["cases"])
         summary.update({"schema_version": 1, "uncopy_version": report["uncopy_version"],
                         "seed": args.seed, "requested_sources": args.sources,
                         "eligible_paths": len(paths), "attempted_sources": attempted,

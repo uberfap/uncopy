@@ -18,6 +18,8 @@ const MAX_OFFSETS: usize = 250_000;
 const MAX_HYPOTHESES: usize = 8;
 const MIN_VOTES: u32 = 8;
 const MIN_RUN: usize = 16;
+// Experimental low-signal profile. Silence still has no spectral peaks.
+const MIN_RMS: f32 = 8.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Peaks([u16; 3]);
@@ -78,7 +80,7 @@ impl Spectrum {
             re[self.reverse[i]] = v * self.window[i];
         }
         // Exclude silence/very quiet samples, not merely low peak counts.
-        if energy / (WINDOW as f32) < 32.0 * 32.0 {
+        if energy / (WINDOW as f32) < MIN_RMS * MIN_RMS {
             return Peaks::default();
         }
         let mut width = 2;
@@ -678,5 +680,12 @@ mod tests {
         let a = make(1.0);
         assert_eq!(a.0[..2], [16, 45]);
         assert!(a.agrees(make(0.5)));
+        // Gain reduction below the former 32-PCM RMS floor must not erase
+        // the spectral pattern. Very weak and silent windows remain empty.
+        let quiet = make(0.002);
+        assert!(quiet.informative());
+        assert!(a.agrees(quiet));
+        assert_eq!(make(0.0001), Peaks::default());
+        assert_eq!(make(0.0), Peaks::default());
     }
 }
