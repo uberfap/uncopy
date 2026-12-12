@@ -9,6 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod spatial;
+pub use spatial::{Geometry, SpatialEvidence};
+
 const SIDE: usize = 128;
 const BYTES: usize = SIDE * SIDE * 3;
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -34,6 +37,8 @@ pub struct DetailTrial {
 pub struct DetailEvidence {
     pub baseline: Vec<DetailSample>,
     pub baseline_cosine: Option<f64>,
+    /// Independent fixed-geometry experiment on the original baseline frames.
+    pub spatial: Option<SpatialEvidence>,
     pub trials: Vec<DetailTrial>,
     /// Index into trials; selected only by calibration evidence.
     pub chosen_trial: Option<usize>,
@@ -395,17 +400,20 @@ pub fn verify_detail_cached(
         return Err(invalid("no aligned timestamps"));
     }
     let mut left = Vec::with_capacity(times.len());
+    let mut right = Vec::with_capacity(times.len());
     let mut baseline = Vec::with_capacity(times.len());
     for &(a, b) in &times {
         let image = cache.get(&m.left, a, &lf)?;
         let other = cache.get(&m.right, b, &rf)?;
         baseline.push(sample(&image, &other, a, b));
         left.push(image);
+        right.push(other);
     }
     let baseline_cosine = median(baseline.iter().map(|s| s.gradient_cosine));
     let mut result = DetailEvidence {
         baseline,
         baseline_cosine,
+        spatial: None,
         trials: Vec::new(),
         chosen_trial: None,
         refinement_issue: None,
@@ -413,6 +421,7 @@ pub fn verify_detail_cached(
     if baseline_cosine.is_none_or(|v| v >= 0.6) {
         return Ok(result);
     }
+    result.spatial = spatial::register(&left, &right);
     let step = 1.0 / f64::from(m.sampling_hz);
     let common: Vec<_> = times
         .iter()

@@ -627,3 +627,18 @@ concurrent requests. This transient cache retains at most 2,048 RGB frames
 be retried. As with the fingerprint scan, do not modify sources during a run.
 Dynamic worker dispatch reduces idle time near the end. No permanent frame
 cache or report schema changes beyond additive sidecar metrics.
+
+Weak baseline edge agreement also triggers a bounded spatial registration
+experiment on the original decoded frame pairs (no additional FFmpeg requests).
+It searches integer right-image sampling translations of ±4 normalized pixels
+at isotropic scales of 96%, 100% and 104%, using the same fixed interior and
+stride for every hypothesis. One geometry is chosen by median signed gradient
+cosine on alternating calibration frames; the remaining frames are held out.
+The sidecar adds optional `spatial_registration` evidence with both identity
+and registered scores on the same grid, the chosen geometry and validation
+sample scores. Undefined or insufficient registration is null, not rejection.
+Geometry maps left coordinates to right sampling coordinates around the frame
+center, after the reported orientation and region normalization. Timing and
+spatial refinement are evaluated independently, not jointly optimized. Existing
+matching and baseline/detail timing measurements are unchanged. This bounded
+search does not handle arbitrary rotation, perspective or large crop changes.
