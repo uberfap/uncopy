@@ -533,7 +533,9 @@ pub fn scan_audio_intervals_with_workers(
     let workers = workers.clamp(1, MAX_WORKERS);
     let discovery_started = Instant::now();
     let mut discovery = ScanReport::default();
-    let paths = discover(roots, audio_media, &mut discovery);
+    let paths: Vec<PathBuf> = discover(roots, audio_media, &mut discovery)
+        .into_iter()
+        .collect();
     let mut report = AudioSearchReport {
         issues: discovery.issues,
         discovery_ms: discovery_started.elapsed().as_millis(),
