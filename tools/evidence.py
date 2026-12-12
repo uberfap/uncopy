@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Compare schema-1 evidence reports and evaluate exhaustively labeled pairs."""
+import argparse
+from collections import Counter, defaultdict, deque
+import json
+import math
+import sys
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def finite(value):
+    require(type(value) in (int, float) and math.isfinite(value), "expected finite number")
+    return value
+
+
+def span(value):
+    start, end = map(finite, value)
+    require(0 <= start < end, "interval must have positive duration and nonnegative start")
+    return start, end
+
+
+def pair_key(left, right):
+    require(isinstance(left, str) and isinstance(right, str) and left and right
+            and left != right, "expected two distinct nonempty report paths")
+    return tuple(sorted((left, right)))
+
+
+def interval(value):
+    return span((value["start_seconds"], value["end_seconds"]))
+
+
+def invert_transform(value):
+    return {"Rotate90Clockwise": "Rotate270Clockwise",
+            "Rotate270Clockwise": "Rotate90Clockwise"}.get(value, value)
+
+
+def alignment(left, right, a, b, rate, offset, transform=None, spatial=None):
+    key = pair_key(left, right)
+    rate, offset = finite(rate), finite(offset)
+    require(rate != 0, "alignment rate must be nonzero")
+    if left != key[0]:
+        a, b = b, a
+        rate, offset = 1 / rate, -offset / rate
+        transform = invert_transform(transform)
+    return key, (a, b, rate, offset, transform, spatial)
+
+
+def predicted(item):
+    key, align = alignment(
+        item["left"], item["right"], interval(item["left_interval"]),
+        interval(item["right_interval"]), item["rate"], item["offset_seconds"],
+        item["transform"], item["spatial_match"])
+    return key, (align, finite(item["review"]["score"]))
+
+
+def read_json(path):
+    with open(path, encoding="utf-8-sig") as file:
+        return json.load(file)
+
+
+def report_schema(report):
+    require(report["schema_version"] == 1, "unsupported report schema")
+    require(report["visual_evidence_only"] is True, "expected visual evidence report")
+    return report
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False)
+
+
+def compare(old, new):
+    """Compare evidence as multisets; never compare changed pruning counters as invariants."""
+    old, new = map(report_schema, (old, new))
+    changes = {}
+    diagnostic_changes = {}
+    for key in ("videos", "partial_videos", "timeline_recovered", "matches", "issues"):
+        def evidence(record):
+            if key == "partial_videos":
+                return {k: v for k, v in record.items() if k != "reason"}
+            if key == "issues":
+                return record["path"]
+            return record
+        if key in ("partial_videos", "issues"):
+            raw_a, raw_b = (Counter(map(canonical, r[key])) for r in (old, new))
+            if raw_a != raw_b:
+                diagnostic_changes[key] = {"removed": sum((raw_a - raw_b).values()),
+                                           "added": sum((raw_b - raw_a).values())}
+        a = Counter(canonical(evidence(x)) for x in old[key])
+        b = Counter(canonical(evidence(x)) for x in new[key])
+        removed, added = a - b, b - a
+        if removed or added:
+            changes[key] = {
+                "removed": sum(removed.values()), "added": sum(added.values()),
+                "removed_examples": [json.loads(k) for k in sorted(removed)[:3]],
+                "added_examples": [json.loads(k) for k in sorted(added)[:3]],
+            }
+    for key in ("sampling_hz", "suppressed_lookups", "suppressed_rate_groups"):
+        if old[key] != new[key]:
+            changes[key] = {"before": old[key], "after": new[key]}
+    fields = ("query_samples", "rgb_comparisons", "offset_candidates", "suppressed_lookups")
+    passes = []
+    invariant_changes = []
+    def by_hz(report):
+        rows = report["metrics"]["matching"]
+        result = {p["sampling_hz"]: p for p in rows}
+        require(len(result) == len(rows), "duplicate matching cadence")
+        return result
+    a, b = by_hz(old), by_hz(new)
+    for hz in sorted(a.keys() | b.keys()):
+        before, after = a.get(hz), b.get(hz)
+        entry = {"sampling_hz": hz, "before": before, "after": after}
+        if before is None or after is None:
+            invariant_changes.append({"sampling_hz": hz, "missing_pass": True})
+        else:
+            for field in fields:
+                if before[field] != after[field]:
+                    invariant_changes.append({"sampling_hz": hz, "field": field,
+                                              "before": before[field], "after": after[field]})
+            old_time = before["index_seconds"] + before["query_seconds"]
+            new_time = after["index_seconds"] + after["query_seconds"]
+            entry["matching_speedup"] = old_time / new_time if new_time > 0 else None
+            pruned = after.get("tree_pruned_memberships", 0)
+            leaf = after.get("tree_leaf_memberships", 0)
+            entry["pruned_membership_fraction"] = pruned / (pruned + leaf) if pruned + leaf else None
+        passes.append(entry)
+    return {"before_version": old["uncopy_version"], "after_version": new["uncopy_version"],
+            "evidence_equal": not changes, "evidence_changes": changes,
+            "diagnostic_changes": diagnostic_changes,
+            "invariant_counter_changes": invariant_changes, "matching_passes": passes,
+            "note": "Posting counters changed semantics in alpha.9; tree fractions count band memberships, not unique candidates."}
+
+
+def iou(a, b):
+    overlap = max(0, min(a[1], b[1]) - max(a[0], b[0]))
+    return overlap / ((a[1] - a[0]) + (b[1] - b[0]) - overlap)
+
+
+def compatible(pred, truth, minimum_iou, tolerance):
+    a, b, rate, offset, transform, spatial = pred
+    x, y, expected_rate, expected_offset, expected_transform, expected_spatial = truth
+    if iou(a, x) < minimum_iou or iou(b, y) < minimum_iou:
+        return False
+    if expected_transform is not None and transform != expected_transform:
+        return False
+    if expected_spatial is not None and spatial != expected_spatial:
+        return False
+    # Compare both endpoints of the common left interval, rather than raw
+    # offset (which is poorly conditioned for rate changes late in a video).
+    if rate * expected_rate <= 0:
+        return False
+    return all(abs((rate - expected_rate) * t + offset - expected_offset) <= tolerance
+               for t in (max(a[0], x[0]), min(a[1], x[1])))
+
+
+def maximum_matching(edges):
+    """Cardinality-optimal one-to-one assignment via iterative augmenting paths."""
+    owner, assigned = {}, {}
+    for root in range(len(edges)):
+        queue = deque([root])
+        seen = {root}
+        parent = {}
+        free = None
+        while queue and free is None:
+            p = queue.popleft()
+            for t in edges[p]:
+                if t in parent:
+                    continue
+                parent[t] = p
+                if t not in owner:
+                    free = t
+                    break
+                other = owner[t]
+                if other not in seen:
+                    seen.add(other)
+                    queue.append(other)
+        while free is not None:
+            p = parent[free]
+            previous = assigned.get(p)
+            owner[free] = p
+            assigned[p] = free
+            free = previous
+    return len(assigned)
+
+
+def load_labels(manifest):
+    require(manifest["schema_version"] == 1, "unsupported label schema")
+    labels = {}
+    for pair in manifest["pairs"]:
+        left, right = pair["left"], pair["right"]
+        key = pair_key(left, right)
+        require(key not in labels, "duplicate labeled pair: " + repr(key))
+        stratum = pair.get("stratum", "all")
+        require(isinstance(stratum, str) and stratum, "invalid stratum")
+        truths = []
+        for truth in pair["intervals"]:
+            _, item = alignment(left, right, span(truth["left_interval"]),
+                                span(truth["right_interval"]), truth["rate"],
+                                truth["offset_seconds"], truth.get("transform"),
+                                truth.get("spatial_match"))
+            require(item not in truths, "duplicate truth alignment: " + repr(key))
+            truths.append(item)
+        labels[key] = stratum, truths
+    require(labels, "label manifest has no pairs")
+    return labels
+
+
+def measures(counts):
+    tp, fp, fn, negatives, alerted = counts
+    return {"tp": tp, "fp": fp, "fn": fn,
+            "precision": tp / (tp + fp) if tp + fp else None,
+            "recall": tp / (tp + fn) if tp + fn else None,
+            "negative_pairs": negatives, "negative_pairs_alerted": alerted,
+            "negative_pair_false_alert_rate": alerted / negatives if negatives else None}
+
+
+def evaluate(report, manifest, thresholds, minimum_iou=0.5, tolerance=0.5):
+    report_schema(report)
+    require(0 < finite(minimum_iou) <= 1, "minimum IoU must be in (0, 1]")
+    require(finite(tolerance) >= 0, "time tolerance must be nonnegative")
+    thresholds = sorted(set(map(finite, thresholds)))
+    require(thresholds, "at least one score threshold is required")
+    labels = load_labels(manifest)
+    available = {v["path"] for v in report["videos"]}
+    incomplete = {v["path"] for v in report["partial_videos"] + report["issues"]}
+    excluded = [{"pair": key, "unavailable_paths": [p for p in key
+                 if p not in available or p in incomplete]}
+                for key in sorted(labels) if any(p not in available or p in incomplete for p in key)]
+    excluded_keys = {tuple(v["pair"]) for v in excluded}
+    predictions = defaultdict(list)
+    for match in report["matches"]:
+        key, value = predicted(match)
+        predictions[key].append(value)
+    prepared = {}
+    for key, (stratum, truths) in labels.items():
+        if key in excluded_keys:
+            continue
+        candidates = predictions[key]
+        prepared[key] = (stratum, len(truths), [
+            (score, [i for i, t in enumerate(truths) if compatible(p, t, minimum_iou, tolerance)])
+            for p, score in candidates])
+    curve = []
+    for threshold in thresholds:
+        totals = [0] * 5
+        groups = defaultdict(lambda: [0] * 5)
+        for stratum, expected, candidates in prepared.values():
+            edges = [edges for score, edges in candidates if score >= threshold]
+            tp = maximum_matching(edges)
+            counts = [tp, len(edges) - tp, expected - tp,
+                      int(expected == 0), int(expected == 0 and bool(edges))]
+            for i, value in enumerate(counts):
+                totals[i] += value
+                groups[stratum][i] += value
+        curve.append({"minimum_review_score": threshold, **measures(totals),
+                      "strata": {k: measures(v) for k, v in sorted(groups.items())}})
+    return {"version": report["uncopy_version"], "complete": not excluded,
+            "labeled_pairs": len(labels), "scored_pairs": len(prepared),
+            "excluded_pairs": excluded,
+            "unlabeled_predictions": sum(len(v) for k, v in predictions.items() if k not in labels),
+            "excluded_predictions": sum(len(predictions[k]) for k in excluded_keys),
+            "minimum_iou_each_side": minimum_iou, "time_tolerance_seconds": tolerance,
+            "curve": curve,
+            "note": "Only exhaustively labeled pairs are scored. Review score is not a probability."}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    parity = sub.add_parser("compare", help="exact evidence parity and matching telemetry")
+    parity.add_argument("baseline")
+    parity.add_argument("candidate")
+    parity.add_argument("--require-counters", action="store_true")
+    parity.add_argument("--require-diagnostics", action="store_true")
+    accuracy = sub.add_parser("evaluate", help="one-to-one interval precision/recall")
+    accuracy.add_argument("report")
+    accuracy.add_argument("labels")
+    accuracy.add_argument("--threshold", type=float, action="append")
+    accuracy.add_argument("--minimum-iou", type=float, default=0.5)
+    accuracy.add_argument("--time-tolerance", type=float, default=0.5)
+    args = parser.parse_args()
+    try:
+        if args.command == "compare":
+            result = compare(read_json(args.baseline), read_json(args.candidate))
+            ok = result["evidence_equal"] and (not args.require_counters or
+                                               not result["invariant_counter_changes"]) and (not args.require_diagnostics or
+                                               not result["diagnostic_changes"])
+        else:
+            result = evaluate(read_json(args.report), read_json(args.labels),
+                              args.threshold if args.threshold is not None else [0, 1, 2, 4, 8, 16],
+                              args.minimum_iou, args.time_tolerance)
+            ok = result["complete"]
+        print(json.dumps(result, indent=2, allow_nan=False))
+        return 0 if ok else 1
+    except (OSError, ValueError, KeyError, TypeError, OverflowError) as error:
+        print(f"evidence: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
