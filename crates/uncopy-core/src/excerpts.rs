@@ -403,11 +403,15 @@ fn decode_attempt(
         .stderr(Stdio::piped())
         .spawn()?;
     let stderr = child.stderr.take().unwrap();
-    let collected = decoder::collect_timestamps(BufReader::new(stderr), preserve_timeline, |seconds, samples| {
-        context
-            .stage
-            .video_progress(&path, duration, seconds, samples);
-    });
+    let collected = decoder::collect_timestamps(
+        BufReader::new(stderr),
+        preserve_timeline,
+        |seconds, samples| {
+            context
+                .stage
+                .video_progress(&path, duration, seconds, samples);
+        },
+    );
     if collected.is_err() {
         let _ = child.kill();
     }

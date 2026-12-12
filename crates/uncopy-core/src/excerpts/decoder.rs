@@ -109,7 +109,8 @@ pub(super) fn collect_timestamps(
         if line.contains("showinfo") && line.contains(" n:") {
             // Keep a slot for every sampled frame, including a malformed
             // timestamp. Silently dropping a slot would shift RGB alignment.
-            let number = line.split_once(" n:")
+            let number = line
+                .split_once(" n:")
                 .and_then(|(_, tail)| tail.split_whitespace().next())
                 .and_then(|value| value.parse::<usize>().ok());
             if number == Some(0) && previous_number.is_some() {
@@ -295,7 +296,9 @@ mod tests {
     #[test]
     fn malformed_showinfo_retains_timestamp_slot() {
         let input = b"[showinfo] n:0 pts_time:0\nother pts_time:123\n[showinfo] n:1 pts_time:NOPTS\n[showinfo] n:2 pts_time:0.25\n";
-        let times = collect_timestamps(&input[..], false, |_, _| {}).unwrap().times;
+        let times = collect_timestamps(&input[..], false, |_, _| {})
+            .unwrap()
+            .times;
         assert_eq!(times.len(), 3);
         assert!(times[1].is_nan());
         assert_eq!(times[2], 0.25);

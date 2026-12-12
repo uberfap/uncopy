@@ -133,24 +133,24 @@ impl Store {
         for (key, timeline_recovered) in [(retry_key, true), (key, false)] {
             let entry = self.dir.join(format!("{}.ucfp", key.to_hex()));
             match read_entry(&entry, key, path, duration, hz) {
-            Ok(clips) => {
-                identity.check(path)?;
-                stats.hits += 1;
-                if !reused_inventory {
-                    self.record(path, identity, duration, stats);
+                Ok(clips) => {
+                    identity.check(path)?;
+                    stats.hits += 1;
+                    if !reused_inventory {
+                        self.record(path, identity, duration, stats);
+                    }
+                    return Ok(Decoded {
+                        timeline_recovered,
+                        partial: None,
+                        clips,
+                        crop_source: None,
+                    });
                 }
-                return Ok(Decoded {
-                    timeline_recovered,
-                    partial: None,
-                    clips,
-                    crop_source: None,
-                });
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => stats.warnings.push(ScanIssue {
-                path: entry.clone(),
-                error,
-            }),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => stats.warnings.push(ScanIssue {
+                    path: entry.clone(),
+                    error,
+                }),
             }
         }
         // A missing/corrupt fingerprint or a new cadence needs a fresh
@@ -180,7 +180,11 @@ impl Store {
         if decoded.partial.is_some() {
             return Ok(decoded);
         }
-        let key = if decoded.timeline_recovered { retry_key } else { key };
+        let key = if decoded.timeline_recovered {
+            retry_key
+        } else {
+            key
+        };
         let entry = self.dir.join(format!("{}.ucfp", key.to_hex()));
         match write_entry(&self.dir, &entry, key, hz, &decoded.clips) {
             Ok(()) => stats.writes += 1,

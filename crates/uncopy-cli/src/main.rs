@@ -485,7 +485,10 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
         report.matches.len(),
     );
     if !report.timeline_recovered.is_empty() {
-        println!("Timeline-preserving decodes: {} (including cache hits)", report.timeline_recovered.len());
+        println!(
+            "Timeline-preserving decodes: {} (including cache hits)",
+            report.timeline_recovered.len()
+        );
         for path in &report.timeline_recovered {
             println!("  {}", progress::display_path(path));
         }

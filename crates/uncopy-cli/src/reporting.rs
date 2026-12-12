@@ -199,7 +199,9 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
     }
     writeln!(out, "],\"timeline_recovered\":[")?;
     for (i, path) in report.timeline_recovered.iter().enumerate() {
-        if i > 0 { write!(out, ",")?; }
+        if i > 0 {
+            write!(out, ",")?;
+        }
         write!(out, "{}", json_path(path))?;
     }
     writeln!(out, "],\"matches\":[")?;
