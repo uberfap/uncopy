@@ -135,3 +135,11 @@ sharpness and 8-pixel block contrast are brightness measurements, not
 quality scores. Identical thumbnails include static shots. See the
 [quality measurement notes](../README.md#inspect-sampled-video-quality-experimental)
 for sampling limits and the generated controls.
+
+### Engine verification sidecars
+
+The CLI's optional `find-excerpts --json-report evidence.json --detail-report detail.json`
+exports matching corroboration, separate from the desktop's source-quality diagnostics.
+The detail sidecar is experimental and can be inspected as JSON; the desktop does not
+yet import it. Open the original evidence report for review and playback. Do not treat
+corroboration categories as deletion decisions or calibrated probabilities.
