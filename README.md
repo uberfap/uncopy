@@ -602,3 +602,8 @@ log, and a log write failure is reported with nonzero exit status.
 See [tools/README.md](tools/README.md) for exact JSON evidence comparison,
 per-cadence performance telemetry, and interval precision/recall against
 independently annotated video pairs. These tools require Python 3 only.
+
+### Native desktop preview
+
+The experimental Rust-only UI lives in the separate `gui/` workspace.
+See [desktop GUI documentation](docs/desktop-gui.md) for scope and build instructions.

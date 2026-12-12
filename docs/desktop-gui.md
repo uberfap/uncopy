@@ -1,33 +1,34 @@
-# Desktop GUI direction
+# Native Rust desktop GUI
 
-Status: proposed, not implemented.
+Status: first evidence-browser implementation on a feature branch.
+The frontend uses egui/eframe (OpenGL renderer), serde and a native file
+dialog. No webview, JavaScript, Node or remote backend. Native windowing,
+graphics drivers and platform dialogs are still system dependencies.
 
-The next milestone should include a local desktop evidence browser, rather
-than building a second matching implementation. Keep the Rust core and CLI
-as the source of matching semantics. Begin with a report-opening workflow:
-a native file picker, pair/group browser, ranked alternatives, synchronized
-left/right timeline previews, transform metadata, partial-decode warnings
-and read-only navigation to source files. Never infer deletion safety from
-a representative or an ambiguous group.
+The GUI is in a separate Cargo workspace under `gui/`: CLI builds and
+their dependency lockfile are unaffected. From the repository root:
 
-A reasonable implementation candidate is a Tauri desktop shell with a
-Svelte/TypeScript frontend and a small Rust backend. Validate toolchain,
-packaging and video codec support on Windows before committing to that
-stack; Linux and macOS must be checked separately. Do not fetch media or
-reports remotely by default. Keep native paths and arbitrary filenames
-out of shell interpolation; JSON paths can be lossy, so avoid destructive
-operations based on report paths. For large reports, parse/index locally
-in the backend and paginate results rather than transferring the entire
-report across the UI bridge.
+    cargo run --release --manifest-path gui/Cargo.toml -- path/to/evidence.json
 
-Phase 1: open existing schema-1 evidence, browse groups and inspect clips.
-Phase 2: start scans using the existing Rust API or a structured CLI
-subprocess protocol, with progress, cooperative cancellation, partial
-results and clear errors. Do not parse human-readable progress lines as
-the long-term API.
-Phase 3: explicit review decisions and exportable annotations; no automatic
-deletion. Any future file operations require separate verification, explicit
-confirmation, and recovery design.
+Or omit the path and open a report using the native picker or drag/drop.
+The browser reads visual evidence schema 1, ignores the large
+aligned-position arrays when parsing, loads on a worker thread, reconstructs
+the same strict >0.25s overlap review groups as the CLI, and retains every
+candidate in the projected review model. Group memberships are recomputed
+instead of trusting report-supplied indices. Older ranked reports are
+supported. Only metadata and original interval ranges are displayed;
+the app does not open or modify source media or send reports remotely.
+No review group, score, or coverage is proof of duplication.
 
-GUI work should be a separate feature branch, with a reproducible build,
-fixture-based UI tests and a Windows smoke test before publication.
+The first version shows direct pairs, searchable paths, groups, ranked
+alternatives, coverage timelines, transformations, timing, RGB errors,
+ambiguity and incomplete-input/suppression warnings. It does not yet
+decode or play video, run scans, persist review decisions, or delete files.
+
+Next: local frame previews and synchronized playback using a bounded
+FFmpeg decode worker, then direct Rust core integration for scanning and
+cooperative cancellation, then review annotations and packaging.
+A Windows desktop smoke test is required before claiming usability;
+macOS and Linux display-server/driver compatibility need separate checks.
+GUI dependencies are kept separate until the desktop packaging strategy
+and compatibility contract are settled.

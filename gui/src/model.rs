@@ -1,0 +1,326 @@
+//! Local, read-only projection of schema-1 evidence. Large timestamp arrays
+//! are deliberately ignored by serde rather than retained in memory.
+use serde::Deserialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::BufReader,
+    path::Path,
+};
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Interval {
+    pub start_seconds: f64,
+    pub end_seconds: f64,
+    pub coverage: f64,
+}
+
+impl Interval {
+    fn valid(self) -> bool {
+        self.start_seconds.is_finite()
+            && self.end_seconds.is_finite()
+            && self.start_seconds >= 0.0
+            && self.end_seconds > self.start_seconds
+            && self.coverage.is_finite()
+            && (0.0..=1.000001).contains(&self.coverage)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Review {
+    pub pair_rank: usize,
+    pub score: f64,
+    pub higher_scored_overlap: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Candidate {
+    pub left: String,
+    pub right: String,
+    pub left_interval: Interval,
+    pub right_interval: Interval,
+    pub transform: String,
+    pub relationship: String,
+    pub spatial_match: String,
+    pub sampling_hz: u32,
+    pub rate: f64,
+    pub offset_seconds: f64,
+    pub mean_rgb_error: f64,
+    pub ambiguous: bool,
+    pub review: Review,
+}
+
+#[derive(Debug, Deserialize)]
+struct Video {
+    path: String,
+    duration_seconds: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct Issue {
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Raw {
+    schema_version: u32,
+    visual_evidence_only: bool,
+    uncopy_version: String,
+    sampling_hz: u32,
+    videos: Vec<Video>,
+    matches: Vec<Candidate>,
+    partial_videos: Vec<Issue>,
+    issues: Vec<Issue>,
+    suppressed_lookups: usize,
+    #[serde(default)]
+    suppressed_rate_groups: usize,
+}
+
+#[derive(Debug)]
+pub struct Group {
+    pub representative: usize,
+    pub members: Vec<usize>,
+    pub top_rank_count: usize,
+}
+
+#[derive(Debug)]
+pub struct Pair {
+    pub left: String,
+    pub right: String,
+    pub groups: Vec<Group>,
+    pub count: usize,
+    pub search: String,
+}
+
+#[derive(Debug)]
+pub struct Evidence {
+    pub version: String,
+    pub hz: u32,
+    pub videos: BTreeMap<String, f64>,
+    pub incomplete: BTreeSet<String>,
+    pub matches: Vec<Candidate>,
+    pub pairs: Vec<Pair>,
+    pub suppressed_lookups: usize,
+    pub suppressed_rate_groups: usize,
+    pub group_count: usize,
+}
+
+pub fn load(path: &Path) -> Result<Evidence, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let raw: Raw = serde_json::from_reader(BufReader::new(file)).map_err(|e| e.to_string())?;
+    build(raw)
+}
+
+fn root(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+fn join(parent: &mut [usize], size: &mut [usize], a: usize, b: usize) {
+    let (mut a, mut b) = (root(parent, a), root(parent, b));
+    if a == b {
+        return;
+    }
+    if size[a] < size[b] {
+        std::mem::swap(&mut a, &mut b);
+    }
+    parent[b] = a;
+    size[a] += size[b];
+}
+
+// Reconstruct the CLI's strict >0.25s overlap components for both old and
+// new reports. Do not trust exported membership indices from untrusted JSON.
+fn groups(matches: &[Candidate], indices: &[usize]) -> Vec<Group> {
+    let mut parent: Vec<_> = (0..indices.len()).collect();
+    let mut size = vec![1; indices.len()];
+    let mut order = parent.clone();
+    for left in [true, false] {
+        let span = |i: usize| {
+            let m = &matches[indices[i]];
+            if left {
+                m.left_interval
+            } else {
+                m.right_interval
+            }
+        };
+        order.sort_unstable_by(|&a, &b| {
+            span(a)
+                .start_seconds
+                .total_cmp(&span(b).start_seconds)
+                .then(a.cmp(&b))
+        });
+        let mut farthest: Option<(usize, f64)> = None;
+        for &i in &order {
+            let v = span(i);
+            let end = v.end_seconds - 0.25;
+            if end <= v.start_seconds {
+                continue;
+            }
+            if let Some((owner, previous_end)) = farthest
+                && v.start_seconds < previous_end
+            {
+                join(&mut parent, &mut size, owner, i);
+                if end > previous_end {
+                    farthest = Some((i, end));
+                }
+            } else {
+                farthest = Some((i, end));
+            }
+        }
+    }
+    let mut parts = BTreeMap::<usize, Vec<usize>>::new();
+    for (i, &index) in indices.iter().enumerate() {
+        parts.entry(root(&mut parent, i)).or_default().push(index);
+    }
+    let rank = |i: usize| (matches[i].review.pair_rank, i);
+    let mut groups: Vec<_> = parts
+        .into_values()
+        .map(|mut members| {
+            members.sort_unstable_by_key(|&i| rank(i));
+            let representative = members[0];
+            let top_rank_count = members
+                .iter()
+                .take_while(|&&i| rank(i).0 == rank(representative).0)
+                .count();
+            Group {
+                representative,
+                members,
+                top_rank_count,
+            }
+        })
+        .collect();
+    groups.sort_unstable_by_key(|g| rank(g.representative));
+    groups
+}
+
+fn build(raw: Raw) -> Result<Evidence, String> {
+    if raw.schema_version != 1 || !raw.visual_evidence_only {
+        return Err("Unsupported evidence format (expected visual schema 1).".into());
+    }
+    let mut videos = BTreeMap::new();
+    for v in raw.videos {
+        if v.path.is_empty()
+            || !v.duration_seconds.is_finite()
+            || v.duration_seconds <= 0.0
+            || videos.insert(v.path, v.duration_seconds).is_some()
+        {
+            return Err("Invalid or duplicate video record.".into());
+        }
+    }
+    let mut by_pair = BTreeMap::<(String, String), Vec<usize>>::new();
+    for (i, m) in raw.matches.iter().enumerate() {
+        if m.left == m.right
+            || !videos.contains_key(&m.left)
+            || !videos.contains_key(&m.right)
+            || !m.left_interval.valid()
+            || !m.right_interval.valid()
+            || m.left_interval.end_seconds > videos[&m.left] + 0.001
+            || m.right_interval.end_seconds > videos[&m.right] + 0.001
+            || !m.rate.is_finite()
+            || m.rate == 0.0
+            || !m.offset_seconds.is_finite()
+            || !m.mean_rgb_error.is_finite()
+            || !(0.0..=255.0).contains(&m.mean_rgb_error)
+            || !m.review.score.is_finite()
+            || m.review.pair_rank == 0
+            || m.sampling_hz == 0
+        {
+            return Err(format!("Invalid match record #{}.", i + 1));
+        }
+        by_pair
+            .entry((m.left.clone(), m.right.clone()))
+            .or_default()
+            .push(i);
+    }
+    let pairs: Vec<_> = by_pair
+        .into_iter()
+        .map(|((left, right), indices)| Pair {
+            groups: groups(&raw.matches, &indices),
+            count: indices.len(),
+            search: format!("{left} {right}").to_lowercase(),
+            left,
+            right,
+        })
+        .collect();
+    let group_count = pairs.iter().map(|p| p.groups.len()).sum();
+    Ok(Evidence {
+        version: raw.uncopy_version,
+        hz: raw.sampling_hz,
+        videos,
+        incomplete: raw
+            .partial_videos
+            .into_iter()
+            .chain(raw.issues)
+            .map(|i| i.path)
+            .collect(),
+        matches: raw.matches,
+        pairs,
+        suppressed_lookups: raw.suppressed_lookups,
+        suppressed_rate_groups: raw.suppressed_rate_groups,
+        group_count,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn candidate(left: [f64; 2], right: [f64; 2], rank: usize) -> serde_json::Value {
+        let span = |v: [f64; 2]| {
+            json!({"start_seconds":v[0],"end_seconds":v[1],"coverage":0.1})
+        };
+        json!({
+            "left":"a.mp4","right":"b.mp4",
+            "left_interval":span(left),"right_interval":span(right),
+            "transform":"Identity","relationship":"SharedMaterial","spatial_match":"FullFrame",
+            "sampling_hz":8,"rate":1,"offset_seconds":0,"mean_rgb_error":1,"ambiguous":true,
+            "review":{"pair_rank":rank,"score":1,"higher_scored_overlap":false},
+            "aligned_positions":[[0,0],[1,1]]
+        })
+    }
+
+    fn fixture() -> serde_json::Value {
+        json!({
+            "schema_version":1,"visual_evidence_only":true,"uncopy_version":"test","sampling_hz":8,
+            "videos":[{"path":"a.mp4","duration_seconds":40},{"path":"b.mp4","duration_seconds":40}],
+            "matches":[candidate([0.,2.],[0.,2.],2),candidate([1.,3.],[10.,12.],1),
+                       candidate([20.,22.],[11.,13.],1),candidate([21.75,23.],[30.,31.],4)],
+            "partial_videos":[{"path":"a.mp4"}],"issues":[],"suppressed_lookups":2,
+            "review_groups":[{"member_match_indices":[9999]}]
+        })
+    }
+
+    #[test]
+    fn groups_reconstruct_from_original_records() {
+        let e = build(serde_json::from_value(fixture()).unwrap()).unwrap();
+        assert_eq!(e.matches.len(), 4);
+        assert_eq!(e.group_count, 2);
+        let g = &e.pairs[0].groups[0];
+        assert_eq!(g.members, vec![1, 2, 0]);
+        assert_eq!(g.representative, 1);
+        assert_eq!(g.top_rank_count, 2);
+        assert!(e.incomplete.contains("a.mp4"));
+    }
+
+    #[test]
+    fn rejects_invalid_schema_and_interval() {
+        let mut v = fixture();
+        v["schema_version"] = json!(2);
+        assert!(build(serde_json::from_value(v).unwrap()).is_err());
+        let mut v = fixture();
+        v["matches"][0]["left_interval"]["end_seconds"] = json!(100);
+        assert!(build(serde_json::from_value(v).unwrap()).is_err());
+    }
+
+    #[test]
+    fn empty_report_is_valid() {
+        let mut v = fixture();
+        v["matches"] = json!([]);
+        let e = build(serde_json::from_value(v).unwrap()).unwrap();
+        assert!(e.pairs.is_empty());
+    }
+}
