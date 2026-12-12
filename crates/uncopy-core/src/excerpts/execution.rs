@@ -34,6 +34,11 @@ pub enum ScanProgress {
     VideoPlan {
         total_seconds: f64,
     },
+    VideoAttempt {
+        path: PathBuf,
+        duration: f64,
+        attempt: u8,
+    },
     VideoProgress {
         path: PathBuf,
         duration: f64,
@@ -44,6 +49,7 @@ pub enum ScanProgress {
         path: PathBuf,
         duration: f64,
         success: bool,
+        partial: bool,
     },
     StageFinished {
         stage: &'static str,
@@ -83,8 +89,11 @@ pub struct ScanMetrics {
     pub discovered_files: usize,
     pub fingerprint_samples: usize,
     pub source_video_seconds: f64,
-    /// Sum of observed sampled timestamp extents from actual decodes, excluding cache hits.
+    /// Sum of positive observed timestamp advances, including retries.
+    /// Forward gaps can inflate this; not unique decoded footage coverage.
     pub decoded_video_seconds: f64,
+    pub decoder_processes: usize,
+    pub decoded_samples: usize,
     /// Approximate allocated thumbnail sample buffers, not process RSS.
     /// Excludes postings, candidate maps, process overhead and decoder memory.
     pub fingerprint_bytes: usize,
@@ -97,9 +106,18 @@ pub(super) struct Stage<'a> {
     name: &'static str,
     total: usize,
     completed: Mutex<usize>,
-    decoded: Mutex<std::collections::BTreeMap<PathBuf, f64>>,
+    decoded: Mutex<std::collections::BTreeMap<PathBuf, DecodeWork>>,
     started: Instant,
     observer: Option<&'a ProgressObserver<'a>>,
+}
+
+#[derive(Default)]
+struct DecodeWork {
+    attempts: usize,
+    seconds: f64,
+    last_position: f64,
+    prior_samples: usize,
+    samples: usize,
 }
 
 impl<'a> Stage<'a> {
@@ -171,32 +189,60 @@ impl<'a> Stage<'a> {
         self.emit(ScanProgress::VideoPlan { total_seconds });
     }
 
+    pub(super) fn video_attempt(&self, path: &Path, duration: f64, attempt: u8) {
+        let mut decoded = self.decoded.lock().unwrap();
+        let work = decoded.entry(path.to_owned()).or_default();
+        work.attempts += 1;
+        work.last_position = 0.0;
+        work.prior_samples += work.samples;
+        work.samples = 0;
+        drop(decoded);
+        self.emit(ScanProgress::VideoAttempt {
+            path: path.to_owned(),
+            duration,
+            attempt,
+        });
+    }
+
     pub(super) fn video_progress(&self, path: &Path, duration: f64, seconds: f64, samples: usize) {
         if !seconds.is_finite() || seconds < 0.0 {
             return;
         }
         let seconds = seconds.min(duration);
         let mut decoded = self.decoded.lock().unwrap();
-        let last = decoded.entry(path.to_owned()).or_default();
-        *last = last.max(seconds);
+        let work = decoded.entry(path.to_owned()).or_default();
+        work.seconds += (seconds - work.last_position).max(0.0);
+        work.last_position = seconds;
+        work.samples = samples;
+        drop(decoded);
         self.emit(ScanProgress::VideoProgress {
             path: path.to_owned(),
             duration,
-            seconds: *last,
+            seconds,
             samples,
         });
     }
 
-    pub(super) fn video_complete(&self, path: &Path, duration: f64, success: bool) {
+    pub(super) fn video_complete(&self, path: &Path, duration: f64, success: bool, partial: bool) {
         self.emit(ScanProgress::VideoCompleted {
             path: path.to_owned(),
             duration,
             success,
+            partial,
         });
     }
 
-    pub(super) fn decoded_seconds(&self) -> f64 {
-        self.decoded.lock().unwrap().values().sum()
+    pub(super) fn decode_work(&self) -> (f64, usize, usize) {
+        let decoded = self.decoded.lock().unwrap();
+        decoded
+            .values()
+            .fold((0.0, 0, 0), |(seconds, attempts, samples), work| {
+                (
+                    seconds + work.seconds,
+                    attempts + work.attempts,
+                    samples + work.prior_samples + work.samples,
+                )
+            })
     }
 
     pub(super) fn finish(self) -> StageTiming {
@@ -253,6 +299,19 @@ pub(super) fn parallel_map<T: Send, R: Send>(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn retry_work_counts_both_attempts_without_stale_positions() {
+        let stage = Stage::new("decode", 1, None);
+        let path = Path::new("video");
+        stage.video_attempt(path, 100.0, 1);
+        stage.video_progress(path, 100.0, 70.0, 560);
+        stage.video_attempt(path, 100.0, 2);
+        stage.video_progress(path, 100.0, 10.0, 80);
+        assert_eq!(stage.decode_work(), (80.0, 2, 640));
+        stage.video_progress(path, 100.0, 90.0, 720);
+        assert_eq!(stage.decode_work(), (160.0, 2, 1280));
+    }
 
     #[test]
     fn bounded_workers_preserve_input_order() {

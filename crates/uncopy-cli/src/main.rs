@@ -4,6 +4,17 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+// Keep normal stdout/stderr separation while mirroring visual scan output
+// into an optional native text log. The macros are visible to submodules.
+macro_rules! println {
+    () => { crate::logging::line(false, format_args!("")) };
+    ($($arg:tt)*) => { crate::logging::line(false, format_args!($($arg)*)) };
+}
+macro_rules! eprintln {
+    () => { crate::logging::line(true, format_args!("")) };
+    ($($arg:tt)*) => { crate::logging::line(true, format_args!($($arg)*)) };
+}
+mod logging;
 mod progress;
 mod reporting;
 use uncopy_core::{
@@ -103,7 +114,7 @@ struct OutputArgs {
     json_report: Option<PathBuf>,
 }
 
-#[derive(Args, Clone, Copy)]
+#[derive(Args, Clone)]
 struct ExecutionArgs {
     /// Concurrent file workers (default: up to four logical CPUs).
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..=32))]
@@ -111,6 +122,9 @@ struct ExecutionArgs {
     /// Disable live progress on stderr; retain final performance statistics.
     #[arg(long)]
     no_progress: bool,
+    /// Mirror progress, results and diagnostics to a new UTF-8 text log.
+    #[arg(long, value_name = "FILE")]
+    log_file: Option<PathBuf>,
     /// Experimental combined scale and color conversion; separate cache identity.
     #[arg(long)]
     scale_first: bool,
@@ -146,7 +160,20 @@ impl From<HardwareArg> for HardwareAcceleration {
 }
 
 impl ExecutionArgs {
-    fn decoder(self) -> DecodeOptions {
+    fn start_log(&self) -> bool {
+        if let Some(path) = &self.log_file
+            && let Err(error) = logging::start(path)
+        {
+            eprintln!(
+                "uncopy: could not create log {}: {error}",
+                progress::display_path(path)
+            );
+            return false;
+        }
+        true
+    }
+
+    fn decoder(&self) -> DecodeOptions {
         DecodeOptions {
             scale_first: self.scale_first,
             hardware: self.hwaccel.into(),
@@ -154,13 +181,13 @@ impl ExecutionArgs {
         }
     }
 
-    fn jobs(self) -> usize {
+    fn jobs(&self) -> usize {
         self.jobs
             .map(usize::from)
             .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(4)))
     }
 
-    fn run<T>(self, scan: impl FnOnce(ScanExecution<'_>) -> T) -> T {
+    fn run<T>(&self, scan: impl FnOnce(ScanExecution<'_>) -> T) -> T {
         if self.no_progress {
             return scan(ScanExecution {
                 jobs: self.jobs(),
@@ -189,7 +216,7 @@ impl From<SamplingArg> for ExcerptSampling {
 }
 
 fn main() -> ExitCode {
-    match Cli::parse().command {
+    let status = match Cli::parse().command {
         Command::FindExcerpts {
             paths,
             sampling,
@@ -276,7 +303,12 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+    };
+    if let Err(error) = logging::finish() {
+        std::eprintln!("uncopy: native log write failed: {error}");
+        return ExitCode::FAILURE;
     }
+    status
 }
 
 fn scan_paths(paths: Vec<PathBuf>, all_files: bool) -> ExitCode {
@@ -339,6 +371,9 @@ fn find_excerpts(
     execution: ExecutionArgs,
     output: OutputArgs,
 ) -> ExitCode {
+    if !execution.start_log() {
+        return ExitCode::FAILURE;
+    }
     let validation = if fast_cache {
         CacheValidation::Fast
     } else {
@@ -556,6 +591,9 @@ fn compare_timelines(
     fast_cache: bool,
     execution: ExecutionArgs,
 ) -> ExitCode {
+    if !execution.start_log() {
+        return ExitCode::FAILURE;
+    }
     let validation = if fast_cache {
         CacheValidation::Fast
     } else {
@@ -712,8 +750,17 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
             pass.suppressed_lookups
         );
         println!(
-            "    {} posting candidates; {} exact lower-bound rejections",
+            "    {} unique postings reached; {} individual lower-bound rejections",
             pass.posting_candidates, pass.lower_bound_rejections
+        );
+        println!(
+            "    Tree: {} nodes tested; {} pruned; {} band memberships skipped; {} leaf memberships visited; {:.2} MiB estimated posting/tree buffers; {:.2} MiB view buffers",
+            pass.tree_nodes_tested,
+            pass.tree_nodes_pruned,
+            pass.tree_pruned_memberships,
+            pass.tree_leaf_memberships,
+            pass.index_bytes as f64 / (1024.0 * 1024.0),
+            pass.view_bytes as f64 / (1024.0 * 1024.0)
         );
     }
     println!(
@@ -721,8 +768,11 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
         metrics.elapsed.as_secs_f64()
     );
     println!(
-        "  Source duration: {:.1}s; observed decoded timestamp extent: {:.1}s",
-        metrics.source_video_seconds, metrics.decoded_video_seconds
+        "  Source duration: {:.1}s; cumulative positive timestamp advance: {:.1}s; {} FFmpeg decoder processes; {} sampled frames observed",
+        metrics.source_video_seconds,
+        metrics.decoded_video_seconds,
+        metrics.decoder_processes,
+        metrics.decoded_samples
     );
     println!(
         "  Fingerprint buffers: {} samples, {:.2} MiB (estimated; excludes index, FFmpeg and other memory)",

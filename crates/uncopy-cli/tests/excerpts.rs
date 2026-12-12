@@ -2017,6 +2017,16 @@ fn parallel_scan_preserves_evidence_and_cache_reuse() {
         assert_eq!(serial.query_samples, concurrent.query_samples);
         assert_eq!(serial.rgb_comparisons, concurrent.rgb_comparisons);
         assert_eq!(serial.posting_candidates, concurrent.posting_candidates);
+        assert_eq!(serial.tree_nodes_tested, concurrent.tree_nodes_tested);
+        assert_eq!(serial.tree_nodes_pruned, concurrent.tree_nodes_pruned);
+        assert_eq!(
+            serial.tree_leaf_memberships,
+            concurrent.tree_leaf_memberships
+        );
+        assert_eq!(
+            serial.tree_pruned_memberships,
+            concurrent.tree_pruned_memberships
+        );
         assert_eq!(
             serial.lower_bound_rejections,
             concurrent.lower_bound_rejections
@@ -2258,7 +2268,7 @@ fn decoder_profiles_isolate_cache_and_report_timestamp_progress() {
         .unwrap();
     assert!(output.status.success(), "{:?}", output);
     assert!(String::from_utf8_lossy(&output.stdout).contains("scale_first: true"));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("100.0% footage"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("100.0% duration-weighted work"));
 }
 
 #[cfg(unix)]
@@ -2420,6 +2430,8 @@ fn filter_graph_reinitialization_preserves_timestamps_and_cache() {
             scan_excerpts_cached_with_validation(paths, options, &cache, CacheValidation::Strict);
         assert!(report.issues.is_empty(), "{:?}", report.issues);
         assert_eq!(report.timeline_recovered.len(), 2);
+        assert_eq!(report.metrics.decoder_processes, 2);
+        assert_eq!(report.metrics.decoded_samples, 96);
         assert!(report.partial_videos.is_empty());
         assert_eq!(report.video_durations.len(), 2);
         assert_eq!(report.metrics.fingerprint_samples, 96);
@@ -2448,15 +2460,20 @@ fn filter_graph_reinitialization_preserves_timestamps_and_cache() {
         assert_eq!(warm.timeline_recovered, report.timeline_recovered);
         assert_eq!(warm.cache.as_ref().unwrap().hits, 2);
         assert_eq!(warm.cache.as_ref().unwrap().decode_attempts, 0);
+        assert_eq!(warm.metrics.decoder_processes, 0);
+        assert_eq!(warm.metrics.decoded_samples, 0);
         assert_eq!(
             format!("{:?}", warm.matches),
             format!("{:?}", report.matches)
         );
+        let log = root.join("native.log");
         let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
             .args(["find-excerpts", "--sampling", "dense", "--cache-dir"])
             .arg(&cache)
             .args(["--fast-cache", "--summary", "--json-report"])
             .arg(root.join("recovered.json"))
+            .arg("--log-file")
+            .arg(&log)
             .args(paths)
             .output()
             .unwrap();
@@ -2467,5 +2484,18 @@ fn filter_graph_reinitialization_preserves_timestamps_and_cache() {
         let recovered = recovered.split_once(']').unwrap().0;
         assert!(recovered.contains("a-change.mkv"));
         assert!(recovered.contains("b-copy.mkv"));
+        let native = std::fs::read_to_string(&log).unwrap();
+        assert!(native.contains("uncopy: Discovery"));
+        assert!(native.contains("Timeline-preserving decodes: 2"));
+        assert!(native.contains("Tree:"));
+        assert!(native.contains("JSON evidence written"));
+        let refused = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+            .args(["find-excerpts", "--log-file"])
+            .arg(&log)
+            .args(paths)
+            .output()
+            .unwrap();
+        assert!(!refused.status.success());
+        assert_eq!(std::fs::read_to_string(log).unwrap(), native);
     }
 }

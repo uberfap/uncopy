@@ -5,7 +5,7 @@ use super::*;
 /// By the triangle inequality, sum(abs(cell sums A - cell sums B))
 /// never exceeds the full pixel-wise L1 distance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Blocks([u16; 48]);
+pub(super) struct Blocks(pub(super) [u16; 48]);
 
 impl Blocks {
     pub(super) fn new(frame: &Frame) -> Self {
@@ -66,6 +66,22 @@ impl Blocks {
         })
     }
 
+    // Distance from the query to an axis-aligned descriptor box.
+    // Every member's L1 distance is at least this value.
+    pub(super) fn box_bound(&self, low: &Self, high: &Self) -> u32 {
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: feature checked and all three arrays have 48 u16 values.
+            return unsafe { box_avx2(&self.0, &low.0, &high.0) };
+        }
+        self.0
+            .iter()
+            .zip(low.0)
+            .zip(high.0)
+            .map(|((&q, l), h)| u32::from(l.saturating_sub(q)) + u32::from(q.saturating_sub(h)))
+            .sum()
+    }
+
     pub(super) fn lower_bound(&self, other: &Self) -> u32 {
         #[cfg(target_arch = "x86_64")]
         if std::arch::is_x86_feature_detected!("avx2") {
@@ -96,6 +112,36 @@ unsafe fn bound_avx2(a: &[u16; 48], b: &[u16; 48]) -> u32 {
         };
         let diff = _mm256_or_si256(_mm256_subs_epu16(x, y), _mm256_subs_epu16(y, x));
         // Cell sums are <= 4080, so differences fit signed i16.
+        total = _mm256_add_epi32(total, _mm256_madd_epi16(diff, ones));
+    }
+    let mut lanes = [0_u32; 8];
+    // SAFETY: destination contains 32 bytes.
+    unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast(), total) };
+    lanes.into_iter().sum()
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn box_avx2(q: &[u16; 48], low: &[u16; 48], high: &[u16; 48]) -> u32 {
+    use std::arch::x86_64::*;
+    let mut total = _mm256_setzero_si256();
+    let ones = _mm256_set1_epi16(1);
+    for ((q, l), h) in q
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .zip(low.as_chunks::<16>().0)
+        .zip(high.as_chunks::<16>().0)
+    {
+        // SAFETY: all blocks contain 32 bytes; unaligned loads are allowed.
+        let (q, l, h) = unsafe {
+            (
+                _mm256_loadu_si256(q.as_ptr().cast()),
+                _mm256_loadu_si256(l.as_ptr().cast()),
+                _mm256_loadu_si256(h.as_ptr().cast()),
+            )
+        };
+        let diff = _mm256_or_si256(_mm256_subs_epu16(l, q), _mm256_subs_epu16(q, h));
         total = _mm256_add_epi32(total, _mm256_madd_epi16(diff, ones));
     }
     let mut lanes = [0_u32; 8];
