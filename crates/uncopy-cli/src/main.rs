@@ -344,8 +344,12 @@ fn main() -> ExitCode {
                 println!("{:?} and {:?}: shared audio candidate", m.left, m.right);
                 println!(
                     "  Decoded audio: {:.3}s <-> {:.3}s, {:.3}s duration; {}/{} matching windows; {} offset votes",
-                    m.left_start_seconds, m.right_start_seconds, m.duration_seconds,
-                    m.matching_frames, m.compared_frames, m.landmark_votes
+                    m.left_start_seconds,
+                    m.right_start_seconds,
+                    m.duration_seconds,
+                    m.matching_frames,
+                    m.compared_frames,
+                    m.landmark_votes
                 );
             }
             for issue in &report.issues {
@@ -353,14 +357,23 @@ fn main() -> ExitCode {
             }
             println!(
                 "{} audio interval candidates; {} decoded files; {} fingerprint windows; {} indexed landmarks",
-                report.matches.len(), report.decoded_files, report.fingerprint_frames, report.indexed_landmarks
+                report.matches.len(),
+                report.decoded_files,
+                report.fingerprint_frames,
+                report.indexed_landmarks
             );
             println!(
                 "Suppressed: {} frequent-key lookups, {} excess offset votes, {} offset hypotheses",
                 report.suppressed_lookups, report.suppressed_offsets, report.suppressed_hypotheses
             );
-            println!("Audio evidence only; times relative to decoded audio, not video PTS. No deletion recommendation.");
-            if report.issues.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+            println!(
+                "Audio evidence only; times relative to decoded audio, not video PTS. No deletion recommendation."
+            );
+            if report.issues.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
         }
         Command::CompareAudio { left, right } => match uncopy_core::compare_audio(&left, &right) {
             Ok(true) => {

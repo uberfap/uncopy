@@ -34,9 +34,12 @@ impl Peaks {
         let mut used = [false; 3];
         let mut count = 0;
         for a in self.0.into_iter().filter(|&p| p != 0) {
-            if let Some(i) = other.0.iter().enumerate().position(|(i, &b)| {
-                !used[i] && b != 0 && a.abs_diff(b) <= 1
-            }) {
+            if let Some(i) = other
+                .0
+                .iter()
+                .enumerate()
+                .position(|(i, &b)| !used[i] && b != 0 && a.abs_diff(b) <= 1)
+            {
                 used[i] = true;
                 count += 1;
             }
@@ -96,8 +99,7 @@ impl Spectrum {
             }
             width *= 2;
         }
-        let power: [f32; WINDOW / 2] =
-            std::array::from_fn(|i| re[i] * re[i] + im[i] * im[i]);
+        let power: [f32; WINDOW / 2] = std::array::from_fn(|i| re[i] * re[i] + im[i] * im[i]);
         let mut top = [(0.0_f32, 0_usize); 3];
         // 125 Hz to 3.5 kHz; ignore near-DC and codec-sensitive high frequencies.
         for i in 16..448 {
@@ -148,7 +150,9 @@ fn fingerprints(mut input: impl Read, cap: usize) -> io::Result<Vec<Peaks>> {
         return Err(io::Error::other("truncated PCM sample"));
     }
     if frames.is_empty() {
-        return Err(io::Error::other("audio shorter than one fingerprint window"));
+        return Err(io::Error::other(
+            "audio shorter than one fingerprint window",
+        ));
     }
     Ok(frames)
 }
@@ -156,10 +160,34 @@ fn fingerprints(mut input: impl Read, cap: usize) -> io::Result<Vec<Peaks>> {
 fn decode(path: &Path, cap: usize) -> io::Result<Vec<Peaks>> {
     let before = path.metadata()?;
     let mut child = Command::new("ffmpeg")
-        .args(["-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file,pipe", "-i"])
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-xerror",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-i",
+        ])
         .arg(path)
-        .args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1", "-ar", "8000",
-            "-threads", "1", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"])
+        .args([
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-sn",
+            "-dn",
+            "-ac",
+            "1",
+            "-ar",
+            "8000",
+            "-threads",
+            "1",
+            "-c:a",
+            "pcm_s16le",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -181,9 +209,13 @@ fn decode(path: &Path, cap: usize) -> io::Result<Vec<Peaks>> {
         let _ = child.kill();
         let _ = child.wait();
     }
-    let frames = worker.join().map_err(|_| io::Error::other("audio fingerprint worker stopped"))??;
+    let frames = worker
+        .join()
+        .map_err(|_| io::Error::other("audio fingerprint worker stopped"))??;
     if !status?.success() {
-        return Err(io::Error::other("FFmpeg audio decode failed or first audio stream unavailable"));
+        return Err(io::Error::other(
+            "FFmpeg audio decode failed or first audio stream unavailable",
+        ));
     }
     let after = path.metadata()?;
     if before.len() != after.len() || before.modified()? != after.modified()? {
@@ -193,23 +225,51 @@ fn decode(path: &Path, cap: usize) -> io::Result<Vec<Peaks>> {
 }
 
 fn audio_media(path: &Path) -> bool {
-    path.extension().and_then(|s| s.to_str()).is_some_and(|ext| {
-        matches!(ext.to_ascii_lowercase().as_str(),
-            "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "mpg" | "mpeg" | "ts" |
-            "mts" | "m2ts" | "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" |
-            "aiff" | "alac" | "wma" | "wmv")
-    })
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "mp4"
+                    | "mkv"
+                    | "mov"
+                    | "avi"
+                    | "webm"
+                    | "m4v"
+                    | "mpg"
+                    | "mpeg"
+                    | "ts"
+                    | "mts"
+                    | "m2ts"
+                    | "mp3"
+                    | "wav"
+                    | "flac"
+                    | "m4a"
+                    | "aac"
+                    | "ogg"
+                    | "opus"
+                    | "aiff"
+                    | "alac"
+                    | "wma"
+                    | "wmv"
+            )
+        })
 }
 
 fn keys(frames: &[Peaks], i: usize) -> impl Iterator<Item = u32> + '_ {
     let anchor = frames[i];
     [2_usize, 4].into_iter().flat_map(move |lag| {
-        frames.get(i + lag).copied().into_iter().flat_map(move |target| {
-            target.0.into_iter().take(2).filter_map(move |p| {
-                (anchor.informative() && target.informative() && p != 0)
-                    .then_some((u32::from(anchor.0[0]) << 10) | (u32::from(p) << 2) | u32::from(lag == 4))
+        frames
+            .get(i + lag)
+            .copied()
+            .into_iter()
+            .flat_map(move |target| {
+                target.0.into_iter().take(2).filter_map(move |p| {
+                    (anchor.informative() && target.informative() && p != 0).then_some(
+                        (u32::from(anchor.0[0]) << 10) | (u32::from(p) << 2) | u32::from(lag == 4),
+                    )
+                })
             })
-        })
     })
 }
 
@@ -269,7 +329,11 @@ fn verify(left: &[Peaks], right: &[Peaks], offset: i32) -> Vec<Run> {
     let mut last = 0;
     let mut support = 0;
     let mut patterns = BTreeSet::new();
-    let finish = |start: usize, last: usize, support: usize, patterns: &BTreeSet<Peaks>, result: &mut Vec<Run>| {
+    let finish = |start: usize,
+                  last: usize,
+                  support: usize,
+                  patterns: &BTreeSet<Peaks>,
+                  result: &mut Vec<Run>| {
         let frames = last - start + 1;
         if support >= MIN_RUN && support * 4 >= frames * 3 && patterns.len() >= 4 {
             result.push(Run {
@@ -314,7 +378,11 @@ fn retrieve(clips: &[(PathBuf, Vec<Peaks>)], report: &mut AudioSearchReport) {
     let mut index = Vec::new();
     for (clip, (_, frames)) in clips.iter().enumerate() {
         for i in 0..frames.len() {
-            index.extend(keys(frames, i).map(|key| Posting { key, clip: clip as u32, frame: i as u32 }));
+            index.extend(keys(frames, i).map(|key| Posting {
+                key,
+                clip: clip as u32,
+                frame: i as u32,
+            }));
         }
     }
     index.sort_unstable();
@@ -355,7 +423,9 @@ fn retrieve(clips: &[(PathBuf, Vec<Peaks>)], report: &mut AudioSearchReport) {
         }
         for (right, mut offsets) in candidates {
             let (right_path, right_frames) = &clips[right as usize];
-            offsets.sort_unstable_by_key(|&(offset, count)| (std::cmp::Reverse(count), offset.unsigned_abs(), offset));
+            offsets.sort_unstable_by_key(|&(offset, count)| {
+                (std::cmp::Reverse(count), offset.unsigned_abs(), offset)
+            });
             report.suppressed_hypotheses += offsets.len().saturating_sub(MAX_HYPOTHESES);
             for (offset, votes) in offsets.into_iter().take(MAX_HYPOTHESES) {
                 for run in verify(frames, right_frames, offset) {
@@ -383,10 +453,15 @@ fn retrieve(clips: &[(PathBuf, Vec<Peaks>)], report: &mut AudioSearchReport) {
 /// skipped and counted. Times are not video PTS; verify audiovisual alignment
 /// separately. Constant-speed audio only; silence, short/tonal clips, pitch
 /// shifts, mixes and repetitive sound can be missed or ambiguous.
-pub fn scan_audio_intervals(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> AudioSearchReport {
+pub fn scan_audio_intervals(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+) -> AudioSearchReport {
     let mut discovery = ScanReport::default();
     let paths = discover(roots, audio_media, &mut discovery);
-    let mut report = AudioSearchReport { issues: discovery.issues, ..Default::default() };
+    let mut report = AudioSearchReport {
+        issues: discovery.issues,
+        ..Default::default()
+    };
     let mut clips = Vec::new();
     for path in paths {
         match decode(&path, MAX_FRAMES - report.fingerprint_frames) {
@@ -407,7 +482,9 @@ mod tests {
     use super::*;
 
     fn varied(n: usize) -> Vec<Peaks> {
-        (0..n).map(|i| Peaks([20 + (i * 13 % 173) as u16, 25 + (i * 19 % 171) as u16, 220])).collect()
+        (0..n)
+            .map(|i| Peaks([20 + (i * 13 % 173) as u16, 25 + (i * 19 % 171) as u16, 220]))
+            .collect()
     }
 
     #[test]
@@ -422,9 +499,16 @@ mod tests {
         ];
         let mut report = AudioSearchReport::default();
         retrieve(&clips, &mut report);
-        assert!(report.matches.iter().any(|m| m.left == Path::new("source") && m.right == Path::new("excerpt") &&
-            (m.left_start_seconds - 33.0 * 0.064).abs() < 1e-8 && m.matching_frames == 48));
-        assert!(report.matches.iter().all(|m| m.right == Path::new("excerpt")));
+        assert!(report.matches.iter().any(|m| m.left == Path::new("source")
+            && m.right == Path::new("excerpt")
+            && (m.left_start_seconds - 33.0 * 0.064).abs() < 1e-8
+            && m.matching_frames == 48));
+        assert!(
+            report
+                .matches
+                .iter()
+                .all(|m| m.right == Path::new("excerpt"))
+        );
     }
 
     #[test]
@@ -444,7 +528,10 @@ mod tests {
         let tone = vec![Peaks([20, 40, 60]); 100];
         assert!(verify(&tone, &tone, 0).is_empty());
         assert!(fingerprints(&[0_u8; WINDOW * 2][..], 0).is_err());
-        assert_eq!(fingerprints(&[0_u8; WINDOW * 2][..], 1).unwrap(), vec![Peaks::default()]);
+        assert_eq!(
+            fingerprints(&[0_u8; WINDOW * 2][..], 1).unwrap(),
+            vec![Peaks::default()]
+        );
     }
 
     #[test]
@@ -454,12 +541,12 @@ mod tests {
             for i in 0..WINDOW {
                 let angle = std::f32::consts::TAU * i as f32 / WINDOW as f32;
                 let v = ((32.0 * angle).sin() * 8000.0 + (90.0 * angle).sin() * 5000.0) * gain;
-                bytes[2*i..2*i+2].copy_from_slice(&(v as i16).to_le_bytes());
+                bytes[2 * i..2 * i + 2].copy_from_slice(&(v as i16).to_le_bytes());
             }
             Spectrum::new().peaks(&bytes)
         };
         let a = make(1.0);
-        assert_eq!(a.0[..2], [16,45]);
+        assert_eq!(a.0[..2], [16, 45]);
         assert!(a.agrees(make(0.5)));
     }
 }
