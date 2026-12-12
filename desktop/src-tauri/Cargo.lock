@@ -3983,6 +3983,7 @@ dependencies = [
 name = "uncopy-desktop"
 version = "0.6.0-alpha.2"
 dependencies = [
+ "blake3",
  "rfd",
  "serde",
  "serde_json",

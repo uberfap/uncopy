@@ -11,6 +11,7 @@ name = "uncopy"
 path = "src/main.rs"
 
 [dependencies]
+blake3 = "1"
 clap = { version = "4.5", features = ["derive"] }
 uncopy-core = { path = "../uncopy-core" }
 

@@ -12,6 +12,7 @@ license = "MIT"
 tauri-build = "2"
 
 [dependencies]
+blake3 = "1"
 tauri = "2"
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }

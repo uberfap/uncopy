@@ -20,6 +20,7 @@ struct Opened {
     report: model::Evidence,
     path: String,
     key: String,
+    evidence_hash: String,
     saved: Option<sessions::Stored>,
     nearby_review: Option<Value>,
     warning: Option<String>,
@@ -44,7 +45,7 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
         let mut reader = sessions::HashReader::new(file);
         let report = model::load_reader(BufReader::new(&mut reader))?;
-        let key = reader.finish();
+        let (key, evidence_hash) = reader.finish();
         let saved = sessions::read(&root, &key)?;
         let mut warning = None;
         let nearby_review = if saved.is_none() {
@@ -67,6 +68,7 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
             report,
             path: path.to_string_lossy().into_owned(),
             key,
+            evidence_hash,
             saved,
             nearby_review,
             warning,
@@ -88,6 +90,20 @@ async fn save_review_session(app: tauri::AppHandle, key: String, revision: u64, 
 async fn import_reviews() -> Result<Option<Value>, String> {
     let Some(file) = rfd::AsyncFileDialog::new()
         .add_filter("Review JSON", &["json"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || sessions::read_json(file.path()).map(Some))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn import_verification() -> Result<Option<Value>, String> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .add_filter("Verification sidecar JSON", &["json"])
         .pick_file()
         .await
     else {
@@ -247,6 +263,7 @@ fn main() {
             quality,
             save_review_session,
             import_reviews,
+            import_verification,
             export_reviews
         ])
         .run(tauri::generate_context!())

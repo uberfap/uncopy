@@ -20,6 +20,7 @@ pub struct Stored {
 pub struct HashReader<R> {
     inner: R,
     hash: Sha256,
+    evidence_hash: blake3::Hasher,
 }
 
 impl<R> HashReader<R> {
@@ -27,11 +28,13 @@ impl<R> HashReader<R> {
         Self {
             inner,
             hash: Sha256::new(),
+            evidence_hash: blake3::Hasher::new(),
         }
     }
 
-    pub fn finish(self) -> String {
-        self.hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    pub fn finish(self) -> (String, String) {
+        (self.hash.finalize().iter().map(|b| format!("{b:02x}")).collect(),
+         self.evidence_hash.finalize().to_hex().to_string())
     }
 }
 
@@ -39,6 +42,7 @@ impl<R: Read> Read for HashReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.inner.read(buf)?;
         self.hash.update(&buf[..n]);
+        self.evidence_hash.update(&buf[..n]);
         Ok(n)
     }
 }
@@ -126,8 +130,8 @@ mod tests {
         let mut out = Vec::new();
         a.read_to_end(&mut out).unwrap();
         b.read_to_end(&mut out).unwrap();
-        assert_eq!(a.finish(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-        assert_eq!(b.finish(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(a.finish(), ("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(), blake3::hash(b"abc").to_hex().to_string()));
+        assert_eq!(b.finish(), ("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(), blake3::hash(b"abc").to_hex().to_string()));
     }
 
     #[test]

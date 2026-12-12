@@ -444,18 +444,26 @@ fn find_excerpts(
         println!("No visual intervals found.");
     }
     let status = report_excerpt_diagnostics(&report);
-    if let Some(path) = output.json_report {
-        if let Err(error) = reporting::export(&path, &report) {
-            eprintln!(
-                "uncopy: could not export {}: {error}",
-                progress::display_path(&path)
-            );
-            return ExitCode::FAILURE;
+    let report_digest = if let Some(path) = output.json_report {
+        match reporting::export(&path, &report) {
+            Ok(digest) => {
+                println!("JSON evidence written to {}", progress::display_path(&path));
+                Some(digest)
+            }
+            Err(error) => {
+                eprintln!("uncopy: could not export {}: {error}", progress::display_path(&path));
+                return ExitCode::FAILURE;
+            }
         }
-        println!("JSON evidence written to {}", progress::display_path(&path));
-    }
+    } else {
+        None
+    };
     if let Some(path) = output.detail_report {
-        match reporting::detail_export(&path, &report, execution.jobs().min(8)) {
+        let Some(digest) = report_digest.as_deref() else {
+            eprintln!("uncopy: detail verification requires an evidence report");
+            return ExitCode::FAILURE;
+        };
+        match reporting::detail_export(&path, &report, execution.jobs().min(8), digest) {
             Ok(true) => println!(
                 "Detail evidence written to {}",
                 progress::display_path(&path)

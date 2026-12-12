@@ -188,12 +188,33 @@ fn region(v: uncopy_core::VisualRegion) -> String {
     )
 }
 
-pub(super) fn export(path: &Path, report: &ExcerptReport) -> io::Result<()> {
-    // Never truncate an existing path, even if it happens to be source media.
+struct DigestWriter<W> {
+    inner: W,
+    hash: blake3::Hasher,
+}
+
+impl<W: Write> Write for DigestWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(bytes)?;
+        self.hash.update(&bytes[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+pub(super) fn export(path: &Path, report: &ExcerptReport) -> io::Result<String> {
+    // Hash the exact emitted bytes, never reopen a possibly changed report.
     let file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    let mut out = BufWriter::new(file);
+    let mut out = DigestWriter {
+        inner: BufWriter::new(file),
+        hash: blake3::Hasher::new(),
+    };
     write_report(&mut out, report)?;
-    out.flush()
+    out.flush()?;
+    Ok(out.hash.finalize().to_hex().to_string())
 }
 
 fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> {
@@ -406,6 +427,14 @@ mod tests {
             union_seconds(vec![range(2.0, 5.0), range(1.0, 4.0), range(7.0, 8.0)]),
             5.0
         );
+    }
+
+    #[test]
+    fn report_digest_matches_exported_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("evidence.json");
+        let digest = export(&path, &ExcerptReport::default()).unwrap();
+        assert_eq!(digest, blake3::hash(&std::fs::read(path).unwrap()).to_hex().to_string());
     }
 
     #[test]
