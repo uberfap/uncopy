@@ -210,6 +210,30 @@ async fn audio_clip(path: String, seconds: f64, duration: f64) -> Result<tauri::
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+#[tauri::command]
+async fn quality(path: String, start: f64, end: f64) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = PathBuf::from(path);
+        if !frame::local_source(&path) {
+            return Err("Source is not an available absolute local file.".to_owned());
+        }
+        let q = uncopy_core::inspect_quality(&path, start, end).map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "width": q.width,
+            "height": q.height,
+            "samples": q.sampled_frames,
+            "sharpness": q.sharpness,
+            "blockEdges": q.block_edges,
+            "factor": q.possible_upscale,
+            "grid": q.detail_grid(),
+            "transitions": q.transitions,
+            "repeated": q.repeated,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -220,6 +244,7 @@ fn main() {
             thumbnail,
             frame_times,
             audio_clip,
+            quality,
             save_review_session,
             import_reviews,
             export_reviews

@@ -32,6 +32,8 @@
   let mapped = $derived({ ...match, offset_seconds: match.offset_seconds + delay / 1000 });
   import AudioCompare from "./AudioCompare.svelte";
   let audio = $state(false);
+  import Quality from "./Quality.svelte";
+  let quality = $state(false);
   let strips = $state(false);
   const fps = 24;
   const width = 1920, height = 1080;
@@ -500,6 +502,7 @@
       <button class="align" aria-pressed={aligned} title={(hasCrop ? "Match reported regions · " : "") + match.transform}
         onclick={toggleAlignment}>{aligned ? (hasCrop ? "Cropped & aligned" : "Aligned") : "Original"}</button>
     {/if}
+    <button class="fine" aria-pressed={quality} disabled={!start} onclick={() => quality = !quality}>Quality</button>
     <button class="fine" aria-pressed={precision} onclick={() => precision = !precision}>Fine tune</button>
     <button class="fine" aria-pressed={audio} disabled={!start} onclick={() => audio = !audio}>Audio</button>
     <button class="stripToggle" title="Dual filmstrip" disabled={!start}
@@ -508,6 +511,7 @@
       {#if expanded}<Minimize size={17} />{:else}<Maximize size={17} />{/if}
     </button>
   </div>
+  <Quality match={mapped} open={quality} />
   {#if precision}
     <div class="adjust">
       <button onclick={autoAlign} disabled={!visible || playing || busy} title="Pause on a detailed frame to estimate translation">Align B</button>

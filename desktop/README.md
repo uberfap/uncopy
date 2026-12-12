@@ -121,3 +121,17 @@ from the desktop directory with the following command.
 ```sh
 cargo test --locked --manifest-path src-tauri/Cargo.toml generated_variable_frame_rate_and_audio -- --ignored
 ```
+
+### Source quality
+
+Choose **Quality** to inspect both files over the shared time range. This
+runs on demand and uses full source frames before the viewer's crop,
+rotation or zoom. A timing adjustment changes the sampled range. Reopening
+the panel reuses results for this comparison. **Resample** reads the same
+positions again, for example after reconnecting a drive.
+
+The possible source dimensions are an integer scaling hypothesis. Edge
+sharpness and 8-pixel block contrast are brightness measurements, not
+quality scores. Identical thumbnails include static shots. See the
+[quality measurement notes](../README.md#inspect-sampled-video-quality-experimental)
+for sampling limits and the generated controls.
