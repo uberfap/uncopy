@@ -451,7 +451,10 @@ fn find_excerpts(
                 Some(digest)
             }
             Err(error) => {
-                eprintln!("uncopy: could not export {}: {error}", progress::display_path(&path));
+                eprintln!(
+                    "uncopy: could not export {}: {error}",
+                    progress::display_path(&path)
+                );
                 return ExitCode::FAILURE;
             }
         }

@@ -88,7 +88,12 @@ fn motion_json(out: &mut impl Write, m: &LocalMotionEvidence) -> io::Result<()> 
     write!(out, "]}}")
 }
 
-pub(crate) fn detail_export(path: &Path, report: &ExcerptReport, jobs: usize, digest: &str) -> io::Result<bool> {
+pub(crate) fn detail_export(
+    path: &Path,
+    report: &ExcerptReport,
+    jobs: usize,
+    digest: &str,
+) -> io::Result<bool> {
     let mut out = BufWriter::new(OpenOptions::new().write(true).create_new(true).open(path)?);
     let mut indices: Vec<_> = groups::pairs(report)
         .into_values()
@@ -149,7 +154,8 @@ pub(crate) fn detail_export(path: &Path, report: &ExcerptReport, jobs: usize, di
         out,
         "{{\"schema_version\":1,\"uncopy_version\":{},\"source_match_count\":{},\"source_report_blake3\":{},\"selection\":\"highest_ranked_per_direct_pair\",\"records\":[",
         quoted(env!("CARGO_PKG_VERSION")),
-        report.matches.len(), quoted(digest)
+        report.matches.len(),
+        quoted(digest)
     )?;
     let mut complete = true;
     for (j, (i, result)) in results.into_iter().enumerate() {

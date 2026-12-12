@@ -434,7 +434,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("evidence.json");
         let digest = export(&path, &ExcerptReport::default()).unwrap();
-        assert_eq!(digest, blake3::hash(&std::fs::read(path).unwrap()).to_hex().to_string());
+        assert_eq!(
+            digest,
+            blake3::hash(&std::fs::read(path).unwrap())
+                .to_hex()
+                .to_string()
+        );
     }
 
     #[test]
