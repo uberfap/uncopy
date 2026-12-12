@@ -4,8 +4,8 @@ use std::{
     collections::HashMap,
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
     process::{Command, Stdio},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -164,7 +164,9 @@ impl DetailFrameCache {
         let result = slot.get_or_init(|| {
             decoded = true;
             self.decodes.fetch_add(1, Relaxed);
-            decode(path, time, graph).map(Arc::new).map_err(|e| e.to_string())
+            decode(path, time, graph)
+                .map(Arc::new)
+                .map_err(|e| e.to_string())
         });
         if !decoded {
             self.hits.fetch_add(1, Relaxed);
@@ -461,22 +463,44 @@ mod tests {
     fn exact_requests_share_frames_but_distinct_geometry_does_not() {
         let cache = DetailFrameCache::default();
         let path = Path::new("fixture");
-        let a = cache.get_with(path, 1.0, "a", |_, _, _| Ok(vec![42])).unwrap();
-        let b = cache.get_with(path, 1.0, "a", |_, _, _| panic!("duplicate decode")).unwrap();
+        let a = cache
+            .get_with(path, 1.0, "a", |_, _, _| Ok(vec![42]))
+            .unwrap();
+        let b = cache
+            .get_with(path, 1.0, "a", |_, _, _| panic!("duplicate decode"))
+            .unwrap();
         assert!(Arc::ptr_eq(&a, &b));
-        let c = cache.get_with(path, 1.0, "b", |_, _, _| Ok(vec![43])).unwrap();
+        let c = cache
+            .get_with(path, 1.0, "b", |_, _, _| Ok(vec![43]))
+            .unwrap();
         assert_eq!(*c, vec![43]);
         let stats = cache.stats();
-        assert_eq!((stats.requests, stats.decodes, stats.hits, stats.retained_frames), (3, 2, 1, 2));
+        assert_eq!(
+            (
+                stats.requests,
+                stats.decodes,
+                stats.hits,
+                stats.retained_frames
+            ),
+            (3, 2, 1, 2)
+        );
     }
 
     #[test]
     fn failed_requests_are_retryable() {
         let cache = DetailFrameCache::default();
         let path = Path::new("fixture");
-        assert!(cache.get_with(path, 1.0, "a", |_, _, _| Err(io::Error::other("failure"))).is_err());
+        assert!(
+            cache
+                .get_with(path, 1.0, "a", |_, _, _| Err(io::Error::other("failure")))
+                .is_err()
+        );
         assert_eq!(cache.stats().retained_frames, 0);
-        assert!(cache.get_with(path, 1.0, "a", |_, _, _| Ok(vec![1])).is_ok());
+        assert!(
+            cache
+                .get_with(path, 1.0, "a", |_, _, _| Ok(vec![1]))
+                .is_ok()
+        );
         assert_eq!(cache.stats().decodes, 2);
     }
 
@@ -484,12 +508,18 @@ mod tests {
     fn concurrent_duplicate_requests_decode_once() {
         let cache = DetailFrameCache::default();
         std::thread::scope(|scope| {
-            let threads: Vec<_> = (0..8).map(|_| scope.spawn(|| {
-                cache.get_with(Path::new("fixture"), 1.0, "a", |_, _, _| {
-                    std::thread::sleep(Duration::from_millis(5));
-                    Ok(vec![42])
-                }).unwrap()
-            })).collect();
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        cache
+                            .get_with(Path::new("fixture"), 1.0, "a", |_, _, _| {
+                                std::thread::sleep(Duration::from_millis(5));
+                                Ok(vec![42])
+                            })
+                            .unwrap()
+                    })
+                })
+                .collect();
             for thread in threads {
                 assert_eq!(*thread.join().unwrap(), vec![42]);
             }

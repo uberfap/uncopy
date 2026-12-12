@@ -143,9 +143,19 @@ pub(crate) fn detail_export(path: &Path, report: &ExcerptReport, jobs: usize) ->
     }
     let elapsed = started.elapsed().as_secs_f64();
     let stats = cache.stats();
-    writeln!(out, "],\"complete\":{complete},\"metrics\":{{\"elapsed_seconds\":{},\"frame_requests\":{},\"decode_attempts\":{},\"cache_hits\":{},\"retained_frames\":{}}}}}",
-        number(elapsed), stats.requests, stats.decodes, stats.hits, stats.retained_frames)?;
-    println!("Detail verification finished in {elapsed:.3}s; {} frame requests, {} decode attempts, {} cache hits", stats.requests, stats.decodes, stats.hits);
+    writeln!(
+        out,
+        "],\"complete\":{complete},\"metrics\":{{\"elapsed_seconds\":{},\"frame_requests\":{},\"decode_attempts\":{},\"cache_hits\":{},\"retained_frames\":{}}}}}",
+        number(elapsed),
+        stats.requests,
+        stats.decodes,
+        stats.hits,
+        stats.retained_frames
+    )?;
+    println!(
+        "Detail verification finished in {elapsed:.3}s; {} frame requests, {} decode attempts, {} cache hits",
+        stats.requests, stats.decodes, stats.hits
+    );
     out.flush()?;
     Ok(complete)
 }
