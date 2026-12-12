@@ -480,6 +480,22 @@ higher-scored alternative; no alignments are deleted or reclassified by
 ranking. Coverage still includes all retained evidence, including ambiguous
 alternatives. No deletion safety is implied.
 
+Review groups organize competing hypotheses within each direct file pair.
+Two candidates are connected when their intervals overlap by strictly more
+than 0.25 s on either timeline; transitive connections form a group. A
+group may contain multiple genuine occurrences, disconnected coverage on
+one side, or uncertain alternatives. The representative is the lowest
+pair rank, breaking ties by original match index; ties are counted and
+all members are retained. The summary shows a representative and union
+coverage for each group. Terminal representative numbers are one-based;
+JSON schema 1 adds `review_groups` with zero-based `representative_match_index`
+and `member_match_indices` into the unchanged `matches` array, plus
+`top_rank_count`, `left_union_seconds`, and `right_union_seconds`. Groups
+are ordered by direct pair, then representative rank/index. Union coverage
+is not an envelope or proof of a unique correspondence. Grouping takes
+O(n log n) time and O(n) auxiliary space per pair; it never alters matching
+or authorizes deletion.
+
 ### Filter graph timestamp recovery
 
 FFmpeg may recreate its video filter graph when input dimensions or pixel

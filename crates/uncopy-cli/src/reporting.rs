@@ -9,6 +9,8 @@ use uncopy_core::{ExcerptReport, IntervalMatch, VisualInterval};
 
 use crate::progress::display_path;
 
+mod groups;
+
 fn union_seconds(mut intervals: Vec<VisualInterval>) -> f64 {
     intervals.sort_by(|a, b| a.start_seconds.total_cmp(&b.start_seconds));
     let mut end = 0.0_f64;
@@ -21,16 +23,17 @@ fn union_seconds(mut intervals: Vec<VisualInterval>) -> f64 {
 }
 
 pub(super) fn summary(report: &ExcerptReport) {
-    let mut pairs = BTreeMap::<_, Vec<&IntervalMatch>>::new();
-    for m in &report.matches {
-        pairs.entry((&m.left, &m.right)).or_default().push(m);
-    }
+    let pairs = groups::pairs(report);
     println!(
         "{} directly evidenced file pairs; {} interval candidates",
         pairs.len(),
         report.matches.len()
     );
-    for ((left, right), matches) in pairs {
+    let mut group_count = 0;
+    for ((left, right), indices) in pairs {
+        let groups = groups::for_pair(report, &indices);
+        group_count += groups.len();
+        let matches: Vec<_> = indices.iter().map(|&i| &report.matches[i]).collect();
         let a = union_seconds(matches.iter().map(|m| m.left_interval).collect());
         let b = union_seconds(matches.iter().map(|m| m.right_interval).collect());
         let ambiguous = matches.iter().filter(|m| m.ambiguous).count();
@@ -67,7 +70,33 @@ pub(super) fn summary(report: &ExcerptReport) {
             motion_text(best)
         );
         println!("  {}", review_text(best));
+        println!("  {} review groups (connected alternatives):", groups.len());
+        for (i, group) in groups.iter().enumerate() {
+            let m = &report.matches[group.representative];
+            println!(
+                "    Group {}: {} candidates; {} tied for top rank; union left {:.2}s, right {:.2}s",
+                i + 1,
+                group.members.len(),
+                group.top_rank_count,
+                group.left_union_seconds,
+                group.right_union_seconds
+            );
+            println!(
+                "      Representative #{}: {:?}, {:?}, left {:.2}-{:.2}s, right {:.2}-{:.2}s; pair rank {}, score {:.3}",
+                group.representative + 1,
+                m.relationship,
+                m.transform,
+                m.left_interval.start_seconds,
+                m.left_interval.end_seconds,
+                m.right_interval.start_seconds,
+                m.right_interval.end_seconds,
+                m.review.pair_rank,
+                m.review.score
+            );
+        }
     }
+    println!("{group_count} review groups across all direct pairs; every candidate retained.");
+    println!("Groups can connect transitively; representatives are review priorities, not confirmed duplicates.");
     println!("Union coverage includes ambiguous candidates, not confirmed unique correspondences.");
     println!(
         "Review scores are heuristic, not confidence probabilities. No candidate has been discarded by ranking."
@@ -255,6 +284,31 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
             write!(out, "[{},{}]", number(a), number(b))?;
         }
         write!(out, "]}}")?;
+    }
+    writeln!(out, "],\"review_groups\":[")?;
+    let mut first_group = true;
+    for indices in groups::pairs(report).into_values() {
+        for group in groups::for_pair(report, &indices) {
+            if !first_group {
+                writeln!(out, ",")?;
+            }
+            first_group = false;
+            write!(
+                out,
+                "{{\"representative_match_index\":{},\"top_rank_count\":{},\"left_union_seconds\":{},\"right_union_seconds\":{},\"member_match_indices\":[",
+                group.representative,
+                group.top_rank_count,
+                number(group.left_union_seconds),
+                number(group.right_union_seconds)
+            )?;
+            for (j, i) in group.members.iter().enumerate() {
+                if j > 0 {
+                    write!(out, ",")?;
+                }
+                write!(out, "{i}")?;
+            }
+            write!(out, "]}}")?;
+        }
     }
     writeln!(out, "],\"issues\":[")?;
     for (i, issue) in report.issues.iter().enumerate() {

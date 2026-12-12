@@ -2163,6 +2163,7 @@ fn parallel_scan_preserves_evidence_and_cache_reuse() {
     let stdout = String::from_utf8_lossy(&summary.stdout);
     assert!(stdout.contains("3 directly evidenced file pairs; 3 interval candidates"));
     assert!(stdout.contains("union coverage"));
+    assert!(stdout.contains("3 review groups across all direct pairs; every candidate retained."));
     let data = std::fs::read_to_string(&json).unwrap();
     assert!(data.contains("\"schema_version\":1"));
     assert!(data.contains("\"aligned_positions\":["));
@@ -2173,6 +2174,11 @@ fn parallel_scan_preserves_evidence_and_cache_reuse() {
     assert!(data.contains("\"one_second\":"));
     assert!(data.contains("\"pair_rank\":1"));
     assert!(data.contains("\"higher_scored_overlap\":false"));
+    assert!(data.contains("\"review_groups\":["));
+    assert!(data.contains("\"representative_match_index\":0"));
+    assert!(data.contains("\"member_match_indices\":[0]"));
+    assert!(data.contains("\"member_match_indices\":[1]"));
+    assert!(data.contains("\"member_match_indices\":[2]"));
 }
 
 #[test]
