@@ -2,9 +2,15 @@
 name = "uncopy-core"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
 license.workspace = true
 repository.workspace = true
+description = "Read-only media deduplication, visual excerpt matching and timeline comparison"
+readme = "README.md"
+documentation = "https://docs.rs/uncopy-core"
+keywords = ["deduplication", "video", "fingerprint", "ffmpeg", "media"]
+categories = ["multimedia::video", "filesystem"]
+include = ["src/**", "tests/**", "README.md", "LICENSE", "Cargo.toml"]
 
 [dependencies]
 blake3 = "1"
