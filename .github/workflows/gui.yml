@@ -3,10 +3,16 @@ on:
   push:
     paths:
       - 'gui/**'
+      - 'crates/uncopy-review/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - '.github/workflows/gui.yml'
   pull_request:
     paths:
       - 'gui/**'
+      - 'crates/uncopy-review/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - '.github/workflows/gui.yml'
   workflow_dispatch:
 permissions:
