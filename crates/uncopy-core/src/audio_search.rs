@@ -10,6 +10,9 @@ use std::{
     time::Instant,
 };
 
+mod cache;
+pub use cache::AudioCacheStats;
+
 const RATE: usize = 8000;
 const WINDOW: usize = 1024;
 const HOP: usize = 512;
@@ -326,6 +329,7 @@ pub struct AudioSearchReport {
     pub index_capacity_bytes: usize,
     pub peak_query_offsets: usize,
     pub verified_hypotheses: usize,
+    pub cache: AudioCacheStats,
 }
 
 #[derive(Debug)]
@@ -505,6 +509,21 @@ fn retrieve(clips: &[(PathBuf, Vec<Peaks>)], report: &mut AudioSearchReport) {
 pub fn scan_audio_intervals(
     roots: impl IntoIterator<Item = impl AsRef<Path>>,
 ) -> AudioSearchReport {
+    scan_audio_intervals_impl(roots, None)
+}
+
+/// Use a separate, strictly content-addressed acoustic fingerprint cache.
+pub fn scan_audio_intervals_cached(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    cache_dir: &Path,
+) -> AudioSearchReport {
+    scan_audio_intervals_impl(roots, Some(cache_dir))
+}
+
+fn scan_audio_intervals_impl(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    cache_dir: Option<&Path>,
+) -> AudioSearchReport {
     let discovery_started = Instant::now();
     let mut discovery = ScanReport::default();
     let paths = discover(roots, audio_media, &mut discovery);
@@ -514,9 +533,23 @@ pub fn scan_audio_intervals(
         ..Default::default()
     };
     let decode_started = Instant::now();
+    let store = cache_dir.and_then(|dir| match cache::Store::open(dir) {
+        Ok(store) => Some(store),
+        Err(_) => {
+            report.cache.warnings += 1;
+            None
+        }
+    });
     let mut clips = Vec::new();
     for path in paths {
-        match decode(&path, MAX_FRAMES - report.fingerprint_frames) {
+        let cap = MAX_FRAMES - report.fingerprint_frames;
+        let result = if let Some(store) = &store {
+            store.get(&path, cap, &mut report.cache)
+        } else {
+            report.cache.decode_attempts += 1;
+            decode(&path, cap)
+        };
+        match result {
             Ok(frames) => {
                 report.fingerprint_frames += frames.len();
                 report.fingerprint_capacity_bytes +=

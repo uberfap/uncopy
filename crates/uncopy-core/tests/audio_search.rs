@@ -172,3 +172,43 @@ fn failed_decode_is_reported_without_discarding_other_matches() {
         report.matches
     );
 }
+
+#[test]
+#[ignore = "requires FFmpeg"]
+fn acoustic_cache_reuses_content_and_rejects_corruption() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = dir.path().join("media");
+    let cache = dir.path().join("cache");
+    std::fs::create_dir(&media).unwrap();
+    let source = media.join("a.wav");
+    let copy = media.join("b.wav");
+    wav(&source, 42, false);
+    std::fs::copy(&source, &copy).unwrap();
+    let cold = uncopy_core::scan_audio_intervals_cached([&media], &cache);
+    assert!(cold.issues.is_empty(), "{:?}", cold.issues);
+    assert_eq!(
+        (cold.cache.misses, cold.cache.hits, cold.cache.writes),
+        (1, 1, 1)
+    );
+    let warm = uncopy_core::scan_audio_intervals_cached([&media], &cache);
+    assert!(warm.issues.is_empty(), "{:?}", warm.issues);
+    assert_eq!((warm.cache.hits, warm.cache.decode_attempts), (2, 0));
+    assert!(!cold.matches.is_empty());
+    assert_eq!(format!("{:?}", cold.matches), format!("{:?}", warm.matches));
+    let entry = std::fs::read_dir(&cache)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::write(&entry, b"corrupt").unwrap();
+    let recovered = uncopy_core::scan_audio_intervals_cached([&media], &cache);
+    assert!(recovered.issues.is_empty(), "{:?}", recovered.issues);
+    assert_eq!(recovered.cache.decode_attempts, 2);
+    assert!(recovered.cache.warnings >= 2);
+    assert_eq!(
+        format!("{:?}", warm.matches),
+        format!("{:?}", recovered.matches)
+    );
+    assert_eq!(std::fs::read(entry).unwrap(), b"corrupt");
+}

@@ -105,6 +105,9 @@ enum Command {
         /// Write independent audio evidence to a new JSON file.
         #[arg(long, value_name = "FILE")]
         json_report: Option<PathBuf>,
+        /// Reuse content-addressed acoustic fingerprints in this directory.
+        #[arg(long, value_name = "DIR")]
+        cache_dir: Option<PathBuf>,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
@@ -349,12 +352,20 @@ fn main() -> ExitCode {
             }
         }
         Command::Scan { paths, all_files } => scan_paths(paths, all_files),
-        Command::FindAudio { paths, json_report } => {
+        Command::FindAudio {
+            paths,
+            json_report,
+            cache_dir,
+        } => {
             if let Err(error) = reporting::preflight_outputs([json_report.as_deref()]) {
                 eprintln!("uncopy: {error}");
                 return ExitCode::FAILURE;
             }
-            let report = uncopy_core::scan_audio_intervals(paths);
+            let report = if let Some(dir) = cache_dir {
+                uncopy_core::scan_audio_intervals_cached(paths, &dir)
+            } else {
+                uncopy_core::scan_audio_intervals(paths)
+            };
             for m in &report.matches {
                 println!("{:?} and {:?}: shared audio candidate", m.left, m.right);
                 println!(
@@ -395,6 +406,16 @@ fn main() -> ExitCode {
                 report.index_capacity_bytes,
                 report.peak_query_offsets,
                 report.verified_hypotheses
+            );
+            println!(
+                "Audio cache: {} hits, {} misses, {} writes, {} warnings, {} decode attempts; {} source hashes ({} bytes)",
+                report.cache.hits,
+                report.cache.misses,
+                report.cache.writes,
+                report.cache.warnings,
+                report.cache.decode_attempts,
+                report.cache.source_hashes,
+                report.cache.source_bytes_hashed
             );
             println!(
                 "Audio evidence only; times relative to decoded audio, not video PTS. No deletion recommendation."

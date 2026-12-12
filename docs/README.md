@@ -818,3 +818,15 @@ peak offset-map entries per query and verified hypothesis count. Capacity
 measurements exclude allocator overhead, maps, results and child processes;
 they are not peak process RSS. Timings are observational and do not affect
 matching. Older reports without these fields remain benchmark-readable.
+
+Optional acoustic caching is available with `find-audio --cache-dir DIR`.
+Separate `.ucaf` entries are keyed by the full source BLAKE3 hash, acoustic
+fingerprint profile and FFmpeg version output. Every lookup hashes the source;
+fresh decoding is guarded by a second source hash. The reader validates size,
+window budget, key, record layout and checksum before accepting an entry.
+Writes use a temporary file and no-clobber publication. Corrupt entries are
+ignored with warnings and decoded again, but are not overwritten automatically.
+Remove a corrupt cache entry manually to restore reuse. Cache setup failure
+falls back to decoding. Cache metrics distinguish usable fingerprints
+(`decoded_files`, including hits) from actual decode attempts. Source files
+and visual caches are unchanged.
