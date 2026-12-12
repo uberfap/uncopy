@@ -26,6 +26,7 @@
 
 mod audio;
 mod exact;
+mod media_process;
 
 pub use audio::compare_audio;
 

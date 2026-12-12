@@ -35,8 +35,7 @@ fn timestamp(duration: f64, index: usize) -> f64 {
 }
 
 fn output(command: &mut Command) -> io::Result<Vec<u8>> {
-    let result = command
-        .output()
+    let result = crate::media_process::capture(command, 4096)
         .map_err(|e| io::Error::new(e.kind(), format!("{:?}: {e}", command.get_program())))?;
     if result.status.success() {
         Ok(result.stdout)
@@ -53,6 +52,8 @@ fn duration(path: &Path) -> io::Result<f64> {
             .args([
                 "-v",
                 "error",
+                "-protocol_whitelist",
+                "file",
                 "-show_entries",
                 "format=duration",
                 "-of",
@@ -77,6 +78,8 @@ fn sample(path: &Path, duration: f64) -> io::Result<Vec<Frame>> {
                         "-nostdin",
                         "-v",
                         "error",
+                        "-protocol_whitelist",
+                        "file",
                         "-ss",
                         &format!("{:.6}", timestamp(duration, i)),
                         "-i",
