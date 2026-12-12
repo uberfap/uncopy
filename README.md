@@ -2,6 +2,10 @@
 
 **Find duplicated footage, not just duplicated files.**
 
+[![CLI on crates.io](https://img.shields.io/crates/v/uncopy?label=uncopy)](https://crates.io/crates/uncopy)
+[![Core on crates.io](https://img.shields.io/crates/v/uncopy-core?label=uncopy-core)](https://crates.io/crates/uncopy-core)
+[![Downloads](https://img.shields.io/crates/d/uncopy?label=downloads)](https://crates.io/crates/uncopy)
+[![API documentation](https://docs.rs/uncopy-core/badge.svg)](https://docs.rs/uncopy-core/0.6.0-alpha.3/uncopy_core/)
 [![Release](https://img.shields.io/github/v/release/uberfap/uncopy?include_prereleases&sort=semver&label=release)](https://github.com/uberfap/uncopy/releases)
 [![Rust checks](https://github.com/uberfap/uncopy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/uberfap/uncopy/actions/workflows/ci.yml)
 [![Desktop preview](https://github.com/uberfap/uncopy/actions/workflows/desktop-preview.yml/badge.svg?branch=main)](https://github.com/uberfap/uncopy/actions/workflows/desktop-preview.yml)
@@ -41,14 +45,14 @@ comparison is supported; audio-assisted candidate retrieval is not yet available
 
 ## Quick start
 
-### Install from source
+### Install with Cargo
 
 Install current stable [Rust](https://rustup.rs/). Install
 [FFmpeg](https://ffmpeg.org/download.html) and make sure `ffmpeg` and
 `ffprobe` are on PATH for media analysis. Exact file scanning does not require FFmpeg.
 
 ```sh
-cargo install --locked --git https://github.com/uberfap/uncopy.git --tag v0.6.0-alpha.3 uncopy
+cargo install --locked uncopy --version 0.6.0-alpha.3
 uncopy --help
 ```
 
@@ -61,8 +65,8 @@ cargo install --locked --path crates/uncopy-cli
 ```
 
 Source releases are available through [GitHub Releases](https://github.com/uberfap/uncopy/releases).
-The first crates.io publication is planned for 0.6.0-alpha.3; see the
-[publication guide](docs/publishing.md) for registry status and release instructions.
+The CLI and core library are published on [crates.io](https://crates.io/crates/uncopy).
+The explicit version selects the current alpha release.
 
 ### Scan a library
 
@@ -119,11 +123,11 @@ scan. See the [desktop guide](desktop/README.md) for controls and build instruct
 
 ## Rust API
 
-Add the core crate as a Git dependency:
+Add the [core crate](https://crates.io/crates/uncopy-core) from crates.io:
 
 ```toml
 [dependencies]
-uncopy-core = { git = "https://github.com/uberfap/uncopy.git", tag = "v0.6.0-alpha.3" }
+uncopy-core = "=0.6.0-alpha.3"
 ```
 
 ```rust
@@ -145,7 +149,8 @@ fn main() {
 
 The core also exposes visual interval matching, timeline reconstruction,
 cache configuration, progress observers, audio comparison, quality analysis
-and optional detail verification. Generate API documentation locally:
+and optional detail verification. See the [API documentation](https://docs.rs/uncopy-core/0.6.0-alpha.3/uncopy_core/),
+or generate it locally:
 
 ```sh
 cargo doc --locked -p uncopy-core --no-deps --open

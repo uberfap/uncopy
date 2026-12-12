@@ -4,7 +4,12 @@ The public packages are `uncopy-core` (library) and `uncopy` (CLI).
 The desktop and legacy GUI are private Cargo packages. The directory
 `crates/uncopy-cli` is retained; the executable and all commands are unchanged.
 
-## Initial publication (owner only)
+## Initial publication (completed)
+
+Both packages were first published at 0.6.0-alpha.3 on 2026-12-12:
+[uncopy-core](https://crates.io/crates/uncopy-core) and [uncopy](https://crates.io/crates/uncopy).
+The following instructions record the initial process; do not repeat it for an
+already published version.
 
 1. Check that the names are available in the registry and that the GitHub
    release is published. Do not publish from an unreviewed development checkout.
@@ -30,8 +35,7 @@ If an upload times out, check the registry before retrying. Do not republish a
 version that already exists.
 
 Verify a fresh installation with `cargo install --locked uncopy --version 0.6.0-alpha.3`.
-After publication, update the main README to use the verified registry links
-and crates.io/docs.rs badges.
+The main README now links to the registry and API documentation.
 
 ## Subsequent releases: Trusted Publishing
 

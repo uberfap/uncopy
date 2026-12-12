@@ -4,9 +4,9 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
-## 0.6.0-alpha.3 — planned first registry release
+## 0.6.0-alpha.3 — 2026-12-12
 
-- Prepare `uncopy-core` and the CLI package `uncopy` for crates.io.
+- Publish `uncopy-core` and the CLI package `uncopy` on crates.io.
 - Rename the Cargo package `uncopy-cli` to `uncopy` without changing the executable name or CLI commands.
 - Include package-specific README and license files, a Rustdoc example and versioned core dependency.
 - Add workspace archive validation and an opt-in Trusted Publishing workflow.
