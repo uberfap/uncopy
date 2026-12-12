@@ -721,3 +721,7 @@ of generalization; the two channels can use different geometry/time mappings.
 These provisional labels are review aids only, not probabilities, verdicts,
 or deletion recommendations. The original rank and candidate set remain
 unchanged. No additional frame decoding is needed for this hint.
+
+New detail sidecars include `source_report_blake3`, the digest of the exact emitted
+main report bytes. The desktop inspector requires this binding before displaying
+verification evidence; version and match count alone are not sufficient.

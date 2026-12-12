@@ -140,6 +140,9 @@ for sampling limits and the generated controls.
 
 The CLI's optional `find-excerpts --json-report evidence.json --detail-report detail.json`
 exports matching corroboration, separate from the desktop's source-quality diagnostics.
-The detail sidecar is experimental and can be inspected as JSON; the desktop does not
-yet import it. Open the original evidence report for review and playback. Do not treat
-corroboration categories as deletion decisions or calibrated probabilities.
+Open the original evidence report, then choose **Load verification** and select its
+matching sidecar. The inspector displays gradient, timing, spatial and motion evidence
+for the verified alignment only. The exact report BLAKE3 digest is required; older
+sidecars without it must be regenerated. Imports are read-only and do not alter reviews,
+ranking or playback. Do not treat corroboration categories as deletion decisions or
+calibrated probabilities. Load the sidecar again after reopening the application.

@@ -16,6 +16,8 @@
     StickyNote,
   } from "@lucide/svelte";
   import Frames from "./Frames.svelte";
+  import { loadVerification, type Verification } from "./verification";
+  import VerificationPanel from "./VerificationPanel.svelte";
   import { nameOf, clock, sessionKey, type Report } from "./report";
   import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, label, pairFor, type Session, type Decision, type Verdict } from "./reviews";
   let warningHidden = $state(false);
@@ -29,7 +31,9 @@
   let dark = $state(matchMedia("(prefers-color-scheme: dark)").matches);
   let error = $state(""),
     key = $state("");
-  type Opened = { report: Report; path: string; key: string; saved: { revision: number; data: unknown } | null; nearby_review: unknown; warning: string | null };
+  type Opened = { report: Report; path: string; key: string; evidence_hash: string; saved: { revision: number; data: unknown } | null; nearby_review: unknown; warning: string | null };
+  let evidenceHash = $state("");
+  let verification = $state.raw<Map<number, Verification> | null>(null);
   let decisions = $state<Record<number, Decision>>({});
   let unrelated = $state<Record<number, string>>({});
   let source = $state(""), revision = $state(0), saving = $state(false), dirty = $state(false);
@@ -156,6 +160,8 @@
         }
       }
       report = next.report;
+      evidenceHash = next.evidence_hash;
+      verification = null;
       try { warningHidden = localStorage.getItem("uncopy:hide-warning:" + next.key) === "1"; } catch { warningHidden = false; }
       key = next.key;
       source = next.path;
@@ -198,6 +204,21 @@
       unrelated = { ...unrelated, [currentPair]: "" };
     }
     changed();
+  }
+  async function importDetail() {
+    if (!report || loading || importPending || discardPending) return;
+    loading = true;
+    try {
+      const raw = await invoke<unknown>("import_verification");
+      if (raw === null) return;
+      verification = loadVerification(raw, report, evidenceHash);
+      inspector = true;
+      error = "";
+    } catch (e) {
+      error = String(e);
+    } finally {
+      loading = false;
+    }
   }
   async function importFile() {
     if (!report || loading || dirty || saving || importPending) return;
@@ -277,6 +298,7 @@
       </button>
       <button disabled={!report || loading || saving || dirty || !!importPending} onclick={importFile}>Import reviews</button>
       <button disabled={!report || loading || !!importPending} onclick={exportFile}>Export reviews</button>
+      <button disabled={!report || loading || !!importPending || discardPending} onclick={importDetail}>Load verification</button>
       <div class="spacer"></div>
       <button title="Toggle appearance" onclick={() => (dark = !dark)}>
         {#if dark}<Sun size={18} />{:else}<Moon size={18} />{/if}
@@ -302,7 +324,7 @@
     {#if discardPending}
       <div class="details import-confirm">
         Close this review without saving its exported changes to local session storage? The export remains intact.
-        <div class="row"><button onclick={() => discardPending = false}>Cancel</button><button onclick={() => { discardPending = false; dirty = false; report = undefined; decisions = {}; unrelated = {}; key = ""; status = ""; error = ""; }}>Discard and close report</button></div>
+        <div class="row"><button onclick={() => discardPending = false}>Cancel</button><button onclick={() => { discardPending = false; dirty = false; report = undefined; verification = null; evidenceHash = ""; decisions = {}; unrelated = {}; key = ""; status = ""; error = ""; }}>Discard and close report</button></div>
       </div>
     {/if}
     {#if importPending}
@@ -377,7 +399,7 @@
               3,
             )} s · RGB error {match.mean_rgb_error.toFixed(2)} / 255 · Review score
             {match.review.score.toFixed(3)}
-          </div>{/if}
+          </div>{#if verification}<VerificationPanel value={verification.get(selected)} />{/if}{/if}
         {#key selected + key}<Frames {match} />{/key}
         <div class="tracks">
           {#each [match.left, match.right] as path, i}

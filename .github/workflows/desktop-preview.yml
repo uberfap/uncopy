@@ -16,7 +16,7 @@ jobs:
           node-version: 22
       - run: npm ci
         working-directory: desktop
-      - run: node --experimental-strip-types --test tests/review.test.mjs tests/playback.test.mjs
+      - run: node --experimental-strip-types --test tests/review.test.mjs tests/playback.test.mjs tests/verification.test.mjs
         working-directory: desktop
       - run: npm run build
         working-directory: desktop
