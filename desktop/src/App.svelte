@@ -18,6 +18,7 @@
   import Frames from "./Frames.svelte";
   import { nameOf, clock, sessionKey, type Report } from "./report";
   import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, label, pairFor, type Session, type Decision, type Verdict } from "./reviews";
+  let warningHidden = $state(false);
   let report = $state.raw<Report>();
   let selected = $state(0),
     position = $state(0.5),
@@ -156,6 +157,7 @@
         }
       }
       report = next.report;
+      try { warningHidden = localStorage.getItem("uncopy:hide-warning:" + next.key) === "1"; } catch { warningHidden = false; }
       key = next.key;
       source = next.path;
       revision = next.saved?.revision ?? 0;
@@ -312,12 +314,20 @@
     {/if}
     {#if report && match && pair}
       <article>
-        {#if report.incomplete.length || report.suppressed_lookups || report.suppressed_rate_groups}<p
-            role="alert"
-          >
-            Incomplete report · {report.incomplete.length} affected inputs · {report.suppressed_lookups}
-            suppressed lookups · {report.suppressed_rate_groups} suppressed rate groups
-          </p>{/if}
+        {#if report.incomplete.length || report.suppressed_lookups || report.suppressed_rate_groups}
+          {@const summary = "Incomplete report · " + report.incomplete.length + " affected inputs · " + report.suppressed_lookups.toLocaleString() + " suppressed lookups · " + report.suppressed_rate_groups.toLocaleString() + " suppressed rate groups"}
+          {#if !warningHidden}
+            <p class="row" role="alert">
+              {summary}
+              <button aria-label="Dismiss report warning" title="Dismiss for this report" onclick={() => {
+                warningHidden = true;
+                try { localStorage.setItem("uncopy:hide-warning:" + key, "1"); } catch { /* Session-only dismissal. */ }
+              }}>✕</button>
+            </p>
+          {:else if inspector}
+            <div class="details">{summary}</div>
+          {/if}
+        {/if}
         <div class="row title">
           <div>
             <h1>{match.relationship.replace(/([a-z])([A-Z])/g, "$1 $2")}</h1>
