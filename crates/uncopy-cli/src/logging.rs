@@ -13,6 +13,7 @@ struct Log {
 }
 
 static LOG: OnceLock<Mutex<Log>> = OnceLock::new();
+static TERMINAL_ERROR: Mutex<Option<io::Error>> = Mutex::new(None);
 
 pub(super) fn start(path: &Path) -> io::Result<()> {
     let file = OpenOptions::new().write(true).create_new(true).open(path)?;
@@ -36,14 +37,30 @@ pub(super) fn line(stderr: bool, args: fmt::Arguments<'_>) {
 }
 
 fn terminal(stderr: bool, args: fmt::Arguments<'_>) {
-    if stderr {
-        std::eprintln!("{args}");
+    let result = if stderr {
+        writeln!(io::stderr().lock(), "{args}")
     } else {
-        std::println!("{args}");
+        writeln!(io::stdout().lock(), "{args}")
+    };
+    if let Err(error) = result
+        && error.kind() != io::ErrorKind::BrokenPipe
+    {
+        let mut stored = TERMINAL_ERROR.lock().unwrap();
+        if stored.is_none() {
+            *stored = Some(error);
+        }
     }
 }
 
 pub(super) fn finish() -> io::Result<()> {
+    finish_log()?;
+    if let Some(error) = TERMINAL_ERROR.lock().unwrap().take() {
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn finish_log() -> io::Result<()> {
     let Some(log) = LOG.get() else {
         return Ok(());
     };

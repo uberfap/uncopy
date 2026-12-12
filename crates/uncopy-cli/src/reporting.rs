@@ -188,6 +188,43 @@ fn region(v: uncopy_core::VisualRegion) -> String {
     )
 }
 
+// Advisory preflight only: export must still use create_new to prevent a race
+// from overwriting a file created after this check. Do not reserve empty reports.
+pub(super) fn preflight_outputs<'a>(
+    paths: impl IntoIterator<Item = Option<&'a Path>>,
+) -> io::Result<()> {
+    let mut destinations = Vec::new();
+    for path in paths.into_iter().flatten() {
+        let checked = (|| {
+            match std::fs::symlink_metadata(path) {
+                Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "output already exists")),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected output filename"))?;
+            let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let parent = parent.canonicalize()?;
+            if !parent.is_dir() {
+                return Err(io::Error::new(io::ErrorKind::NotADirectory, "output parent is not a directory"));
+            }
+            let destination = parent.join(name);
+            if destinations.iter().any(|other: &std::path::PathBuf| {
+                if cfg!(windows) {
+                    other.to_string_lossy().eq_ignore_ascii_case(&destination.to_string_lossy())
+                } else {
+                    other == &destination
+                }
+            }) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "output paths collide"));
+            }
+            destinations.push(destination);
+            Ok(())
+        })();
+        checked.map_err(|error| io::Error::new(error.kind(), format!("could not prepare output {}: {error}", display_path(path))))?;
+    }
+    Ok(())
+}
+
 struct DigestWriter<W> {
     inner: W,
     hash: blake3::Hasher,
