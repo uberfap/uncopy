@@ -9,7 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod motion;
 mod spatial;
+pub use motion::{LocalMotionEvidence, MotionMeasurement, MotionTransition, verify_local_motion};
 pub use spatial::{Geometry, SpatialEvidence};
 
 const SIDE: usize = 128;

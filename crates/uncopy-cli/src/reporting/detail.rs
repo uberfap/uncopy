@@ -7,7 +7,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
     time::Instant,
 };
-use uncopy_core::{DetailFrameCache, DetailSample, ExcerptReport, verify_detail_cached};
+use uncopy_core::{DetailFrameCache, DetailSample, ExcerptReport, LocalMotionEvidence, MotionMeasurement, verify_detail_cached, verify_local_motion};
 
 fn optional(v: Option<f64>) -> String {
     v.map_or_else(|| "null".into(), number)
@@ -29,6 +29,34 @@ fn samples_json(out: &mut impl Write, samples: &[DetailSample]) -> io::Result<()
         )?;
     }
     write!(out, "]")
+}
+
+fn measurement_json(out: &mut impl Write, m: Option<&MotionMeasurement>) -> io::Result<()> {
+    if let Some(m) = m {
+        write!(out, "{{\"left_rms\":{},\"right_rms\":{},\"cosine\":{},\"relative_residual\":{},\"median_tile_cosine\":{},\"joint_tiles\":{},\"one_sided_tiles\":{},\"quiet_tiles\":{}}}",
+            number(m.left_rms), number(m.right_rms), optional(m.cosine), optional(m.relative_residual),
+            optional(m.median_tile_cosine), m.joint_tiles, m.one_sided_tiles, m.quiet_tiles)
+    } else {
+        write!(out, "null")
+    }
+}
+
+fn motion_json(out: &mut impl Write, m: &LocalMotionEvidence) -> io::Result<()> {
+    write!(out, ",\"local_motion\":{{\"dx\":{},\"dy\":{},\"scale_percent\":{},\"right_offset_seconds\":{},\"baseline_median_cosine\":{},\"corrected_median_cosine\":{},\"baseline_informative\":{},\"corrected_informative\":{},\"issue\":{},\"transitions\":[",
+        m.geometry.dx,m.geometry.dy,m.geometry.scale_percent,number(m.right_offset_seconds),
+        optional(m.baseline_median_cosine),optional(m.corrected_median_cosine),
+        m.baseline_informative,m.corrected_informative,m.issue.as_deref().map_or_else(||"null".into(),quoted))?;
+    for (i,t) in m.transitions.iter().enumerate() {
+        if i > 0 { write!(out,",")?; }
+        write!(out,"{{\"left_times\":[{},{}],\"right_times\":[{},{}],\"issue\":{},\"baseline\":",
+            number(t.left_times[0]),number(t.left_times[1]),number(t.right_times[0]),number(t.right_times[1]),
+            t.issue.as_deref().map_or_else(||"null".into(),quoted))?;
+        measurement_json(out,t.baseline.as_ref())?;
+        write!(out,",\"corrected\":")?;
+        measurement_json(out,t.corrected.as_ref())?;
+        write!(out,"}}")?;
+    }
+    write!(out,"]}}")
 }
 
 pub(crate) fn detail_export(path: &Path, report: &ExcerptReport, jobs: usize) -> io::Result<bool> {
@@ -66,7 +94,11 @@ pub(crate) fn detail_export(path: &Path, report: &ExcerptReport, jobs: usize) ->
                         .video_durations
                         .get(&m.right)
                         .ok_or_else(|| io::Error::other("missing source duration"))
-                        .and_then(|&duration| verify_detail_cached(m, duration, cache));
+                        .and_then(|&duration| {
+                            let detail = verify_detail_cached(m, duration, cache)?;
+                            let motion = verify_local_motion(m, duration, &detail, cache);
+                            Ok((detail, motion))
+                        });
                     let n = completed.fetch_add(1, Relaxed) + 1;
                     eprintln!(
                         "Detail verification: {n}/{} (match index {i})",
@@ -105,7 +137,7 @@ pub(crate) fn detail_export(path: &Path, report: &ExcerptReport, jobs: usize) ->
                     quoted(&error.to_string())
                 )?;
             }
-            Ok(e) => {
+            Ok((e, motion)) => {
                 let ok = e.refinement_issue.is_none() && e.baseline_cosine.is_some();
                 complete &= ok;
                 write!(
@@ -169,6 +201,7 @@ pub(crate) fn detail_export(path: &Path, report: &ExcerptReport, jobs: usize) ->
                 } else {
                     write!(out, ",\"spatial_registration\":null")?;
                 }
+                motion_json(&mut out, &motion)?;
                 write!(out, "}}")?;
             }
         }

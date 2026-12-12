@@ -642,3 +642,21 @@ center, after the reported orientation and region normalization. Timing and
 spatial refinement are evaluated independently, not jointly optimized. Existing
 matching and baseline/detail timing measurements are unchanged. This bounded
 search does not handle arbitrary rotation, perspective or large crop changes.
+
+The optional detail stage also exports `local_motion`: up to three short
+adjacent recorded transitions near alternating baseline anchors, with bounded
+cadence gaps (0.4–1.75 sample periods on each side after rate normalization).
+It compares signed luminance changes on a fixed interior grid after removing
+uniform brightness changes. A 4×4 tile grid reports joint motion, one-sided
+motion and quiet regions, alongside whole-grid and median active-tile cosine,
+RMS change and symmetric relative residual. RMS below 2/255 is uninformative
+rather than agreement. Baseline identity and previously selected fixed
+spatial/time corrections are evaluated independently on these transitions;
+there is no per-transition optimization. The aggregate medians exclude
+undefined values and report informative counts, so always compare support.
+Short windows can share calibration frames and approximate seeks can affect
+results. This is diagnostic change consistency, not optical flow or calibrated
+confidence. Extra adjacent-frame decoding is needed, with the same bounded
+run-local cache. Failed or unsupported motion observations are recorded
+separately and do not alter original matches or the existing detail completion
+flag. No candidate is rejected.

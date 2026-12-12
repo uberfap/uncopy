@@ -33,7 +33,7 @@ pub struct SpatialEvidence {
     pub validation_samples: Vec<f64>,
 }
 
-fn luminance(rgb: &[u8]) -> Vec<f64> {
+pub(super) fn luminance(rgb: &[u8]) -> Vec<f64> {
     rgb.as_chunks::<3>()
         .0
         .iter()
@@ -43,7 +43,7 @@ fn luminance(rgb: &[u8]) -> Vec<f64> {
         .collect()
 }
 
-fn bilinear(image: &[f64], x: f64, y: f64) -> f64 {
+pub(super) fn bilinear(image: &[f64], x: f64, y: f64) -> f64 {
     let (ix, iy) = (x.floor() as usize, y.floor() as usize);
     let (fx, fy) = (x - ix as f64, y - iy as f64);
     let i = iy * SIDE + ix;
