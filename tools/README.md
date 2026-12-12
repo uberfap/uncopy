@@ -218,3 +218,18 @@ cache telemetry. Exit status 1 means evidence differed; status 2 means an
 invalid input or output. The printed summary does not contain match or issue
 paths. Optional `--output comparison.json` writes a new file without overwriting.
 This compares two runs on the same inputs; equality is not a precision metric.
+
+## Generated acoustic quality controls
+
+```sh
+python tools/audio_controls.py --uncopy target/release/uncopy --output audio-controls.json
+```
+
+Creates nine short deterministic WAV fixtures: one known reference/excerpt
+pair and seven independent, noisy, repetitive, tonal or silent controls.
+Reports the known positive and 35 designed negative pairs separately,
+including the number of flagged pairs and candidate intervals. Missing
+decodes are excluded from the observable negative denominator and cause
+a nonzero exit; the known positive is also required. Negative rates are
+observational, not a release gate or an estimate of real-world precision.
+No private media or external recordings are needed.
