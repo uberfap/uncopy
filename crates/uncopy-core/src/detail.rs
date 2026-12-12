@@ -58,7 +58,10 @@ fn filter(region: VisualRegion, transform: VisualTransform) -> io::Result<String
     } else {
         format!(
             "format=rgb24,scale=256:256:flags=area,crop={}:{}:{}:{},scale=128:128:flags=area,setsar=1",
-            w * 4, h * 4, x * 4, y * 4
+            w * 4,
+            h * 4,
+            x * 4,
+            y * 4
         )
     };
     graph.push_str(match transform {
@@ -87,13 +90,38 @@ fn frame(path: &Path, time: f64, graph: &str) -> io::Result<Vec<u8>> {
     let seek = format!("{:.6}", (time - 0.000002).max(0.0));
     let mut child = command
         .args([
-            "-nostdin", "-hide_banner", "-v", "error", "-filter_threads", "1",
-            "-threads", "1", "-protocol_whitelist", "file", "-ss", &seek, "-i",
+            "-nostdin",
+            "-hide_banner",
+            "-v",
+            "error",
+            "-filter_threads",
+            "1",
+            "-threads",
+            "1",
+            "-protocol_whitelist",
+            "file",
+            "-ss",
+            &seek,
+            "-i",
         ])
         .arg(path)
         .args([
-            "-map", "0:V:0", "-an", "-sn", "-dn", "-frames:v", "1", "-vf", graph,
-            "-pix_fmt", "rgb24", "-threads", "1", "-f", "rawvideo", "pipe:1",
+            "-map",
+            "0:V:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-frames:v",
+            "1",
+            "-vf",
+            graph,
+            "-pix_fmt",
+            "rgb24",
+            "-threads",
+            "1",
+            "-f",
+            "rawvideo",
+            "pipe:1",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -112,7 +140,12 @@ fn frame(path: &Path, time: f64, graph: &str) -> io::Result<Vec<u8>> {
             Ok(None) if started.elapsed() < TIMEOUT => {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Ok(None) => break Err(io::Error::new(io::ErrorKind::TimedOut, "detail decode timeout")),
+            Ok(None) => {
+                break Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "detail decode timeout",
+                ));
+            }
             Err(error) => break Err(error),
         }
     };
@@ -120,7 +153,9 @@ fn frame(path: &Path, time: f64, graph: &str) -> io::Result<Vec<u8>> {
         let _ = child.kill();
         let _ = child.wait();
     }
-    let bytes = reader.join().map_err(|_| io::Error::other("detail reader failed"))??;
+    let bytes = reader
+        .join()
+        .map_err(|_| io::Error::other("detail reader failed"))??;
     if !status?.success() || bytes.len() != BYTES {
         return Err(io::Error::other("incomplete detail frame"));
     }
@@ -130,7 +165,12 @@ fn frame(path: &Path, time: f64, graph: &str) -> io::Result<Vec<u8>> {
 fn gradient_metrics(a: &[u8], b: &[u8]) -> (f64, Option<f64>) {
     debug_assert_eq!(a.len(), BYTES);
     debug_assert_eq!(b.len(), BYTES);
-    let rgb = a.iter().zip(b).map(|(&x, &y)| u64::from(x.abs_diff(y))).sum::<u64>() as f64 / BYTES as f64;
+    let rgb = a
+        .iter()
+        .zip(b)
+        .map(|(&x, &y)| u64::from(x.abs_diff(y)))
+        .sum::<u64>() as f64
+        / BYTES as f64;
     let luma = |v: &[u8]| {
         v.chunks_exact(3)
             .map(|p| 77 * i64::from(p[0]) + 150 * i64::from(p[1]) + 29 * i64::from(p[2]))
@@ -141,7 +181,13 @@ fn gradient_metrics(a: &[u8], b: &[u8]) -> (f64, Option<f64>) {
     for y in 0..SIDE {
         for x in 0..SIDE {
             let i = y * SIDE + x;
-            for j in [ (x + 1 < SIDE).then_some(i + 1), (y + 1 < SIDE).then_some(i + SIDE) ].into_iter().flatten() {
+            for j in [
+                (x + 1 < SIDE).then_some(i + 1),
+                (y + 1 < SIDE).then_some(i + SIDE),
+            ]
+            .into_iter()
+            .flatten()
+            {
                 let (u, v) = (a[j] - a[i], b[j] - b[i]);
                 aa += u * u;
                 bb += v * v;
@@ -169,12 +215,19 @@ fn median(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
 
 fn positions(positions: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let n = positions.len().min(SAMPLES);
-    (0..n).map(|i| positions[((2 * i + 1) * positions.len()) / (2 * n)]).collect()
+    (0..n)
+        .map(|i| positions[((2 * i + 1) * positions.len()) / (2 * n)])
+        .collect()
 }
 
 fn sample(a: &[u8], b: &[u8], left_time: f64, right_time: f64) -> DetailSample {
     let (rgb_mae, gradient_cosine) = gradient_metrics(a, b);
-    DetailSample { left_time, right_time, rgb_mae, gradient_cosine }
+    DetailSample {
+        left_time,
+        right_time,
+        rgb_mae,
+        gradient_cosine,
+    }
 }
 
 fn trial(offset_seconds: f64, samples: Vec<DetailSample>) -> DetailTrial {
@@ -192,7 +245,9 @@ fn choose(trials: &[DetailTrial]) -> Option<usize> {
     }
     (0..trials.len()).max_by(|&a, &b| {
         let (a, b) = (&trials[a], &trials[b]);
-        a.calibration_cosine.unwrap().total_cmp(&b.calibration_cosine.unwrap())
+        a.calibration_cosine
+            .unwrap()
+            .total_cmp(&b.calibration_cosine.unwrap())
             .then_with(|| b.offset_seconds.abs().total_cmp(&a.offset_seconds.abs()))
             .then_with(|| b.offset_seconds.total_cmp(&a.offset_seconds))
     })
@@ -204,7 +259,9 @@ fn choose(trials: &[DetailTrial]) -> Option<usize> {
 /// Seeks are approximate; results are corroboration, not calibrated confidence.
 pub fn verify_detail(m: &IntervalMatch, right_duration: f64) -> io::Result<DetailEvidence> {
     if m.overlay.is_some() {
-        return Err(invalid("overlay exclusions are not supported by detail verification"));
+        return Err(invalid(
+            "overlay exclusions are not supported by detail verification",
+        ));
     }
     if m.sampling_hz == 0 || !right_duration.is_finite() || right_duration <= 0.0 {
         return Err(invalid("invalid cadence or source duration"));
@@ -224,13 +281,19 @@ pub fn verify_detail(m: &IntervalMatch, right_duration: f64) -> io::Result<Detai
     }
     let baseline_cosine = median(baseline.iter().map(|s| s.gradient_cosine));
     let mut result = DetailEvidence {
-        baseline, baseline_cosine, trials: Vec::new(), chosen_trial: None, refinement_issue: None,
+        baseline,
+        baseline_cosine,
+        trials: Vec::new(),
+        chosen_trial: None,
+        refinement_issue: None,
     };
-    if !baseline_cosine.is_some_and(|v| v < 0.6) {
+    if baseline_cosine.is_none_or(|v| v >= 0.6) {
         return Ok(result);
     }
     let step = 1.0 / f64::from(m.sampling_hz);
-    let common: Vec<_> = times.iter().enumerate()
+    let common: Vec<_> = times
+        .iter()
+        .enumerate()
         .filter_map(|(i, &(_, b))| (b - step >= 0.0 && b + step < right_duration).then_some(i))
         .collect();
     if common.len() < 4 {
@@ -258,7 +321,9 @@ pub fn verify_detail(m: &IntervalMatch, right_duration: f64) -> io::Result<Detai
         result.trials.push(trial(shift, samples));
     }
     result.chosen_trial = choose(&result.trials);
-    if result.chosen_trial.is_none_or(|i| result.trials[i].validation_cosine.is_none())
+    if result
+        .chosen_trial
+        .is_none_or(|i| result.trials[i].validation_cosine.is_none())
         || result.trials[2].validation_cosine.is_none()
     {
         result.chosen_trial = None;
@@ -273,8 +338,10 @@ mod tests {
 
     #[test]
     fn signed_edges_discriminate_equal_coarse_averages() {
-        let a: Vec<_> = (0..BYTES).map(|i| if i / 3 % 2 == 0 { 32 } else { 224 }).collect();
-        let b: Vec<_> = a.iter().map(|&v| 255-v).collect();
+        let a: Vec<_> = (0..BYTES)
+            .map(|i| if i / 3 % 2 == 0 { 32 } else { 224 })
+            .collect();
+        let b: Vec<_> = a.iter().map(|&v| 255 - v).collect();
         assert_eq!(gradient_metrics(&a, &a), (0.0, Some(1.0)));
         assert_eq!(gradient_metrics(&a, &b), (192.0, Some(-1.0)));
         assert_eq!(gradient_metrics(&vec![0; BYTES], &a).1, None);
@@ -283,8 +350,10 @@ mod tests {
     #[test]
     fn selection_uses_calibration_only_and_prefers_zero_on_ties() {
         let t = |offset_seconds, calibration_cosine, validation_cosine| DetailTrial {
-            offset_seconds, calibration_cosine: Some(calibration_cosine),
-            validation_cosine: Some(validation_cosine), samples: vec![],
+            offset_seconds,
+            calibration_cosine: Some(calibration_cosine),
+            validation_cosine: Some(validation_cosine),
+            samples: vec![],
         };
         assert_eq!(choose(&[t(0.0, 0.5, 0.9), t(0.125, 0.8, 0.1)]), Some(1));
         assert_eq!(choose(&[t(-0.125, 0.8, 0.1), t(0.0, 0.8, 0.1)]), Some(1));
@@ -293,8 +362,11 @@ mod tests {
 
     #[test]
     fn stratified_positions_preserve_short_support() {
-        let p: Vec<_> = (0..14).map(|i| (f64::from(i), f64::from(i+1))).collect();
+        let p: Vec<_> = (0..14).map(|i| (f64::from(i), f64::from(i + 1))).collect();
         assert_eq!(positions(&p[..3]), p[..3]);
-        assert_eq!(positions(&p), p.iter().skip(1).step_by(2).copied().collect::<Vec<_>>());
+        assert_eq!(
+            positions(&p),
+            p.iter().skip(1).step_by(2).copied().collect::<Vec<_>>()
+        );
     }
 }

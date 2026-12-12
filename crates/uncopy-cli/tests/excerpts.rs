@@ -2567,7 +2567,6 @@ fn filter_graph_reinitialization_preserves_timestamps_and_cache() {
     }
 }
 
-
 #[test]
 #[ignore = "requires FFmpeg and ffprobe; run explicitly"]
 fn native_detail_verifies_identical_video_frames() {
@@ -2576,7 +2575,11 @@ fn native_detail_verifies_identical_video_frames() {
     episode(root, "detail-a.mp4", &[(731, 20)]);
     std::fs::copy(root.join("detail-a.mp4"), root.join("detail-b.mp4")).unwrap();
     let report = compare_pair(root, "detail-a.mp4", "detail-b.mp4");
-    let m = report.matches.iter().min_by_key(|m| m.review.pair_rank).unwrap();
+    let m = report
+        .matches
+        .iter()
+        .min_by_key(|m| m.review.pair_rank)
+        .unwrap();
     let detail = uncopy_core::verify_detail(m, report.video_durations[&m.right]).unwrap();
     assert_eq!(detail.baseline.len(), 7);
     assert!(detail.baseline_cosine.unwrap() > 0.99);

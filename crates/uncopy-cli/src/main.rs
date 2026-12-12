@@ -418,7 +418,10 @@ fn find_excerpts(
     }
     if let Some(path) = output.detail_report {
         match reporting::detail_export(&path, &report, execution.jobs().min(8)) {
-            Ok(true) => println!("Detail evidence written to {}", progress::display_path(&path)),
+            Ok(true) => println!(
+                "Detail evidence written to {}",
+                progress::display_path(&path)
+            ),
             Ok(false) => {
                 eprintln!("uncopy: detail verification incomplete; partial measurements exported.");
                 return ExitCode::FAILURE;

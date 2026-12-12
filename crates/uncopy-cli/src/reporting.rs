@@ -9,8 +9,8 @@ use uncopy_core::{ExcerptReport, IntervalMatch, VisualInterval};
 
 use crate::progress::display_path;
 
-mod groups;
 mod detail;
+mod groups;
 pub(super) use detail::detail_export;
 
 fn union_seconds(mut intervals: Vec<VisualInterval>) -> f64 {
