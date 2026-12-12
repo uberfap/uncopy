@@ -191,28 +191,6 @@ article {
   padding: clamp(18px, 2.5vw, 44px);
   gap: 22px;
 }
-.frames {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  margin-top: auto;
-}
-.frames section {
-  min-width: 0;
-}
-.picture {
-  display: grid;
-  place-items: center;
-  aspect-ratio: 16/9;
-  background: #17191e;
-  color: #a6aabb;
-  border-radius: 12px;
-  overflow: hidden;
-  margin-top: 10px;
-}
-.picture img {
-  width: 100%;
-}
 .load {
   align-self: center;
   background: var(--tint);

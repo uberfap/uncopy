@@ -52,3 +52,23 @@ Scroll over either preview to zoom around the pointer, then drag to pan both
 frames. The − and + buttons zoom around the center. Click the percentage or
 double-click either preview to reset. Zoom ranges from 100% to 800% of the
 decoded preview and resets when you switch alignments.
+
+### Comparison viewer
+
+Choose **Load frames** to inspect the first aligned pair without starting playback.
+Press **F** for fullscreen (or an expanded window where fullscreen is unavailable)
+and **Escape** to exit. Left and right arrows step by one preview sample outside
+form fields. Switching modes retains the current time, zoom and pan.
+
+| Key | Mode | Control |
+| --- | --- | --- |
+| 1 | Side by side | Compare A and B in separate panes |
+| 2 | Wipe | Drag the divider or focus it and use the arrow keys |
+| 3 | Overlay | Adjust the opacity of B over A |
+| 4 | Blink | Alternate A and B every 650 ms |
+| 5 | Difference | Inspect absolute differences between displayed colors |
+
+For rotated or reflected matches, **Aligned** applies the report's orientation
+to A before scaling. Click it to see the original orientation. Crops and
+letterboxing can still differ. Difference mode includes scaling and sampling
+differences, so check the paused originals before judging quality.

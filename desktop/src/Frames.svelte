@@ -7,7 +7,7 @@
     Repeat,
     ChevronLeft,
     ChevronRight,
-    Film,
+    Film, Maximize, Minimize,
   } from "@lucide/svelte";
   import { nameOf, clock, times, type Match } from "./report";
   let { match }: { match: Match } = $props();
@@ -59,7 +59,7 @@
       await active;
       if (token !== generation) return;
       const pending = Promise.allSettled(paths.map(async (path, i) => {
-        const data = await invoke<ArrayBuffer>("still", { path, seconds: timestamps[i] });
+        const data = await invoke<ArrayBuffer>("still", { path, seconds: timestamps[i], transform: orientation(i) });
         return createImageBitmap(new Blob([data], { type: "image/png" }));
       }));
       active = pending;
@@ -98,6 +98,7 @@
       [match.left, match.right].map((path, i) =>
         invoke<ArrayBuffer>("preview", {
           path,
+          transform: orientation(i),
           seconds: Math.min(first[i], last[i]),
           count,
           step: count === 1 ? 1 : (i ? Math.abs(match.rate) : 1) / fps,
@@ -197,19 +198,74 @@
     busy = true;
     timer = setTimeout(() => run(false), 100);
   }
-  function shortcut(e: KeyboardEvent) {
-    if (
-      e.code === "Space" &&
-      !e.repeat &&
-      !(
-        e.target instanceof Element &&
-        e.target.closest("button,input,textarea,select,[contenteditable]")
-      )
-    ) {
-      e.preventDefault();
-      toggle();
+  const modes = ["Side by side", "Wipe", "Overlay", "Blink", "Difference"] as const;
+  type Mode = (typeof modes)[number];
+  let mode = $state<Mode>("Side by side");
+  let stacked = $derived(mode !== "Side by side");
+  let divider = $state(50);
+  let opacity = $state(50);
+  let showB = $state(false);
+  let aligned = $state(true);
+  let viewer: HTMLDivElement;
+  let expanded = $state(false);
+
+  function orientation(index: number) {
+    return index === 0 && aligned ? match.transform : "Identity";
+  }
+
+  function toggleAlignment() {
+    aligned = !aligned;
+    if (visible || busy) {
+      visible = false;
+      void run(playing);
     }
   }
+
+  $effect(() => {
+    if (mode !== "Blink" || !visible) return;
+    showB = false;
+    const interval = setInterval(() => showB = !showB, 650);
+    return () => clearInterval(interval);
+  });
+
+  async function fullscreen() {
+    if (document.fullscreenElement === viewer) {
+      await document.exitFullscreen();
+    } else if (expanded) {
+      expanded = false;
+    } else {
+      try {
+        await viewer.requestFullscreen();
+      } catch {
+        // Some embedded webviews only allow filling the app window.
+        expanded = true;
+      }
+    }
+  }
+
+  function shortcut(e: KeyboardEvent) {
+    if (e.key === "Escape" && expanded) {
+      void fullscreen();
+      return;
+    }
+    if (!start || e.repeat || e.altKey || e.ctrlKey || e.metaKey ||
+        (e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable]"))) return;
+    if (e.code === "Space" && !(e.target instanceof HTMLButtonElement)) toggle();
+    else if (e.code === "KeyF") void fullscreen();
+    else if (/^[1-5]$/.test(e.key)) mode = modes[Number(e.key) - 1];
+    else if (e.key === "ArrowLeft" || e.key === "ArrowRight")
+      seek(position + (e.key === "ArrowLeft" ? -1 : 1) / fps / duration);
+    else return;
+    e.preventDefault();
+  }
+
+  function moveDivider(e: PointerEvent) {
+    const handle = e.currentTarget as HTMLElement;
+    if (!handle.hasPointerCapture(e.pointerId)) return;
+    const bounds = handle.parentElement!.getBoundingClientRect();
+    divider = Math.min(98, Math.max(2, 100 * (e.clientX - bounds.left) / bounds.width));
+  }
+
   // Translation is measured in viewport fractions so both panes stay
   // registered when the queue is collapsed or the window is resized.
   let zoom = $state(1);
@@ -264,29 +320,65 @@
 </script>
 
 <svelte:window onkeydown={shortcut} />
-<div class="frames">
-  {#each [match.left, match.right] as path, i}
-    <section>
-      <div class="row">
-        <strong title={path}>{nameOf(path)}</strong><time>
-          {current ? clock(current[i]) : "—"}
-        </time>
+<svelte:document onfullscreenchange={() => expanded = document.fullscreenElement === viewer} />
+<div class="viewer" bind:this={viewer} class:expanded>
+  <div class="tools">
+    <div class="modes" role="group" aria-label="Comparison mode">
+      {#each modes as item, i}
+        <button aria-pressed={mode === item} title={item + " (" + (i + 1) + ")"}
+          onclick={() => mode = item}>{item}</button>
+      {/each}
+    </div>
+    {#if match.transform && match.transform !== "Identity"}
+      <button class="align" aria-pressed={aligned} title={"Orient A to match B · " + match.transform}
+        onclick={toggleAlignment}>{aligned ? "Aligned" : "Original"}</button>
+    {/if}
+    <button class="expand" title={expanded ? "Exit fullscreen" : "Fullscreen (F)"} onclick={fullscreen}>
+      {#if expanded}<Minimize size={17} />{:else}<Maximize size={17} />{/if}
+    </button>
+  </div>
+  <div class="sources">
+    {#each [match.left, match.right] as path, i}
+      <div class="source">
+        <b>{i ? "B" : "A"}</b><strong title={path}>{nameOf(path)}</strong>
+        <time>{current ? clock(current[i]) : "—"}</time>
       </div>
-      <div class="picture" use:viewport class:zoomed={zoom > 1}
-        title="Scroll to zoom both previews · Drag to pan · Double-click to reset">
-        <canvas
-          bind:this={canvases[i]}
+    {/each}
+  </div>
+  <div class="stage" class:stacked>
+    {#each [match.left, match.right] as path, i}
+      <div class="pane" use:viewport class:zoomed={zoom > 1}
+        class:difference={i === 1 && mode === "Difference"}
+        style:clip-path={i && mode === "Wipe" ? "inset(0 0 0 " + divider + "%)" : undefined}
+        style:opacity={i && mode === "Overlay" ? opacity / 100 : i && mode === "Blink" && !showB ? 0 : 1}
+        title="Scroll to zoom · Drag to pan · Double-click to reset">
+        <canvas bind:this={canvases[i]}
           style:transform={`translate(${x * 100}%, ${y * 100}%) scale(${zoom})`}
-          {width}
-          {height}
-          hidden={!visible}
-          aria-label={nameOf(path)}
-        ></canvas>
-        {#if !visible}<Film size={28} />{/if}
+          {width} {height} hidden={!visible} aria-label={nameOf(path)}></canvas>
       </div>
-    </section>
-  {/each}
-</div>
+    {/each}
+    {#if !visible}
+      <button class="loadPair" disabled={!start || busy} onclick={() => run(false)}>
+        <Film size={18} /> {busy ? "Loading…" : "Load frames"}
+      </button>
+    {:else if mode === "Wipe"}
+      <button class="divider" title="Drag to reveal A or B" style:left={divider + "%"}
+        onpointerdown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+        onpointermove={moveDivider}
+        onkeydown={(e) => {
+          if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+          e.stopPropagation();
+          divider = Math.max(2, Math.min(98, divider + (e.key === "ArrowLeft" ? -2 : 2)));
+        }}><span>‹ ›</span></button>
+    {:else if mode === "Blink"}
+      <b class="badge">{showB ? "B" : "A"}</b>
+    {/if}
+  </div>
+  {#if mode === "Overlay"}
+    <div class="blend">A<input type="range" min="0" max="100" aria-label="B opacity" bind:value={opacity} />B · {opacity}%</div>
+  {:else if mode === "Difference"}
+    <small>Black indicates identical displayed pixels. Brighter areas show larger differences.</small>
+  {/if}
 {#if detailUnavailable}<p role="status">Source detail unavailable. Showing 720p previews.</p>{/if}
 {#if error}<p role="alert">{error}</p>{/if}
 {#if !start}<p>No shared playback range.</p>{:else}
@@ -343,7 +435,55 @@
   </div>
 {/if}
 
+</div>
 <style>
+  .viewer { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .expanded {
+    position: fixed; inset: 0; z-index: 20; padding: 18px 24px;
+    background: #101114; color: white; color-scheme: dark;
+    --bg: #16171a; --text: white; --tint: #19345a; --blue: #65a6ff; --side: #212328; --line: #393c43; --muted: #bec1ca;
+    justify-content: center; overflow: auto;
+  }
+  .tools, .modes, .sources, .source, .blend {
+    display: flex; align-items: center; gap: 8px; min-width: 0;
+  }
+  .tools { flex-wrap: wrap; }
+  .expand { margin-left: auto; }
+  .modes { background: var(--side); padding: 4px; border-radius: 12px; gap: 2px; flex-wrap: wrap; }
+  .modes button, .align { font-size: 13px; padding: 6px 10px; color: var(--muted); }
+  .modes button[aria-pressed=true], .align[aria-pressed=true] {
+    background: var(--bg); color: var(--text); box-shadow: 0 1px 4px #0002;
+  }
+  .expanded .modes button[aria-pressed=true], .expanded .align[aria-pressed=true] { background: #41444b; color: white; }
+  .sources { gap: 12px; }
+  .source { flex: 1; font-size: 13px; }
+  .source strong { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  b { padding: 2px 6px; border-radius: 6px; background: var(--side); font-size: 12px; }
+  time, small, .blend { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+  .blend { width: min(320px,100%); align-self: center; }
+  .stage {
+    display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px;
+    position: relative; isolation: isolate; overflow: hidden; border-radius: 12px;
+    width: 100%; align-self: center; flex-shrink: 0;
+  }
+  .expanded .stage { max-width: calc((100vh - 230px) * 32 / 9); }
+  .stacked { grid-template-columns: minmax(0,1fr); max-width: 112vh; }
+  .expanded .stacked { max-width: calc((100vh - 230px) * 16 / 9); }
+  .pane { background: black; aspect-ratio: 16/9; overflow: hidden; position: relative; border-radius: 10px; }
+  .stacked .pane { grid-area: 1 / 1; }
+  .difference { mix-blend-mode: difference; }
+  .loadPair, .badge { position: absolute; background: #303238; color: white; }
+  .loadPair { top: 50%; left: 50%; transform: translate(-50%,-50%); }
+  .loadPair:hover { background: #42444b; }
+  .badge { left: 12px; top: 12px; pointer-events: none; }
+  .divider, .divider:hover {
+    position: absolute; top: 0; bottom: 0; transform: translateX(-50%);
+    cursor: ew-resize; touch-action: none; padding: 0; width: 32px;
+    background: linear-gradient(90deg, transparent 47%, white 47% 53%, transparent 53%);
+  }
+  .divider span { background: white; color: #141518; border-radius: 50%; width: 32px; line-height: 32px; box-shadow: 0 1px 8px #0005; }
+  .scrub { background: var(--side); padding: 6px; border-radius: 14px; }
+
   .zoom {
     display: flex;
     border: 1px solid var(--line);
@@ -355,7 +495,7 @@
   .zoomed:active { cursor: grabbing; }
 
   canvas {
-    aspect-ratio: 16 / 9;
+    position: absolute; inset: 0; height: 100%;
     object-fit: contain;
     transform-origin: top left;
     width: 100%;

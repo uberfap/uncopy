@@ -111,13 +111,27 @@ async fn export_reviews(data: Value) -> Result<bool, String> {
         .map_err(|e| e.to_string())?
 }
 
+// Only fixed filters can enter the graph, never text from a report.
+fn orientation(transform: &str) -> &'static str {
+    match transform {
+        "Rotate90Clockwise" => "transpose=clock,",
+        "Rotate180" => "hflip,vflip,",
+        "Rotate270Clockwise" => "transpose=cclock,",
+        "ReflectHorizontal" => "hflip,",
+        "ReflectVertical" => "vflip,",
+        "ReflectMainDiagonal" => "transpose=clock,hflip,",
+        "ReflectAntiDiagonal" => "transpose=clock,vflip,",
+        _ => "",
+    }
+}
+
 #[tauri::command]
-async fn still(path: String, seconds: f64) -> Result<tauri::ipc::Response, String> {
+async fn still(path: String, seconds: f64, transform: String) -> Result<tauri::ipc::Response, String> {
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         // Preserve native pixels up to 4K in either orientation.
         let filter = "scale='min(iw,3840)':'min(ih,3840)':force_original_aspect_ratio=decrease,setsar=1";
         frame::decode(
-            &path, seconds, 1, filter,
+            &path, seconds, 1, &format!("{}{filter}", orientation(&transform)),
             &["-c:v", "png", "-pix_fmt", "rgb24", "-compression_level", "1", "-f", "image2pipe"],
             48 << 20, false,
         )
@@ -127,7 +141,7 @@ async fn still(path: String, seconds: f64) -> Result<tauri::ipc::Response, Strin
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-fn playback(path: &str, seconds: f64, count: usize, step: f64) -> Result<Vec<u8>, String> {
+fn playback(path: &str, seconds: f64, count: usize, step: f64, transform: &str) -> Result<Vec<u8>, String> {
     if !(1..=4).contains(&count) || !(0.001..=2.0).contains(&step) {
         return Err("Invalid preview cadence.".into());
     }
@@ -138,15 +152,15 @@ fn playback(path: &str, seconds: f64, count: usize, step: f64) -> Result<Vec<u8>
         format!("fps={:.9}:start_time=0:round=near,{scale}", 1.0 / step)
     };
     frame::decode(
-        path, seconds, count, &filter,
+        path, seconds, count, &format!("{}{filter}", orientation(transform)),
         &["-pix_fmt", "rgba", "-f", "rawvideo"],
         count * 1280 * 720 * 4, true,
     )
 }
 
 #[tauri::command]
-async fn preview(path: String, seconds: f64, count: usize, step: f64) -> Result<tauri::ipc::Response, String> {
-    let bytes = tauri::async_runtime::spawn_blocking(move || playback(&path, seconds, count, step))
+async fn preview(path: String, seconds: f64, count: usize, step: f64, transform: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || playback(&path, seconds, count, step, &transform))
         .await
         .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
