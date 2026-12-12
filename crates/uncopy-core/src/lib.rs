@@ -30,3 +30,6 @@ pub use timelines::{
     build_library_timelines, build_timelines, scan_timelines, scan_timelines_cached,
     scan_timelines_cached_with_validation, scan_timelines_with_options,
 };
+
+mod quality;
+pub use quality::{QualityReport, inspect_quality};

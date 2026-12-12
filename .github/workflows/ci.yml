@@ -27,3 +27,6 @@ jobs:
       - name: Generated media regression suite
         if: runner.os == 'Linux'
         run: cargo +stable test --locked -p uncopy-cli --test excerpts -- --ignored --nocapture
+      - name: Generated quality controls
+        if: runner.os == 'Linux'
+        run: cargo +stable test --locked -p uncopy-core --test quality -- --ignored --nocapture

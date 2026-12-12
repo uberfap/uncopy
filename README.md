@@ -291,6 +291,30 @@ or `CacheValidation::Fast`. Cache statistics include inventory hits,
 source hash attempts, bytes hashed, duration probes and inventory writes.
 The decoder version commands still run once per cached scan.
 
+## Inspect sampled video quality (experimental)
+
+Run `uncopy quality input.mp4 --start 2 --end 10` to inspect seconds 2–10.
+The library entry point is `uncopy_core::inspect_quality(path, start, end)`.
+Supply a range inside the source. FFmpeg must be on PATH.
+
+Three native grayscale frames are sampled at the midpoint of each third.
+Each position also starts a burst of up to 16 adjacent frames, bounded by
+one second and the end of that third. The native samples require at least
+48 pixels per axis and at most 8,847,360 pixels per frame.
+
+- **Sharpness** measures local changes in luma gradients. Noise, sharpening
+  and compression can all raise it. Compare similar content at the same scale.
+- **Block edges** measures excess luma contrast at 8-pixel boundaries. Graphics
+  can produce this pattern too. Other artifacts such as ringing are not measured.
+- **Possible source grid** is a hypothesis from periodic edge patterns on
+  both axes in all three frames. Re-encoding can erase the signal. No detection
+  does not establish native resolution.
+- **Repeats** count identical 160×90 grayscale thumbnails within each burst.
+  Still scenes count, and subtle changes may disappear at this size.
+
+These diagnostics never choose a keeper. Run the synthetic controls with
+`cargo test --locked -p uncopy-core --test quality -- --ignored --nocapture`.
+
 ## Compare audio across containers
 
 ```sh

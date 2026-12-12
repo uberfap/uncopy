@@ -32,6 +32,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect native detail and repeated frames over a video interval (seconds).
+    Quality {
+        path: PathBuf,
+        #[arg(long, default_value_t = 0.0)]
+        start: f64,
+        #[arg(long)]
+        end: f64,
+    },
     /// Find overlapping video intervals, including short rotated excerpts.
     FindExcerpts {
         /// Control the target visual sampling rate across the scan.
@@ -220,6 +228,36 @@ impl From<SamplingArg> for ExcerptSampling {
 
 fn main() -> ExitCode {
     let status = match Cli::parse().command {
+        Command::Quality { path, start, end } => {
+            match uncopy_core::inspect_quality(&path, start, end) {
+                Ok(q) => {
+                    println!(
+                        "Displayed: {}×{} · {} native samples",
+                        q.width, q.height, q.sampled_frames
+                    );
+                    println!(
+                        "Edge sharpness: {:.2} · excess 8 px boundary contrast: {:.2}",
+                        q.sharpness, q.block_edges
+                    );
+                    if let Some((w, h)) = q.detail_grid() {
+                        println!(
+                            "Possible integer upscale from {w}×{h} (resampling signature only)"
+                        );
+                    } else {
+                        println!("No consistent integer upscale signature");
+                    }
+                    println!(
+                        "Identical adjacent thumbnails: {}/{} (includes static footage)",
+                        q.repeated, q.transitions
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("uncopy: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::FindExcerpts {
             paths,
             sampling,
