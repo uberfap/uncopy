@@ -134,6 +134,104 @@ def compare(old, new):
             "note": "Posting counters changed semantics in alpha.9 and return to the alpha.8 meaning in alpha.10 onward; tree fractions count band memberships, not unique candidates."}
 
 
+def review_groups(report, details=False):
+    """Reconstruct review groups offline and audit an optional native export."""
+    matches = report_schema(report)["matches"]
+    pairs = defaultdict(list)
+    ranges = []
+    ranks = []
+    for i, item in enumerate(matches):
+        pair_key(item["left"], item["right"])
+        pairs[item["left"], item["right"]].append(i)
+        ranges.append((interval(item["left_interval"]), interval(item["right_interval"])))
+        rank = item["review"]["pair_rank"]
+        require(type(rank) is int and rank > 0, "expected positive pair rank")
+        ranks.append(rank)
+
+    def union_seconds(members, side):
+        total, end = 0.0, 0.0
+        for a, b in sorted(ranges[i][side] for i in members):
+            total += max(0.0, b - max(a, end))
+            end = max(end, b)
+        return total
+
+    expected = []
+    for _, indices in sorted(pairs.items()):
+        # Build a sparse overlap graph, then walk it (independent of the
+        # Rust disjoint-set implementation). Farthest-end edges suffice.
+        links = {i: [] for i in indices}
+        for side in (0, 1):
+            owner, farthest = None, -1.0
+            for i in sorted(indices, key=lambda i: (ranges[i][side][0], i)):
+                start, end = ranges[i][side]
+                end -= 0.25
+                if end <= start:
+                    continue
+                if start < farthest:
+                    links[i].append(owner)
+                    links[owner].append(i)
+                if end > farthest:
+                    owner, farthest = i, end
+        visited = set()
+        groups = []
+        for i in indices:
+            if i in visited:
+                continue
+            visited.add(i)
+            stack, members = [i], []
+            while stack:
+                node = stack.pop()
+                members.append(node)
+                for other in links[node]:
+                    if other not in visited:
+                        visited.add(other)
+                        stack.append(other)
+            members.sort()
+            representative = min(members, key=lambda j: (ranks[j], j))
+            groups.append({
+                "representative_match_index": representative,
+                "top_rank_count": sum(ranks[j] == ranks[representative] for j in members),
+                "left_union_seconds": union_seconds(members, 0),
+                "right_union_seconds": union_seconds(members, 1),
+                "member_match_indices": members,
+            })
+        expected.extend(sorted(groups, key=lambda g: (
+            ranks[g["representative_match_index"]], g["representative_match_index"])))
+
+    exported = report.get("review_groups")
+    valid = None
+    if exported is not None:
+        require(isinstance(exported, list), "review_groups must be an array")
+        by_rep = {g["representative_match_index"]: g for g in expected}
+        seen = set()
+        valid = len(exported) == len(expected)
+        for group in exported:
+            rep = group["representative_match_index"]
+            want = by_rep.get(rep)
+            if type(rep) is not int or rep in seen or want is None:
+                valid = False
+                continue
+            seen.add(rep)
+            for key in ("member_match_indices", "top_rank_count"):
+                if canonical(group[key]) != canonical(want[key]):
+                    valid = False
+            for key in ("left_union_seconds", "right_union_seconds"):
+                if not math.isclose(finite(group[key]), want[key], rel_tol=1e-10, abs_tol=1e-8):
+                    valid = False
+        valid = valid and len(seen) == len(expected)
+    result = {
+        "match_count": len(matches), "pair_count": len(pairs),
+        "group_count": len(expected),
+        "singleton_groups": sum(len(g["member_match_indices"]) == 1 for g in expected),
+        "largest_group": max((len(g["member_match_indices"]) for g in expected), default=0),
+        "groups_with_top_rank_ties": sum(g["top_rank_count"] > 1 for g in expected),
+        "native_export_matches": valid,
+    }
+    if details:
+        result["review_groups"] = expected
+    return result
+
+
 def iou(a, b):
     overlap = max(0, min(a[1], b[1]) - max(a[0], b[0]))
     return overlap / ((a[1] - a[0]) + (b[1] - b[0]) - overlap)
@@ -274,6 +372,10 @@ def main():
     parity.add_argument("candidate")
     parity.add_argument("--require-counters", action="store_true")
     parity.add_argument("--require-diagnostics", action="store_true")
+    grouping = sub.add_parser("groups", help="reconstruct and audit alignment review groups")
+    grouping.add_argument("report")
+    grouping.add_argument("--require-export", action="store_true")
+    grouping.add_argument("--details", action="store_true")
     accuracy = sub.add_parser("evaluate", help="one-to-one interval precision/recall")
     accuracy.add_argument("report")
     accuracy.add_argument("labels")
@@ -287,6 +389,10 @@ def main():
             ok = result["evidence_equal"] and (not args.require_counters or
                                                not result["invariant_counter_changes"]) and (not args.require_diagnostics or
                                                not result["diagnostic_changes"])
+        elif args.command == "groups":
+            result = review_groups(read_json(args.report), args.details)
+            valid = result["native_export_matches"]
+            ok = valid is not False and (not args.require_export or valid is True)
         else:
             result = evaluate(read_json(args.report), read_json(args.labels),
                               args.threshold if args.threshold is not None else [0, 1, 2, 4, 8, 16],

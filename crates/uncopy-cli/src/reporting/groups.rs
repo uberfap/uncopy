@@ -129,10 +129,16 @@ pub(super) fn for_pair(report: &ExcerptReport, indices: &[usize]) -> Vec<Group> 
                 .count();
             Group {
                 left_union_seconds: union_seconds(
-                    members.iter().map(|&i| report.matches[i].left_interval).collect(),
+                    members
+                        .iter()
+                        .map(|&i| report.matches[i].left_interval)
+                        .collect(),
                 ),
                 right_union_seconds: union_seconds(
-                    members.iter().map(|&i| report.matches[i].right_interval).collect(),
+                    members
+                        .iter()
+                        .map(|&i| report.matches[i].right_interval)
+                        .collect(),
                 ),
                 members,
                 representative,
@@ -141,7 +147,10 @@ pub(super) fn for_pair(report: &ExcerptReport, indices: &[usize]) -> Vec<Group> 
         })
         .collect();
     groups.sort_unstable_by_key(|g| {
-        (report.matches[g.representative].review.pair_rank, g.representative)
+        (
+            report.matches[g.representative].review.pair_rank,
+            g.representative,
+        )
     });
     groups
 }
@@ -208,7 +217,10 @@ mod tests {
             for i in 0..ranges.len() {
                 assert_ne!(actual[i], usize::MAX);
                 for j in 0..i {
-                    assert_eq!(actual[i] == actual[j], reference.root(i) == reference.root(j));
+                    assert_eq!(
+                        actual[i] == actual[j],
+                        reference.root(i) == reference.root(j)
+                    );
                 }
             }
         }

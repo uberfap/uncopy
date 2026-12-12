@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from evidence import compare, evaluate, maximum_matching
+from evidence import compare, evaluate, maximum_matching, review_groups
 
 
 def candidate(left="a", right="b", start=0, target=10, score=2):
@@ -31,6 +31,36 @@ def labels():
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_group_export_audit_and_ties(self):
+        items = [candidate(start=0, target=0), candidate(start=1, target=10),
+                 candidate(start=20, target=11), candidate(start=21.75, target=30),
+                 candidate(right="c", start=0, target=0)]
+        for item, rank in zip(items, [2, 1, 1, 4, 1]):
+            item["review"]["pair_rank"] = rank
+        r = report(items)
+        result = review_groups(r, details=True)
+        self.assertEqual(result["group_count"], 3)
+        self.assertEqual(result["singleton_groups"], 2)
+        self.assertEqual(result["largest_group"], 3)
+        self.assertEqual(result["groups_with_top_rank_ties"], 1)
+        self.assertIsNone(result["native_export_matches"])
+        group = result["review_groups"][0]
+        self.assertEqual(group["representative_match_index"], 1)
+        self.assertEqual(group["member_match_indices"], [0, 1, 2])
+        self.assertEqual(group["top_rank_count"], 2)
+        self.assertEqual(group["left_union_seconds"], 5)
+        self.assertEqual(group["right_union_seconds"], 5)
+        r["review_groups"] = result["review_groups"]
+        self.assertTrue(review_groups(r)["native_export_matches"])
+        group["member_match_indices"].append(4)
+        self.assertFalse(review_groups(r)["native_export_matches"])
+
+    def test_empty_groups(self):
+        r = report([])
+        r["review_groups"] = []
+        self.assertTrue(review_groups(r)["native_export_matches"])
+        self.assertEqual(review_groups(r)["largest_group"], 0)
+
     def test_assignment_uses_augmenting_path(self):
         self.assertEqual(maximum_matching([[0, 1], [0]]), 2)
         self.assertEqual(maximum_matching([[0], [0], []]), 1)

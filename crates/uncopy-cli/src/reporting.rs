@@ -96,7 +96,9 @@ pub(super) fn summary(report: &ExcerptReport) {
         }
     }
     println!("{group_count} review groups across all direct pairs; every candidate retained.");
-    println!("Groups can connect transitively; representatives are review priorities, not confirmed duplicates.");
+    println!(
+        "Groups can connect transitively; representatives are review priorities, not confirmed duplicates."
+    );
     println!("Union coverage includes ambiguous candidates, not confirmed unique correspondences.");
     println!(
         "Review scores are heuristic, not confidence probabilities. No candidate has been discarded by ranking."

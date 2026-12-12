@@ -26,6 +26,20 @@ counted candidates before group pruning. The tree-pruned fraction is based
 on visited/pruned band memberships, including future and duplicate entries,
 not the fraction of unique candidates eliminated.
 
+## Alignment review groups
+
+    python tools/evidence.py groups memo-evidence.json
+    python tools/evidence.py groups alpha12-evidence.json --require-export
+
+The first command reconstructs connected review groups from an older
+ranked evidence report without re-decoding or matching video. The second
+also requires that the native `review_groups` export agrees with the
+independently reconstructed partition, representative, top-rank tie count,
+and union durations (with a small floating-point tolerance). The default
+output is aggregate counts; add `--details` to include match-index lists.
+Exit 1 indicates an inconsistent export or a required but missing export.
+This validates organization of existing evidence, not detection accuracy.
+
 ## Accuracy against independent truth
 
 A label manifest identifies **exhaustively annotated direct file pairs**.
