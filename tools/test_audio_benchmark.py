@@ -9,6 +9,12 @@ class AudioBenchmarkTest(unittest.TestCase):
                     fingerprint_frames=10, indexed_landmarks=20, suppressed_lookups=0,
                     suppressed_offsets=0, suppressed_hypotheses=0)
 
+    def test_performance_metrics_optional_for_older_reports(self):
+        report = self.report([])
+        self.assertIsNone(evaluate(report, [])["performance"])
+        report["performance"] = {"decode_ms": 12, "peak_query_offsets": 3}
+        self.assertEqual(evaluate(report, [])["performance"], report["performance"])
+
     def test_signal_statistics(self):
         import struct
         self.assertEqual(signal_stats(bytes(2048)), {"rms_pcm16": 0.0,

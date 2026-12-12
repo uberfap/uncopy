@@ -810,3 +810,11 @@ ensure corrupt inputs do not erase evidence from successfully decoded files.
 Core tests separately exercise minimum verification support and observable
 frequent-key suppression. These are deliberately deterministic controls, not
 claims of recall or precision on natural recordings or sub-hop AAC excerpts.
+
+Acoustic reports include a performance object: discovery, decode, index and
+search wall-clock milliseconds (verification is a subset of search), vector
+payload capacity in bytes for retained fingerprints and the sorted index,
+peak offset-map entries per query and verified hypothesis count. Capacity
+measurements exclude allocator overhead, maps, results and child processes;
+they are not peak process RSS. Timings are observational and do not affect
+matching. Older reports without these fields remain benchmark-readable.

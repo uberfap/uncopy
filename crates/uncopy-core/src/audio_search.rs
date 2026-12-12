@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
 };
 
 const RATE: usize = 8000;
@@ -314,6 +315,17 @@ pub struct AudioSearchReport {
     pub suppressed_lookups: usize,
     pub suppressed_offsets: usize,
     pub suppressed_hypotheses: usize,
+    /// Wall-clock stage timings; search includes verification.
+    pub discovery_ms: u128,
+    pub decode_ms: u128,
+    pub index_ms: u128,
+    pub search_ms: u128,
+    pub verification_ms: u128,
+    /// Allocated vector payload bytes, not total process memory or RSS.
+    pub fingerprint_capacity_bytes: usize,
+    pub index_capacity_bytes: usize,
+    pub peak_query_offsets: usize,
+    pub verified_hypotheses: usize,
 }
 
 #[derive(Debug)]
@@ -400,6 +412,7 @@ fn verify_runs(left: &[Peaks], right: &[Peaks], offset: i32, bridge: bool) -> Ve
 }
 
 fn retrieve(clips: &[(PathBuf, Vec<Peaks>)], report: &mut AudioSearchReport) {
+    let index_started = Instant::now();
     let mut index = Vec::new();
     for (clip, (_, frames)) in clips.iter().enumerate() {
         for i in 0..frames.len() {
@@ -412,6 +425,10 @@ fn retrieve(clips: &[(PathBuf, Vec<Peaks>)], report: &mut AudioSearchReport) {
     }
     index.sort_unstable();
     report.indexed_landmarks = index.len();
+    report.index_capacity_bytes = index.capacity() * std::mem::size_of::<Posting>();
+    report.index_ms = index_started.elapsed().as_millis();
+    let search_started = Instant::now();
+    let mut verification_time = std::time::Duration::ZERO;
     let seconds = |i: usize| i as f64 * HOP as f64 / RATE as f64;
     for (left, (left_path, frames)) in clips.iter().enumerate() {
         let mut votes = BTreeMap::<(u32, i32), Vote>::new();
@@ -440,6 +457,7 @@ fn retrieve(clips: &[(PathBuf, Vec<Peaks>)], report: &mut AudioSearchReport) {
                 }
             }
         }
+        report.peak_query_offsets = report.peak_query_offsets.max(votes.len());
         let mut candidates = BTreeMap::<u32, Vec<(i32, u32)>>::new();
         for ((right, offset), v) in votes {
             if v.count >= MIN_VOTES {
@@ -453,7 +471,11 @@ fn retrieve(clips: &[(PathBuf, Vec<Peaks>)], report: &mut AudioSearchReport) {
             });
             report.suppressed_hypotheses += offsets.len().saturating_sub(MAX_HYPOTHESES);
             for (offset, votes) in offsets.into_iter().take(MAX_HYPOTHESES) {
-                for run in verify(frames, right_frames, offset) {
+                report.verified_hypotheses += 1;
+                let started = Instant::now();
+                let runs = verify(frames, right_frames, offset);
+                verification_time += started.elapsed();
+                for run in runs {
                     report.matches.push(AudioIntervalMatch {
                         left: left_path.clone(),
                         right: right_path.clone(),
@@ -468,6 +490,8 @@ fn retrieve(clips: &[(PathBuf, Vec<Peaks>)], report: &mut AudioSearchReport) {
             }
         }
     }
+    report.search_ms = search_started.elapsed().as_millis();
+    report.verification_ms = verification_time.as_millis();
 }
 
 /// Find approximate shared acoustic intervals in first audio tracks.
@@ -481,23 +505,29 @@ fn retrieve(clips: &[(PathBuf, Vec<Peaks>)], report: &mut AudioSearchReport) {
 pub fn scan_audio_intervals(
     roots: impl IntoIterator<Item = impl AsRef<Path>>,
 ) -> AudioSearchReport {
+    let discovery_started = Instant::now();
     let mut discovery = ScanReport::default();
     let paths = discover(roots, audio_media, &mut discovery);
     let mut report = AudioSearchReport {
         issues: discovery.issues,
+        discovery_ms: discovery_started.elapsed().as_millis(),
         ..Default::default()
     };
+    let decode_started = Instant::now();
     let mut clips = Vec::new();
     for path in paths {
         match decode(&path, MAX_FRAMES - report.fingerprint_frames) {
             Ok(frames) => {
                 report.fingerprint_frames += frames.len();
+                report.fingerprint_capacity_bytes +=
+                    frames.capacity() * std::mem::size_of::<Peaks>();
                 report.decoded_files += 1;
                 clips.push((path, frames));
             }
             Err(error) => report.issues.push(ScanIssue { path, error }),
         }
     }
+    report.decode_ms = decode_started.elapsed().as_millis();
     retrieve(&clips, &mut report);
     report
 }
@@ -657,6 +687,11 @@ mod tests {
         retrieve(&clips, &mut report);
         assert!(report.indexed_landmarks > MAX_POSTINGS);
         assert!(report.suppressed_lookups > 0);
+        assert!(
+            report.index_capacity_bytes >= report.indexed_landmarks * std::mem::size_of::<Posting>()
+        );
+        assert_eq!(report.peak_query_offsets, 0);
+        assert_eq!(report.verified_hypotheses, 0);
         assert!(report.matches.is_empty());
     }
 

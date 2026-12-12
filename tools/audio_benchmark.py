@@ -119,6 +119,7 @@ def evaluate(report, truths):
             "unlabeled_pair_candidates": sum(len(v) for k, v in grouped.items()
                                             if k not in known_pairs),
             "issues": len(report["issues"]),
+            "performance": report.get("performance"),
             "metrics": {k: report[k] for k in ("decoded_files", "fingerprint_frames",
                         "indexed_landmarks", "suppressed_lookups", "suppressed_offsets",
                         "suppressed_hypotheses")}}

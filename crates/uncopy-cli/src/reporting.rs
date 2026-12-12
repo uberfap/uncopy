@@ -513,14 +513,23 @@ pub(super) fn export_audio(path: &Path, report: &uncopy_core::AudioSearchReport)
     let mut out = BufWriter::new(file);
     writeln!(
         out,
-        "{{\"schema_version\":1,\"audio_evidence_only\":true,\"time_origin\":\"decoded_pcm\",\"uncopy_version\":{},\"decoded_files\":{},\"fingerprint_frames\":{},\"indexed_landmarks\":{},\"suppressed_lookups\":{},\"suppressed_offsets\":{},\"suppressed_hypotheses\":{},\"matches\":[",
+        "{{\"schema_version\":1,\"audio_evidence_only\":true,\"time_origin\":\"decoded_pcm\",\"uncopy_version\":{},\"decoded_files\":{},\"fingerprint_frames\":{},\"indexed_landmarks\":{},\"suppressed_lookups\":{},\"suppressed_offsets\":{},\"suppressed_hypotheses\":{},\"performance\":{{\"discovery_ms\":{},\"decode_ms\":{},\"index_ms\":{},\"search_ms\":{},\"verification_ms\":{},\"fingerprint_capacity_bytes\":{},\"index_capacity_bytes\":{},\"peak_query_offsets\":{},\"verified_hypotheses\":{}}},\"matches\":[",
         quoted(env!("CARGO_PKG_VERSION")),
         report.decoded_files,
         report.fingerprint_frames,
         report.indexed_landmarks,
         report.suppressed_lookups,
         report.suppressed_offsets,
-        report.suppressed_hypotheses
+        report.suppressed_hypotheses,
+        report.discovery_ms,
+        report.decode_ms,
+        report.index_ms,
+        report.search_ms,
+        report.verification_ms,
+        report.fingerprint_capacity_bytes,
+        report.index_capacity_bytes,
+        report.peak_query_offsets,
+        report.verified_hypotheses
     )?;
     for (i, m) in report.matches.iter().enumerate() {
         if i > 0 {

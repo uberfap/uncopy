@@ -382,6 +382,21 @@ fn main() -> ExitCode {
                 report.suppressed_lookups, report.suppressed_offsets, report.suppressed_hypotheses
             );
             println!(
+                "Audio stages (ms): discovery {}, decode {}, index {}, search {} (verification {})",
+                report.discovery_ms,
+                report.decode_ms,
+                report.index_ms,
+                report.search_ms,
+                report.verification_ms
+            );
+            println!(
+                "Vector payload capacity: {} fingerprint bytes, {} index bytes; peak query offsets {}; verified hypotheses {}",
+                report.fingerprint_capacity_bytes,
+                report.index_capacity_bytes,
+                report.peak_query_offsets,
+                report.verified_hypotheses
+            );
+            println!(
                 "Audio evidence only; times relative to decoded audio, not video PTS. No deletion recommendation."
             );
             if let Some(path) = json_report
