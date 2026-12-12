@@ -1,5 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { onMount } from "svelte";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
     Film,
     Search,
@@ -32,6 +34,7 @@
   let unrelated = $state<Record<number, string>>({});
   let source = $state(""), revision = $state(0), saving = $state(false), dirty = $state(false);
   let status = $state(""), importPending = $state<Session | null>(null);
+  let exportedUnsaved = $state(false), discardPending = $state(false);
   let currentPair = $derived(report && match ? pairFor(report, match) : -1);
   let match = $derived(report?.matches[selected]);
   let pairs = $derived(
@@ -57,6 +60,20 @@
   let reviewed = $derived(
     Object.values(decisions).filter((d) => d.verdict).length,
   );
+  onMount(() => {
+    let dispose: (() => void) | undefined;
+    let stopped = false;
+    getCurrentWindow().onCloseRequested(event => {
+      if (saving || dirty || loading) {
+        event.preventDefault();
+        error = saving || loading ? "Finish the current operation before closing." : "Unsaved review changes. Retry saving or export them before closing.";
+      }
+    }).then(unlisten => {
+      if (stopped) unlisten();
+      else dispose = unlisten;
+    }).catch(e => { error = "Close protection unavailable: " + String(e); });
+    return () => { stopped = true; dispose?.(); };
+  });
   function snapshot(): Session {
     return JSON.parse(JSON.stringify({ schema: 1, decisions, unrelated, selected }));
   }
@@ -68,7 +85,7 @@
     notes = false;
   }
   function choose(index: number) {
-    if (selected === index) return;
+    if (loading || importPending || selected === index) return;
     selected = index;
     position = 0.5;
     notes = false;
@@ -76,6 +93,7 @@
   }
   function changed() {
     dirty = true;
+    exportedUnsaved = false;
     void persist();
   }
   async function persist() {
@@ -202,6 +220,7 @@
     try {
       if (await invoke<boolean>("export_reviews", { data: portableReview(snapshot(), report, source) })) {
         status = "Portable review exported";
+        if (dirty && !saving) exportedUnsaved = true;
       }
     } catch (e) {
       error = String(e);
@@ -271,7 +290,15 @@
     {#if report}
       <div class="session-status" role="status">
         {saving ? "Saving review…" : dirty ? "Unsaved review" : status}
-        {#if dirty && !saving}<button onclick={persist}>Retry save</button>{/if}
+        {#if dirty && !saving}<button onclick={persist}>Retry save</button>
+          {#if exportedUnsaved}<button onclick={() => discardPending = true}>Discard exported unsaved changes</button>{/if}
+        {/if}
+      </div>
+    {/if}
+    {#if discardPending}
+      <div class="details import-confirm">
+        Close this review without saving its exported changes to local session storage? The export remains intact.
+        <div class="row"><button onclick={() => discardPending = false}>Cancel</button><button onclick={() => { discardPending = false; dirty = false; report = undefined; decisions = {}; unrelated = {}; key = ""; status = ""; error = ""; }}>Discard and close report</button></div>
       </div>
     {/if}
     {#if importPending}
@@ -389,10 +416,11 @@
         {#if currentPair in unrelated}
           <div class="details">
             <b>Unrelated pair</b>
-            <textarea aria-label="Pair review note" placeholder="Why these files are unrelated" value={unrelated[currentPair]} oninput={e => { unrelated = { ...unrelated, [currentPair]: e.currentTarget.value }; changed(); }}></textarea>
+            <textarea disabled={loading || !!importPending} aria-label="Pair review note" placeholder="Why these files are unrelated" value={unrelated[currentPair]} oninput={e => { unrelated = { ...unrelated, [currentPair]: e.currentTarget.value }; changed(); }}></textarea>
           </div>
         {/if}
         {#if notes}<textarea
+            disabled={loading || !!importPending}
             placeholder="Note about this alignment"
             value={decisions[selected]?.note ?? ""}
             oninput={(e) => save({ note: e.currentTarget.value })}
