@@ -1,0 +1,15 @@
+{
+  "productName": "Uncopy",
+  "identifier": "com.uberfap.uncopy",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{"title":"Uncopy","width":1280,"height":800,"minWidth":840,"minHeight":540}],
+    "security":{"csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:"}
+  },
+  "bundle":{"active":false}
+}

@@ -1,0 +1,62 @@
+export type Interval = {
+  start_seconds: number;
+  end_seconds: number;
+  coverage: number;
+};
+export type Match = {
+  left: string;
+  right: string;
+  left_interval: Interval;
+  right_interval: Interval;
+  rate: number;
+  offset_seconds: number;
+  relationship: string;
+  transform: string;
+  spatial_match: string;
+  ambiguous: boolean;
+  mean_rgb_error: number;
+  sampling_hz: number;
+  review: { score: number; pair_rank: number };
+};
+export type Report = {
+  matches: Match[];
+  videos: Record<string, number>;
+  incomplete: string[];
+  suppressed_lookups: number;
+  suppressed_rate_groups: number;
+  pairs: {
+    left: string;
+    right: string;
+    search: string;
+    groups: { members: number[]; representative: number }[];
+  }[];
+};
+export const nameOf = (path: string) => path.split(/[\\/]/).pop() || path;
+export function clock(seconds: number) {
+  const ticks = Math.round(seconds * 100);
+  return (
+    Math.floor(ticks / 6000) +
+    ":" +
+    ((ticks % 6000) / 100).toFixed(2).padStart(5, "0")
+  );
+}
+export function times(m: Match, fraction: number) {
+  const inverse = (t: number) => (t - m.offset_seconds) / m.rate;
+  const a = inverse(m.right_interval.start_seconds),
+    b = inverse(m.right_interval.end_seconds);
+  const start = Math.max(m.left_interval.start_seconds, Math.min(a, b));
+  const end = Math.min(m.left_interval.end_seconds, Math.max(a, b));
+  if (!(start < end)) return null;
+  const left = start + (end - start) * fraction;
+  return [left, Math.max(0, left * m.rate + m.offset_seconds)];
+}
+export async function sessionKey(report: Report) {
+  const bytes = new TextEncoder().encode(JSON.stringify(report));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return (
+    "uncopy:review:1:" +
+    Array.from(new Uint8Array(digest), (n) =>
+      n.toString(16).padStart(2, "0"),
+    ).join("")
+  );
+}

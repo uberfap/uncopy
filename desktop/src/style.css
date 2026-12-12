@@ -1,0 +1,281 @@
+* {
+  box-sizing: border-box;
+}
+body,
+h1,
+h2 {
+  margin: 0;
+}
+.window {
+  --blue: #06e;
+  --text: #17171b;
+  --muted: #656674;
+  --bg: white;
+  --side: #f4f5f8;
+  --line: #dedfe6;
+  --tint: #deebff;
+  display: flex;
+  height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font:
+    14px/1.45 Inter,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  accent-color: var(--blue);
+}
+.dark {
+  color-scheme: dark;
+  --text: #f7f7fa;
+  --muted: #b3b5be;
+  --bg: #18191c;
+  --side: #212226;
+  --line: #37383f;
+  --blue: #65a6ff;
+  --tint: #19345a;
+}
+aside,
+main,
+article,
+.empty {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+aside {
+  background: var(--side);
+  width: clamp(222px, 21vw, 310px);
+  border-right: 1px solid var(--line);
+  padding: 20px 14px;
+  gap: 15px;
+}
+main,
+.spacer,
+nav,
+article,
+.empty {
+  flex: 1;
+}
+h2,
+.row,
+button,
+header,
+footer,
+.scrub,
+label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+h2 {
+  font-size: 23px;
+  letter-spacing: -0.9px;
+  padding: 0 6px 21px;
+}
+h1 {
+  font-size: clamp(24px, 2.4vw, 36px);
+  letter-spacing: -0.04em;
+  line-height: 1.2;
+  margin-bottom: 6px;
+}
+.row {
+  justify-content: space-between;
+}
+input,
+button,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  min-width: 0;
+}
+button,
+select,
+label,
+textarea {
+  padding: 8px 12px;
+  border-radius: 9px;
+}
+button,
+select {
+  cursor: pointer;
+  font-weight: 500;
+  transition: background 0.15s;
+}
+button:hover {
+  background: var(--line);
+}
+button:disabled {
+  opacity: 0.5;
+}
+button.primary {
+  background: #06e;
+  color: white;
+  border-color: #06e;
+}
+.primary:hover {
+  background: #0053c8;
+}
+label,
+select,
+footer button,
+textarea {
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+label:focus-within {
+  outline: 2px solid var(--blue);
+}
+input {
+  width: 100%;
+}
+input[type="search"] {
+  outline: 0;
+}
+svg {
+  flex-shrink: 0;
+}
+nav,
+article {
+  overflow: auto;
+}
+nav button {
+  width: 100%;
+  text-align: left;
+  padding: 13px 10px;
+  gap: 12px;
+}
+nav span {
+  min-width: 0;
+  flex: 1;
+}
+strong,
+small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+small,
+time,
+.title span,
+label,
+.details,
+.empty span {
+  color: var(--muted);
+}
+small {
+  font-size: 13px;
+}
+.active,
+.active:hover {
+  background: var(--tint);
+  color: var(--blue);
+}
+header,
+footer {
+  padding: 12px 22px;
+}
+header {
+  border-bottom: 1px solid var(--line);
+}
+footer {
+  border-top: 1px solid var(--line);
+  padding-block: 18px;
+}
+article {
+  padding: clamp(18px, 2.5vw, 44px);
+  gap: 22px;
+}
+.frames {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: auto;
+}
+.frames section {
+  min-width: 0;
+}
+.picture {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16/9;
+  background: #17191e;
+  color: #a6aabb;
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 10px;
+}
+.picture img {
+  width: 100%;
+}
+.load {
+  align-self: center;
+  background: var(--tint);
+  color: var(--blue);
+}
+time {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.tracks {
+  display: grid;
+  gap: 14px;
+  margin-top: 6px;
+}
+.track {
+  display: grid;
+  align-items: center;
+  gap: 18px;
+  grid-template-columns: 20% 1fr 76px;
+}
+.rail {
+  height: 9px;
+  background: var(--line);
+  position: relative;
+  border-radius: 6px;
+  overflow: hidden;
+}
+i {
+  background: var(--blue);
+  position: absolute;
+  height: 100%;
+  min-width: 2px;
+}
+.scrub {
+  margin-bottom: auto;
+}
+.empty {
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+.details,
+p {
+  background: var(--side);
+  padding: 14px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+p {
+  margin: 0;
+  color: #a54d08;
+  background: #fff2df;
+}
+@media (max-width: 980px) {
+  footer,
+  header {
+    padding: 10px;
+  }
+  button,
+  select {
+    padding: 7px;
+  }
+  article {
+    gap: 14px;
+  }
+}
