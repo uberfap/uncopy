@@ -1,0 +1,469 @@
+//! Experimental acoustic landmark retrieval. Times refer to decoded audio,
+//! not container/video presentation timestamps.
+use crate::{ScanIssue, ScanReport, exact::discover};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, Read},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const RATE: usize = 8000;
+const WINDOW: usize = 1024;
+const HOP: usize = 512;
+const MAX_FRAMES: usize = 4_000_000;
+const MAX_POSTINGS: usize = 128;
+const MAX_OFFSETS: usize = 250_000;
+const MAX_HYPOTHESES: usize = 8;
+const MIN_VOTES: u32 = 8;
+const MIN_RUN: usize = 16;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Peaks([u16; 3]);
+
+impl Peaks {
+    fn informative(self) -> bool {
+        self.0[1] != 0
+    }
+
+    fn agrees(self, other: Self) -> bool {
+        if !self.informative() || !other.informative() {
+            return false;
+        }
+        let mut used = [false; 3];
+        let mut count = 0;
+        for a in self.0.into_iter().filter(|&p| p != 0) {
+            if let Some(i) = other.0.iter().enumerate().position(|(i, &b)| {
+                !used[i] && b != 0 && a.abs_diff(b) <= 1
+            }) {
+                used[i] = true;
+                count += 1;
+            }
+        }
+        count >= 2
+    }
+}
+
+struct Spectrum {
+    window: [f32; WINDOW],
+    reverse: [usize; WINDOW],
+    twiddle: [(f32, f32); WINDOW / 2],
+}
+
+impl Spectrum {
+    fn new() -> Self {
+        Self {
+            window: std::array::from_fn(|i| {
+                0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / (WINDOW - 1) as f32).cos()
+            }),
+            reverse: std::array::from_fn(|i| i.reverse_bits() >> (usize::BITS - WINDOW.ilog2())),
+            twiddle: std::array::from_fn(|i| {
+                let angle = -std::f32::consts::TAU * i as f32 / WINDOW as f32;
+                (angle.cos(), angle.sin())
+            }),
+        }
+    }
+
+    fn peaks(&self, bytes: &[u8; WINDOW * 2]) -> Peaks {
+        let mut re = [0.0_f32; WINDOW];
+        let mut im = [0.0_f32; WINDOW];
+        let mut energy = 0.0;
+        for (i, pair) in bytes.chunks_exact(2).enumerate() {
+            let v = f32::from(i16::from_le_bytes([pair[0], pair[1]]));
+            energy += v * v;
+            re[self.reverse[i]] = v * self.window[i];
+        }
+        // Exclude silence/very quiet samples, not merely low peak counts.
+        if energy / (WINDOW as f32) < 32.0 * 32.0 {
+            return Peaks::default();
+        }
+        let mut width = 2;
+        while width <= WINDOW {
+            let half = width / 2;
+            for start in (0..WINDOW).step_by(width) {
+                for j in 0..half {
+                    let a = start + j;
+                    let b = a + half;
+                    let (c, s) = self.twiddle[j * WINDOW / width];
+                    let x = re[b] * c - im[b] * s;
+                    let y = re[b] * s + im[b] * c;
+                    re[b] = re[a] - x;
+                    im[b] = im[a] - y;
+                    re[a] += x;
+                    im[a] += y;
+                }
+            }
+            width *= 2;
+        }
+        let power: [f32; WINDOW / 2] =
+            std::array::from_fn(|i| re[i] * re[i] + im[i] * im[i]);
+        let mut top = [(0.0_f32, 0_usize); 3];
+        // 125 Hz to 3.5 kHz; ignore near-DC and codec-sensitive high frequencies.
+        for i in 16..448 {
+            let p = power[i];
+            if p <= power[i - 1] || p <= power[i + 1] || p <= top[2].0 {
+                continue;
+            }
+            if let Some(slot) = top.iter().position(|&(v, _)| p > v) {
+                for j in (slot + 1..3).rev() {
+                    top[j] = top[j - 1];
+                }
+                top[slot] = (p, i);
+            }
+        }
+        // Suppress weak leakage and keep two-bin (~15.6 Hz) frequency buckets.
+        let mut result = Peaks::default();
+        for (slot, (power, bin)) in top.into_iter().enumerate() {
+            if power > 0.0 && power >= top[0].0 * 0.03 {
+                result.0[slot] = ((bin + 1) / 2) as u16;
+            }
+        }
+        result
+    }
+}
+
+fn fingerprints(mut input: impl Read, cap: usize) -> io::Result<Vec<Peaks>> {
+    let spectrum = Spectrum::new();
+    let mut bytes = [0_u8; WINDOW * 2];
+    let mut filled = 0;
+    let mut frames = Vec::new();
+    loop {
+        match input.read(&mut bytes[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+        if filled == bytes.len() {
+            if frames.len() == cap {
+                return Err(io::Error::other("audio fingerprint budget exceeded"));
+            }
+            frames.push(spectrum.peaks(&bytes));
+            bytes.copy_within(HOP * 2.., 0);
+            filled -= HOP * 2;
+        }
+    }
+    if !filled.is_multiple_of(2) {
+        return Err(io::Error::other("truncated PCM sample"));
+    }
+    if frames.is_empty() {
+        return Err(io::Error::other("audio shorter than one fingerprint window"));
+    }
+    Ok(frames)
+}
+
+fn decode(path: &Path, cap: usize) -> io::Result<Vec<Peaks>> {
+    let before = path.metadata()?;
+    let mut child = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file,pipe", "-i"])
+        .arg(path)
+        .args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1", "-ar", "8000",
+            "-threads", "1", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let output = child.stdout.take().expect("piped audio output");
+    let worker = std::thread::spawn(move || fingerprints(output, cap));
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Ok(s),
+            Ok(None) if !worker.is_finished() && started.elapsed() < Duration::from_secs(1800) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) if worker.is_finished() && started.elapsed() < Duration::from_secs(1800) => {
+                // Pipe closure also occurs on budget/error. Bound child shutdown.
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => break Err(io::Error::other("audio decode timed out")),
+            Err(e) => break Err(e),
+        }
+    };
+    if status.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let frames = worker.join().map_err(|_| io::Error::other("audio fingerprint worker stopped"))??;
+    if !status?.success() {
+        return Err(io::Error::other("FFmpeg audio decode failed or first audio stream unavailable"));
+    }
+    let after = path.metadata()?;
+    if before.len() != after.len() || before.modified()? != after.modified()? {
+        return Err(io::Error::other("source changed during audio decoding"));
+    }
+    Ok(frames)
+}
+
+fn audio_media(path: &Path) -> bool {
+    path.extension().and_then(|s| s.to_str()).is_some_and(|ext| {
+        matches!(ext.to_ascii_lowercase().as_str(),
+            "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "mpg" | "mpeg" | "ts" |
+            "mts" | "m2ts" | "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" |
+            "aiff" | "alac" | "wma" | "wmv")
+    })
+}
+
+fn keys(frames: &[Peaks], i: usize) -> impl Iterator<Item = u32> + '_ {
+    let anchor = frames[i];
+    [2_usize, 4].into_iter().flat_map(move |lag| {
+        frames.get(i + lag).copied().into_iter().flat_map(move |target| {
+            target.0.into_iter().take(2).filter_map(move |p| {
+                (anchor.informative() && target.informative() && p != 0)
+                    .then_some((u32::from(anchor.0[0]) << 10) | (u32::from(p) << 2) | u32::from(lag == 4))
+            })
+        })
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Posting {
+    key: u32,
+    clip: u32,
+    frame: u32,
+}
+
+#[derive(Default)]
+struct Vote {
+    count: u32,
+    last: Option<usize>,
+}
+
+/// A shared audio interval, measured from the first decoded PCM sample.
+/// Does not imply matching video, audio channel equality or provenance.
+#[derive(Debug)]
+pub struct AudioIntervalMatch {
+    pub left: PathBuf,
+    pub right: PathBuf,
+    pub left_start_seconds: f64,
+    pub right_start_seconds: f64,
+    pub duration_seconds: f64,
+    pub matching_frames: usize,
+    pub compared_frames: usize,
+    pub landmark_votes: u32,
+}
+
+/// Retrieval limits are observable; an empty report is not proof of uniqueness.
+#[derive(Debug, Default)]
+pub struct AudioSearchReport {
+    pub matches: Vec<AudioIntervalMatch>,
+    pub issues: Vec<ScanIssue>,
+    pub decoded_files: usize,
+    pub fingerprint_frames: usize,
+    pub indexed_landmarks: usize,
+    pub suppressed_lookups: usize,
+    pub suppressed_offsets: usize,
+    pub suppressed_hypotheses: usize,
+}
+
+#[derive(Debug)]
+struct Run {
+    left: usize,
+    right: usize,
+    frames: usize,
+    support: usize,
+}
+
+fn verify(left: &[Peaks], right: &[Peaks], offset: i32) -> Vec<Run> {
+    let mut a = 0_usize.max((-i64::from(offset)).max(0) as usize);
+    let mut b = (i64::from(a as u32) + i64::from(offset)) as usize;
+    let mut result = Vec::new();
+    let mut start = None;
+    let mut last = 0;
+    let mut support = 0;
+    let mut patterns = BTreeSet::new();
+    let finish = |start: usize, last: usize, support: usize, patterns: &BTreeSet<Peaks>, result: &mut Vec<Run>| {
+        let frames = last - start + 1;
+        if support >= MIN_RUN && support * 4 >= frames * 3 && patterns.len() >= 4 {
+            result.push(Run {
+                left: start,
+                right: (start as i64 + i64::from(offset)) as usize,
+                frames,
+                support,
+            });
+        }
+    };
+    while a < left.len() && b < right.len() {
+        if left[a].agrees(right[b]) {
+            if let Some(s) = start {
+                if a - last > 3 {
+                    finish(s, last, support, &patterns, &mut result);
+                    start = None;
+                    support = 0;
+                    patterns.clear();
+                }
+            }
+            start.get_or_insert(a);
+            last = a;
+            support += 1;
+            // Keep at most four distinct spectral patterns; constant tones
+            // are not enough evidence for a shared interval.
+            if patterns.len() < 4 {
+                let mut pattern = left[a];
+                pattern.0.sort_unstable();
+                patterns.insert(pattern);
+            }
+        }
+        a += 1;
+        b += 1;
+    }
+    if let Some(s) = start {
+        finish(s, last, support, &patterns, &mut result);
+    }
+    result
+}
+
+fn retrieve(clips: &[(PathBuf, Vec<Peaks>)], report: &mut AudioSearchReport) {
+    let mut index = Vec::new();
+    for (clip, (_, frames)) in clips.iter().enumerate() {
+        for i in 0..frames.len() {
+            index.extend(keys(frames, i).map(|key| Posting { key, clip: clip as u32, frame: i as u32 }));
+        }
+    }
+    index.sort_unstable();
+    report.indexed_landmarks = index.len();
+    let seconds = |i: usize| i as f64 * HOP as f64 / RATE as f64;
+    for (left, (left_path, frames)) in clips.iter().enumerate() {
+        let mut votes = BTreeMap::<(u32, i32), Vote>::new();
+        for i in 0..frames.len() {
+            for key in keys(frames, i) {
+                let start = index.partition_point(|p| p.key < key);
+                let end = index.partition_point(|p| p.key <= key);
+                if end - start > MAX_POSTINGS {
+                    report.suppressed_lookups += 1;
+                    continue;
+                }
+                for p in &index[start..end] {
+                    if p.clip as usize <= left {
+                        continue;
+                    }
+                    let id = (p.clip, p.frame as i32 - i as i32);
+                    if votes.len() >= MAX_OFFSETS && !votes.contains_key(&id) {
+                        report.suppressed_offsets += 1;
+                        continue;
+                    }
+                    let v = votes.entry(id).or_default();
+                    if v.last != Some(i) {
+                        v.count += 1;
+                        v.last = Some(i);
+                    }
+                }
+            }
+        }
+        let mut candidates = BTreeMap::<u32, Vec<(i32, u32)>>::new();
+        for ((right, offset), v) in votes {
+            if v.count >= MIN_VOTES {
+                candidates.entry(right).or_default().push((offset, v.count));
+            }
+        }
+        for (right, mut offsets) in candidates {
+            let (right_path, right_frames) = &clips[right as usize];
+            offsets.sort_unstable_by_key(|&(offset, count)| (std::cmp::Reverse(count), offset.unsigned_abs(), offset));
+            report.suppressed_hypotheses += offsets.len().saturating_sub(MAX_HYPOTHESES);
+            for (offset, votes) in offsets.into_iter().take(MAX_HYPOTHESES) {
+                for run in verify(frames, right_frames, offset) {
+                    report.matches.push(AudioIntervalMatch {
+                        left: left_path.clone(),
+                        right: right_path.clone(),
+                        left_start_seconds: seconds(run.left),
+                        right_start_seconds: seconds(run.right),
+                        duration_seconds: seconds(run.frames - 1) + WINDOW as f64 / RATE as f64,
+                        matching_frames: run.support,
+                        compared_frames: run.frames,
+                        landmark_votes: votes,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Find approximate shared acoustic intervals in first audio tracks.
+/// Decodes sequentially to 8 kHz mono PCM; retains compact spectral peaks only.
+/// No audio samples, source files, caches or visual evidence are modified.
+/// A bounded global budget of four million windows (~71 decoded audio hours)
+/// limits fingerprint storage. Highly frequent keys and excess offsets are
+/// skipped and counted. Times are not video PTS; verify audiovisual alignment
+/// separately. Constant-speed audio only; silence, short/tonal clips, pitch
+/// shifts, mixes and repetitive sound can be missed or ambiguous.
+pub fn scan_audio_intervals(roots: impl IntoIterator<Item = impl AsRef<Path>>) -> AudioSearchReport {
+    let mut discovery = ScanReport::default();
+    let paths = discover(roots, audio_media, &mut discovery);
+    let mut report = AudioSearchReport { issues: discovery.issues, ..Default::default() };
+    let mut clips = Vec::new();
+    for path in paths {
+        match decode(&path, MAX_FRAMES - report.fingerprint_frames) {
+            Ok(frames) => {
+                report.fingerprint_frames += frames.len();
+                report.decoded_files += 1;
+                clips.push((path, frames));
+            }
+            Err(error) => report.issues.push(ScanIssue { path, error }),
+        }
+    }
+    retrieve(&clips, &mut report);
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn varied(n: usize) -> Vec<Peaks> {
+        (0..n).map(|i| Peaks([20 + (i * 13 % 173) as u16, 25 + (i * 19 % 171) as u16, 220])).collect()
+    }
+
+    #[test]
+    fn retrieves_excerpt_and_rejects_unrelated_or_silence() {
+        let a = varied(120);
+        let b = a[33..81].to_vec();
+        let clips = vec![
+            ("source".into(), a),
+            ("excerpt".into(), b),
+            ("unrelated".into(), vec![Peaks([4, 8, 12]); 100]),
+            ("silence".into(), vec![Peaks::default(); 100]),
+        ];
+        let mut report = AudioSearchReport::default();
+        retrieve(&clips, &mut report);
+        assert!(report.matches.iter().any(|m| m.left == Path::new("source") && m.right == Path::new("excerpt") &&
+            (m.left_start_seconds - 33.0 * 0.064).abs() < 1e-8 && m.matching_frames == 48));
+        assert!(report.matches.iter().all(|m| m.right == Path::new("excerpt")));
+    }
+
+    #[test]
+    fn verifies_negative_offset_and_splits_large_gaps() {
+        let mut a = varied(80);
+        let mut b = vec![Peaks::default(); 8];
+        b.extend_from_slice(&a);
+        a[25..40].fill(Peaks::default());
+        let runs = verify(&b, &a, -8);
+        assert_eq!(runs.len(), 2);
+        assert_eq!((runs[0].left, runs[0].right, runs[0].support), (8, 0, 25));
+        assert_eq!((runs[1].left, runs[1].right, runs[1].support), (48, 40, 40));
+    }
+
+    #[test]
+    fn rejects_constant_tones_and_counts_budget() {
+        let tone = vec![Peaks([20, 40, 60]); 100];
+        assert!(verify(&tone, &tone, 0).is_empty());
+        assert!(fingerprints(&[0_u8; WINDOW * 2][..], 0).is_err());
+        assert_eq!(fingerprints(&[0_u8; WINDOW * 2][..], 1).unwrap(), vec![Peaks::default()]);
+    }
+
+    #[test]
+    fn spectrum_finds_two_tones_and_ignores_gain() {
+        let make = |gain: f32| {
+            let mut bytes = [0_u8; WINDOW * 2];
+            for i in 0..WINDOW {
+                let angle = std::f32::consts::TAU * i as f32 / WINDOW as f32;
+                let v = ((32.0 * angle).sin() * 8000.0 + (90.0 * angle).sin() * 5000.0) * gain;
+                bytes[2*i..2*i+2].copy_from_slice(&(v as i16).to_le_bytes());
+            }
+            Spectrum::new().peaks(&bytes)
+        };
+        let a = make(1.0);
+        assert_eq!(a.0[..2], [16,45]);
+        assert!(a.agrees(make(0.5)));
+    }
+}
