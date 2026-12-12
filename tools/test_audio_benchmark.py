@@ -1,5 +1,5 @@
 import unittest
-from audio_benchmark import evaluate
+from audio_benchmark import evaluate, signal_stats
 
 
 class AudioBenchmarkTest(unittest.TestCase):
@@ -8,6 +8,13 @@ class AudioBenchmarkTest(unittest.TestCase):
                     matches=matches, issues=issues or [], decoded_files=2,
                     fingerprint_frames=10, indexed_landmarks=20, suppressed_lookups=0,
                     suppressed_offsets=0, suppressed_hypotheses=0)
+
+    def test_signal_statistics(self):
+        import struct
+        self.assertEqual(signal_stats(bytes(2048)), {"rms_pcm16": 0.0,
+                         "zero_sample_fraction": 1.0, "quiet_windows": 1, "windows": 1})
+        loud = struct.pack("<h", 1000) * 1024
+        self.assertEqual(signal_stats(loud)["quiet_windows"], 0)
 
     def test_reverse_path_order_and_duplicate_candidates(self):
         m = dict(left="excerpt-000-0.m4a", right="ref-000.wav",

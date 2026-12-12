@@ -182,3 +182,11 @@ recall on natural sound, not general library precision or audiovisual recall.
 Requires FFmpeg/ffprobe on PATH and an experimental build supporting
 `find-audio --json-report`. Output must not exist. Use `--seed` for another
 source selection; the same seed is reproducible with the same input paths.
+
+Add `--diagnostics` to probe each generated pair at the nearest expected hop
+and its two neighbors. This independently reports raw pair-local landmark votes,
+rank (ignoring library-wide caps), informative and agreeing windows, and runs
+from the unchanged verifier even when retrieval would not select them. PCM
+energy and quiet-window counts help distinguish silence from fingerprinting
+failures. The probe does not alter discovery. Only generated IDs and measurements
+are exported, and probe time is excluded from scan timing.

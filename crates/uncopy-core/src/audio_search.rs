@@ -477,6 +477,103 @@ pub fn scan_audio_intervals(
     report
 }
 
+/// Diagnostic at a supplied constant offset, independent of the global index.
+/// This is an oracle probe, not a discovery result.
+#[derive(Debug)]
+pub struct AudioOffsetProbe {
+    pub offset_frames: i32,
+    pub offset_seconds: f64,
+    pub overlapping_frames: usize,
+    pub left_informative: usize,
+    pub right_informative: usize,
+    pub jointly_informative: usize,
+    pub agreeing_frames: usize,
+    pub landmark_votes: usize,
+    pub pair_rank: Option<usize>,
+    pub verified_runs: Vec<AudioIntervalMatch>,
+}
+
+fn probe_offsets(left: &[Peaks], right: &[Peaks], expected: i32) -> Vec<AudioOffsetProbe> {
+    let mut index = BTreeMap::<u32, Vec<usize>>::new();
+    for j in 0..right.len() {
+        for key in keys(right, j) {
+            index.entry(key).or_default().push(j);
+        }
+    }
+    let mut votes = BTreeMap::<i32, Vote>::new();
+    for i in 0..left.len() {
+        for key in keys(left, i) {
+            if let Some(postings) = index.get(&key) {
+                for &j in postings {
+                    let offset = j as i32 - i as i32;
+                    let v = votes.entry(offset).or_default();
+                    if v.last != Some(i) {
+                        v.count += 1;
+                        v.last = Some(i);
+                    }
+                }
+            }
+        }
+    }
+    let mut ranked: Vec<_> = votes.iter().filter(|(_, v)| v.count >= MIN_VOTES)
+        .map(|(&offset, v)| (offset, v.count)).collect();
+    ranked.sort_unstable_by_key(|&(offset, count)| (std::cmp::Reverse(count), offset.unsigned_abs(), offset));
+    let seconds = |i: usize| i as f64 * HOP as f64 / RATE as f64;
+    (expected - 1..=expected + 1).map(|offset| {
+        let start = (-i64::from(offset)).max(0) as usize;
+        let right_start = (start as i64 + i64::from(offset)) as usize;
+        let n = left.len().saturating_sub(start).min(right.len().saturating_sub(right_start));
+        let mut probe = AudioOffsetProbe {
+            offset_frames: offset,
+            offset_seconds: f64::from(offset) * HOP as f64 / RATE as f64,
+            overlapping_frames: n,
+            left_informative: 0,
+            right_informative: 0,
+            jointly_informative: 0,
+            agreeing_frames: 0,
+            landmark_votes: votes.get(&offset).map_or(0, |v| v.count as usize),
+            pair_rank: ranked.iter().position(|&(o, _)| o == offset).map(|i| i + 1),
+            verified_runs: Vec::new(),
+        };
+        for i in 0..n {
+            let a = left[start + i];
+            let b = right[right_start + i];
+            probe.left_informative += usize::from(a.informative());
+            probe.right_informative += usize::from(b.informative());
+            probe.jointly_informative += usize::from(a.informative() && b.informative());
+            probe.agreeing_frames += usize::from(a.agrees(b));
+        }
+        for run in verify(left, right, offset) {
+            probe.verified_runs.push(AudioIntervalMatch {
+                left: PathBuf::new(),
+                right: PathBuf::new(),
+                left_start_seconds: seconds(run.left),
+                right_start_seconds: seconds(run.right),
+                duration_seconds: seconds(run.frames - 1) + WINDOW as f64 / RATE as f64,
+                matching_frames: run.support,
+                compared_frames: run.frames,
+                landmark_votes: probe.landmark_votes as u32,
+            });
+        }
+        probe
+    }).collect()
+}
+
+/// Inspect three adjacent hop offsets around a known audio time map.
+/// The offset is right time minus left time, in decoded PCM seconds.
+/// Pair-local ranks ignore the global posting and offset limits. This deliberately
+/// bypasses discovery when verifying, to distinguish retrieval from verification.
+/// Restricted to short diagnostic inputs (at most 1024 windows per file).
+pub fn probe_audio_alignment(left: &Path, right: &Path, offset_seconds: f64) -> io::Result<Vec<AudioOffsetProbe>> {
+    if !offset_seconds.is_finite() || offset_seconds.abs() > 65.0 {
+        return Err(io::Error::other("diagnostic offset must be within 65 seconds"));
+    }
+    let a = decode(&left.canonicalize()?, 1024)?;
+    let b = decode(&right.canonicalize()?, 1024)?;
+    let expected = (offset_seconds * RATE as f64 / HOP as f64).round() as i32;
+    Ok(probe_offsets(&a, &b, expected))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,6 +606,23 @@ mod tests {
                 .iter()
                 .all(|m| m.right == Path::new("excerpt"))
         );
+    }
+
+    #[test]
+    fn oracle_distinguishes_landmarks_from_verification() {
+        let source = varied(120);
+        let excerpt = source[33..81].to_vec();
+        let probes = probe_offsets(&excerpt, &source, 33);
+        let exact = &probes[1];
+        assert_eq!(exact.overlapping_frames, 48);
+        assert_eq!(exact.agreeing_frames, 48);
+        assert!(exact.landmark_votes >= MIN_VOTES as usize);
+        assert_eq!(exact.pair_rank, Some(1));
+        assert_eq!(exact.verified_runs[0].matching_frames, 48);
+        let quiet = probe_offsets(&[Peaks::default(); 48], &source, 33);
+        assert_eq!(quiet[1].jointly_informative, 0);
+        assert_eq!(quiet[1].pair_rank, None);
+        assert!(quiet[1].verified_runs.is_empty());
     }
 
     #[test]

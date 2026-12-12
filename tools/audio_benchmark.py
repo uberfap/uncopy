@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local controlled acoustic benchmark. Only generated IDs and aggregates leave the temp directory."""
 import argparse
+import struct
 import json
 import math
 import os
@@ -123,10 +124,44 @@ def evaluate(report, truths):
                         "suppressed_hypotheses")}}
 
 
+def signal_stats(raw):
+    samples = [v for (v,) in struct.iter_unpack("<h", raw)]
+    if not samples:
+        return None
+    rms = math.sqrt(sum(v * v for v in samples) / len(samples))
+    windows = [samples[i:i + 1024] for i in range(0, len(samples) - 1023, 512)]
+    quiet = sum(sum(v * v for v in w) < 1024 * 32 * 32 for w in windows)
+    return {"rms_pcm16": round(rms, 3),
+            "zero_sample_fraction": round(samples.count(0) / len(samples), 5),
+            "quiet_windows": quiet, "windows": len(windows)}
+
+
+def diagnose(exe, fixtures, truths, summary):
+    for (ref, target, duration, offset), row in zip(truths, summary["cases"]):
+        try:
+            # Preserve the scanner's alphabetical path order: excerpt before reference.
+            probe = run([exe, "probe-audio", "--offset", offset,
+                         fixtures / target, fixtures / ref], 60)
+            trials = json.loads(probe.stdout)
+            with wave.open(str(fixtures / ref), "rb") as wav:
+                wav.setpos(round(offset * wav.getframerate()))
+                source_pcm = wav.readframes(round(duration * wav.getframerate()))
+            decoded = run(["ffmpeg", "-nostdin", "-v", "error", "-i", fixtures / target,
+                           "-map", "0:a:0", "-ac", "1", "-ar", "8000", "-c:a", "pcm_s16le",
+                           "-f", "s16le", "pipe:1"], 30).stdout
+            row["diagnostics"] = {"reference_signal": signal_stats(source_pcm),
+                                  "excerpt_signal": signal_stats(decoded), "offset_trials": trials}
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError,
+                wave.Error, EOFError, OSError):
+            row["diagnostic_issue"] = True
+        print(f"Diagnosed {row['case']}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uncopy", required=True, type=Path)
     parser.add_argument("--sources", type=int, default=12)
+    parser.add_argument("--diagnostics", action="store_true", help="Probe known offsets and PCM energy without changing discovery")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("paths", nargs="+")
@@ -183,6 +218,8 @@ def main():
             parser.error(f"scanner did not export JSON (exit {result.returncode})")
         report = json.loads(native.read_text(encoding="utf-8"))
         summary = evaluate(report, truths)
+        if args.diagnostics:
+            diagnose(exe, fixtures, truths, summary)
         summary.update({"schema_version": 1, "uncopy_version": report["uncopy_version"],
                         "seed": args.seed, "requested_sources": args.sources,
                         "eligible_paths": len(paths), "attempted_sources": attempted,

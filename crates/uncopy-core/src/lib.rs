@@ -26,7 +26,7 @@
 
 mod audio;
 mod audio_search;
-pub use audio_search::{AudioIntervalMatch, AudioSearchReport, scan_audio_intervals};
+pub use audio_search::{AudioIntervalMatch, AudioOffsetProbe, AudioSearchReport, probe_audio_alignment, scan_audio_intervals};
 mod exact;
 
 pub use audio::compare_audio;
