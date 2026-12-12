@@ -33,3 +33,15 @@ single-alignment verdicts.
 
 Run npm run build to check the frontend and npm run tauri build -- --no-bundle
 to compile the native executable.
+
+### Review playback
+
+Click Play or press Space outside an input or button to play both sources
+together. The preview is silent, at 480×270 and 12 samples per second.
+The right video follows the report's time offset and rate, including reverse
+alignment. Both pictures wait for the slower decoder. Seek or step to pause,
+use the speed menu for slow motion, and enable Loop to repeat the overlap.
+The timestamps are requested positions. FFmpeg seeks to available source frames.
+
+Dismiss the incomplete-report banner with ×. The inspector retains the counts.
+Dismissal is remembered for that report within this WebView profile.

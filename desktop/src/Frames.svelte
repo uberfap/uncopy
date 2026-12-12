@@ -1,72 +1,185 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { Image, LoaderCircle } from "@lucide/svelte";
+  import { onDestroy } from "svelte";
+  import {
+    Play,
+    Pause,
+    Repeat,
+    ChevronLeft,
+    ChevronRight,
+    Film,
+  } from "@lucide/svelte";
   import { nameOf, clock, times, type Match } from "./report";
-  let { match, position }: { match: Match; position: number } = $props();
+  let { match }: { match: Match } = $props();
+  const fps = 12;
+  const width = 480,
+    height = 270,
+    bytes = width * height * 3;
+  let start = $derived(times(match, 0));
+  let duration = $derived((times(match, 1)?.[0] ?? 0) - (start?.[0] ?? 0));
+  let position = $state(0);
   let current = $derived(times(match, position));
-  let pictures = $state<string[]>([]);
-  let error = $state("");
-  let busy = $state(false);
-  let enabled = $state(false);
+  let playing = $state(false),
+    loop = $state(false),
+    speed = $state(1);
+  let busy = $state(false),
+    visible = $state(false),
+    error = $state("");
+  let canvases: HTMLCanvasElement[] = [];
   let generation = 0;
-  let running = false;
-  function toImage(buffer: ArrayBuffer) {
-    const canvas = document.createElement("canvas");
-    canvas.width = 480;
-    canvas.height = 270;
-    const context = canvas.getContext("2d")!;
-    const pixels = context.createImageData(480, 270);
-    const rgb = new Uint8Array(buffer);
-    for (let i = 0, j = 0; i < rgb.length; i += 3, j += 4) {
-      pixels.data[j] = rgb[i];
-      pixels.data[j + 1] = rgb[i + 1];
-      pixels.data[j + 2] = rgb[i + 2];
-      pixels.data[j + 3] = 255;
-    }
-    context.putImageData(pixels, 0, 0);
-    return canvas.toDataURL();
+  let timer: ReturnType<typeof setTimeout>;
+  let active: Promise<unknown> = Promise.resolve();
+
+  function stop() {
+    generation++;
+    clearTimeout(timer);
+    playing = false;
+    busy = false;
   }
-  // Keep one pair in flight. Scrubbing replaces the pending position.
-  async function decode() {
-    if (running || !current) return;
-    running = true;
-    const token = generation;
-    const t = current;
-    const result = await Promise.allSettled(
+  onDestroy(stop);
+
+  function draw(canvas: HTMLCanvasElement, data: Uint8Array, index: number) {
+    const ctx = canvas.getContext("2d")!;
+    const pixels = ctx.createImageData(width, height);
+    let src = index * bytes;
+    for (let dest = 0; dest < pixels.data.length; dest += 4) {
+      pixels.data[dest] = data[src++];
+      pixels.data[dest + 1] = data[src++];
+      pixels.data[dest + 2] = data[src++];
+      pixels.data[dest + 3] = 255;
+    }
+    ctx.putImageData(pixels, 0, 0);
+  }
+
+  // Seek once per block. Decode reverse mappings from the earliest timestamp
+  // and read the resulting right-hand frames in reverse order.
+  async function block(offset: number, continuous: boolean, token: number) {
+    await active;
+    if (token !== generation) return null;
+    const count = continuous
+      ? Math.max(1, Math.min(12, Math.floor((duration - offset) * fps)))
+      : 1;
+    const first = times(match, offset / duration)!;
+    const last = times(match, (offset + (count - 1) / fps) / duration)!;
+    const pending = Promise.allSettled(
       [match.left, match.right].map((path, i) =>
-        invoke<ArrayBuffer>("preview", { path, seconds: t[i] }),
+        invoke<ArrayBuffer>("preview", {
+          path,
+          seconds: Math.min(first[i], last[i]),
+          count,
+          step: count === 1 ? 1 : (i ? Math.abs(match.rate) : 1) / fps,
+        }),
       ),
     );
-    running = false;
-    if (token !== generation) {
-      if (enabled && current) void decode();
+    active = pending;
+    const results = await pending;
+    if (token !== generation) return null;
+    const buffers = results.map((result) => {
+      if (result.status === "rejected") throw Error(String(result.reason));
+      if (result.value.byteLength !== count * bytes)
+        throw Error("Incomplete preview block");
+      return new Uint8Array(result.value);
+    });
+    return { count, buffers, offset };
+  }
+
+  async function run(continuous: boolean) {
+    stop();
+    if (!start) return;
+    const token = generation;
+    playing = continuous;
+    busy = true;
+    error = "";
+    let offset = position * duration;
+    if (continuous && duration - offset < 1 / fps) offset = 0;
+    try {
+      let batch = await block(offset, continuous, token);
+      let deadline = performance.now();
+      while (batch && token === generation) {
+        busy = false;
+        const next = batch.offset + batch.count / fps;
+        const more = continuous && next + 1 / fps <= duration + 1e-6;
+        // Prefetch one block while the current pair is displayed.
+        const pending = more
+          ? block(next, true, token).then(
+              (value) => ({ value }),
+              (reason) => ({ reason }),
+            )
+          : null;
+        for (let i = 0; i < batch.count; i++) {
+          if (token !== generation) return;
+          draw(canvases[0], batch.buffers[0], i);
+          draw(
+            canvases[1],
+            batch.buffers[1],
+            match.rate < 0 ? batch.count - 1 - i : i,
+          );
+          position = (batch.offset + i / fps) / duration;
+          visible = true;
+          if (continuous) {
+            const period = 1000 / (fps * speed);
+            deadline = Math.max(deadline + period, performance.now());
+            await new Promise((resolve) =>
+              setTimeout(resolve, deadline - performance.now()),
+            );
+          }
+        }
+        if (token !== generation) return;
+        if (!pending) {
+          if (continuous && loop) {
+            batch = await block(0, true, token);
+            continue;
+          }
+          if (continuous) ended = true;
+          break;
+        }
+        const result = await pending;
+        if ("reason" in result) throw result.reason;
+        batch = result.value;
+      }
+    } catch (e) {
+      if (token === generation) error = String(e);
+    } finally {
+      if (token === generation) stop();
+    }
+  }
+  let ended = false;
+  function toggle() {
+    if (playing) {
+      stop();
       return;
     }
-    busy = false;
-    for (const item of result)
-      if (item.status === "rejected") {
-        error = String(item.reason);
-        return;
-      }
-    pictures = result.map((item) =>
-      item.status === "fulfilled" ? toImage(item.value) : "",
-    );
+    if (ended) position = 0;
+    ended = false;
+    void run(true);
   }
-  $effect(() => {
-    const t = current;
-    generation++;
-    pictures = [];
-    error = "";
-    busy = enabled && !!t;
-    if (!enabled || !t) return;
-    const timer = setTimeout(decode, 130);
-    return () => {
-      clearTimeout(timer);
-      generation++;
-    };
-  });
+  function seek(value: number) {
+    stop();
+    ended = false;
+    position = Math.min(
+      Math.max(0, value),
+      Math.max(0, 1 - Math.min(0.05, 1 / fps / duration)),
+    );
+    visible = false;
+    busy = true;
+    timer = setTimeout(() => run(false), 100);
+  }
+  function shortcut(e: KeyboardEvent) {
+    if (
+      e.code === "Space" &&
+      !e.repeat &&
+      !(
+        e.target instanceof Element &&
+        e.target.closest("button,input,textarea,select,[contenteditable]")
+      )
+    ) {
+      e.preventDefault();
+      toggle();
+    }
+  }
 </script>
 
+<svelte:window onkeydown={shortcut} />
 <div class="frames">
   {#each [match.left, match.right] as path, i}
     <section>
@@ -76,30 +189,81 @@
         </time>
       </div>
       <div class="picture">
-        {#if pictures[i]}<img
-            src={pictures[i]}
-            alt={nameOf(path)}
-          />{:else if busy}<LoaderCircle size={26} />{:else}<Image
-            size={32}
-          />{/if}
+        <canvas
+          bind:this={canvases[i]}
+          {width}
+          {height}
+          hidden={!visible}
+          aria-label={nameOf(path)}
+        ></canvas>
+        {#if !visible}<Film size={28} />{/if}
       </div>
     </section>
   {/each}
 </div>
 {#if error}<p role="alert">{error}</p>{/if}
-{#if !current}<p>
-    These intervals have no shared playback range.
-  </p>{:else if !enabled || error}
-  <button
-    class="load"
-    onclick={() => {
-      if (enabled) {
-        error = "";
-        busy = true;
-        void decode();
-      } else enabled = true;
-    }}
-  >
-    {error ? "Retry" : "Load local frames"}
-  </button>
+{#if !start}<p>No shared playback range.</p>{:else}
+  <div class="scrub">
+    <button
+      title="Step backward"
+      onclick={() => seek(position - 1 / fps / duration)}
+    >
+      <ChevronLeft size={17} />
+    </button>
+    <button
+      class="primary"
+      title={playing ? "Pause" : "Play both videos"}
+      onclick={toggle}
+    >
+      {#if playing}<Pause size={17} />{:else}<Play size={17} />{/if}
+    </button>
+    <button
+      title="Step forward"
+      onclick={() => seek(position + 1 / fps / duration)}
+    >
+      <ChevronRight size={17} />
+    </button>
+    <input
+      aria-label="Aligned position"
+      type="range"
+      min="0"
+      max="1"
+      step="any"
+      value={position}
+      oninput={(e) => seek(e.currentTarget.valueAsNumber)}
+    />
+    <time>
+      {busy ? "Loading…" : clock(duration * position)} / {clock(duration)}
+    </time>
+    <select aria-label="Playback speed" bind:value={speed}>
+      {#each [0.25, 0.5, 1, 1.5, 2] as rate}<option value={rate}>
+          {rate}×
+        </option>{/each}
+    </select>
+    <button
+      title="Loop alignment"
+      aria-pressed={loop}
+      class:active={loop}
+      onclick={() => (loop = !loop)}
+    >
+      <Repeat size={17} />
+    </button>
+  </div>
 {/if}
+
+<style>
+  canvas {
+    width: 100%;
+  }
+  time {
+    white-space: nowrap;
+  }
+  .scrub {
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  input {
+    flex: 1;
+    min-width: 80px;
+  }
+</style>

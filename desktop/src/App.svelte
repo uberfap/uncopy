@@ -21,7 +21,6 @@
   let warningHidden = $state(false);
   let report = $state.raw<Report>();
   let selected = $state(0),
-    position = $state(0.5),
     query = $state("");
   let sidebar = $state(true),
     inspector = $state(false),
@@ -83,13 +82,13 @@
     decisions = s.decisions;
     unrelated = s.unrelated;
     selected = s.selected;
-    position = 0.5;
+
     notes = false;
   }
   function choose(index: number) {
     if (loading || importPending || discardPending || selected === index) return;
     selected = index;
-    position = 0.5;
+
     notes = false;
     changed();
   }
@@ -379,7 +378,7 @@
             )} s · RGB error {match.mean_rgb_error.toFixed(2)} / 255 · Review score
             {match.review.score.toFixed(3)}
           </div>{/if}
-        {#key selected + key}<Frames {match} {position} />{/key}
+        {#key selected + key}<Frames {match} />{/key}
         <div class="tracks">
           {#each [match.left, match.right] as path, i}
             {@const interval = i ? match.right_interval : match.left_interval}
@@ -403,28 +402,6 @@
               <time>{clock(duration)}</time>
             </div>
           {/each}
-        </div>
-        <div class="scrub">
-          <button
-            title="Step backward"
-            onclick={() => (position = Math.max(0, position - 0.01))}
-          >
-            <ChevronLeft size={18} />
-          </button>
-          <input
-            aria-label="Aligned position"
-            type="range"
-            min="0"
-            max="0.999"
-            step=".001"
-            bind:value={position}
-          />
-          <button
-            title="Step forward"
-            onclick={() => (position = Math.min(0.999, position + 0.01))}
-          >
-            <ChevronRight size={18} />
-          </button>
         </div>
         {#if currentPair in unrelated}
           <div class="details">

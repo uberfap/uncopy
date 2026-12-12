@@ -111,8 +111,8 @@ async fn export_reviews(data: Value) -> Result<bool, String> {
 }
 
 #[tauri::command]
-async fn preview(path: String, seconds: f64) -> Result<tauri::ipc::Response, String> {
-    let bytes = tauri::async_runtime::spawn_blocking(move || frame::frame(&path, seconds))
+async fn preview(path: String, seconds: f64, count: usize, step: f64) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || frame::frames(&path, seconds, count, step))
         .await
         .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
