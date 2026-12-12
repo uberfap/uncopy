@@ -197,30 +197,53 @@ pub(super) fn preflight_outputs<'a>(
     for path in paths.into_iter().flatten() {
         let checked = (|| {
             match std::fs::symlink_metadata(path) {
-                Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "output already exists")),
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "output already exists",
+                    ));
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
-            let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected output filename"))?;
-            let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let name = path.file_name().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "expected output filename")
+            })?;
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
             let parent = parent.canonicalize()?;
             if !parent.is_dir() {
-                return Err(io::Error::new(io::ErrorKind::NotADirectory, "output parent is not a directory"));
+                return Err(io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    "output parent is not a directory",
+                ));
             }
             let destination = parent.join(name);
             if destinations.iter().any(|other: &std::path::PathBuf| {
                 if cfg!(windows) {
-                    other.to_string_lossy().eq_ignore_ascii_case(&destination.to_string_lossy())
+                    other
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&destination.to_string_lossy())
                 } else {
                     other == &destination
                 }
             }) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "output paths collide"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "output paths collide",
+                ));
             }
             destinations.push(destination);
             Ok(())
         })();
-        checked.map_err(|error| io::Error::new(error.kind(), format!("could not prepare output {}: {error}", display_path(path))))?;
+        checked.map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("could not prepare output {}: {error}", display_path(path)),
+            )
+        })?;
     }
     Ok(())
 }
