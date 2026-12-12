@@ -363,6 +363,8 @@ pub struct AudioSearchReport {
     pub verified_hypotheses: usize,
     pub cache: AudioCacheStats,
     pub decode_workers: usize,
+    pub verification_workers: usize,
+    pub cache_setup_ms: u128,
 }
 
 /// Stage-local progress; counts files, not media duration.
@@ -388,6 +390,8 @@ pub struct AudioSearchOptions<'a> {
     pub cache_dir: Option<&'a Path>,
     pub workers: usize,
     pub validation: CacheValidation,
+    /// Verification concurrency; zero or one keeps serial verification.
+    pub verification_workers: usize,
 }
 
 fn emit(
@@ -525,7 +529,8 @@ fn retrieve(
     );
     let search_started = Instant::now();
     emit(progress, AudioStage::Search, 0, clips.len(), search_started);
-    let mut verification_time = std::time::Duration::ZERO;
+    let mut verification_time = Duration::ZERO;
+    let verification_workers = report.verification_workers.max(1);
     let seconds = |i: usize| i as f64 * HOP as f64 / RATE as f64;
     for (left, (left_path, frames)) in clips.iter().enumerate() {
         // Admission remains in deterministic posting traversal order. The
@@ -567,31 +572,59 @@ fn retrieve(
                 candidates.entry(right).or_default().push((offset, v.count));
             }
         }
+        let mut hypotheses = Vec::new();
         for (right, mut offsets) in candidates {
-            let (right_path, right_frames) = &clips[right as usize];
             offsets.sort_unstable_by_key(|&(offset, count)| {
                 (std::cmp::Reverse(count), offset.unsigned_abs(), offset)
             });
             report.suppressed_hypotheses += offsets.len().saturating_sub(MAX_HYPOTHESES);
-            for (offset, votes) in offsets.into_iter().take(MAX_HYPOTHESES) {
-                report.verified_hypotheses += 1;
-                let started = Instant::now();
-                let runs = verify(frames, right_frames, offset);
-                verification_time += started.elapsed();
-                for run in runs {
-                    report.matches.push(AudioIntervalMatch {
-                        left: left_path.clone(),
-                        right: right_path.clone(),
-                        left_start_seconds: seconds(run.left),
-                        right_start_seconds: seconds(run.right),
-                        duration_seconds: seconds(run.frames - 1) + WINDOW as f64 / RATE as f64,
-                        matching_frames: run.support,
-                        compared_frames: run.frames,
-                        landmark_votes: votes,
-                    });
-                }
-            }
+            hypotheses.extend(
+                offsets
+                    .into_iter()
+                    .take(MAX_HYPOTHESES)
+                    .map(|(offset, votes)| (right, offset, votes)),
+            );
         }
+        report.verified_hypotheses += hypotheses.len();
+        let started = Instant::now();
+        let verify_one = |&(right, offset, votes): &(u32, i32, u32)| {
+            let (right_path, right_frames) = &clips[right as usize];
+            verify(frames, right_frames, offset)
+                .into_iter()
+                .map(|run| AudioIntervalMatch {
+                    left: left_path.clone(),
+                    right: right_path.clone(),
+                    left_start_seconds: seconds(run.left),
+                    right_start_seconds: seconds(run.right),
+                    duration_seconds: seconds(run.frames - 1) + WINDOW as f64 / RATE as f64,
+                    matching_frames: run.support,
+                    compared_frames: run.frames,
+                    landmark_votes: votes,
+                })
+                .collect::<Vec<_>>()
+        };
+        // Bounded query-local parallelism. Contiguous chunks and ordered
+        // joins preserve the exact hypothesis and interval ordering.
+        if verification_workers > 1 && hypotheses.len() >= 16 {
+            let chunk_size = hypotheses.len().div_ceil(verification_workers);
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = hypotheses
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        let verify_one = &verify_one;
+                        scope.spawn(move || {
+                            chunk.iter().flat_map(verify_one).collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                for handle in handles {
+                    report.matches.extend(handle.join().expect("verification worker"));
+                }
+            });
+        } else {
+            report.matches.extend(hypotheses.iter().flat_map(verify_one));
+        }
+        verification_time += started.elapsed();
         emit(
             progress,
             AudioStage::Search,
@@ -650,6 +683,7 @@ pub fn scan_audio_intervals_with_validation(
             cache_dir,
             workers: workers.clamp(1, MAX_WORKERS),
             validation,
+            ..Default::default()
         },
         |_| {},
     )
@@ -666,6 +700,7 @@ pub fn scan_audio_intervals_with_progress(
         cache_dir,
         workers,
         validation,
+        verification_workers,
     } = options;
     let workers = if workers == 0 {
         auto_workers(std::thread::available_parallelism().map_or(1, usize::from))
@@ -682,6 +717,7 @@ pub fn scan_audio_intervals_with_progress(
         issues: discovery.issues,
         discovery_ms: discovery_started.elapsed().as_millis(),
         decode_workers: workers.min(paths.len()),
+        verification_workers: verification_workers.clamp(1, MAX_WORKERS),
         cache: AudioCacheStats {
             validation,
             ..Default::default()
@@ -703,6 +739,7 @@ pub fn scan_audio_intervals_with_progress(
         paths.len(),
         decode_started,
     );
+    let setup_started = Instant::now();
     let store = cache_dir.and_then(|dir| match cache::Store::open(dir, validation) {
         Ok(store) => Some(store),
         Err(_) => {
@@ -710,6 +747,7 @@ pub fn scan_audio_intervals_with_progress(
             None
         }
     });
+    report.cache_setup_ms = setup_started.elapsed().as_millis();
     let mut clips = Vec::new();
     let mut completed = 0;
     for batch in paths.chunks(workers) {
@@ -811,6 +849,7 @@ fn load_audio(
     cap: usize,
     store: Option<&cache::Store>,
 ) -> (io::Result<Vec<Peaks>>, AudioCacheStats) {
+    let started = Instant::now();
     let mut stats = AudioCacheStats::default();
     let result = if let Some(store) = store {
         store.get(path, cap, &mut stats)
@@ -818,6 +857,7 @@ fn load_audio(
         stats.decode_attempts += 1;
         decode(path, cap)
     };
+    stats.worker_us = started.elapsed().as_micros();
     (result, stats)
 }
 
@@ -942,6 +982,28 @@ mod tests {
         (0..n)
             .map(|i| Peaks([20 + (i * 13 % 173) as u16, 25 + (i * 19 % 171) as u16, 220]))
             .collect()
+    }
+
+    #[test]
+    fn parallel_verification_preserves_order_and_counters() {
+        let source = varied(120);
+        let clips: Vec<_> = (0..20)
+            .map(|i| (PathBuf::from(format!("clip-{i}")), source.clone()))
+            .collect();
+        let mut serial = AudioSearchReport::default();
+        let mut parallel = AudioSearchReport {
+            verification_workers: 4,
+            ..Default::default()
+        };
+        retrieve(&clips, &mut serial, &mut |_| {});
+        retrieve(&clips, &mut parallel, &mut |_| {});
+        assert!(serial.verified_hypotheses >= 16);
+        assert_eq!(
+            format!("{:?}", serial.matches),
+            format!("{:?}", parallel.matches)
+        );
+        assert_eq!(serial.verified_hypotheses, parallel.verified_hypotheses);
+        assert_eq!(serial.suppressed_hypotheses, parallel.suppressed_hypotheses);
     }
 
     #[test]

@@ -114,6 +114,9 @@ enum Command {
         /// Concurrent audio decode/load workers (0 = automatic, 1 to 8).
         #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u16).range(0..=8))]
         workers: u16,
+        /// Concurrent verification workers (1 to 8, default serial).
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..=8))]
+        verify_workers: u16,
         /// Disable acoustic stage progress on stderr.
         #[arg(long)]
         no_progress: bool,
@@ -367,6 +370,7 @@ fn main() -> ExitCode {
             cache_dir,
             fast_cache,
             workers,
+            verify_workers,
             no_progress,
         } => {
             if let Err(error) = reporting::preflight_outputs([json_report.as_deref()]) {
@@ -386,6 +390,7 @@ fn main() -> ExitCode {
                     cache_dir: cache_dir.as_deref(),
                     workers: usize::from(workers),
                     validation,
+                    verification_workers: usize::from(verify_workers),
                 },
                 |event| {
                     if no_progress {
@@ -471,6 +476,15 @@ fn main() -> ExitCode {
             println!(
                 "Audio cache validation: {:?}; {} inventory hits, {} inventory writes",
                 report.cache.validation, report.cache.inventory_hits, report.cache.inventory_writes
+            );
+            println!(
+                "Audio cache setup {}ms; summed worker {}us, inventory {}us, fingerprints {}us, hashing {}us; verification workers {}",
+                report.cache_setup_ms,
+                report.cache.worker_us,
+                report.cache.inventory_read_us,
+                report.cache.fingerprint_read_us,
+                report.cache.source_hash_us,
+                report.verification_workers
             );
             if fast_cache {
                 println!(

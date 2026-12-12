@@ -7,7 +7,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Command,
-    time::SystemTime,
+    time::{Instant, SystemTime},
 };
 
 const MAGIC: &[u8; 8] = b"UNCPAF01";
@@ -71,6 +71,11 @@ pub struct AudioCacheStats {
     pub source_hashes: usize,
     pub source_bytes_hashed: u64,
     pub decode_attempts: usize,
+    /// Summed worker durations, not wall-clock stages.
+    pub worker_us: u128,
+    pub inventory_read_us: u128,
+    pub fingerprint_read_us: u128,
+    pub source_hash_us: u128,
 }
 
 impl AudioCacheStats {
@@ -86,12 +91,19 @@ impl AudioCacheStats {
             .source_bytes_hashed
             .saturating_add(other.source_bytes_hashed);
         self.decode_attempts += other.decode_attempts;
+        self.worker_us += other.worker_us;
+        self.inventory_read_us += other.inventory_read_us;
+        self.fingerprint_read_us += other.fingerprint_read_us;
+        self.source_hash_us += other.source_hash_us;
     }
 }
 
 fn measured_identity(path: &Path, stats: &mut AudioCacheStats) -> io::Result<Identity> {
     stats.source_hashes += 1;
-    let id = identity(path)?;
+    let started = Instant::now();
+    let result = identity(path);
+    stats.source_hash_us += started.elapsed().as_micros();
+    let id = result?;
     stats.source_bytes_hashed = stats.source_bytes_hashed.saturating_add(id.len);
     Ok(id)
 }
@@ -134,11 +146,14 @@ impl Store {
         stats: &mut AudioCacheStats,
     ) -> io::Result<Vec<Peaks>> {
         if self.validation == CacheValidation::Fast {
-            match inventory::load(self, path) {
+            let started = Instant::now();
+            let hint = inventory::load(self, path);
+            stats.inventory_read_us += started.elapsed().as_micros();
+            match hint {
                 Ok(Some(source)) => {
                     let key = self.key(source.hash);
                     let entry = self.dir.join(format!("{}.ucaf", key.to_hex()));
-                    match read_entry(&entry, key, cap) {
+                    match measured_read(&entry, key, cap, stats) {
                         Ok(frames) => {
                             source.check(path)?;
                             stats.inventory_hits += 1;
@@ -157,7 +172,7 @@ impl Store {
         let source = measured_identity(path, stats)?;
         let key = self.key(source.hash);
         let entry = self.dir.join(format!("{}.ucaf", key.to_hex()));
-        match read_entry(&entry, key, cap) {
+        match measured_read(&entry, key, cap, stats) {
             Ok(frames) => {
                 source.check(path)?;
                 stats.hits += 1;
@@ -200,6 +215,18 @@ impl Store {
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid acoustic cache entry")
+}
+
+fn measured_read(
+    entry: &Path,
+    key: blake3::Hash,
+    cap: usize,
+    stats: &mut AudioCacheStats,
+) -> io::Result<Vec<Peaks>> {
+    let started = Instant::now();
+    let result = read_entry(entry, key, cap);
+    stats.fingerprint_read_us += started.elapsed().as_micros();
+    result
 }
 
 fn read_entry(entry: &Path, key: blake3::Hash, cap: usize) -> io::Result<Vec<Peaks>> {

@@ -873,3 +873,13 @@ tree allocations in verification. These changes do not adjust retrieval
 limits or matching thresholds. The report's `lookup_capacity_bytes` is the
 additional range-table vector capacity (less than 2 MiB), separate from
 the sorted posting vector. Offset-map allocations are still excluded.
+
+Acoustic verification supports `--verify-workers 1..8` (default 1). Queries
+with at least 16 selected hypotheses can verify contiguous chunks concurrently;
+ordered joins preserve the original evidence order. Retrieval stays serial.
+Verification timing now measures wall time for the query's verification batch,
+including result construction and coordination, rather than summing individual
+verifier calls. Cache setup time is reported separately within decode time.
+Cache worker, inventory-read, fingerprint-read and source-hash microseconds
+are summed across workers and can exceed wall time. These measurements help
+distinguish decoder signature startup, filesystem access and worker overhead.
