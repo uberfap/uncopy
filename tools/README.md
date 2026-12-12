@@ -115,3 +115,29 @@ publishing private media paths or truth annotations without permission.
 
     python -m unittest discover -s tools -p "test_*.py"
 
+
+
+## Experimental higher-resolution verification measurements
+
+```sh
+python tools/detail_probe.py evidence.json uncopy-review.json --samples 7 --jobs 4 --output detail-evidence.json
+```
+
+This offline research tool reads reviewed alignment indices, checks the
+record identity against the original schema-1 evidence, and seeks to
+stratified actual aligned timestamp pairs using local FFmpeg. It applies the
+reported normalized 64-grid regions and left-to-right orientation, then
+compares 16/64/128-pixel RGB errors, signed luminance-gradient error and
+cosine similarity, and edge energy. It does not choose thresholds or alter
+the scanner, cache, source files, or report. Output contains anonymous
+alignment indices, labels, measurements, timestamps, motion metadata and
+a source report digest, not paths or notes. Only confirmed and false-positive
+individual annotations are measured. Incomplete measurements are excluded
+from aggregate summaries; failed samples are reported. Overlay exclusions
+are not supported. The first implementation uses approximate single-frame
+FFmpeg seeks, not exact decoded PTS verification; timing and resampling can
+affect scores. A high score is not a calibrated probability. The sample
+count and worker count bound the experiment; avoid untrusted reports,
+which specify local files to decode. A negative candidate does not establish
+a negative pair. Evaluate held-out labeled examples before changing matcher
+defaults.
