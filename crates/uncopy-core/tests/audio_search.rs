@@ -212,3 +212,37 @@ fn acoustic_cache_reuses_content_and_rejects_corruption() {
     );
     assert_eq!(std::fs::read(entry).unwrap(), b"corrupt");
 }
+
+#[test]
+#[ignore = "requires FFmpeg"]
+fn parallel_acoustic_decoding_preserves_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = dir.path().join("media");
+    let cache = dir.path().join("cache");
+    std::fs::create_dir(&media).unwrap();
+    let source = media.join("a.wav");
+    wav(&source, 42, false);
+    std::fs::copy(&source, media.join("b.wav")).unwrap();
+    wav(&media.join("c.wav"), 733, false);
+    std::fs::write(media.join("d.wav"), b"bad input").unwrap();
+    let serial = scan_audio_intervals([&media]);
+    let parallel = uncopy_core::scan_audio_intervals_with_workers([&media], Some(&cache), 4);
+    let warm = uncopy_core::scan_audio_intervals_with_workers([&media], Some(&cache), 4);
+    assert_eq!(parallel.decode_workers, 4);
+    assert_eq!(serial.decoded_files, 3);
+    assert_eq!(serial.issues.len(), 1);
+    assert!(!serial.matches.is_empty());
+    for report in [&parallel, &warm] {
+        assert_eq!(report.decoded_files, serial.decoded_files);
+        assert_eq!(report.fingerprint_frames, serial.fingerprint_frames);
+        assert_eq!(report.issues.len(), 1);
+        assert_eq!(
+            format!("{:?}", report.matches),
+            format!("{:?}", serial.matches)
+        );
+        assert_eq!(report.cache.warnings, 0);
+    }
+    assert_eq!(parallel.cache.writes, 2);
+    assert_eq!(warm.cache.hits, 3);
+    assert_eq!(warm.cache.decode_attempts, 1); // The corrupt input is retried.
+}

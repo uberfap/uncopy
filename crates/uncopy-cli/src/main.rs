@@ -108,6 +108,9 @@ enum Command {
         /// Reuse content-addressed acoustic fingerprints in this directory.
         #[arg(long, value_name = "DIR")]
         cache_dir: Option<PathBuf>,
+        /// Concurrent audio decode/load workers (1 to 8).
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..=8))]
+        workers: u16,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
@@ -356,16 +359,17 @@ fn main() -> ExitCode {
             paths,
             json_report,
             cache_dir,
+            workers,
         } => {
             if let Err(error) = reporting::preflight_outputs([json_report.as_deref()]) {
                 eprintln!("uncopy: {error}");
                 return ExitCode::FAILURE;
             }
-            let report = if let Some(dir) = cache_dir {
-                uncopy_core::scan_audio_intervals_cached(paths, &dir)
-            } else {
-                uncopy_core::scan_audio_intervals(paths)
-            };
+            let report = uncopy_core::scan_audio_intervals_with_workers(
+                paths,
+                cache_dir.as_deref(),
+                usize::from(workers),
+            );
             for m in &report.matches {
                 println!("{:?} and {:?}: shared audio candidate", m.left, m.right);
                 println!(
@@ -393,7 +397,8 @@ fn main() -> ExitCode {
                 report.suppressed_lookups, report.suppressed_offsets, report.suppressed_hypotheses
             );
             println!(
-                "Audio stages (ms): discovery {}, decode {}, index {}, search {} (verification {})",
+                "Audio stages (ms, {} workers): discovery {}, decode {}, index {}, search {} (verification {})",
+                report.decode_workers,
                 report.discovery_ms,
                 report.decode_ms,
                 report.index_ms,

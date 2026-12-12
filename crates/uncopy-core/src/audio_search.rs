@@ -17,6 +17,8 @@ const RATE: usize = 8000;
 const WINDOW: usize = 1024;
 const HOP: usize = 512;
 const MAX_FRAMES: usize = 4_000_000;
+const MAX_WORKERS: usize = 8;
+const BUDGET_ERROR: &str = "audio fingerprint budget exceeded";
 const MAX_POSTINGS: usize = 128;
 const MAX_OFFSETS: usize = 250_000;
 const MAX_HYPOTHESES: usize = 8;
@@ -148,7 +150,7 @@ fn fingerprints(mut input: impl Read, cap: usize, progress: &AtomicU64) -> io::R
         }
         if filled == bytes.len() {
             if frames.len() == cap {
-                return Err(io::Error::other("audio fingerprint budget exceeded"));
+                return Err(io::Error::other(BUDGET_ERROR));
             }
             frames.push(spectrum.peaks(&bytes));
             bytes.copy_within(HOP * 2.., 0);
@@ -330,6 +332,7 @@ pub struct AudioSearchReport {
     pub peak_query_offsets: usize,
     pub verified_hypotheses: usize,
     pub cache: AudioCacheStats,
+    pub decode_workers: usize,
 }
 
 #[derive(Debug)]
@@ -509,7 +512,7 @@ fn retrieve(clips: &[(PathBuf, Vec<Peaks>)], report: &mut AudioSearchReport) {
 pub fn scan_audio_intervals(
     roots: impl IntoIterator<Item = impl AsRef<Path>>,
 ) -> AudioSearchReport {
-    scan_audio_intervals_impl(roots, None)
+    scan_audio_intervals_with_workers(roots, None, 1)
 }
 
 /// Use a separate, strictly content-addressed acoustic fingerprint cache.
@@ -517,19 +520,24 @@ pub fn scan_audio_intervals_cached(
     roots: impl IntoIterator<Item = impl AsRef<Path>>,
     cache_dir: &Path,
 ) -> AudioSearchReport {
-    scan_audio_intervals_impl(roots, Some(cache_dir))
+    scan_audio_intervals_with_workers(roots, Some(cache_dir), 1)
 }
 
-fn scan_audio_intervals_impl(
+/// Decode or load fingerprints concurrently, preserving discovery order and the
+/// retained-frame budget. Worker count is clamped to 1..=8.
+pub fn scan_audio_intervals_with_workers(
     roots: impl IntoIterator<Item = impl AsRef<Path>>,
     cache_dir: Option<&Path>,
+    workers: usize,
 ) -> AudioSearchReport {
+    let workers = workers.clamp(1, MAX_WORKERS);
     let discovery_started = Instant::now();
     let mut discovery = ScanReport::default();
     let paths = discover(roots, audio_media, &mut discovery);
     let mut report = AudioSearchReport {
         issues: discovery.issues,
         discovery_ms: discovery_started.elapsed().as_millis(),
+        decode_workers: workers.min(paths.len()),
         ..Default::default()
     };
     let decode_started = Instant::now();
@@ -541,28 +549,83 @@ fn scan_audio_intervals_impl(
         }
     });
     let mut clips = Vec::new();
-    for path in paths {
-        let cap = MAX_FRAMES - report.fingerprint_frames;
-        let result = if let Some(store) = &store {
-            store.get(&path, cap, &mut report.cache)
+    for batch in paths.chunks(workers) {
+        // Split the remaining budget across speculative workers. A file that
+        // needs more can retry in discovery order with the full remaining cap.
+        let cap = (MAX_FRAMES - report.fingerprint_frames) / batch.len();
+        let outcomes = if batch.len() == 1 {
+            vec![load_audio(&batch[0], cap, store.as_ref())]
         } else {
-            report.cache.decode_attempts += 1;
-            decode(&path, cap)
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = batch
+                    .iter()
+                    .map(|path| {
+                        let store = store.as_ref();
+                        scope.spawn(move || load_audio(path, cap, store))
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| {
+                        handle.join().unwrap_or_else(|_| {
+                            (
+                                Err(io::Error::other("acoustic decode worker stopped")),
+                                AudioCacheStats::default(),
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
         };
-        match result {
-            Ok(frames) => {
-                report.fingerprint_frames += frames.len();
-                report.fingerprint_capacity_bytes +=
-                    frames.capacity() * std::mem::size_of::<Peaks>();
-                report.decoded_files += 1;
-                clips.push((path, frames));
+        for (path, (mut result, stats)) in batch.iter().zip(outcomes) {
+            report.cache.merge(stats);
+            let remaining = MAX_FRAMES - report.fingerprint_frames;
+            if remaining > cap
+                && result
+                    .as_ref()
+                    .is_err_and(|error| error.to_string() == BUDGET_ERROR)
+            {
+                let (retry, stats) = load_audio(path, remaining, store.as_ref());
+                result = retry;
+                report.cache.merge(stats);
             }
-            Err(error) => report.issues.push(ScanIssue { path, error }),
+            match result {
+                Ok(frames) if frames.len() <= remaining => {
+                    report.fingerprint_frames += frames.len();
+                    report.fingerprint_capacity_bytes +=
+                        frames.capacity() * std::mem::size_of::<Peaks>();
+                    report.decoded_files += 1;
+                    clips.push((path.clone(), frames));
+                }
+                Ok(_) => report.issues.push(ScanIssue {
+                    path: path.clone(),
+                    error: io::Error::other(BUDGET_ERROR),
+                }),
+                Err(error) => report.issues.push(ScanIssue {
+                    path: path.clone(),
+                    error,
+                }),
+            }
         }
     }
     report.decode_ms = decode_started.elapsed().as_millis();
     retrieve(&clips, &mut report);
     report
+}
+
+fn load_audio(
+    path: &Path,
+    cap: usize,
+    store: Option<&cache::Store>,
+) -> (io::Result<Vec<Peaks>>, AudioCacheStats) {
+    let mut stats = AudioCacheStats::default();
+    let result = if let Some(store) = store {
+        store.get(path, cap, &mut stats)
+    } else {
+        stats.decode_attempts += 1;
+        decode(path, cap)
+    };
+    (result, stats)
 }
 
 /// Diagnostic at a supplied constant offset, independent of the global index.

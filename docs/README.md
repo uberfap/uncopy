@@ -830,3 +830,15 @@ Remove a corrupt cache entry manually to restore reuse. Cache setup failure
 falls back to decoding. Cache metrics distinguish usable fingerprints
 (`decoded_files`, including hits) from actual decode attempts. Source files
 and visual caches are unchanged.
+
+Acoustic decoding and cache loading can run with `find-audio --workers 4`
+(1 to 8, default 1). Results are consumed in discovery order, and the same
+four-million retained-window limit applies. A batch divides the remaining
+budget between workers; a file that exceeds its speculative share can retry
+in order with the remaining budget. Temporary worker vectors and cache I/O
+buffers are not included in retained-capacity metrics. A cache entry may be
+published even if its fingerprint is later excluded by the global budget.
+Concurrent identical inputs may decode more than once, but valid concurrent
+cache publication is not a warning and cannot overwrite existing entries.
+Search and verification remain single-threaded; output evidence is unchanged
+for inputs that fit the budget and do not change during processing.

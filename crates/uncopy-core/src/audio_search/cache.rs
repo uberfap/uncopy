@@ -63,6 +63,20 @@ pub struct AudioCacheStats {
     pub decode_attempts: usize,
 }
 
+impl AudioCacheStats {
+    pub(super) fn merge(&mut self, other: Self) {
+        self.hits += other.hits;
+        self.misses += other.misses;
+        self.writes += other.writes;
+        self.warnings += other.warnings;
+        self.source_hashes += other.source_hashes;
+        self.source_bytes_hashed = self
+            .source_bytes_hashed
+            .saturating_add(other.source_bytes_hashed);
+        self.decode_attempts += other.decode_attempts;
+    }
+}
+
 fn measured_identity(path: &Path, stats: &mut AudioCacheStats) -> io::Result<Identity> {
     stats.source_hashes += 1;
     let id = identity(path)?;
@@ -78,10 +92,8 @@ pub(super) struct Store {
 impl Store {
     pub(super) fn open(dir: &Path) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
-        let output = crate::media_process::capture(
-            Command::new("ffmpeg").arg("-version"),
-            256 * 1024,
-        )?;
+        let output =
+            crate::media_process::capture(Command::new("ffmpeg").arg("-version"), 256 * 1024)?;
         if !output.status.success() {
             return Err(io::Error::other("ffmpeg -version failed"));
         }
@@ -123,10 +135,16 @@ impl Store {
         stats.decode_attempts += 1;
         let frames = decode(path, cap)?;
         if measured_identity(path, stats)? != source {
-            return Err(io::Error::other("source changed during acoustic fingerprinting"));
+            return Err(io::Error::other(
+                "source changed during acoustic fingerprinting",
+            ));
         }
         match write_entry(&self.dir, &entry, key, &frames) {
             Ok(()) => stats.writes += 1,
+            // Another worker may have published the same valid content.
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && read_entry(&entry, key, cap).is_ok_and(|cached| cached == frames) => {}
             // Never replace an existing file, including a corrupt entry.
             Err(_) => stats.warnings += 1,
         }
@@ -157,9 +175,7 @@ fn read_entry(entry: &Path, key: blake3::Hash, cap: usize) -> io::Result<Vec<Pea
     }
     let mut frames = Vec::with_capacity(payload / RECORD);
     for record in data[HEADER..size - TRAILER].chunks_exact(RECORD) {
-        let peaks = std::array::from_fn(|i| {
-            u16::from_le_bytes([record[2 * i], record[2 * i + 1]])
-        });
+        let peaks = std::array::from_fn(|i| u16::from_le_bytes([record[2 * i], record[2 * i + 1]]));
         if peaks.iter().any(|&p| p > 224)
             || (peaks[0] == 0 && peaks[1] != 0)
             || (peaks[1] == 0 && peaks[2] != 0)
@@ -171,12 +187,7 @@ fn read_entry(entry: &Path, key: blake3::Hash, cap: usize) -> io::Result<Vec<Pea
     Ok(frames)
 }
 
-fn write_entry(
-    dir: &Path,
-    entry: &Path,
-    key: blake3::Hash,
-    frames: &[Peaks],
-) -> io::Result<()> {
+fn write_entry(dir: &Path, entry: &Path, key: blake3::Hash, frames: &[Peaks]) -> io::Result<()> {
     if frames.is_empty() || frames.len() > MAX_FRAMES {
         return Err(invalid());
     }
