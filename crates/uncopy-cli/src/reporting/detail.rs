@@ -8,7 +8,7 @@ use std::{
     time::Instant,
 };
 use uncopy_core::{
-    DetailFrameCache, VerificationSample, ExcerptReport, LocalMotionEvidence, MotionMeasurement,
+    DetailFrameCache, ExcerptReport, LocalMotionEvidence, MotionMeasurement, VerificationSample,
     review_hint, verify_detail_cached, verify_local_motion,
 };
 

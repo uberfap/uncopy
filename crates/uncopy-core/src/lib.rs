@@ -39,7 +39,8 @@ pub use quality::{
 
 mod detail;
 pub use detail::{
-    Corroboration, DetailCacheStats, DetailEvidence, DetailFrameCache, DetailSample as VerificationSample,
-    DetailTrial, Geometry, LocalMotionEvidence, MotionMeasurement, MotionTransition, ReviewHint,
-    SpatialEvidence, review_hint, verify_detail, verify_detail_cached, verify_local_motion,
+    Corroboration, DetailCacheStats, DetailEvidence, DetailFrameCache,
+    DetailSample as VerificationSample, DetailTrial, Geometry, LocalMotionEvidence,
+    MotionMeasurement, MotionTransition, ReviewHint, SpatialEvidence, review_hint, verify_detail,
+    verify_detail_cached, verify_local_motion,
 };
