@@ -233,3 +233,17 @@ decodes are excluded from the observable negative denominator and cause
 a nonzero exit; the known positive is also required. Negative rates are
 observational, not a release gate or an estimate of real-world precision.
 No private media or external recordings are needed.
+
+## Acoustic profile matrix
+
+```sh
+python tools/audio_profiles.py --uncopy target/release/uncopy --output audio-profile-matrix.json
+```
+
+Runs six configurations on identical generated controls and six challenging
+excerpts (1.5, 3 and 6 seconds, AAC or interrupted audio). All measured runs
+reuse the same primed cache. Cold/warm and serial/parallel results must be
+exactly equivalent; the baseline control positive and 35 designed negative
+pairs are regression gates. Experimental recall, negative counts and candidate
+counts are recorded without assuming they generalize to natural audio.
+CI uploads the full generated-only JSON matrix as an artifact.

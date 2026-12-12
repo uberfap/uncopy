@@ -45,6 +45,16 @@ jobs:
           trap 'rm -rf "$fixture"' EXIT
           cargo +stable build --locked -p uncopy
           python3 tools/audio_controls.py --uncopy target/debug/uncopy --output "$fixture/controls.json"
+      - name: Acoustic profile matrix with generated fixtures
+        if: runner.os == 'Linux'
+        run: python3 tools/audio_profiles.py --uncopy target/debug/uncopy --output audio-profile-matrix.json
+      - name: Upload acoustic profile measurements
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acoustic-profile-matrix
+          path: audio-profile-matrix.json
+          if-no-files-found: ignore
       - name: CLI and shared reader report contract
         if: runner.os == 'Linux'
         shell: bash
