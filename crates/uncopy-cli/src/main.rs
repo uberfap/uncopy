@@ -102,6 +102,9 @@ enum Command {
     },
     /// Find shared acoustic intervals independently of visual evidence (experimental).
     FindAudio {
+        /// Write independent audio evidence to a new JSON file.
+        #[arg(long, value_name = "FILE")]
+        json_report: Option<PathBuf>,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
@@ -338,7 +341,7 @@ fn main() -> ExitCode {
             }
         }
         Command::Scan { paths, all_files } => scan_paths(paths, all_files),
-        Command::FindAudio { paths } => {
+        Command::FindAudio { paths, json_report } => {
             let report = uncopy_core::scan_audio_intervals(paths);
             for m in &report.matches {
                 println!("{:?} and {:?}: shared audio candidate", m.left, m.right);
@@ -369,6 +372,12 @@ fn main() -> ExitCode {
             println!(
                 "Audio evidence only; times relative to decoded audio, not video PTS. No deletion recommendation."
             );
+            if let Some(path) = json_report
+                && let Err(error) = reporting::export_audio(&path, &report)
+            {
+                eprintln!("uncopy: audio report export failed: {error}");
+                return ExitCode::FAILURE;
+            }
             if report.issues.is_empty() {
                 ExitCode::SUCCESS
             } else {

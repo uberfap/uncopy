@@ -406,6 +406,54 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
     )
 }
 
+
+pub(super) fn export_audio(path: &Path, report: &uncopy_core::AudioSearchReport) -> io::Result<()> {
+    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let mut out = BufWriter::new(file);
+    writeln!(
+        out,
+        "{{\"schema_version\":1,\"audio_evidence_only\":true,\"time_origin\":\"decoded_pcm\",\"uncopy_version\":{},\"decoded_files\":{},\"fingerprint_frames\":{},\"indexed_landmarks\":{},\"suppressed_lookups\":{},\"suppressed_offsets\":{},\"suppressed_hypotheses\":{},\"matches\":[",
+        quoted(env!("CARGO_PKG_VERSION")),
+        report.decoded_files,
+        report.fingerprint_frames,
+        report.indexed_landmarks,
+        report.suppressed_lookups,
+        report.suppressed_offsets,
+        report.suppressed_hypotheses
+    )?;
+    for (i, m) in report.matches.iter().enumerate() {
+        if i > 0 {
+            writeln!(out, ",")?;
+        }
+        write!(
+            out,
+            "{{\"left\":{},\"right\":{},\"left_start_seconds\":{},\"right_start_seconds\":{},\"duration_seconds\":{},\"matching_frames\":{},\"compared_frames\":{},\"landmark_votes\":{}}}",
+            json_path(&m.left),
+            json_path(&m.right),
+            number(m.left_start_seconds),
+            number(m.right_start_seconds),
+            number(m.duration_seconds),
+            m.matching_frames,
+            m.compared_frames,
+            m.landmark_votes
+        )?;
+    }
+    writeln!(out, "],\"issues\":[")?;
+    for (i, issue) in report.issues.iter().enumerate() {
+        if i > 0 {
+            writeln!(out, ",")?;
+        }
+        write!(
+            out,
+            "{{\"path\":{},\"error\":{}}}",
+            json_path(&issue.path),
+            quoted(&issue.error.to_string())
+        )?;
+    }
+    writeln!(out, "]}}")?;
+    out.flush()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

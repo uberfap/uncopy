@@ -1,0 +1,31 @@
+import unittest
+from audio_benchmark import evaluate
+
+
+class AudioBenchmarkTest(unittest.TestCase):
+    def report(self, matches, issues=None):
+        return dict(schema_version=1, audio_evidence_only=True, time_origin="decoded_pcm",
+                    matches=matches, issues=issues or [], decoded_files=2,
+                    fingerprint_frames=10, indexed_landmarks=20, suppressed_lookups=0,
+                    suppressed_offsets=0, suppressed_hypotheses=0)
+
+    def test_reverse_path_order_and_duplicate_candidates(self):
+        m = dict(left="excerpt-000-0.m4a", right="ref-000.wav",
+                 left_start_seconds=0.0, right_start_seconds=2.373, duration_seconds=1.5)
+        report = self.report([m, m, dict(m, right="other.wav")])
+        result = evaluate(report, [("ref-000.wav", "excerpt-000-0.m4a", 1.5, 2.373)])
+        self.assertEqual(result["strata"]["1.5"]["recall"], 1)
+        self.assertEqual(result["cases"][0]["aligned_candidates"], 2)
+        self.assertEqual(result["unlabeled_pair_candidates"], 1)
+
+    def test_wrong_offset_and_decode_issue(self):
+        m = dict(left="ref.wav", right="excerpt.m4a", left_start_seconds=8,
+                 right_start_seconds=0, duration_seconds=3)
+        result = evaluate(self.report([m], [{"path": "ref.wav"}]),
+                          [("ref.wav", "excerpt.m4a", 3.0, 2.0)])
+        self.assertEqual(result["strata"]["3.0"]["recall"], 0)
+        self.assertEqual(result["strata"]["3.0"]["decode_issues"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

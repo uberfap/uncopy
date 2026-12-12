@@ -162,3 +162,23 @@ The output contains numerical diagnostics and match indices, not file paths.
 This is a timing sensitivity experiment, not evidence that the revised
 alignment is globally correct or that any particular threshold generalizes.
 It does not modify scan evidence, cache or media.
+
+## Local acoustic benchmark
+
+```sh
+python tools/audio_benchmark.py --uncopy target/release/uncopy --sources 12 --output audio-benchmark.json ./Videos
+```
+
+Samples a seeded selection of existing media files, extracts 20 seconds of decoded
+mono audio from each, and creates 1.5, 3 and 6 second excerpts with fractional
+start offsets, AAC encoding and gain adjustment. All generated media and the raw
+native report are temporary. Only generated case IDs, aggregate timings, counts
+and known-alignment recall are exported. No original media path is exported.
+A known case is detected when both interval IoUs are at least 0.5 and the audio
+offset is within 0.15 s. Duplicate predictions do not inflate recall. Decode
+issues count against the prepared cases; skipped preparation is reported separately.
+Other pairs are unlabeled, not assumed unrelated. This is controlled excerpt
+recall on natural sound, not general library precision or audiovisual recall.
+Requires FFmpeg/ffprobe on PATH and an experimental build supporting
+`find-audio --json-report`. Output must not exist. Use `--seed` for another
+source selection; the same seed is reproducible with the same input paths.
