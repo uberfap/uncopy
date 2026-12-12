@@ -39,6 +39,16 @@
       (p) => p.left === match?.left && p.right === match?.right,
     ),
   );
+  const pageSize = 100;
+  let candidates = $derived(
+    pair?.groups.flatMap((group, index) =>
+      group.members.map((id) => ({ id, group: index + 1 })),
+    ) ?? [],
+  );
+  let page = $derived(
+    Math.floor(candidates.findIndex((item) => item.id === selected) / pageSize),
+  );
+  let start = $derived(page * pageSize);
   let reviewed = $derived(
     Object.values(decisions).filter((d) => d.verdict).length,
   );
@@ -158,20 +168,38 @@
               {match.ambiguous ? " · Ambiguous" : ""}
             </span>
           </div>
-          <select
-            aria-label="Alignment"
-            value={selected}
-            onchange={(e) => choose(Number(e.currentTarget.value))}
-          >
-            {#each pair.groups as group, g}
-              <optgroup label={"Group " + (g + 1)}>
-                {#each group.members as id}<option value={id}>
-                    Group {g + 1} · Rank {report.matches[id].review.pair_rank} · #{id +
-                      1}
-                  </option>{/each}
-              </optgroup>
-            {/each}
-          </select>
+          <div class="row">
+            {#if candidates.length > pageSize}
+              <button
+                title="Previous 100"
+                disabled={page === 0}
+                onclick={() => choose(candidates[start - pageSize].id)}
+              >
+                <ChevronLeft size={16} />
+              </button>
+            {/if}
+            <select
+              aria-label="Alignment"
+              value={selected}
+              onchange={(e) => choose(Number(e.currentTarget.value))}
+            >
+              {#each candidates.slice(start, start + pageSize) as item}
+                <option value={item.id}>
+                  Group {item.group} · Rank {report.matches[item.id].review
+                    .pair_rank} · #{item.id + 1}
+                </option>
+              {/each}
+            </select>
+            {#if candidates.length > pageSize}
+              <button
+                title="Next 100"
+                disabled={start + pageSize >= candidates.length}
+                onclick={() => choose(candidates[start + pageSize].id)}
+              >
+                <ChevronRight size={16} />
+              </button>
+            {/if}
+          </div>
         </div>
         {#if inspector}<div class="details">
             Left → right · {match.transform} · {match.spatial_match} · {match.sampling_hz}
