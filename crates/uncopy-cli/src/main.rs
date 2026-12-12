@@ -392,36 +392,55 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        Command::ProbeAudio { left, right, offset } => {
-            match uncopy_core::probe_audio_alignment(&left, &right, offset) {
-                Ok(probes) => {
-                    print!("[");
-                    for (i, p) in probes.iter().enumerate() {
-                        if i != 0 { print!(","); }
-                        let rank = p.pair_rank.map_or_else(|| "null".to_owned(), |v| v.to_string());
-                        print!(
-                            "{{\"offset_frames\":{},\"offset_seconds\":{},\"overlapping_frames\":{},\"left_informative\":{},\"right_informative\":{},\"jointly_informative\":{},\"agreeing_frames\":{},\"landmark_votes\":{},\"pair_rank\":{},\"runs\":[",
-                            p.offset_frames, p.offset_seconds, p.overlapping_frames, p.left_informative,
-                            p.right_informative, p.jointly_informative, p.agreeing_frames, p.landmark_votes, rank
-                        );
-                        for (j, m) in p.verified_runs.iter().enumerate() {
-                            if j != 0 { print!(","); }
-                            print!(
-                                "{{\"left_start_seconds\":{},\"right_start_seconds\":{},\"duration_seconds\":{},\"matching_frames\":{},\"compared_frames\":{}}}",
-                                m.left_start_seconds, m.right_start_seconds, m.duration_seconds, m.matching_frames, m.compared_frames
-                            );
-                        }
-                        print!("]}}");
+        Command::ProbeAudio {
+            left,
+            right,
+            offset,
+        } => match uncopy_core::probe_audio_alignment(&left, &right, offset) {
+            Ok(probes) => {
+                print!("[");
+                for (i, p) in probes.iter().enumerate() {
+                    if i != 0 {
+                        print!(",");
                     }
-                    println!("]");
-                    ExitCode::SUCCESS
+                    let rank = p
+                        .pair_rank
+                        .map_or_else(|| "null".to_owned(), |v| v.to_string());
+                    print!(
+                        "{{\"offset_frames\":{},\"offset_seconds\":{},\"overlapping_frames\":{},\"left_informative\":{},\"right_informative\":{},\"jointly_informative\":{},\"agreeing_frames\":{},\"landmark_votes\":{},\"pair_rank\":{},\"runs\":[",
+                        p.offset_frames,
+                        p.offset_seconds,
+                        p.overlapping_frames,
+                        p.left_informative,
+                        p.right_informative,
+                        p.jointly_informative,
+                        p.agreeing_frames,
+                        p.landmark_votes,
+                        rank
+                    );
+                    for (j, m) in p.verified_runs.iter().enumerate() {
+                        if j != 0 {
+                            print!(",");
+                        }
+                        print!(
+                            "{{\"left_start_seconds\":{},\"right_start_seconds\":{},\"duration_seconds\":{},\"matching_frames\":{},\"compared_frames\":{}}}",
+                            m.left_start_seconds,
+                            m.right_start_seconds,
+                            m.duration_seconds,
+                            m.matching_frames,
+                            m.compared_frames
+                        );
+                    }
+                    print!("]}}");
                 }
-                Err(error) => {
-                    eprintln!("uncopy: acoustic probe failed: {error}");
-                    ExitCode::FAILURE
-                }
+                println!("]");
+                ExitCode::SUCCESS
             }
-        }
+            Err(error) => {
+                eprintln!("uncopy: acoustic probe failed: {error}");
+                ExitCode::FAILURE
+            }
+        },
         Command::CompareAudio { left, right } => match uncopy_core::compare_audio(&left, &right) {
             Ok(true) => {
                 println!("Normalized audio matches.");

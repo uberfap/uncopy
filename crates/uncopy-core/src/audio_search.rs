@@ -515,48 +515,58 @@ fn probe_offsets(left: &[Peaks], right: &[Peaks], expected: i32) -> Vec<AudioOff
             }
         }
     }
-    let mut ranked: Vec<_> = votes.iter().filter(|(_, v)| v.count >= MIN_VOTES)
-        .map(|(&offset, v)| (offset, v.count)).collect();
-    ranked.sort_unstable_by_key(|&(offset, count)| (std::cmp::Reverse(count), offset.unsigned_abs(), offset));
+    let mut ranked: Vec<_> = votes
+        .iter()
+        .filter(|(_, v)| v.count >= MIN_VOTES)
+        .map(|(&offset, v)| (offset, v.count))
+        .collect();
+    ranked.sort_unstable_by_key(|&(offset, count)| {
+        (std::cmp::Reverse(count), offset.unsigned_abs(), offset)
+    });
     let seconds = |i: usize| i as f64 * HOP as f64 / RATE as f64;
-    (expected - 1..=expected + 1).map(|offset| {
-        let start = (-i64::from(offset)).max(0) as usize;
-        let right_start = (start as i64 + i64::from(offset)) as usize;
-        let n = left.len().saturating_sub(start).min(right.len().saturating_sub(right_start));
-        let mut probe = AudioOffsetProbe {
-            offset_frames: offset,
-            offset_seconds: f64::from(offset) * HOP as f64 / RATE as f64,
-            overlapping_frames: n,
-            left_informative: 0,
-            right_informative: 0,
-            jointly_informative: 0,
-            agreeing_frames: 0,
-            landmark_votes: votes.get(&offset).map_or(0, |v| v.count as usize),
-            pair_rank: ranked.iter().position(|&(o, _)| o == offset).map(|i| i + 1),
-            verified_runs: Vec::new(),
-        };
-        for i in 0..n {
-            let a = left[start + i];
-            let b = right[right_start + i];
-            probe.left_informative += usize::from(a.informative());
-            probe.right_informative += usize::from(b.informative());
-            probe.jointly_informative += usize::from(a.informative() && b.informative());
-            probe.agreeing_frames += usize::from(a.agrees(b));
-        }
-        for run in verify(left, right, offset) {
-            probe.verified_runs.push(AudioIntervalMatch {
-                left: PathBuf::new(),
-                right: PathBuf::new(),
-                left_start_seconds: seconds(run.left),
-                right_start_seconds: seconds(run.right),
-                duration_seconds: seconds(run.frames - 1) + WINDOW as f64 / RATE as f64,
-                matching_frames: run.support,
-                compared_frames: run.frames,
-                landmark_votes: probe.landmark_votes as u32,
-            });
-        }
-        probe
-    }).collect()
+    (expected - 1..=expected + 1)
+        .map(|offset| {
+            let start = (-i64::from(offset)).max(0) as usize;
+            let right_start = (start as i64 + i64::from(offset)) as usize;
+            let n = left
+                .len()
+                .saturating_sub(start)
+                .min(right.len().saturating_sub(right_start));
+            let mut probe = AudioOffsetProbe {
+                offset_frames: offset,
+                offset_seconds: f64::from(offset) * HOP as f64 / RATE as f64,
+                overlapping_frames: n,
+                left_informative: 0,
+                right_informative: 0,
+                jointly_informative: 0,
+                agreeing_frames: 0,
+                landmark_votes: votes.get(&offset).map_or(0, |v| v.count as usize),
+                pair_rank: ranked.iter().position(|&(o, _)| o == offset).map(|i| i + 1),
+                verified_runs: Vec::new(),
+            };
+            for i in 0..n {
+                let a = left[start + i];
+                let b = right[right_start + i];
+                probe.left_informative += usize::from(a.informative());
+                probe.right_informative += usize::from(b.informative());
+                probe.jointly_informative += usize::from(a.informative() && b.informative());
+                probe.agreeing_frames += usize::from(a.agrees(b));
+            }
+            for run in verify(left, right, offset) {
+                probe.verified_runs.push(AudioIntervalMatch {
+                    left: PathBuf::new(),
+                    right: PathBuf::new(),
+                    left_start_seconds: seconds(run.left),
+                    right_start_seconds: seconds(run.right),
+                    duration_seconds: seconds(run.frames - 1) + WINDOW as f64 / RATE as f64,
+                    matching_frames: run.support,
+                    compared_frames: run.frames,
+                    landmark_votes: probe.landmark_votes as u32,
+                });
+            }
+            probe
+        })
+        .collect()
 }
 
 /// Inspect three adjacent hop offsets around a known audio time map.
@@ -564,9 +574,15 @@ fn probe_offsets(left: &[Peaks], right: &[Peaks], expected: i32) -> Vec<AudioOff
 /// Pair-local ranks ignore the global posting and offset limits. This deliberately
 /// bypasses discovery when verifying, to distinguish retrieval from verification.
 /// Restricted to short diagnostic inputs (at most 1024 windows per file).
-pub fn probe_audio_alignment(left: &Path, right: &Path, offset_seconds: f64) -> io::Result<Vec<AudioOffsetProbe>> {
+pub fn probe_audio_alignment(
+    left: &Path,
+    right: &Path,
+    offset_seconds: f64,
+) -> io::Result<Vec<AudioOffsetProbe>> {
     if !offset_seconds.is_finite() || offset_seconds.abs() > 65.0 {
-        return Err(io::Error::other("diagnostic offset must be within 65 seconds"));
+        return Err(io::Error::other(
+            "diagnostic offset must be within 65 seconds",
+        ));
     }
     let a = decode(&left.canonicalize()?, 1024)?;
     let b = decode(&right.canonicalize()?, 1024)?;
