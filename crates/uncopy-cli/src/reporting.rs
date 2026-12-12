@@ -269,15 +269,25 @@ impl<W: Write> Write for DigestWriter<W> {
 // point a reviewer at a different, real filename, even without a duplicate
 // string in the report. Validate every path before creating the destination.
 fn validate_report_paths(report: &ExcerptReport) -> io::Result<()> {
-    let paths = report.video_durations.keys().map(|p| p.as_path())
+    let paths = report
+        .video_durations
+        .keys()
+        .map(|p| p.as_path())
         .chain(report.partial_videos.keys().map(|p| p.as_path()))
         .chain(report.timeline_recovered.iter().map(|p| p.as_path()))
-        .chain(report.matches.iter().flat_map(|m| [m.left.as_path(), m.right.as_path()]))
+        .chain(
+            report
+                .matches
+                .iter()
+                .flat_map(|m| [m.left.as_path(), m.right.as_path()]),
+        )
         .chain(report.issues.iter().map(|i| i.path.as_path()));
     for path in paths {
         if path.to_str().is_none() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData,
-                format!("schema 1 cannot represent source path losslessly: {path:?}")));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("schema 1 cannot represent source path losslessly: {path:?}"),
+            ));
         }
     }
     Ok(())
@@ -526,7 +536,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("evidence.json");
         let mut report = ExcerptReport::default();
-        report.video_durations.insert("literal-\u{fffd}.mp4".into(), 1.0);
+        report
+            .video_durations
+            .insert("literal-\u{fffd}.mp4".into(), 1.0);
         export(&path, &report).unwrap();
         let json = std::fs::read_to_string(path).unwrap();
         assert!(json.contains("literal-\u{fffd}.mp4"));
@@ -550,15 +562,23 @@ mod tests {
         let path = dir.path().join("evidence.json");
         let mut report = ExcerptReport::default();
         report.video_durations.insert(invalid.clone().into(), 1.0);
-        report.video_durations.insert(invalid.to_string_lossy().into_owned().into(), 1.0);
-        assert_eq!(export(&path, &report).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        report
+            .video_durations
+            .insert(invalid.to_string_lossy().into_owned().into(), 1.0);
+        assert_eq!(
+            export(&path, &report).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
         assert!(!path.exists());
         report.video_durations.clear();
         report.issues.push(uncopy_core::ScanIssue {
             path: invalid.into(),
             error: io::Error::other("fixture"),
         });
-        assert_eq!(export(&path, &report).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            export(&path, &report).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
         assert!(!path.exists());
     }
 
