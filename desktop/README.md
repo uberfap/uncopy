@@ -1,0 +1,150 @@
+# Uncopy desktop preview
+
+From this directory, install Node.js 22.12+ and stable Rust with the
+[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
+On Windows use MSVC build tools and WebView2. Put FFmpeg on PATH for previews.
+
+    npm ci
+    npm run tauri dev
+
+Open the original schema-1 visual evidence JSON. Choose an alignment, then
+load the two local frames and scrub the matching interval. Times follow the
+report's affine mapping. Frames retain their original displayed orientation.
+
+Reviews and notes save automatically in the native application data directory
+(`reviews-v1/<SHA-256 of exact report bytes>.json`), independent of the report's
+folder or the development/packaged WebView origin. Reopening the exact same
+report restores decisions, unrelated-pair labels, notes and the last selected
+alignment. Source evidence stays unchanged. Native writes use atomic replacement
+and revision checks; a conflicting or failed write is shown as unsaved rather
+than overwriting another instance's changes. Do not edit the application data
+files manually.
+
+On first open, if no native session exists, existing decisions from the older
+desktop WebView profile are migrated when accessible. Otherwise a matching
+`uncopy-review.json` next to the report is imported after validating every
+alignment. **Import reviews** also accepts older egui review JSON from any
+folder, with confirmation before replacing the current session. **Export
+reviews** creates a portable evaluator-compatible JSON file, never overwriting
+an existing file. If a new scan changes the report bytes or Uncopy version, import an export
+explicitly; match count, annotated indices and alignment metadata must still match.
+Cross-version migration requires explicit confirmation, not automatic sibling import.
+Whole-pair labels retain exact path identities; recheck them if source contents changed. No labels are
+silently transferred to changed alignments. Pair labels remain distinct from
+single-alignment verdicts.
+
+Run npm run build to check the frontend and npm run tauri build -- --no-bundle
+to compile the native executable.
+
+### Review playback
+
+Click Play or press Space outside an input or button to play both sources
+together. The preview starts muted, at 1920×1080 and 24 samples per second.
+Pausing or stepping loads both source frames as lossless PNGs, capped at
+3840 pixels on the longest edge. If either fails, both previews stay at 1080p.
+The right video follows the report's time offset and rate, including reverse
+alignment. Both pictures wait for the slower decoder. Seek or step to pause,
+use the speed menu for slow motion, and enable Loop to repeat the overlap.
+The timestamps are requested positions. FFmpeg seeks to available source frames.
+
+Dismiss the incomplete-report banner with ×. The inspector retains the counts.
+Dismissal is remembered for that report within this WebView profile.
+
+Scroll over either preview to zoom around the pointer, then drag to pan both
+frames. The − and + buttons zoom around the center. Click the percentage or
+double-click either preview to reset. Zoom ranges from 100% to 800% of the
+decoded preview and resets when you switch alignments.
+
+### Comparison viewer
+
+Choose **Load frames** to inspect the first aligned pair without starting playback.
+Press **F** for fullscreen (or an expanded window where fullscreen is unavailable)
+and **Escape** to exit. Left and right arrows step by one preview sample outside
+form fields. Switching modes retains the current time, zoom and pan.
+
+| Key | Mode | Control |
+| --- | --- | --- |
+| 1 | Side by side | Compare A and B in separate panes |
+| 2 | Wipe | Drag the divider or focus it and use the arrow keys |
+| 3 | Overlay | Adjust the opacity of B over A |
+| 4 | Blink | Alternate A and B every 650 ms |
+| 5 | Difference | Inspect absolute differences between displayed colors |
+
+For rotated or reflected matches, **Aligned** applies the reported orientation
+to A before scaling. Click it to see the original orientation. Crops and
+letterboxing can still differ. Difference mode includes scaling and sampling
+differences, so check the paused originals before judging quality.
+
+**Cropped & aligned** uses the matching regions from the report's 64×64
+grid on both sources before rotating A. Toggle it off to inspect excluded
+footage. These regions are estimates and may include or omit content.
+
+Forward playback keeps one FFmpeg process per source and transfers compressed
+JPEG previews in blocks of up to six. Reverse playback seeks per reversed
+block. Actual cadence depends on decoding speed. Paused frames bypass JPEG.
+
+Open **Timeline** to load two filmstrips on demand. A is above B. Each
+column samples the midpoint of one tenth of the shared interval using the
+report's time mapping. A left arrow beside B indicates reverse playback.
+Hover to inspect both timestamps, then click or drag to seek. Missing
+thumbnails are marked with a dash and do not block playback.
+
+### Fine tuning
+
+Pause on a detailed frame and choose **Fine tune → Align B**. Uncopy searches
+for a translation of up to 64 pixels per axis on a 1920×1080 plane. Verify
+the result on several frames. You can also set B's X/Y translation, scale
+and rotation manually. A positive B offset in milliseconds samples B later.
+The shared interval and filmstrip times follow that offset. Corrections last
+for this comparison only and never change source files or evidence.
+
+**Native steps** uses presentation timestamps from A for the step buttons
+and arrow keys, including variable frame rates. B follows the adjusted time
+mapping. The lookup is bounded to 300 frames starting up to 750 ms earlier.
+**Loupe** samples both views around the cursor at the decoded A resolution.
+Difference gain ranges from 1× to 16× and can saturate bright differences.
+
+### Comparing audio
+
+Choose **Audio** to hear A during playback. Use **A** or **B** beside the
+waveforms to switch sources. Click the waveform to seek within the current
+window. The time labels are relative to the shared interval. Silence or an
+unavailable track does not prevent visual review.
+
+Audio uses the first audio stream, downmixed to 24 kHz mono in windows of
+up to eight seconds on A. Reverse matches reverse B audio as well. Speed
+changes alter pitch. Playback follows the displayed video and can briefly
+drop out during seeks or stalls. Use this for comparing content and timing.
+Check the originals separately for stereo imaging and fidelity.
+
+With FFmpeg on PATH, run the generated variable-frame-rate and audio test
+from the desktop directory with the following command.
+
+```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml generated_variable_frame_rate_and_audio -- --ignored
+```
+
+### Source quality
+
+Choose **Quality** to inspect both files over the shared time range. This
+runs on demand and uses full source frames before the viewer's crop,
+rotation or zoom. A timing adjustment changes the sampled range. Reopening
+the panel reuses results for this comparison. **Resample** reads the same
+positions again, for example after reconnecting a drive.
+
+The possible source dimensions are an integer scaling hypothesis. Edge
+sharpness and 8-pixel block contrast are brightness measurements, not
+quality scores. Identical thumbnails include static shots. See the
+[quality measurement notes](../README.md#inspect-sampled-video-quality-experimental)
+for sampling limits and the generated controls.
+
+### Engine verification sidecars
+
+The CLI's optional `find-excerpts --json-report evidence.json --detail-report detail.json`
+exports matching corroboration, separate from the desktop's source-quality diagnostics.
+Open the original evidence report, then choose **Load verification** and select its
+matching sidecar. The inspector displays gradient, timing, spatial and motion evidence
+for the verified alignment only. The exact report BLAKE3 digest is required; older
+sidecars without it must be regenerated. Imports are read-only and do not alter reviews,
+ranking or playback. Do not treat corroboration categories as deletion decisions or
+calibrated probabilities. Load the sidecar again after reopening the application.

@@ -32,6 +32,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect native detail and repeated frames over a video interval (seconds).
+    Quality {
+        path: PathBuf,
+        #[arg(long, default_value_t = 0.0)]
+        start: f64,
+        #[arg(long)]
+        end: f64,
+    },
     /// Find overlapping video intervals, including short rotated excerpts.
     FindExcerpts {
         /// Control the target visual sampling rate across the scan.
@@ -112,6 +120,9 @@ struct OutputArgs {
     /// Write all evidence to a new UTF-8 JSON file (never overwrite).
     #[arg(long, value_name = "FILE")]
     json_report: Option<PathBuf>,
+    /// Experimental high-resolution evidence for the top-ranked alignment of each direct pair.
+    #[arg(long, requires = "json_report", value_name = "FILE")]
+    detail_report: Option<PathBuf>,
 }
 
 #[derive(Args, Clone)]
@@ -220,6 +231,36 @@ impl From<SamplingArg> for ExcerptSampling {
 
 fn main() -> ExitCode {
     let status = match Cli::parse().command {
+        Command::Quality { path, start, end } => {
+            match uncopy_core::inspect_quality(&path, start, end) {
+                Ok(q) => {
+                    println!(
+                        "Displayed: {}×{} · {} native samples",
+                        q.width, q.height, q.sampled_frames
+                    );
+                    println!(
+                        "Edge sharpness: {:.2} · excess 8 px boundary contrast: {:.2}",
+                        q.sharpness, q.block_edges
+                    );
+                    if let Some((w, h)) = q.detail_grid() {
+                        println!(
+                            "Possible integer upscale from {w}×{h} (resampling signature only)"
+                        );
+                    } else {
+                        println!("No consistent integer upscale signature");
+                    }
+                    println!(
+                        "Identical adjacent thumbnails: {}/{} (includes static footage)",
+                        q.repeated, q.transitions
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("uncopy: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::FindExcerpts {
             paths,
             sampling,
@@ -403,15 +444,42 @@ fn find_excerpts(
         println!("No visual intervals found.");
     }
     let status = report_excerpt_diagnostics(&report);
-    if let Some(path) = output.json_report {
-        if let Err(error) = reporting::export(&path, &report) {
-            eprintln!(
-                "uncopy: could not export {}: {error}",
-                progress::display_path(&path)
-            );
-            return ExitCode::FAILURE;
+    let report_digest = if let Some(path) = output.json_report {
+        match reporting::export(&path, &report) {
+            Ok(digest) => {
+                println!("JSON evidence written to {}", progress::display_path(&path));
+                Some(digest)
+            }
+            Err(error) => {
+                eprintln!(
+                    "uncopy: could not export {}: {error}",
+                    progress::display_path(&path)
+                );
+                return ExitCode::FAILURE;
+            }
         }
-        println!("JSON evidence written to {}", progress::display_path(&path));
+    } else {
+        None
+    };
+    if let Some(path) = output.detail_report {
+        let Some(digest) = report_digest.as_deref() else {
+            eprintln!("uncopy: detail verification requires an evidence report");
+            return ExitCode::FAILURE;
+        };
+        match reporting::detail_export(&path, &report, execution.jobs().min(8), digest) {
+            Ok(true) => println!(
+                "Detail evidence written to {}",
+                progress::display_path(&path)
+            ),
+            Ok(false) => {
+                eprintln!("uncopy: detail verification incomplete; partial measurements exported.");
+                return ExitCode::FAILURE;
+            }
+            Err(error) => {
+                eprintln!("uncopy: detail export failed: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
     }
     status
 }

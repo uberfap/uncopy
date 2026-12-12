@@ -1,0 +1,24 @@
+name: Desktop preview
+on:
+  push:
+    branches: [feature/desktop-redesign, fix/desktop-review-persistence, 'integration/**', main]
+  pull_request:
+    paths: ['desktop/**', 'gui/**', 'crates/uncopy-core/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/desktop-preview.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: desktop
+      - run: node --experimental-strip-types --test tests/review.test.mjs tests/playback.test.mjs tests/verification.test.mjs
+        working-directory: desktop
+      - run: npm run build
+        working-directory: desktop
+      - run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
+      - run: cargo test --locked --manifest-path gui/Cargo.toml

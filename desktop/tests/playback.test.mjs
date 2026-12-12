@@ -1,0 +1,60 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { crop, unpack } from "../src/playback.ts";
+import { times } from "../src/report.ts";
+
+test("only valid partial regions enable cropping", () => {
+  const full = { x: 0, y: 0, width: 64, height: 64 };
+  assert.equal(crop(), undefined);
+  assert.equal(crop(full), undefined);
+  assert.equal(crop({ ...full, x: 1 }), undefined);
+  assert.equal(crop({ ...full, width: 0 }), undefined);
+  const partial = { ...full, x: 8, width: 48 };
+  assert.deepEqual(crop(partial), partial);
+});
+
+test("preview packets preserve frame boundaries and reject malformed blocks", async () => {
+  const packet = Uint8Array.of(2,0,0,0,1,2,1,0,0,0,3).buffer;
+  const frames = unpack(packet, 2);
+  assert.deepEqual([...new Uint8Array(await frames[1].arrayBuffer())], [3]);
+  assert.throws(() => unpack(packet, 1));
+  assert.throws(() => unpack(packet, 3));
+  assert.throws(() => unpack(packet.slice(0,-1), 2));
+});
+
+test("reverse filmstrip samples follow the shared range and rate", () => {
+  const match = {
+    left_interval: {start_seconds: 0, end_seconds: 12},
+    right_interval: {start_seconds: 2, end_seconds: 6},
+    rate: -0.5, offset_seconds: 7,
+  };
+  assert.deepEqual(times(match, 0.25), [4,5]);
+  assert.deepEqual(times(match, 0.75), [8,3]);
+});
+
+import { register } from "../src/registration.ts";
+
+test("registration recovers a known shift and declines blank frames", () => {
+  const width = 1920, height = 1080;
+  const a = { width, height, data: new Uint8Array(width * height) };
+  const b = { ...a, data: a.data.slice() };
+  assert.equal(register(a, b), null);
+  let seed = 12;
+  for (let i = 0; i < a.data.length; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    a.data[i] = seed >>> 24;
+    b.data[i + 17 - 9 * width] = a.data[i];
+  }
+  assert.deepEqual(register(a, b), { dx: -17, dy: 9 });
+  assert.equal(register(a, a), null);
+});
+
+import { adjacent } from "../src/playback.ts";
+
+test("native steps follow variable presentation timestamps", () => {
+  const pts = [0, 0.017, 0.083, 0.12];
+  assert.equal(adjacent(pts, 0.02, 1), 0.12);
+  assert.equal(adjacent(pts, 0.02, -1), 0.017);
+  assert.equal(adjacent(pts, 0, -1), undefined);
+  assert.equal(adjacent(pts, 0.12, 1), undefined);
+});

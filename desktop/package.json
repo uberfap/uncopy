@@ -1,0 +1,22 @@
+{
+  "name": "uncopy-desktop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "svelte-check && vite build",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "svelte": "^5.0.0",
+    "@lucide/svelte": "^0.540.0",
+    "@tauri-apps/api": "^2.0.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^6",
+    "vite": "^7",
+    "@tauri-apps/cli": "^2",
+    "typescript": "^5",
+    "svelte-check": "^4"
+  }
+}

@@ -1,0 +1,271 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+#[path = "../../../gui/src/frame.rs"]
+#[allow(dead_code)] // The legacy GUI uses the fixed-size frame wrapper.
+mod frame;
+#[path = "../../../gui/src/model.rs"]
+mod model;
+
+mod sessions;
+mod decoder;
+mod inspection;
+
+use serde::Serialize;
+use serde_json::Value;
+use std::{fs::File, io::BufReader, path::PathBuf};
+use tauri::Manager;
+
+#[derive(Serialize)]
+struct Opened {
+    report: model::Evidence,
+    path: String,
+    key: String,
+    evidence_hash: String,
+    saved: Option<sessions::Stored>,
+    nearby_review: Option<Value>,
+    warning: Option<String>,
+}
+
+fn session_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path().app_data_dir().map(|p| p.join("reviews-v1")).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .add_filter("Visual evidence", &["json"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let root = session_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = file.path();
+        let file = File::open(path).map_err(|e| e.to_string())?;
+        let mut reader = sessions::HashReader::new(file);
+        let report = model::load_reader(BufReader::new(&mut reader))?;
+        let (key, evidence_hash) = reader.finish();
+        let saved = sessions::read(&root, &key)?;
+        let mut warning = None;
+        let nearby_review = if saved.is_none() {
+            let candidate = path.with_file_name("uncopy-review.json");
+            if candidate != path && candidate.is_file() {
+                match sessions::read_json(&candidate) {
+                    Ok(value) => Some(value),
+                    Err(error) => {
+                        warning = Some(format!("Nearby review could not be read: {error}"));
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        Ok(Some(Opened {
+            report,
+            path: path.to_string_lossy().into_owned(),
+            key,
+            evidence_hash,
+            saved,
+            nearby_review,
+            warning,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn save_review_session(app: tauri::AppHandle, key: String, revision: u64, data: Value) -> Result<u64, String> {
+    let root = session_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || sessions::save(&root, &key, revision, data))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn import_reviews() -> Result<Option<Value>, String> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .add_filter("Review JSON", &["json"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || sessions::read_json(file.path()).map(Some))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn import_verification() -> Result<Option<Value>, String> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .add_filter("Verification sidecar JSON", &["json"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || sessions::read_json(file.path()).map(Some))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn export_reviews(data: Value) -> Result<bool, String> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_file_name("uncopy-review.json")
+        .add_filter("Review JSON", &["json"])
+        .save_file()
+        .await
+    else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move || sessions::export(file.path(), &data).map(|()| true))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn still(
+    path: String,
+    seconds: f64,
+    transform: String,
+    region: Option<model::Region>,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        // Preserve native pixels up to 4K in either orientation.
+        let filter =
+            "scale='min(iw,3840)':'min(ih,3840)':force_original_aspect_ratio=decrease,setsar=1";
+        frame::decode(
+            &path,
+            seconds,
+            1,
+            &format!("{}{filter}", decoder::filters(region, &transform)?),
+            &[
+                "-c:v",
+                "png",
+                "-pix_fmt",
+                "rgb24",
+                "-compression_level",
+                "1",
+                "-f",
+                "image2pipe",
+            ],
+            48 << 20,
+            false,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+async fn thumbnail(
+    path: String,
+    seconds: f64,
+    transform: String,
+    region: Option<model::Region>,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let prefix = decoder::filters(region, &transform)?;
+        let filter = format!("{prefix}scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2");
+        frame::decode(&path, seconds, 1, &filter, &["-c:v","mjpeg","-threads","1","-q:v","4","-f","image2pipe"], 256 << 10, false)
+    }).await.map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[derive(serde::Deserialize)]
+struct Preview {
+    session: String,
+    lane: usize,
+    path: String,
+    seconds: f64,
+    count: usize,
+    step: f64,
+    transform: String,
+    region: Option<model::Region>,
+}
+
+#[tauri::command]
+async fn preview(request: Preview) -> Result<tauri::ipc::Response, String> {
+    let block = decoder::Block {
+        session: request.session,
+        lane: request.lane,
+        path: request.path,
+        prefix: decoder::filters(request.region, &request.transform)?,
+        seconds: request.seconds,
+        count: request.count,
+        step: request.step,
+    };
+    let bytes = tauri::async_runtime::spawn_blocking(move || block.read())
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn stop_preview(session: String) {
+    decoder::stop(&session);
+}
+
+#[tauri::command]
+async fn frame_times(path: String, seconds: f64) -> Result<Vec<f64>, String> {
+    tauri::async_runtime::spawn_blocking(move || inspection::frame_times(&path, seconds))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn audio_clip(path: String, seconds: f64, duration: f64) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || inspection::audio_clip(&path, seconds, duration))
+        .await.map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+async fn quality(path: String, start: f64, end: f64) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = PathBuf::from(path);
+        if !frame::local_source(&path) {
+            return Err("Source is not an available absolute local file.".to_owned());
+        }
+        let q = uncopy_core::inspect_quality(&path, start, end).map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "width": q.width,
+            "height": q.height,
+            "samples": q.sampled_frames,
+            "sharpness": q.sharpness,
+            "blockEdges": q.block_edges,
+            "factor": q.possible_upscale,
+            "grid": q.detail_grid(),
+            "transitions": q.transitions,
+            "repeated": q.repeated,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn main() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            open_report,
+            preview,
+            stop_preview,
+            still,
+            thumbnail,
+            frame_times,
+            audio_clip,
+            quality,
+            save_review_session,
+            import_reviews,
+            import_verification,
+            export_reviews
+        ])
+        .run(tauri::generate_context!())
+        .expect("could not launch Uncopy");
+}

@@ -1,0 +1,33 @@
+name: Native GUI checks
+on:
+  push:
+    paths:
+      - 'gui/**'
+      - '.github/workflows/gui.yml'
+  pull_request:
+    paths:
+      - 'gui/**'
+      - '.github/workflows/gui.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gui:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Install Linux windowing dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev ffmpeg
+      - run: cargo +stable fmt --manifest-path gui/Cargo.toml -- --check
+      - run: cargo +stable clippy --locked --manifest-path gui/Cargo.toml --all-targets -- -D warnings
+      - run: cargo +stable test --locked --manifest-path gui/Cargo.toml
+
+      - name: Generated preview fixture
+        if: runner.os == 'Linux'
+        run: cargo +stable test --locked --manifest-path gui/Cargo.toml generated_frame_preview -- --ignored

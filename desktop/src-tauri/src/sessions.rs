@@ -1,0 +1,170 @@
+//! Local, portable report sessions. No source media or evidence is modified.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, BufReader, Read, Write},
+    path::{Path, PathBuf},
+};
+use tempfile::NamedTempFile;
+
+const MAX_SESSION_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Stored {
+    pub revision: u64,
+    pub data: Value,
+}
+
+pub struct HashReader<R> {
+    inner: R,
+    hash: Sha256,
+    evidence_hash: blake3::Hasher,
+}
+
+impl<R> HashReader<R> {
+    pub fn new(inner: R) -> Self {
+        Self {
+            inner,
+            hash: Sha256::new(),
+            evidence_hash: blake3::Hasher::new(),
+        }
+    }
+
+    pub fn finish(self) -> (String, String) {
+        (self.hash.finalize().iter().map(|b| format!("{b:02x}")).collect(),
+         self.evidence_hash.finalize().to_hex().to_string())
+    }
+}
+
+impl<R: Read> Read for HashReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.hash.update(&buf[..n]);
+        self.evidence_hash.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+fn location(root: &Path, key: &str) -> Result<PathBuf, String> {
+    if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err("Invalid report session key.".into());
+    }
+    Ok(root.join(format!("{key}.json")))
+}
+
+pub fn read_json(path: &Path) -> Result<Value, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_SESSION_BYTES {
+        return Err("Review JSON exceeds the 64 MiB limit.".into());
+    }
+    serde_json::from_reader(BufReader::new(file.take(MAX_SESSION_BYTES + 1)))
+        .map_err(|e| e.to_string())
+}
+
+pub fn read(root: &Path, key: &str) -> Result<Option<Stored>, String> {
+    let path = location(root, key)?;
+    match File::open(path) {
+        Ok(file) => {
+            if file.metadata().map_err(|e| e.to_string())?.len() > MAX_SESSION_BYTES {
+                return Err("Saved review session exceeds the size limit.".into());
+            }
+            serde_json::from_reader(BufReader::new(file.take(MAX_SESSION_BYTES + 1)))
+                .map(Some)
+                .map_err(|e| format!("Saved review session could not be read: {e}"))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub fn save(root: &Path, key: &str, expected: u64, data: Value) -> Result<u64, String> {
+    let path = location(root, key)?;
+    fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    // Serialize writes across dev/packaged instances and reject stale edits.
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))
+        .map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+    let revision = read(root, key)?.map_or(0, |s| s.revision);
+    if revision != expected {
+        return Err("Review changed in another instance. Export unsaved edits before reopening.".into());
+    }
+    let revision = revision.checked_add(1).ok_or("Session revision overflow.")?;
+    let mut temporary = NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(&Stored { revision, data }).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_SESSION_BYTES {
+        return Err("Review session exceeds the 64 MiB limit.".into());
+    }
+    temporary.write_all(&bytes).map_err(|e| e.to_string())?;
+    temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+    temporary.persist(path).map_err(|e| e.to_string())?;
+    Ok(revision)
+}
+
+pub fn export(path: &Path, data: &Value) -> Result<(), String> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("Could not create export (existing files are protected): {e}"))?;
+    serde_json::to_writer_pretty(&mut file, data).map_err(|e| e.to_string())?;
+    file.write_all(b"\n").map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn report_key_depends_on_content_not_path() {
+        let mut a = HashReader::new(&b"abc"[..]);
+        let mut b = HashReader::new(&b"abc"[..]);
+        let mut out = Vec::new();
+        a.read_to_end(&mut out).unwrap();
+        b.read_to_end(&mut out).unwrap();
+        assert_eq!(a.finish(), ("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(), blake3::hash(b"abc").to_hex().to_string()));
+        assert_eq!(b.finish(), ("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(), blake3::hash(b"abc").to_hex().to_string()));
+    }
+
+    #[test]
+    fn saves_restores_clears_and_rejects_stale_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "a".repeat(64);
+        assert!(read(dir.path(), &key).unwrap().is_none());
+        let data = json!({"decisions":{"0":{"verdict":"confirmed","note":"keep"}}});
+        assert_eq!(save(dir.path(), &key, 0, data.clone()).unwrap(), 1);
+        assert_eq!(read(dir.path(), &key).unwrap().unwrap().data, data);
+        assert!(save(dir.path(), &key, 0, json!({})).is_err());
+        assert_eq!(save(dir.path(), &key, 1, json!({"decisions":{}})).unwrap(), 2);
+        assert_eq!(read(dir.path(), &key).unwrap().unwrap().data, json!({"decisions":{}}));
+        assert!(read(dir.path(), "../review").is_err());
+        assert!(read(dir.path(), &"b".repeat(64)).unwrap().is_none());
+    }
+
+    #[test]
+    fn corrupt_state_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "a".repeat(64);
+        let path = location(dir.path(), &key).unwrap();
+        fs::write(&path, "broken").unwrap();
+        assert!(save(dir.path(), &key, 0, json!({})).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "broken");
+    }
+
+    #[test]
+    fn exports_never_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("export.json");
+        export(&path, &json!({"note":"original"})).unwrap();
+        assert!(export(&path, &json!({})).is_err());
+        assert_eq!(read_json(&path).unwrap(), json!({"note":"original"}));
+    }
+}

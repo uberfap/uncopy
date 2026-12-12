@@ -30,3 +30,17 @@ pub use timelines::{
     build_library_timelines, build_timelines, scan_timelines, scan_timelines_cached,
     scan_timelines_cached_with_validation, scan_timelines_with_options,
 };
+
+mod quality;
+pub use quality::{
+    DetailComparison, DetailCorrection, DetailSample, DetailSource, DetailVerdict, QualityReport,
+    compare_detail, inspect_quality,
+};
+
+mod detail;
+pub use detail::{
+    Corroboration, DetailCacheStats, DetailEvidence, DetailFrameCache,
+    DetailSample as VerificationSample, DetailTrial, Geometry, LocalMotionEvidence,
+    MotionMeasurement, MotionTransition, ReviewHint, SpatialEvidence, review_hint, verify_detail,
+    verify_detail_cached, verify_local_motion,
+};

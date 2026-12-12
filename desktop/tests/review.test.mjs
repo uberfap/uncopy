@@ -1,0 +1,76 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview } from "../src/reviews.ts";
+
+function fixture() {
+  const match = {
+    left: "a.mp4", right: "b.mp4",
+    left_interval: {start_seconds: 1, end_seconds: 2, coverage: .1},
+    right_interval: {start_seconds: 3, end_seconds: 4, coverage: .1},
+    rate: 1, offset_seconds: 2, relationship: "SharedMaterial", transform: "Identity",
+    spatial_match: "FullFrame", ambiguous: false, mean_rgb_error: 3, sampling_hz: 8,
+    review: {score: 2, pair_rank: 1}
+  };
+  return {version:"test", matches:[match, {...match, offset_seconds:3}], videos:{"a.mp4":10,"b.mp4":10},
+    incomplete:[], suppressed_lookups:0, suppressed_rate_groups:0,
+    pairs:[{left:"a.mp4",right:"b.mp4",search:"a b",groups:[{members:[0,1],representative:0}]}]};
+}
+test("old egui export restores decisions regardless of old report path", () => {
+  const report = fixture();
+  const s = emptySession();
+  s.decisions[0] = {verdict:"confirmed", note:"Keep my note"};
+  const doc = portableReview(s, report, "old/path.json");
+  delete doc.decisions[0].sampling_hz;
+  delete doc.pairs;
+  delete doc.unreviewed_notes;
+  const restored = importReview(doc, report);
+  assert.deepEqual(restored.decisions, s.decisions);
+  doc.decisions[0].offset_seconds = 99;
+  assert.throws(() => importReview(doc, report), /does not match/);
+});
+test("legacy WebView verdict names and notes migrate", () => {
+  const report = fixture();
+  const restored = migrateLocalStorage({0:{verdict:"Confirm match",note:"yes"},1:{verdict:"False positive"}},report);
+  assert.equal(restored.decisions[0].verdict,"confirmed");
+  assert.equal(restored.decisions[1].verdict,"false_positive");
+  assert.throws(() => migrateLocalStorage({9:{verdict:"Unsure"}},report));
+});
+test("negative pairs and note-only decisions survive portable roundtrip", () => {
+  const report = fixture();
+  const s = emptySession();
+  s.decisions[0] = {verdict:"false_positive",note:"wrong alignment"};
+  s.decisions[1] = {note:"investigate"};
+  s.unrelated[0] = "unrelated";
+  const doc = JSON.parse(JSON.stringify(portableReview(s,report,"new/path.json")));
+  const restored = importReview(doc,report);
+  assert.equal(restored.decisions[0].note, "wrong alignment");
+  assert.equal(restored.decisions[1].note, "investigate");
+  assert.equal(restored.unrelated[0], "unrelated");
+  doc.decisions[0].verdict = "confirmed";
+  assert.throws(() => importReview(doc,report), /conflicts/);
+});
+test("saved selection and empty session are valid; mismatches rejected", () => {
+  const report = fixture();
+  const s = emptySession(1);
+  assert.equal(validateSession(s,report).selected,1);
+  assert.throws(() => validateSession({...s, selected:2},report));
+  assert.deepEqual(validateSession(emptySession(),report).decisions,{});
+});
+
+test("cross-version reviews require explicit migration and still validate every identity", () => {
+  const report = fixture();
+  const s = emptySession();
+  s.decisions[0] = {verdict:"false_positive", note:"wrong alignment"};
+  s.decisions[1] = {note:"investigate"};
+  s.unrelated[0] = "reviewed pair";
+  const doc = JSON.parse(JSON.stringify(portableReview(s,report,"old/path.json")));
+  const next = {...report, version:"next"};
+  assert.throws(() => importReview(doc,next), /another Uncopy version/);
+  const restored = importReview(doc,next,true);
+  assert.equal(restored.decisions[0].note,"wrong alignment");
+  assert.equal(restored.decisions[1].note,"investigate");
+  assert.equal(restored.unrelated[0],"reviewed pair");
+  const changed = {...next, matches:[{...next.matches[0],offset_seconds:99},next.matches[1]]};
+  assert.throws(() => importReview(doc,changed,true), /does not match/);
+  assert.throws(() => importReview(doc,{...next,matches:next.matches.slice(0,1)},true), /match count/);
+});
