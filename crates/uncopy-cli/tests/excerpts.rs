@@ -531,12 +531,16 @@ fn micro_sampling_finds_subsecond_rotated_excerpt_without_changing_dense() {
     let micro = scan_excerpts_with_sampling([&source, &excerpt], ExcerptSampling::Micro);
     assert!(micro.issues.is_empty(), "{:?}", micro.issues);
     assert_eq!(micro.sampling_hz, 8);
-    assert!(micro.matches.iter().any(|m| {
-        m.transform == VisualTransform::Rotate270Clockwise
-            && m.left_interval.coverage >= 0.9
-            && (m.right_interval.start_seconds - 2.0).abs() <= 0.125
-            && (4..8).contains(&m.aligned_positions.len())
-    }), "{:?}", micro.matches);
+    assert!(
+        micro.matches.iter().any(|m| {
+            m.transform == VisualTransform::Rotate270Clockwise
+                && m.left_interval.coverage >= 0.9
+                && (m.right_interval.start_seconds - 2.0).abs() <= 0.125
+                && (4..8).contains(&m.aligned_positions.len())
+        }),
+        "{:?}",
+        micro.matches
+    );
 }
 
 #[test]

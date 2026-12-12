@@ -957,7 +957,14 @@ fn verify(
     offset: f64,
     sampling_hz: u32,
 ) -> Vec<IntervalMatch> {
-    verify_mode(left, right, transform, offset, sampling_hz, VerifyMode::Ordinary)
+    verify_mode(
+        left,
+        right,
+        transform,
+        offset,
+        sampling_hz,
+        VerifyMode::Ordinary,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

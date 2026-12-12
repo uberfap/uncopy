@@ -213,9 +213,8 @@ pub(super) fn search(
         }
         stats.retrieve_worker_time = started.elapsed();
         let started = Instant::now();
-        let eligible = |vote: &Vote, n: usize| {
-            n >= 6 || (micro && n >= 3 && micro_pair(clip, &views[vote.0]))
-        };
+        let eligible =
+            |vote: &Vote, n: usize| n >= 6 || (micro && n >= 3 && micro_pair(clip, &views[vote.0]));
         let count = votes.iter().filter(|(vote, n)| eligible(vote, **n)).count();
         let mut candidates = Vec::new();
         for (i, ((other, transform, bin), n)) in votes
@@ -236,7 +235,11 @@ pub(super) fn search(
             } else {
                 verify(clip, &views[other], transform, bin as f64 * step, hz)
             };
-            candidates.extend(verified.into_iter().filter(|m| n >= 6 || m.aligned_positions.len() < 8));
+            candidates.extend(
+                verified
+                    .into_iter()
+                    .filter(|m| n >= 6 || m.aligned_positions.len() < 8),
+            );
             if i % 16 == 0 || i + 1 == count {
                 stage.match_progress(current, clip.path, "verify", i + 1, count);
             }
