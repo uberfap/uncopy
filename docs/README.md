@@ -727,3 +727,52 @@ unchanged. No additional frame decoding is needed for this hint.
 New detail sidecars include `source_report_blake3`, the digest of the exact emitted
 main report bytes. The desktop inspector requires this binding before displaying
 verification evidence; version and match count alone are not sufficient.
+
+## Experimental acoustic interval retrieval
+
+```sh
+uncopy find-audio ./Videos ./Music
+```
+
+This separate pass decodes the first audio stream to 8 kHz mono PCM, streams
+128 ms Hann windows with 64 ms hop through a radix-2 FFT and retains up to three
+dominant local peaks. Two-bin frequency buckets form paired landmark keys at
+128 and 256 ms separations. A sorted inverted index votes for constant offsets;
+distinct anchor windows, not the number of colliding keys, supply votes.
+Keys with more than 128 postings are skipped, at most 250,000 offset hypotheses
+are accumulated per query clip, and the eight best supported offsets per pair
+are verified. Verification requires two distinct agreeing peaks (one bucket
+tolerance), at least 16 matching windows, at least 75% supported windows and
+four distinct peak patterns, splitting runs at gaps over three hops.
+These are preliminary heuristics, not calibrated measures. Offset alternatives
+are retained. The stage is sequential, with at most four million retained
+windows (~71 decoded audio hours); it reports budget exhaustion, missing tracks
+and failed decoding as issues and returns a nonzero exit if any occur. The CLI
+prints suppression counters. No audio cache or combined visual search yet.
+
+Times are relative to the first decoded PCM sample, not the video timeline;
+audio delay, timestamp discontinuities, different track layouts and edit
+lists can make them unsuitable for visual alignment. Shared music or narration
+does not establish shared footage. Pitch shifts, rate changes, reverse audio,
+mixed tracks, silence and repetitive sounds may be missed. Do not use the
+result for deletion decisions.
+
+The first generated control covers a non-grid-aligned excerpt, AAC encoding
+and gain adjustment with unrelated and silent negative controls. Run:
+```sh
+cargo test --locked -p uncopy-core --test audio_search -- --ignored --nocapture
+```
+
+The low-signal experiment reduces the absolute PCM16 RMS gate from 32 to 8;
+all spectral peak, retrieval and verification requirements are unchanged.
+Digital silence remains excluded. Low-amplitude noise may become informative,
+so measure negative controls and held-out natural audio before adoption.
+
+A separate gap-tolerant verification pass permits up to eight missing windows
+(512 ms of hop positions) when no jointly informative window contradicts the
+alignment inside that longer gap. The original 16 matching-window minimum,
+75% support across the entire reported span and spectral diversity gate remain.
+Strict runs survive unless fully covered by a valid longer run at the same
+constant offset. Missing windows never count as matching support. The original
+short-gap policy remains unchanged; this is not evidence that missing audio
+itself matches. Candidate retrieval is unchanged.

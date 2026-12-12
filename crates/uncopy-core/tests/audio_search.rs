@@ -1,0 +1,93 @@
+//! Generated acoustic controls; no private media or downloaded recordings.
+use std::{fs::File, io::Write, path::Path, process::Command};
+use uncopy_core::scan_audio_intervals;
+
+fn wav(path: &Path, seed: u32, silent: bool) {
+    let count = 8000_u32 * 12;
+    let mut file = File::create(path).unwrap();
+    file.write_all(b"RIFF").unwrap();
+    file.write_all(&(36 + count * 2).to_le_bytes()).unwrap();
+    file.write_all(b"WAVEfmt ").unwrap();
+    file.write_all(&16_u32.to_le_bytes()).unwrap();
+    file.write_all(&1_u16.to_le_bytes()).unwrap();
+    file.write_all(&1_u16.to_le_bytes()).unwrap();
+    file.write_all(&8000_u32.to_le_bytes()).unwrap();
+    file.write_all(&16000_u32.to_le_bytes()).unwrap();
+    file.write_all(&2_u16.to_le_bytes()).unwrap();
+    file.write_all(&16_u16.to_le_bytes()).unwrap();
+    file.write_all(b"data").unwrap();
+    file.write_all(&(count * 2).to_le_bytes()).unwrap();
+    let mut state = seed;
+    let mut frequencies = [0.0; 3];
+    for i in 0..count {
+        if i % 2000 == 0 {
+            for f in &mut frequencies {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                *f = 200.0 + f64::from((state >> 16) % 140) * 15.625;
+            }
+        }
+        let t = f64::from(i) / 8000.0;
+        let signal = if silent {
+            0.0
+        } else {
+            frequencies
+                .iter()
+                .zip([9000.0, 6500.0, 4000.0])
+                .map(|(f, a)| (std::f64::consts::TAU * f * t).sin() * a)
+                .sum()
+        };
+        file.write_all(&(signal as i16).to_le_bytes()).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires FFmpeg with AAC encoder"]
+fn acoustic_excerpt_survives_lossy_encoding_and_gain_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("a-source.wav");
+    let excerpt = dir.path().join("b-excerpt.m4a");
+    let unrelated = dir.path().join("c-unrelated.wav");
+    let silence = dir.path().join("d-silence.wav");
+    wav(&source, 42, false);
+    wav(&unrelated, 733, false);
+    wav(&silence, 1, true);
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-ss", "2.373", "-i"])
+        .arg(&source)
+        .args([
+            "-t",
+            "5.5",
+            "-af",
+            "volume=0.4",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "32k",
+        ])
+        .arg(&excerpt)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let report = scan_audio_intervals([dir.path()]);
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    assert_eq!(report.decoded_files, 4);
+    assert!(
+        report
+            .matches
+            .iter()
+            .any(|m| m.left.ends_with("a-source.wav")
+                && m.right.ends_with("b-excerpt.m4a")
+                && (m.left_start_seconds - m.right_start_seconds - 2.373).abs() < 0.15
+                && m.duration_seconds >= 3.5),
+        "{:?}",
+        report.matches
+    );
+    assert!(
+        report
+            .matches
+            .iter()
+            .all(|m| m.left.ends_with("a-source.wav") && m.right.ends_with("b-excerpt.m4a")),
+        "{:?}",
+        report.matches
+    );
+}

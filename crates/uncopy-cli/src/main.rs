@@ -100,6 +100,22 @@ enum Command {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
+    /// Find shared acoustic intervals independently of visual evidence (experimental).
+    FindAudio {
+        /// Write independent audio evidence to a new JSON file.
+        #[arg(long, value_name = "FILE")]
+        json_report: Option<PathBuf>,
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+    },
+    /// Diagnose a known acoustic offset in two short inputs (experimental).
+    ProbeAudio {
+        left: PathBuf,
+        right: PathBuf,
+        /// Right decoded-audio time minus left time, in seconds.
+        #[arg(long, allow_hyphen_values = true)]
+        offset: f64,
+    },
     /// Compare normalized audio in the first audio track of two files (requires ffmpeg).
     CompareAudio { left: PathBuf, right: PathBuf },
     /// Find exact matches in local folders or among explicitly named files.
@@ -333,6 +349,98 @@ fn main() -> ExitCode {
             }
         }
         Command::Scan { paths, all_files } => scan_paths(paths, all_files),
+        Command::FindAudio { paths, json_report } => {
+            let report = uncopy_core::scan_audio_intervals(paths);
+            for m in &report.matches {
+                println!("{:?} and {:?}: shared audio candidate", m.left, m.right);
+                println!(
+                    "  Decoded audio: {:.3}s <-> {:.3}s, {:.3}s duration; {}/{} matching windows; {} offset votes",
+                    m.left_start_seconds,
+                    m.right_start_seconds,
+                    m.duration_seconds,
+                    m.matching_frames,
+                    m.compared_frames,
+                    m.landmark_votes
+                );
+            }
+            for issue in &report.issues {
+                eprintln!("uncopy: {:?}: {}", issue.path, issue.error);
+            }
+            println!(
+                "{} audio interval candidates; {} decoded files; {} fingerprint windows; {} indexed landmarks",
+                report.matches.len(),
+                report.decoded_files,
+                report.fingerprint_frames,
+                report.indexed_landmarks
+            );
+            println!(
+                "Suppressed: {} frequent-key lookups, {} excess offset votes, {} offset hypotheses",
+                report.suppressed_lookups, report.suppressed_offsets, report.suppressed_hypotheses
+            );
+            println!(
+                "Audio evidence only; times relative to decoded audio, not video PTS. No deletion recommendation."
+            );
+            if let Some(path) = json_report
+                && let Err(error) = reporting::export_audio(&path, &report)
+            {
+                eprintln!("uncopy: audio report export failed: {error}");
+                return ExitCode::FAILURE;
+            }
+            if report.issues.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Command::ProbeAudio {
+            left,
+            right,
+            offset,
+        } => match uncopy_core::probe_audio_alignment(&left, &right, offset) {
+            Ok(probes) => {
+                print!("[");
+                for (i, p) in probes.iter().enumerate() {
+                    if i != 0 {
+                        print!(",");
+                    }
+                    let rank = p
+                        .pair_rank
+                        .map_or_else(|| "null".to_owned(), |v| v.to_string());
+                    print!(
+                        "{{\"offset_frames\":{},\"offset_seconds\":{},\"overlapping_frames\":{},\"left_informative\":{},\"right_informative\":{},\"jointly_informative\":{},\"agreeing_frames\":{},\"landmark_votes\":{},\"pair_rank\":{},\"runs\":[",
+                        p.offset_frames,
+                        p.offset_seconds,
+                        p.overlapping_frames,
+                        p.left_informative,
+                        p.right_informative,
+                        p.jointly_informative,
+                        p.agreeing_frames,
+                        p.landmark_votes,
+                        rank
+                    );
+                    for (j, m) in p.verified_runs.iter().enumerate() {
+                        if j != 0 {
+                            print!(",");
+                        }
+                        print!(
+                            "{{\"left_start_seconds\":{},\"right_start_seconds\":{},\"duration_seconds\":{},\"matching_frames\":{},\"compared_frames\":{}}}",
+                            m.left_start_seconds,
+                            m.right_start_seconds,
+                            m.duration_seconds,
+                            m.matching_frames,
+                            m.compared_frames
+                        );
+                    }
+                    print!("]}}");
+                }
+                println!("]");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("uncopy: acoustic probe failed: {error}");
+                ExitCode::FAILURE
+            }
+        },
         Command::CompareAudio { left, right } => match uncopy_core::compare_audio(&left, &right) {
             Ok(true) => {
                 println!("Normalized audio matches.");
