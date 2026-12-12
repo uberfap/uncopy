@@ -174,7 +174,7 @@ fn read_entry(entry: &Path, key: blake3::Hash, cap: usize) -> io::Result<Vec<Pea
         return Err(invalid());
     }
     let mut frames = Vec::with_capacity(payload / RECORD);
-    for record in data[HEADER..size - TRAILER].chunks_exact(RECORD) {
+    for record in data[HEADER..size - TRAILER].as_chunks::<RECORD>().0 {
         let peaks = std::array::from_fn(|i| u16::from_le_bytes([record[2 * i], record[2 * i + 1]]));
         if peaks.iter().any(|&p| p > 224)
             || (peaks[0] == 0 && peaks[1] != 0)
