@@ -30,18 +30,18 @@ pub(crate) fn local_source(path: &Path) -> bool {
 
 pub(crate) fn frame(path: &str, seconds: f64) -> Result<Vec<u8>, String> {
     let scale = "scale=480:270:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2,setsar=1";
-    decode(path, seconds, 1, scale, &["-pix_fmt", "rgb24", "-f", "rawvideo"], BYTES, true)
+    decode(
+        path,
+        seconds,
+        1,
+        scale,
+        &["-pix_fmt", "rgb24", "-f", "rawvideo"],
+        BYTES,
+        true,
+    )
 }
 
-pub(crate) fn decode(
-    path: &str,
-    seconds: f64,
-    count: usize,
-    filter: &str,
-    output: &[&str],
-    limit: usize,
-    exact: bool,
-) -> Result<Vec<u8>, String> {
+pub(crate) fn input(path: &str, seconds: f64) -> Result<Command, String> {
     let path = Path::new(path);
     if !seconds.is_finite() || seconds < 0.0 || !local_source(path) {
         return Err("Source is not an available absolute local file.".into());
@@ -53,7 +53,7 @@ pub(crate) fn decode(
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let mut child = command
+    command
         .args([
             "-nostdin",
             "-hide_banner",
@@ -66,22 +66,26 @@ pub(crate) fn decode(
             "-i",
         ])
         .arg(path)
-        .args([
-            "-map",
-            "0:v:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-frames:v",
-            &count.to_string(),
-            "-vf",
-            filter,
-        ])
-        .args(output)
-        .arg("pipe:1")
+        .args(["-map", "0:v:0", "-an", "-sn", "-dn"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(command)
+}
+
+pub(crate) fn decode(
+    path: &str,
+    seconds: f64,
+    count: usize,
+    filter: &str,
+    output: &[&str],
+    limit: usize,
+    exact: bool,
+) -> Result<Vec<u8>, String> {
+    let mut child = input(path, seconds)?
+        .args(["-frames:v", &count.to_string(), "-vf", filter])
+        .args(output)
+        .arg("pipe:1")
         .spawn()
         .map_err(|e| format!("Could not launch FFmpeg: {e}"))?;
     let stdout = child.stdout.take().expect("piped stdout");
@@ -109,7 +113,8 @@ pub(crate) fn decode(
         .join()
         .map_err(|_| "Preview reader stopped unexpectedly.".to_owned())?
         .map_err(|e| e.to_string())?;
-    if !status?.success() || data.is_empty() || data.len() > limit || (exact && data.len() != limit) {
+    if !status?.success() || data.is_empty() || data.len() > limit || (exact && data.len() != limit)
+    {
         return Err("FFmpeg did not return a complete video frame at this time.".into());
     }
     Ok(data)

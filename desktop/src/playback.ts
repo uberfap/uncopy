@@ -1,0 +1,27 @@
+import type { Region } from "./report";
+
+export function crop(region?: Region): Region | undefined {
+  if (!region) return;
+  const { x, y, width, height } = region;
+  if (width > 0 && height > 0 && x >= 0 && y >= 0 &&
+      x + width <= 64 && y + height <= 64 &&
+      (width !== 64 || height !== 64)) return region;
+}
+
+// Each compressed image is prefixed with its little-endian byte length.
+// Leave prefetched images compressed until their presentation time.
+export function unpack(packet: ArrayBuffer, count: number) {
+  const view = new DataView(packet);
+  const frames: Blob[] = [];
+  let offset = 0;
+  while (frames.length < count) {
+    if (offset + 4 > packet.byteLength) throw Error("Incomplete preview header");
+    const length = view.getUint32(offset, true);
+    offset += 4;
+    if (!length || offset + length > packet.byteLength) throw Error("Incomplete preview frame");
+    frames.push(new Blob([new Uint8Array(packet, offset, length)], { type: "image/jpeg" }));
+    offset += length;
+  }
+  if (offset !== packet.byteLength) throw Error("Unexpected preview data");
+  return frames;
+}

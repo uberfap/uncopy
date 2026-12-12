@@ -33,12 +33,25 @@ pub struct Review {
     pub higher_scored_overlap: bool,
 }
 
+/// Displayed coordinates in the CLI's 64×64 grid, before orientation.
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize)]
+pub struct Region {
+    pub x: u8,
+    pub y: u8,
+    pub width: u8,
+    pub height: u8,
+}
+
 #[derive(Debug, Deserialize, serde::Serialize)]
 pub struct Candidate {
     pub left: String,
     pub right: String,
     pub left_interval: Interval,
     pub right_interval: Interval,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_region: Option<Region>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_region: Option<Region>,
     pub transform: String,
     pub relationship: String,
     pub spatial_match: String,

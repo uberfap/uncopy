@@ -3,7 +3,10 @@ export type Interval = {
   end_seconds: number;
   coverage: number;
 };
+export type Region = { x: number; y: number; width: number; height: number };
 export type Match = {
+  left_region?: Region;
+  right_region?: Region;
   left: string;
   right: string;
   left_interval: Interval;
@@ -53,7 +56,9 @@ export function times(m: Match, fraction: number) {
   return [left, Math.max(0, left * m.rate + m.offset_seconds)];
 }
 export async function sessionKey(report: Report) {
-  const bytes = new TextEncoder().encode(JSON.stringify(report));
+  const bytes = new TextEncoder().encode(JSON.stringify(report, (key, value) =>
+    key === "left_region" || key === "right_region" ? undefined : value,
+  ));
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return (
     "uncopy:review:1:" +

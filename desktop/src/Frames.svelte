@@ -11,10 +11,10 @@
   } from "@lucide/svelte";
   import { nameOf, clock, times, type Match } from "./report";
   let { match }: { match: Match } = $props();
-  const fps = 12;
-  const width = 1280,
-    height = 720,
-    bytes = width * height * 4;
+  import { crop, unpack } from "./playback";
+  const fps = 24;
+  const width = 1920, height = 1080;
+  let session = "";
   let start = $derived(times(match, 0));
   let duration = $derived((times(match, 1)?.[0] ?? 0) - (start?.[0] ?? 0));
   let position = $state(0);
@@ -32,19 +32,35 @@
 
   function stop() {
     generation++;
+    const previous = session;
+    session = "";
+    if (previous) void invoke("stop_preview", { session: previous }).catch(() => {});
     clearTimeout(timer);
     playing = false;
     busy = false;
   }
   onDestroy(stop);
 
-  function draw(canvas: HTMLCanvasElement, data: Uint8Array, index: number) {
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
+  function draw(canvas: HTMLCanvasElement, image: ImageBitmap) {
+    if (canvas.width !== image.width || canvas.height !== image.height) {
+      canvas.width = image.width;
+      canvas.height = image.height;
     }
-    const pixels = new Uint8ClampedArray(data.buffer as ArrayBuffer, index * bytes, bytes);
-    canvas.getContext("2d")!.putImageData(new ImageData(pixels, width), 0, 0);
+    canvas.getContext("2d")!.drawImage(image, 0, 0);
+  }
+
+  async function present(images: Blob[], token: number) {
+    const pair = await Promise.allSettled(images.map(image => createImageBitmap(image)));
+    try {
+      if (token !== generation) return;
+      const [a, b] = pair;
+      if (a.status !== "fulfilled" || b.status !== "fulfilled")
+        throw Error("Could not decode the preview pair.");
+      draw(canvases[0], a.value);
+      draw(canvases[1], b.value);
+    } finally {
+      for (const image of pair) if (image.status === "fulfilled") image.value.close();
+    }
   }
 
   let detailUnavailable = $state(false);
@@ -59,7 +75,7 @@
       await active;
       if (token !== generation) return;
       const pending = Promise.allSettled(paths.map(async (path, i) => {
-        const data = await invoke<ArrayBuffer>("still", { path, seconds: timestamps[i], transform: orientation(i) });
+        const data = await invoke<ArrayBuffer>("still", { path, seconds: timestamps[i], transform: orientation(i), region: region(i) });
         return createImageBitmap(new Blob([data], { type: "image/png" }));
       }));
       active = pending;
@@ -70,12 +86,8 @@
           detailUnavailable = true;
           return;
         }
-        [left.value, right.value].forEach((image, i) => {
-          const canvas = canvases[i];
-          canvas.width = image.width;
-          canvas.height = image.height;
-          canvas.getContext("2d")!.drawImage(image, 0, 0);
-        });
+        draw(canvases[0], left.value);
+        draw(canvases[1], right.value);
       } finally {
         for (const result of [left, right])
           if (result.status === "fulfilled") result.value.close();
@@ -84,25 +96,26 @@
     return () => clearTimeout(delay);
   });
 
-  // Seek once per block. Decode reverse mappings from the earliest timestamp
+  // Forward blocks share a stream. Decode reverse mappings from the earliest timestamp
   // and read the resulting right-hand frames in reverse order.
   async function block(offset: number, continuous: boolean, token: number) {
     await active;
     if (token !== generation) return null;
     const count = continuous
-      ? Math.max(1, Math.min(4, Math.floor((duration - offset) * fps)))
+      ? Math.max(1, Math.min(6, Math.floor((duration - offset) * fps)))
       : 1;
     const first = times(match, offset / duration)!;
     const last = times(match, (offset + (count - 1) / fps) / duration)!;
     const pending = Promise.allSettled(
       [match.left, match.right].map((path, i) =>
-        invoke<ArrayBuffer>("preview", {
+        invoke<ArrayBuffer>("preview", { request: {
+          session, lane: i, region: region(i),
           path,
           transform: orientation(i),
           seconds: Math.min(first[i], last[i]),
           count,
-          step: count === 1 ? 1 : (i ? Math.abs(match.rate) : 1) / fps,
-        }),
+          step: (i ? Math.abs(match.rate) : 1) / fps,
+        } }),
       ),
     );
     active = pending;
@@ -110,9 +123,7 @@
     if (token !== generation) return null;
     const buffers = results.map((result) => {
       if (result.status === "rejected") throw Error(String(result.reason));
-      if (result.value.byteLength !== count * bytes)
-        throw Error("Incomplete preview block");
-      return new Uint8Array(result.value);
+      return unpack(result.value, count);
     });
     return { count, buffers, offset };
   }
@@ -121,6 +132,7 @@
     stop();
     if (!start) return;
     const token = generation;
+    session = crypto.randomUUID();
     playing = continuous;
     busy = true;
     error = "";
@@ -142,12 +154,11 @@
           : null;
         for (let i = 0; i < batch.count; i++) {
           if (token !== generation) return;
-          draw(canvases[0], batch.buffers[0], i);
-          draw(
-            canvases[1],
-            batch.buffers[1],
-            match.rate < 0 ? batch.count - 1 - i : i,
-          );
+          await present([
+            batch.buffers[0][i],
+            batch.buffers[1][match.rate < 0 ? batch.count - 1 - i : i],
+          ], token);
+          if (token !== generation) return;
           position = (batch.offset + i / fps) / duration;
           visible = true;
           if (continuous) {
@@ -208,6 +219,12 @@
   let aligned = $state(true);
   let viewer: HTMLDivElement;
   let expanded = $state(false);
+
+  let crops = $derived([crop(match.left_region), crop(match.right_region)]);
+  let hasCrop = $derived(crops.some(Boolean));
+  function region(index: number) {
+    return aligned ? crops[index] : undefined;
+  }
 
   function orientation(index: number) {
     return index === 0 && aligned ? match.transform : "Identity";
@@ -329,9 +346,9 @@
           onclick={() => mode = item}>{item}</button>
       {/each}
     </div>
-    {#if match.transform && match.transform !== "Identity"}
-      <button class="align" aria-pressed={aligned} title={"Orient A to match B · " + match.transform}
-        onclick={toggleAlignment}>{aligned ? "Aligned" : "Original"}</button>
+    {#if hasCrop || (match.transform && match.transform !== "Identity")}
+      <button class="align" aria-pressed={aligned} title={(hasCrop ? "Match reported regions · " : "") + match.transform}
+        onclick={toggleAlignment}>{aligned ? (hasCrop ? "Cropped & aligned" : "Aligned") : "Original"}</button>
     {/if}
     <button class="expand" title={expanded ? "Exit fullscreen" : "Fullscreen (F)"} onclick={fullscreen}>
       {#if expanded}<Minimize size={17} />{:else}<Maximize size={17} />{/if}
@@ -379,7 +396,7 @@
   {:else if mode === "Difference"}
     <small>Black indicates identical displayed pixels. Brighter areas show larger differences.</small>
   {/if}
-{#if detailUnavailable}<p role="status">Source detail unavailable. Showing 720p previews.</p>{/if}
+{#if detailUnavailable}<p role="status">Source detail unavailable. Showing 1080p previews.</p>{/if}
 {#if error}<p role="alert">{error}</p>{/if}
 {#if !start}<p>No shared playback range.</p>{:else}
   <div class="scrub">

@@ -7,6 +7,7 @@ mod frame;
 mod model;
 
 mod sessions;
+mod decoder;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -111,27 +112,13 @@ async fn export_reviews(data: Value) -> Result<bool, String> {
         .map_err(|e| e.to_string())?
 }
 
-// Only fixed filters can enter the graph, never text from a report.
-fn orientation(transform: &str) -> &'static str {
-    match transform {
-        "Rotate90Clockwise" => "transpose=clock,",
-        "Rotate180" => "hflip,vflip,",
-        "Rotate270Clockwise" => "transpose=cclock,",
-        "ReflectHorizontal" => "hflip,",
-        "ReflectVertical" => "vflip,",
-        "ReflectMainDiagonal" => "transpose=clock,hflip,",
-        "ReflectAntiDiagonal" => "transpose=clock,vflip,",
-        _ => "",
-    }
-}
-
 #[tauri::command]
-async fn still(path: String, seconds: f64, transform: String) -> Result<tauri::ipc::Response, String> {
+async fn still(path: String, seconds: f64, transform: String, region: Option<model::Region>) -> Result<tauri::ipc::Response, String> {
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         // Preserve native pixels up to 4K in either orientation.
         let filter = "scale='min(iw,3840)':'min(ih,3840)':force_original_aspect_ratio=decrease,setsar=1";
         frame::decode(
-            &path, seconds, 1, &format!("{}{filter}", orientation(&transform)),
+            &path, seconds, 1, &format!("{}{filter}", decoder::filters(region, &transform)?),
             &["-c:v", "png", "-pix_fmt", "rgb24", "-compression_level", "1", "-f", "image2pipe"],
             48 << 20, false,
         )
@@ -141,34 +128,43 @@ async fn still(path: String, seconds: f64, transform: String) -> Result<tauri::i
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-fn playback(path: &str, seconds: f64, count: usize, step: f64, transform: &str) -> Result<Vec<u8>, String> {
-    if !(1..=4).contains(&count) || !(0.001..=2.0).contains(&step) {
-        return Err("Invalid preview cadence.".into());
-    }
-    let scale = "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1";
-    let filter = if count == 1 {
-        scale.to_owned()
-    } else {
-        format!("fps={:.9}:start_time=0:round=near,{scale}", 1.0 / step)
-    };
-    frame::decode(
-        path, seconds, count, &format!("{}{filter}", orientation(transform)),
-        &["-pix_fmt", "rgba", "-f", "rawvideo"],
-        count * 1280 * 720 * 4, true,
-    )
+#[derive(serde::Deserialize)]
+struct Preview {
+    session: String,
+    lane: usize,
+    path: String,
+    seconds: f64,
+    count: usize,
+    step: f64,
+    transform: String,
+    region: Option<model::Region>,
 }
 
 #[tauri::command]
-async fn preview(path: String, seconds: f64, count: usize, step: f64, transform: String) -> Result<tauri::ipc::Response, String> {
-    let bytes = tauri::async_runtime::spawn_blocking(move || playback(&path, seconds, count, step, &transform))
+async fn preview(request: Preview) -> Result<tauri::ipc::Response, String> {
+    let block = decoder::Block {
+        session: request.session,
+        lane: request.lane,
+        path: request.path,
+        prefix: decoder::filters(request.region, &request.transform)?,
+        seconds: request.seconds,
+        count: request.count,
+        step: request.step,
+    };
+    let bytes = tauri::async_runtime::spawn_blocking(move || block.read())
         .await
         .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+#[tauri::command]
+fn stop_preview(session: String) {
+    decoder::stop(&session);
+}
+
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![open_report, preview, still, save_review_session, import_reviews, export_reviews])
+        .invoke_handler(tauri::generate_handler![open_report, preview, stop_preview, still, save_review_session, import_reviews, export_reviews])
         .run(tauri::generate_context!())
         .expect("could not launch Uncopy");
 }
