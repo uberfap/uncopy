@@ -108,6 +108,9 @@ enum Command {
         /// Reuse content-addressed acoustic fingerprints in this directory.
         #[arg(long, value_name = "DIR")]
         cache_dir: Option<PathBuf>,
+        /// Trust matching file metadata for cached fingerprints; may miss source edits.
+        #[arg(long, requires = "cache_dir")]
+        fast_cache: bool,
         /// Concurrent audio decode/load workers (1 to 8).
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..=8))]
         workers: u16,
@@ -359,16 +362,23 @@ fn main() -> ExitCode {
             paths,
             json_report,
             cache_dir,
+            fast_cache,
             workers,
         } => {
             if let Err(error) = reporting::preflight_outputs([json_report.as_deref()]) {
                 eprintln!("uncopy: {error}");
                 return ExitCode::FAILURE;
             }
-            let report = uncopy_core::scan_audio_intervals_with_workers(
+            let validation = if fast_cache {
+                CacheValidation::Fast
+            } else {
+                CacheValidation::Strict
+            };
+            let report = uncopy_core::scan_audio_intervals_with_validation(
                 paths,
                 cache_dir.as_deref(),
                 usize::from(workers),
+                validation,
             );
             for m in &report.matches {
                 println!("{:?} and {:?}: shared audio candidate", m.left, m.right);
@@ -422,6 +432,17 @@ fn main() -> ExitCode {
                 report.cache.source_hashes,
                 report.cache.source_bytes_hashed
             );
+            println!(
+                "Audio cache validation: {:?}; {} inventory hits, {} inventory writes",
+                report.cache.validation,
+                report.cache.inventory_hits,
+                report.cache.inventory_writes
+            );
+            if fast_cache {
+                println!(
+                    "Fast cache trusts file metadata; use strict validation to verify source bytes."
+                );
+            }
             println!(
                 "Audio evidence only; times relative to decoded audio, not video PTS. No deletion recommendation."
             );

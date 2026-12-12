@@ -842,3 +842,15 @@ Concurrent identical inputs may decode more than once, but valid concurrent
 cache publication is not a warning and cannot overwrite existing entries.
 Search and verification remain single-threaded; output evidence is unchanged
 for inputs that fit the budget and do not change during processing.
+
+Opt in to metadata-based acoustic cache reuse with `find-audio --cache-dir DIR
+--fast-cache`. The first fast scan primes a separate path-keyed inventory
+(`audio-inventory-v1`); existing acoustic fingerprints are reusable without
+decoding, after full hashing. Subsequent fast hits check file size, timestamps,
+and additional platform metadata, then validate the fingerprint checksum.
+A missing, invalid or changed inventory/fingerprint falls back to full hashing;
+new fingerprint writes still require the post-decode content hash.
+Fast mode is a heuristic and can miss edits that preserve observed metadata.
+Strict validation remains the default. The report identifies the validation
+mode and counts inventory hits and writes. The acoustic fingerprint format
+and existing strict caches are unchanged.

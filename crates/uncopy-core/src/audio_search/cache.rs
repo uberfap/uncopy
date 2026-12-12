@@ -1,5 +1,7 @@
 //! Independent, content-addressed acoustic fingerprint storage.
 use super::{MAX_FRAMES, Peaks, decode};
+use crate::CacheValidation;
+mod inventory;
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
@@ -19,12 +21,16 @@ struct Identity {
     hash: blake3::Hash,
     len: u64,
     modified: SystemTime,
+    stamp: blake3::Hash,
 }
 
 impl Identity {
     fn check(self, path: &Path) -> io::Result<()> {
         let metadata = path.metadata()?;
-        if metadata.len() != self.len || metadata.modified()? != self.modified {
+        if metadata.len() != self.len
+            || metadata.modified()? != self.modified
+            || inventory::metadata_stamp(&metadata)? != self.stamp
+        {
             return Err(io::Error::other("source changed during cached audio scan"));
         }
         Ok(())
@@ -46,6 +52,7 @@ fn identity(path: &Path) -> io::Result<Identity> {
         hash: hash.finalize(),
         len: before.len(),
         modified: before.modified()?,
+        stamp: inventory::metadata_stamp(&before)?,
     };
     id.check(path)?;
     Ok(id)
@@ -54,6 +61,9 @@ fn identity(path: &Path) -> io::Result<Identity> {
 /// Cache telemetry; warnings do not invalidate otherwise usable evidence.
 #[derive(Debug, Default)]
 pub struct AudioCacheStats {
+    pub validation: CacheValidation,
+    pub inventory_hits: usize,
+    pub inventory_writes: usize,
     pub hits: usize,
     pub misses: usize,
     pub writes: usize,
@@ -65,6 +75,8 @@ pub struct AudioCacheStats {
 
 impl AudioCacheStats {
     pub(super) fn merge(&mut self, other: Self) {
+        self.inventory_hits += other.inventory_hits;
+        self.inventory_writes += other.inventory_writes;
         self.hits += other.hits;
         self.misses += other.misses;
         self.writes += other.writes;
@@ -87,10 +99,11 @@ fn measured_identity(path: &Path, stats: &mut AudioCacheStats) -> io::Result<Ide
 pub(super) struct Store {
     dir: PathBuf,
     decoder: blake3::Hash,
+    validation: CacheValidation,
 }
 
 impl Store {
-    pub(super) fn open(dir: &Path) -> io::Result<Self> {
+    pub(super) fn open(dir: &Path, validation: CacheValidation) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
         let output =
             crate::media_process::capture(Command::new("ffmpeg").arg("-version"), 256 * 1024)?;
@@ -103,6 +116,7 @@ impl Store {
         Ok(Self {
             dir: dir.to_owned(),
             decoder: signature.finalize(),
+            validation,
         })
     }
 
@@ -119,6 +133,27 @@ impl Store {
         cap: usize,
         stats: &mut AudioCacheStats,
     ) -> io::Result<Vec<Peaks>> {
+        if self.validation == CacheValidation::Fast {
+            match inventory::load(self, path) {
+                Ok(Some(source)) => {
+                    let key = self.key(source.hash);
+                    let entry = self.dir.join(format!("{}.ucaf", key.to_hex()));
+                    match read_entry(&entry, key, cap) {
+                        Ok(frames) => {
+                            source.check(path)?;
+                            stats.inventory_hits += 1;
+                            stats.hits += 1;
+                            return Ok(frames);
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(_) => stats.warnings += 1,
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => stats.warnings += 1,
+            }
+        }
+        // A metadata-only identity is never used for decoding or publishing.
         let source = measured_identity(path, stats)?;
         let key = self.key(source.hash);
         let entry = self.dir.join(format!("{}.ucaf", key.to_hex()));
@@ -126,6 +161,7 @@ impl Store {
             Ok(frames) => {
                 source.check(path)?;
                 stats.hits += 1;
+                self.record(path, source, stats);
                 return Ok(frames);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -148,7 +184,17 @@ impl Store {
             // Never replace an existing file, including a corrupt entry.
             Err(_) => stats.warnings += 1,
         }
+        self.record(path, source, stats);
         Ok(frames)
+    }
+
+    fn record(&self, path: &Path, source: Identity, stats: &mut AudioCacheStats) {
+        if self.validation == CacheValidation::Fast {
+            match inventory::save(self, path, source) {
+                Ok(()) => stats.inventory_writes += 1,
+                Err(_) => stats.warnings += 1,
+            }
+        }
     }
 }
 

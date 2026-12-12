@@ -513,7 +513,7 @@ pub(super) fn export_audio(path: &Path, report: &uncopy_core::AudioSearchReport)
     let mut out = BufWriter::new(file);
     writeln!(
         out,
-        "{{\"schema_version\":1,\"audio_evidence_only\":true,\"time_origin\":\"decoded_pcm\",\"uncopy_version\":{},\"decoded_files\":{},\"fingerprint_frames\":{},\"indexed_landmarks\":{},\"suppressed_lookups\":{},\"suppressed_offsets\":{},\"suppressed_hypotheses\":{},\"performance\":{{\"decode_workers\":{},\"discovery_ms\":{},\"decode_ms\":{},\"index_ms\":{},\"search_ms\":{},\"verification_ms\":{},\"fingerprint_capacity_bytes\":{},\"index_capacity_bytes\":{},\"peak_query_offsets\":{},\"verified_hypotheses\":{}}},\"cache\":{{\"hits\":{},\"misses\":{},\"writes\":{},\"warnings\":{},\"decode_attempts\":{},\"source_hashes\":{},\"source_bytes_hashed\":{}}},\"matches\":[",
+        "{{\"schema_version\":1,\"audio_evidence_only\":true,\"time_origin\":\"decoded_pcm\",\"uncopy_version\":{},\"decoded_files\":{},\"fingerprint_frames\":{},\"indexed_landmarks\":{},\"suppressed_lookups\":{},\"suppressed_offsets\":{},\"suppressed_hypotheses\":{},\"performance\":{{\"decode_workers\":{},\"discovery_ms\":{},\"decode_ms\":{},\"index_ms\":{},\"search_ms\":{},\"verification_ms\":{},\"fingerprint_capacity_bytes\":{},\"index_capacity_bytes\":{},\"peak_query_offsets\":{},\"verified_hypotheses\":{}}},\"cache\":{{\"validation\":{},\"inventory_hits\":{},\"inventory_writes\":{},\"hits\":{},\"misses\":{},\"writes\":{},\"warnings\":{},\"decode_attempts\":{},\"source_hashes\":{},\"source_bytes_hashed\":{}}},\"matches\":[",
         quoted(env!("CARGO_PKG_VERSION")),
         report.decoded_files,
         report.fingerprint_frames,
@@ -531,6 +531,13 @@ pub(super) fn export_audio(path: &Path, report: &uncopy_core::AudioSearchReport)
         report.index_capacity_bytes,
         report.peak_query_offsets,
         report.verified_hypotheses,
+        quoted(if report.cache.validation == uncopy_core::CacheValidation::Fast {
+            "fast"
+        } else {
+            "strict"
+        }),
+        report.cache.inventory_hits,
+        report.cache.inventory_writes,
         report.cache.hits,
         report.cache.misses,
         report.cache.writes,

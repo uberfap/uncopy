@@ -1,6 +1,6 @@
 //! Experimental acoustic landmark retrieval. Times refer to decoded audio,
 //! not container/video presentation timestamps.
-use crate::{ScanIssue, ScanReport, exact::discover};
+use crate::{CacheValidation, ScanIssue, ScanReport, exact::discover};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Read},
@@ -530,6 +530,17 @@ pub fn scan_audio_intervals_with_workers(
     cache_dir: Option<&Path>,
     workers: usize,
 ) -> AudioSearchReport {
+    scan_audio_intervals_with_validation(roots, cache_dir, workers, CacheValidation::Strict)
+}
+
+/// Select strict hashing or opt-in metadata-only reuse of valid fingerprints.
+/// A fast cache hit may miss source edits that preserve observed metadata.
+pub fn scan_audio_intervals_with_validation(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    cache_dir: Option<&Path>,
+    workers: usize,
+    validation: CacheValidation,
+) -> AudioSearchReport {
     let workers = workers.clamp(1, MAX_WORKERS);
     let discovery_started = Instant::now();
     let mut discovery = ScanReport::default();
@@ -540,10 +551,14 @@ pub fn scan_audio_intervals_with_workers(
         issues: discovery.issues,
         discovery_ms: discovery_started.elapsed().as_millis(),
         decode_workers: workers.min(paths.len()),
+        cache: AudioCacheStats {
+            validation,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let decode_started = Instant::now();
-    let store = cache_dir.and_then(|dir| match cache::Store::open(dir) {
+    let store = cache_dir.and_then(|dir| match cache::Store::open(dir, validation) {
         Ok(store) => Some(store),
         Err(_) => {
             report.cache.warnings += 1;

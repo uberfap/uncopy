@@ -246,3 +246,63 @@ fn parallel_acoustic_decoding_preserves_evidence() {
     assert_eq!(warm.cache.hits, 3);
     assert_eq!(warm.cache.decode_attempts, 1); // The corrupt input is retried.
 }
+
+#[test]
+#[ignore = "requires FFmpeg"]
+fn fast_acoustic_cache_skips_hashes_and_revalidates_changes() {
+    use uncopy_core::{CacheValidation, scan_audio_intervals_with_validation};
+    let dir = tempfile::tempdir().unwrap();
+    let media = dir.path().join("media");
+    let cache = dir.path().join("cache");
+    std::fs::create_dir(&media).unwrap();
+    let source = media.join("a.wav");
+    let copy = media.join("b.wav");
+    wav(&source, 42, false);
+    std::fs::copy(&source, &copy).unwrap();
+    let strict =
+        scan_audio_intervals_with_validation([&media], Some(&cache), 1, CacheValidation::Strict);
+    let scan = || {
+        scan_audio_intervals_with_validation([&media], Some(&cache), 2, CacheValidation::Fast)
+    };
+    let prime = scan();
+    assert!(prime.issues.is_empty(), "{:?}", prime.issues);
+    assert_eq!(prime.cache.source_hashes, 2);
+    assert_eq!(prime.cache.inventory_writes, 2);
+    let warm = scan();
+    assert!(warm.issues.is_empty(), "{:?}", warm.issues);
+    assert_eq!(warm.cache.inventory_hits, 2);
+    assert_eq!(warm.cache.source_hashes, 0);
+    assert_eq!(warm.cache.decode_attempts, 0);
+    assert_eq!(
+        format!("{:?}", strict.matches),
+        format!("{:?}", warm.matches)
+    );
+    // Replace one source with silence and change its length.
+    wav(&copy, 1, true);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&copy)
+        .unwrap()
+        .write_all(&[0, 0])
+        .unwrap();
+    let changed = scan();
+    assert!(changed.issues.is_empty(), "{:?}", changed.issues);
+    assert_eq!(changed.cache.inventory_hits, 1);
+    assert_eq!(changed.cache.source_hashes, 2);
+    assert_eq!(changed.cache.decode_attempts, 1);
+    assert!(changed.matches.is_empty());
+    let entry = std::fs::read_dir(&cache)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "ucaf"))
+        .unwrap();
+    std::fs::write(entry, b"corrupt").unwrap();
+    let recovered = scan();
+    assert!(recovered.issues.is_empty(), "{:?}", recovered.issues);
+    assert_eq!(recovered.cache.inventory_hits, 1);
+    assert_eq!(recovered.cache.source_hashes, 2);
+    assert_eq!(recovered.cache.decode_attempts, 1);
+    assert!(recovered.cache.warnings > 0);
+    assert!(recovered.matches.is_empty());
+}
