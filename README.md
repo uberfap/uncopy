@@ -479,3 +479,26 @@ A flag indicates overlap greater than 0.25 s on either side with a strictly
 higher-scored alternative; no alignments are deleted or reclassified by
 ranking. Coverage still includes all retained evidence, including ambiguous
 alternatives. No deletion safety is implied.
+
+### Filter graph timestamp recovery
+
+FFmpeg may recreate its video filter graph when input dimensions or pixel
+format change. The reference `setpts=PTS-STARTPTS` filter then loses its
+original start timestamp. If the sampled showinfo counter restarts, Uncopy
+automatically retries without this filter and normalizes the FFmpeg
+playback timestamps once in Rust. It does not concatenate invented time
+offsets. The retry uses the first sample in each changed native time
+bucket and may have a different sampling phase for nonzero initial PTS.
+The original reference path and valid cached fingerprints are unchanged.
+Successful retries use a separate content-addressed fingerprint key, with
+the same binary format and source inventory. The report's
+`timeline_recovered` list includes successful retry cache hits.
+
+Non-increasing or invalid timestamps that remain after retry still fail
+validation, or retain an explicitly incomplete prefix with
+`--recover-partial`. Forward gaps are preserved, not filled with synthetic
+frames; ordinary verification breaks runs across unsupported gaps.
+This is based on FFmpeg's playback timeline (including its usual demuxer
+timestamp handling), not a guarantee of detecting every malformed source
+timestamp. It is not a general repair or corruption-concealment mode.
+A fresh affected file may require two decodes; old valid entries do not.

@@ -197,6 +197,13 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
             quoted(&partial.reason)
         )?;
     }
+    writeln!(out, "],\"timeline_recovered\":[")?;
+    for (i, path) in report.timeline_recovered.iter().enumerate() {
+        if i > 0 {
+            write!(out, ",")?;
+        }
+        write!(out, "{}", json_path(path))?;
+    }
     writeln!(out, "],\"matches\":[")?;
     for (i, m) in report.matches.iter().enumerate() {
         if i > 0 {

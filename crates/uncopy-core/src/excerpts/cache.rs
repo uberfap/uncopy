@@ -129,25 +129,29 @@ impl Store {
         // fingerprint. A miss must rehash and probe before decoding or writing.
         identity.check(path)?;
         let key = self.key(identity.hash, hz);
-        let entry = self.dir.join(format!("{}.ucfp", key.to_hex()));
-        match read_entry(&entry, key, path, duration, hz) {
-            Ok(clips) => {
-                identity.check(path)?;
-                stats.hits += 1;
-                if !reused_inventory {
-                    self.record(path, identity, duration, stats);
+        let retry_key = timeline_key(key);
+        for (key, timeline_recovered) in [(retry_key, true), (key, false)] {
+            let entry = self.dir.join(format!("{}.ucfp", key.to_hex()));
+            match read_entry(&entry, key, path, duration, hz) {
+                Ok(clips) => {
+                    identity.check(path)?;
+                    stats.hits += 1;
+                    if !reused_inventory {
+                        self.record(path, identity, duration, stats);
+                    }
+                    return Ok(Decoded {
+                        timeline_recovered,
+                        partial: None,
+                        clips,
+                        crop_source: None,
+                    });
                 }
-                return Ok(Decoded {
-                    partial: None,
-                    clips,
-                    crop_source: None,
-                });
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => stats.warnings.push(ScanIssue {
+                    path: entry.clone(),
+                    error,
+                }),
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => stats.warnings.push(ScanIssue {
-                path: entry.clone(),
-                error,
-            }),
         }
         // A missing/corrupt fingerprint or a new cadence needs a fresh
         // identity, even in fast mode. Do not write under a trusted old hash.
@@ -176,6 +180,12 @@ impl Store {
         if decoded.partial.is_some() {
             return Ok(decoded);
         }
+        let key = if decoded.timeline_recovered {
+            retry_key
+        } else {
+            key
+        };
+        let entry = self.dir.join(format!("{}.ucfp", key.to_hex()));
         match write_entry(&self.dir, &entry, key, hz, &decoded.clips) {
             Ok(()) => stats.writes += 1,
             Err(error) => stats.warnings.push(ScanIssue { path: entry, error }),
@@ -199,6 +209,15 @@ impl Store {
             }),
         }
     }
+}
+
+// The retry changes the sample phase for some inputs. Keep its artifacts
+// distinct from the original profile while reusing the source inventory.
+fn timeline_key(reference: blake3::Hash) -> blake3::Hash {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"uncopy-preserve-playback-timeline-v1");
+    hash.update(reference.as_bytes());
+    hash.finalize()
 }
 
 fn measured_identity(

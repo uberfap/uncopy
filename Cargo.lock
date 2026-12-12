@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "uncopy-cli"
-version = "0.5.0-alpha.7"
+version = "0.5.0-alpha.8"
 dependencies = [
  "clap",
  "tempfile",
@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "uncopy-core"
-version = "0.5.0-alpha.7"
+version = "0.5.0-alpha.8"
 dependencies = [
  "blake3",
  "tempfile",
