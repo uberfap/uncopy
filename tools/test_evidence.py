@@ -78,6 +78,19 @@ class EvaluationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             evaluate(r, truth, [0])
 
+    def test_parity_distinguishes_diagnostics_from_evidence(self):
+        a = report([candidate()])
+        a["partial_videos"] = [{"path": "b", "samples": 48, "reason": "first decoder address"}]
+        a["issues"] = [{"path": "b", "error": "first decoder address"}]
+        b = copy.deepcopy(a)
+        b["partial_videos"][0]["reason"] = "different decoder address"
+        b["issues"][0]["error"] = "different decoder address"
+        result = compare(a, b)
+        self.assertTrue(result["evidence_equal"])
+        self.assertEqual(len(result["diagnostic_changes"]), 2)
+        b["partial_videos"][0]["samples"] -= 1
+        self.assertFalse(compare(a, b)["evidence_equal"])
+
     def test_parity_ignores_order_and_new_pruning_counters(self):
         a = report([candidate(), candidate(right="c")])
         b = copy.deepcopy(a)

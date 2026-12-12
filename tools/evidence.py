@@ -76,9 +76,21 @@ def compare(old, new):
     """Compare evidence as multisets; never compare changed pruning counters as invariants."""
     old, new = map(report_schema, (old, new))
     changes = {}
+    diagnostic_changes = {}
     for key in ("videos", "partial_videos", "timeline_recovered", "matches", "issues"):
-        a = Counter(map(canonical, old[key]))
-        b = Counter(map(canonical, new[key]))
+        def evidence(record):
+            if key == "partial_videos":
+                return {k: v for k, v in record.items() if k != "reason"}
+            if key == "issues":
+                return record["path"]
+            return record
+        if key in ("partial_videos", "issues"):
+            raw_a, raw_b = (Counter(map(canonical, r[key])) for r in (old, new))
+            if raw_a != raw_b:
+                diagnostic_changes[key] = {"removed": sum((raw_a - raw_b).values()),
+                                           "added": sum((raw_b - raw_a).values())}
+        a = Counter(canonical(evidence(x)) for x in old[key])
+        b = Counter(canonical(evidence(x)) for x in new[key])
         removed, added = a - b, b - a
         if removed or added:
             changes[key] = {
@@ -117,6 +129,7 @@ def compare(old, new):
         passes.append(entry)
     return {"before_version": old["uncopy_version"], "after_version": new["uncopy_version"],
             "evidence_equal": not changes, "evidence_changes": changes,
+            "diagnostic_changes": diagnostic_changes,
             "invariant_counter_changes": invariant_changes, "matching_passes": passes,
             "note": "Posting counters changed semantics in alpha.9; tree fractions count band memberships, not unique candidates."}
 
@@ -260,6 +273,7 @@ def main():
     parity.add_argument("baseline")
     parity.add_argument("candidate")
     parity.add_argument("--require-counters", action="store_true")
+    parity.add_argument("--require-diagnostics", action="store_true")
     accuracy = sub.add_parser("evaluate", help="one-to-one interval precision/recall")
     accuracy.add_argument("report")
     accuracy.add_argument("labels")
@@ -271,7 +285,8 @@ def main():
         if args.command == "compare":
             result = compare(read_json(args.baseline), read_json(args.candidate))
             ok = result["evidence_equal"] and (not args.require_counters or
-                                               not result["invariant_counter_changes"])
+                                               not result["invariant_counter_changes"]) and (not args.require_diagnostics or
+                                               not result["diagnostic_changes"])
         else:
             result = evaluate(read_json(args.report), read_json(args.labels),
                               args.threshold if args.threshold is not None else [0, 1, 2, 4, 8, 16],

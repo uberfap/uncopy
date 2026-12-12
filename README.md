@@ -546,3 +546,9 @@ necessary. It refuses to overwrite an existing file; `--no-progress`
 also suppresses the mirrored live progress lines. Logs may contain
 private source paths. An interrupted or failed write can leave a partial
 log, and a log write failure is reported with nonzero exit status.
+
+### Evidence regression and accuracy tools
+
+See [tools/README.md](tools/README.md) for exact JSON evidence comparison,
+per-cadence performance telemetry, and interval precision/recall against
+independently annotated video pairs. These tools require Python 3 only.

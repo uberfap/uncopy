@@ -13,9 +13,11 @@ Exit 0 means the same evidence multisets and, with the flag, the same
 historically invariant matching counters. Exit 1 means a difference; exit 2
 means invalid input. Paths, timestamps, motion, review scores, ambiguity,
 aligned positions and spatial evidence must agree exactly. Array ordering of
-matches and input records is ignored, but multiplicity is not. Issues and
-partial decode reasons are compared too; a changed input/decoder can cause
-differences that are not matcher regressions.
+matches and input records is ignored, but multiplicity is not. Affected issue paths and recovered prefix boundaries must also agree.
+Diagnostic strings (which may contain changing FFmpeg process addresses and
+elapsed times) are reported separately. Add --require-diagnostics if exact
+diagnostic text is required. A changed input/decoder can cause differences
+that are not matcher regressions.
 
 Timing, memory and pruning telemetry are reported separately for each cadence.
 The old and new posting-candidate counters are intentionally not compared:
