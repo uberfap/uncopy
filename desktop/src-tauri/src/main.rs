@@ -1,11 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[path = "../../../gui/src/frame.rs"]
-#[allow(dead_code)] // The legacy GUI uses the fixed-size frame wrapper.
-mod frame;
-#[path = "../../../gui/src/model.rs"]
-#[allow(dead_code)] // The legacy GUI uses the path-based loader.
-mod model;
+use uncopy_review::{frame, model};
 
 mod decoder;
 mod inspection;
