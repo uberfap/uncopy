@@ -754,11 +754,14 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
             pass.posting_candidates, pass.lower_bound_rejections
         );
         println!(
-            "    Tree: {} nodes tested; {} pruned; {} band memberships skipped; {} leaf memberships visited; {:.2} MiB estimated posting/tree buffers; {:.2} MiB view buffers",
-            pass.tree_nodes_tested,
-            pass.tree_nodes_pruned,
-            pass.tree_pruned_memberships,
-            pass.tree_leaf_memberships,
+            "    Worker elapsed sums: retrieve {:.3}s; verify {:.3}s; coalesce {:.3}s; longest clip {:.3}s",
+            pass.retrieve_worker_time.as_secs_f64(),
+            pass.verify_worker_time.as_secs_f64(),
+            pass.coalesce_worker_time.as_secs_f64(),
+            pass.max_clip_worker_time.as_secs_f64()
+        );
+        println!(
+            "    Buffers: {:.2} MiB estimated postings; {:.2} MiB views",
             pass.index_bytes as f64 / (1024.0 * 1024.0),
             pass.view_bytes as f64 / (1024.0 * 1024.0)
         );

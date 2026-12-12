@@ -2,25 +2,31 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-mod tree;
-use tree::Bucket;
-
 #[derive(Debug, Default)]
 pub struct MatchingStats {
     pub sampling_hz: u32,
     pub index_time: Duration,
     pub query_time: Duration,
+    /// Sum of elapsed retrieval/voting time across clip workers (not CPU time).
+    pub retrieve_worker_time: Duration,
+    /// Sum of elapsed offset verification time across clip workers.
+    pub verify_worker_time: Duration,
+    /// Sum of elapsed per-clip consolidation time across clip workers.
+    pub coalesce_worker_time: Duration,
+    /// Longest measured retrieval + verification + consolidation of one clip.
+    pub max_clip_worker_time: Duration,
     pub query_samples: u64,
     pub rgb_comparisons: u64,
-    /// Unique eligible postings reached after tree pruning.
+    /// Unique eligible postings before descriptor rejection.
     pub posting_candidates: u64,
+    /// Legacy tree telemetry; zero for the restored prefix matcher.
     pub tree_nodes_tested: u64,
     pub tree_nodes_pruned: u64,
     /// Band memberships skipped by disjoint pruned nodes; includes future
     /// and duplicate memberships, not an exact unique-candidate count.
     pub tree_pruned_memberships: u64,
     pub tree_leaf_memberships: u64,
-    /// Estimated tree/posting buffers, excluding hash table overhead.
+    /// Estimated posting buffers, excluding hash table overhead.
     pub index_bytes: usize,
     /// Estimated sample reference, contrast and descriptor view buffers.
     pub view_bytes: usize,
@@ -31,6 +37,10 @@ pub struct MatchingStats {
 
 impl MatchingStats {
     fn merge(&mut self, other: Self) {
+        self.retrieve_worker_time += other.retrieve_worker_time;
+        self.verify_worker_time += other.verify_worker_time;
+        self.coalesce_worker_time += other.coalesce_worker_time;
+        self.max_clip_worker_time = self.max_clip_worker_time.max(other.max_clip_worker_time);
         self.query_samples += other.query_samples;
         self.rgb_comparisons += other.rgb_comparisons;
         self.posting_candidates += other.posting_candidates;
@@ -59,52 +69,60 @@ fn insert(index: &mut Index, current: usize, clip: &ClipView<'_>) {
     }
 }
 
-type TreeIndex = HashMap<u16, Bucket>;
-
-fn build_index(index: Index, clips: &[ClipView<'_>], jobs: usize) -> TreeIndex {
-    parallel_map(index.into_iter().collect(), jobs, |(key, postings)| {
-        (key, Bucket::new(postings, clips))
-    })
-    .into_iter()
-    .collect()
-}
-
-#[cfg(test)]
+// The final capped bucket contains precisely the first MAX_POSTINGS+1
+// insertions. Its prefix for a query has the same sentinel and contents
+// as the original incremental index before that query.
 fn prefix(bucket: &[Posting], current: usize) -> &[Posting] {
     &bucket[..bucket.partition_point(|&(clip, _)| clip < current)]
+}
+
+// Four sorted posting lists, no per-transform hash table or duplicate
+// RGB comparisons. The sentinel check is performed before the union.
+fn unique_postings(mut lists: [&[Posting]; 4], mut visit: impl FnMut(Posting)) {
+    while let Some(next) = lists.iter().filter_map(|list| list.first().copied()).min() {
+        visit(next);
+        for list in &mut lists {
+            if list.first() == Some(&next) {
+                *list = &list[1..];
+            }
+        }
+    }
 }
 
 fn votes_for_sample(
     pos: usize,
     current: usize,
     clips: &[ClipView<'_>],
-    index: &TreeIndex,
+    index: &Index,
     step: f64,
     stats: &mut MatchingStats,
 ) -> BTreeSet<Vote> {
     let mut voted = BTreeSet::new();
     let sample = clips[current].samples[pos];
     let blocks = clips[current].blocks[pos];
-    let mut postings = Vec::new();
     for transform in VisualTransform::ALL {
         let blocks = blocks.oriented(transform);
         let mut frame = None;
-        postings.clear();
-        for key in blocks.keys() {
-            if let Some(bucket) = index.get(&key) {
-                bucket.search(current, &blocks, &mut postings, stats);
+        let lists = blocks.keys().map(|key| {
+            let Some(bucket) = index.get(&key) else {
+                return &[][..];
+            };
+            let bucket = prefix(bucket, current);
+            if bucket.len() > MAX_POSTINGS {
+                stats.suppressed_lookups += 1;
+                &[][..]
+            } else {
+                bucket
             }
-        }
-        postings.sort_unstable();
-        postings.dedup();
-        for &(other, pos) in &postings {
+        });
+        unique_postings(lists, |(other, pos)| {
             if clips[current].path == clips[other].path {
-                continue;
+                return;
             }
             stats.posting_candidates += 1;
             if blocks.lower_bound(&clips[other].blocks[pos]) > MAX_DISTANCE {
                 stats.lower_bound_rejections += 1;
-                continue;
+                return;
             }
             let target = &clips[other].samples[pos];
             let frame = frame.get_or_insert_with(|| transform.apply(&sample.frame));
@@ -113,7 +131,7 @@ fn votes_for_sample(
                 let bin = ((target.time - sample.time) / step).round() as i64;
                 voted.insert((other, transform, bin));
             }
-        }
+        });
     }
     voted
 }
@@ -136,9 +154,11 @@ pub(super) fn search(
     for (current, clip) in views.iter().enumerate() {
         insert(&mut index, current, clip);
     }
-    let index = build_index(index, &views, jobs);
     let mut stats = MatchingStats {
-        index_bytes: index.values().map(Bucket::bytes).sum(),
+        index_bytes: index
+            .values()
+            .map(|bucket| bucket.capacity() * std::mem::size_of::<Posting>())
+            .sum(),
         view_bytes: views
             .iter()
             .map(|v| {
@@ -156,6 +176,7 @@ pub(super) fn search(
         let clip = &views[current];
         stage.start(clip.path);
         let mut stats = MatchingStats::default();
+        let started = Instant::now();
         let mut votes = BTreeMap::<Vote, usize>::new();
         for i in 0..clip.samples.len() {
             if clip.informative[i] {
@@ -168,6 +189,8 @@ pub(super) fn search(
                 stage.match_progress(current, clip.path, "retrieve", i + 1, clip.samples.len());
             }
         }
+        stats.retrieve_worker_time = started.elapsed();
+        let started = Instant::now();
         let count = votes.values().filter(|&&n| n >= 6).count();
         let mut candidates = Vec::new();
         for (i, ((other, transform, bin), _)) in
@@ -185,7 +208,12 @@ pub(super) fn search(
                 stage.match_progress(current, clip.path, "verify", i + 1, count);
             }
         }
+        stats.verify_worker_time = started.elapsed();
+        let started = Instant::now();
         let matches = coalesce(candidates);
+        stats.coalesce_worker_time = started.elapsed();
+        stats.max_clip_worker_time =
+            stats.retrieve_worker_time + stats.verify_worker_time + stats.coalesce_worker_time;
         stage.match_progress(current, clip.path, "done", 0, 0);
         stage.complete(clip.path);
         (matches, stats)
@@ -214,6 +242,16 @@ mod tests {
     }
 
     #[test]
+    fn sorted_union_visits_each_posting_once() {
+        let a = [(0, 0), (1, 2), (4, 3)];
+        let b = [(0, 0), (1, 1), (4, 3)];
+        let c = [(1, 2), (2, 0)];
+        let mut result = Vec::new();
+        unique_postings([&a, &b, &c, &[]], |p| result.push(p));
+        assert_eq!(result, vec![(0, 0), (1, 1), (1, 2), (2, 0), (4, 3)]);
+    }
+
+    #[test]
     fn parallel_prefix_queries_match_incremental_reference() {
         let make = |path: &str, count: usize| Clip {
             path: path.into(),
@@ -233,7 +271,6 @@ mod tests {
         for (i, clip) in views.iter().enumerate() {
             insert(&mut full, i, clip);
         }
-        let full = build_index(full, &views, 1);
         let mut old = Index::new();
         let mut old_suppressed = 0;
         let mut new_stats = MatchingStats::default();
@@ -332,7 +369,6 @@ mod tests {
         for (i, clip) in views.iter().enumerate() {
             insert(&mut full, i, clip);
         }
-        let full = build_index(full, &views, 1);
         let mut old = Index::new();
         let mut suppressed = 0;
         let mut stats = MatchingStats::default();
@@ -366,13 +402,11 @@ mod tests {
         let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, 4, 4)).collect();
         let mut index = Index::new();
         insert(&mut index, 0, &views[0]);
-        let index = build_index(index, &views, 1);
         let mut stats = MatchingStats::default();
         assert_eq!(keys(&frame), keys(&shifted));
         assert!(votes_for_sample(0, 1, &views, &index, 0.25, &mut stats).is_empty());
-        assert!(stats.tree_pruned_memberships > 0);
-        assert_eq!(stats.posting_candidates, 0);
-        assert_eq!(stats.tree_leaf_memberships, 0);
+        assert!(stats.posting_candidates > 0);
+        assert_eq!(stats.posting_candidates, stats.lower_bound_rejections);
         assert_eq!(stats.rgb_comparisons, 0);
     }
 }
