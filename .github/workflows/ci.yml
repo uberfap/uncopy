@@ -58,6 +58,16 @@ jobs:
       - name: Generated audiovisual independence controls
         if: runner.os == 'Linux'
         run: python3 tools/audiovisual_controls.py --uncopy target/debug/uncopy
+      - name: Generated visual transformation coverage matrix
+        if: runner.os == 'Linux'
+        run: python3 tools/visual_profiles.py --uncopy target/debug/uncopy --output visual-profile-matrix.json
+      - name: Upload visual coverage measurements
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-profile-matrix
+          path: visual-profile-matrix.json
+          if-no-files-found: ignore
       - name: CLI and shared reader report contract
         if: runner.os == 'Linux'
         shell: bash

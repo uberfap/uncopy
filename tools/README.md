@@ -267,3 +267,17 @@ reported spans on both sides and endpoint residuals against a configurable
 retrieval, track equality, a calibrated confidence or deletion advice.
 Generated CI controls verify that the two modalities can independently
 match the same or different file pairs.
+
+## Visual transformation coverage matrix
+
+```sh
+python tools/visual_profiles.py --uncopy target/release/uncopy --output visual-profile-matrix.json
+```
+
+Measures default dense and combined experimental passes on identical generated
+pairs covering 13 known transformations and one independent negative. A positive
+requires 0.5 interval IoU on both timelines and endpoint time-map residuals
+within 0.5 s, including the sign of the expected rate. Only basic identity
+and the independent negative are gates; more complex transformations are
+observational. Reports contain generated case IDs and counts, not source paths.
+CI uploads the matrix. See [visual research roadmap](../docs/visual-roadmap.md).

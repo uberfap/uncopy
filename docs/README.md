@@ -912,3 +912,9 @@ Visual-only and audio-only candidates are kept separate. The tool does not
 assume that first decoded audio and video have the same timestamp origin;
 temporal agreement is checked only when explicit per-file corrections
 are supplied. See the [evaluation tools guide](../tools/README.md).
+
+## Visual matching research roadmap
+
+See [coverage and research roadmap](visual-roadmap.md) for current
+transformation limitations, the generated coverage matrix and priorities
+for photometric, geometric, composite, temporal and multimodal matching.
