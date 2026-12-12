@@ -514,6 +514,18 @@ all 37,224 matching records in the real-library benchmark, but took
 The faster reference algorithm is restored without reverting the
 decoder, cache, progress and native logging improvements.
 
+Alpha.11 precomputes per-clip source-path eligibility and a dense
+14-bit table of historical bucket prefixes. This removes repeated
+filesystem path comparisons, hash lookups and prefix searches from the
+retrieval loop without changing the posting union or suppression rules.
+On one 297-file, 39.13-hour library with 20 workers and a warm cache,
+matching fell from 166.81 s in alpha.10 to 36.31 s (4.59x faster);
+total scan time fell from 169.40 s to 38.51 s. All 37,224 matching
+records, their ordering, and per-cadence retrieval counters were
+identical. This is a workload-specific measurement, not a universal
+speed guarantee. The transient prefix table uses about 256 KiB per
+active clip on 64-bit targets, outside persistent buffer estimates.
+
 The posting_candidates counter again counts unique eligible postings
 before individual descriptor rejection. Legacy tree telemetry remains
 in schema 1 with zero values for prefix retrieval. Index and view buffer

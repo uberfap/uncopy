@@ -131,7 +131,7 @@ def compare(old, new):
             "evidence_equal": not changes, "evidence_changes": changes,
             "diagnostic_changes": diagnostic_changes,
             "invariant_counter_changes": invariant_changes, "matching_passes": passes,
-            "note": "Posting counters changed semantics in alpha.9 and return to the alpha.8 meaning in alpha.10; tree fractions count band memberships, not unique candidates."}
+            "note": "Posting counters changed semantics in alpha.9 and return to the alpha.8 meaning in alpha.10 onward; tree fractions count band memberships, not unique candidates."}
 
 
 def iou(a, b):
