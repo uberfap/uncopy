@@ -2,7 +2,7 @@
 //! not container/video presentation timestamps.
 use crate::{CacheValidation, ScanIssue, ScanReport, exact::discover};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, HashMap},
     io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -290,6 +290,34 @@ struct Posting {
     frame: u32,
 }
 
+// The acoustic key occupies a bounded integer space (anchor bucket <= 224).
+// The index has at most four postings per retained frame, so u32 ranges fit.
+struct PostingLookup {
+    ranges: Vec<(u32, u32)>,
+}
+
+impl PostingLookup {
+    fn new(index: &[Posting]) -> Self {
+        let mut ranges = vec![(0, 0); index.last().map_or(0, |p| p.key as usize + 1)];
+        let mut start = 0;
+        while start < index.len() {
+            let key = index[start].key;
+            let mut end = start + 1;
+            while end < index.len() && index[end].key == key {
+                end += 1;
+            }
+            ranges[key as usize] = (start as u32, end as u32);
+            start = end;
+        }
+        Self { ranges }
+    }
+
+    fn postings<'a>(&self, index: &'a [Posting], key: u32) -> &'a [Posting] {
+        let (start, end) = self.ranges.get(key as usize).copied().unwrap_or_default();
+        &index[start as usize..end as usize]
+    }
+}
+
 #[derive(Default)]
 struct Vote {
     count: u32,
@@ -330,6 +358,7 @@ pub struct AudioSearchReport {
     /// Allocated vector payload bytes, not total process memory or RSS.
     pub fingerprint_capacity_bytes: usize,
     pub index_capacity_bytes: usize,
+    pub lookup_capacity_bytes: usize,
     pub peak_query_offsets: usize,
     pub verified_hypotheses: usize,
     pub cache: AudioCacheStats,
@@ -413,14 +442,15 @@ fn verify_runs(left: &[Peaks], right: &[Peaks], offset: i32, bridge: bool) -> Ve
     let mut last = 0;
     let mut support = 0;
     let mut gap_has_disagreement = false;
-    let mut patterns = BTreeSet::new();
+    let mut patterns = [Peaks::default(); 4];
+    let mut pattern_count = 0;
     let finish = |start: usize,
                   last: usize,
                   support: usize,
-                  patterns: &BTreeSet<Peaks>,
+                  pattern_count: usize,
                   result: &mut Vec<Run>| {
         let frames = last - start + 1;
-        if support >= MIN_RUN && support * 4 >= frames * 3 && patterns.len() >= 4 {
+        if support >= MIN_RUN && support * 4 >= frames * 3 && pattern_count >= 4 {
             result.push(Run {
                 left: start,
                 right: (start as i64 + i64::from(offset)) as usize,
@@ -435,10 +465,10 @@ fn verify_runs(left: &[Peaks], right: &[Peaks], offset: i32, bridge: bool) -> Ve
                 && a - last > 3
                 && !(bridge && a - last <= 9 && !gap_has_disagreement)
             {
-                finish(s, last, support, &patterns, &mut result);
+                finish(s, last, support, pattern_count, &mut result);
                 start = None;
                 support = 0;
-                patterns.clear();
+                pattern_count = 0;
             }
             start.get_or_insert(a);
             gap_has_disagreement = false;
@@ -446,10 +476,13 @@ fn verify_runs(left: &[Peaks], right: &[Peaks], offset: i32, bridge: bool) -> Ve
             support += 1;
             // Keep at most four distinct spectral patterns; constant tones
             // are not enough evidence for a shared interval.
-            if patterns.len() < 4 {
+            if pattern_count < patterns.len() {
                 let mut pattern = left[a];
                 pattern.0.sort_unstable();
-                patterns.insert(pattern);
+                if !patterns[..pattern_count].contains(&pattern) {
+                    patterns[pattern_count] = pattern;
+                    pattern_count += 1;
+                }
             }
         } else if left[a].informative() && right[b].informative() {
             gap_has_disagreement = true;
@@ -458,7 +491,7 @@ fn verify_runs(left: &[Peaks], right: &[Peaks], offset: i32, bridge: bool) -> Ve
         b += 1;
     }
     if let Some(s) = start {
-        finish(s, last, support, &patterns, &mut result);
+        finish(s, last, support, pattern_count, &mut result);
     }
     result
 }
@@ -481,6 +514,8 @@ fn retrieve(
         }
     }
     index.sort_unstable();
+    let lookup = PostingLookup::new(&index);
+    report.lookup_capacity_bytes = lookup.ranges.capacity() * std::mem::size_of::<(u32, u32)>();
     report.indexed_landmarks = index.len();
     report.index_capacity_bytes = index.capacity() * std::mem::size_of::<Posting>();
     report.index_ms = index_started.elapsed().as_millis();
@@ -490,25 +525,31 @@ fn retrieve(
     let mut verification_time = std::time::Duration::ZERO;
     let seconds = |i: usize| i as f64 * HOP as f64 / RATE as f64;
     for (left, (left_path, frames)) in clips.iter().enumerate() {
-        let mut votes = BTreeMap::<(u32, i32), Vote>::new();
+        // Admission remains in deterministic posting traversal order. The
+        // hash map's iteration order is irrelevant: hypotheses are sorted
+        // by pair, vote count and offset before verification.
+        let mut votes = HashMap::<(u32, i32), Vote>::new();
         for i in 0..frames.len() {
             for key in keys(frames, i) {
-                let start = index.partition_point(|p| p.key < key);
-                let end = index.partition_point(|p| p.key <= key);
-                if end - start > MAX_POSTINGS {
+                let postings = lookup.postings(&index, key);
+                if postings.len() > MAX_POSTINGS {
                     report.suppressed_lookups += 1;
                     continue;
                 }
-                for p in &index[start..end] {
+                for p in postings {
                     if p.clip as usize <= left {
                         continue;
                     }
                     let id = (p.clip, p.frame as i32 - i as i32);
-                    if votes.len() >= MAX_OFFSETS && !votes.contains_key(&id) {
-                        report.suppressed_offsets += 1;
-                        continue;
-                    }
-                    let v = votes.entry(id).or_default();
+                    let v = if votes.len() >= MAX_OFFSETS {
+                        let Some(v) = votes.get_mut(&id) else {
+                            report.suppressed_offsets += 1;
+                            continue;
+                        };
+                        v
+                    } else {
+                        votes.entry(id).or_default()
+                    };
                     if v.last != Some(i) {
                         v.count += 1;
                         v.last = Some(i);
@@ -886,6 +927,28 @@ mod tests {
         (0..n)
             .map(|i| Peaks([20 + (i * 13 % 173) as u16, 25 + (i * 19 % 171) as u16, 220]))
             .collect()
+    }
+
+    #[test]
+    fn posting_lookup_matches_binary_search() {
+        let frames = varied(120);
+        let mut index: Vec<_> = (0..frames.len())
+            .flat_map(|i| {
+                keys(&frames, i).map(move |key| Posting {
+                    key,
+                    clip: 0,
+                    frame: i as u32,
+                })
+            })
+            .collect();
+        index.sort_unstable();
+        let lookup = PostingLookup::new(&index);
+        for key in 0..=225 << 10 {
+            let start = index.partition_point(|p| p.key < key);
+            let end = index.partition_point(|p| p.key <= key);
+            assert_eq!(lookup.postings(&index, key), &index[start..end]);
+        }
+        assert!(PostingLookup::new(&[]).postings(&[], 3).is_empty());
     }
 
     #[test]

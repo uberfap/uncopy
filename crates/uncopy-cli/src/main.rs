@@ -451,9 +451,10 @@ fn main() -> ExitCode {
                 report.verification_ms
             );
             println!(
-                "Vector payload capacity: {} fingerprint bytes, {} index bytes; peak query offsets {}; verified hypotheses {}",
+                "Vector payload capacity: {} fingerprint bytes, {} index bytes, {} lookup bytes; peak query offsets {}; verified hypotheses {}",
                 report.fingerprint_capacity_bytes,
                 report.index_capacity_bytes,
+                report.lookup_capacity_bytes,
                 report.peak_query_offsets,
                 report.verified_hypotheses
             );

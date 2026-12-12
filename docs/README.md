@@ -864,3 +864,12 @@ a batch is running. Search progress counts completed query files. ETA is
 a rough file-count estimate, not a media-duration or whole-scan prediction.
 Discovery, index sorting, single expensive queries and rare serial budget
 retries do not provide continuous granular progress. JSON evidence is unchanged.
+
+The acoustic index now builds a direct posting-range table over the bounded
+landmark key space, replacing repeated binary searches. The offset vote map
+uses hash-based lookup; admission is still in posting order and verification
+uses the same sorted hypotheses. A fixed four-element pattern set replaces
+tree allocations in verification. These changes do not adjust retrieval
+limits or matching thresholds. The report's `lookup_capacity_bytes` is the
+additional range-table vector capacity (less than 2 MiB), separate from
+the sorted posting vector. Offset-map allocations are still excluded.
