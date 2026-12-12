@@ -21,7 +21,7 @@ that are not matcher regressions.
 
 Timing, memory and pruning telemetry are reported separately for each cadence.
 The old and new posting-candidate counters are intentionally not compared:
-alpha.9 counts reached unique eligible postings, whereas alpha.8 and alpha.10
+alpha.9 counts reached unique eligible postings, whereas alpha.8 and alpha.10 onward
 counted candidates before group pruning. The tree-pruned fraction is based
 on visited/pruned band memberships, including future and duplicate entries,
 not the fraction of unique candidates eliminated.
