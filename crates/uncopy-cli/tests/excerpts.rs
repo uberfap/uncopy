@@ -2487,7 +2487,7 @@ fn filter_graph_reinitialization_preserves_timestamps_and_cache() {
         let native = std::fs::read_to_string(&log).unwrap();
         assert!(native.contains("uncopy: Discovery"));
         assert!(native.contains("Timeline-preserving decodes: 2"));
-        assert!(native.contains("Tree:"));
+        assert!(native.contains("Buffers:"));
         assert!(native.contains("JSON evidence written"));
         let refused = Command::new(env!("CARGO_BIN_EXE_uncopy"))
             .args(["find-excerpts", "--log-file"])
