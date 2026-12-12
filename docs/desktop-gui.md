@@ -28,7 +28,7 @@ No review group, score, or coverage is proof of duplication.
 The first version shows direct pairs, searchable paths, groups, ranked
 alternatives, coverage timelines, transformations, timing, RGB errors,
 ambiguity and incomplete-input/suppression warnings. It also has a dark desktop theme and an aligned frame scrubber. It does
-not yet play continuous video, run scans, import saved decisions or delete files.
+not yet play continuous video, run scans or delete files.
 
 Next: synchronized playback and spatial correction using bounded FFmpeg
 decode workers, then direct Rust core integration for scanning and
@@ -69,3 +69,16 @@ Only the explicitly unrelated pairs enter this negative-only evaluation;
 individual annotations are not treated as exhaustive positive labels. Results
 on selected hard negatives cannot estimate general library precision or recall.
 Source reports and matcher behavior remain unchanged.
+
+## Resume a saved review
+
+Open the evidence report and choose **Import decisions…**, then select the
+previous review export. Both older individual-only and newer pair-label
+exports are supported. The original report location is not used as identity:
+version, match count, candidate indices, paths, intervals, transform, rank and
+numerical alignment metadata are checked before replacing a clean session.
+Negative pair labels must refer to existing pairs and cannot conflict with a
+confirmed candidate. Older exports do not contain a whole-report digest;
+import is intended for the same report, not migration to a new scan. A failed
+import leaves the existing session unchanged. Import does not overwrite any
+files. Export again to a new filename to save later edits.

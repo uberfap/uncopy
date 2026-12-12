@@ -106,6 +106,26 @@ impl eframe::App for App {
                     self.open(path, ctx);
                 }
                 ui.label("Evidence review");
+                if ui
+                    .add_enabled(
+                        self.evidence.is_some() && !self.reviews.dirty,
+                        egui::Button::new("Import decisions…"),
+                    )
+                    .on_hover_text("Restore a saved review for the currently open report")
+                    .clicked()
+                    && let Some(e) = &self.evidence
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Review JSON", &["json"])
+                        .pick_file()
+                {
+                    match self.reviews.import(&path, e) {
+                        Ok(()) => {
+                            self.export_status =
+                                Some(format!("Restored {} labels.", self.reviews.len()));
+                        }
+                        Err(error) => self.export_status = Some(error),
+                    }
+                }
                 if !self.reviews.is_empty()
                     && ui.button("Export decisions…").clicked()
                     && let (Some(e), Some(source)) = (&self.evidence, &self.source)

@@ -1,15 +1,15 @@
 //! Explicit candidate-level decisions; never a matcher or deletion policy.
 use crate::model::{Candidate, Evidence};
 use eframe::egui;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs::OpenOptions,
-    io::{BufWriter, Write},
+    fs::{File, OpenOptions},
+    io::{BufReader, BufWriter, Write},
     path::Path,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Verdict {
     Confirmed,
@@ -22,6 +22,74 @@ struct Decision {
     pair: usize,
     verdict: Verdict,
     note: String,
+}
+
+#[derive(Deserialize)]
+struct SavedReview {
+    review_schema_version: u32,
+    uncopy_version: String,
+    source_match_count: usize,
+    decisions: Vec<SavedDecision>,
+    #[serde(default)]
+    pairs: Vec<SavedPair>,
+}
+
+#[derive(Deserialize)]
+struct SavedDecision {
+    match_index: usize,
+    verdict: Verdict,
+    note: String,
+    left: String,
+    right: String,
+    left_interval: [f64; 2],
+    right_interval: [f64; 2],
+    transform: String,
+    spatial_match: String,
+    rate: f64,
+    offset_seconds: f64,
+    review_score: f64,
+    pair_rank: usize,
+    mean_rgb_error: f64,
+    ambiguous: bool,
+    #[serde(default)]
+    sampling_hz: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct SavedPair {
+    left: String,
+    right: String,
+    intervals: Vec<serde_json::Value>,
+    #[serde(default)]
+    note: String,
+}
+
+fn close(a: f64, b: f64) -> bool {
+    a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-8_f64.max(a.abs().max(b.abs()) * 1e-10)
+}
+
+impl SavedDecision {
+    fn matches(&self, m: &Candidate) -> bool {
+        self.left == m.left
+            && self.right == m.right
+            && self.transform == m.transform
+            && self.spatial_match == m.spatial_match
+            && self.pair_rank == m.review.pair_rank
+            && self.ambiguous == m.ambiguous
+            && self.sampling_hz.is_none_or(|hz| hz == m.sampling_hz)
+            && [
+                (self.left_interval[0], m.left_interval.start_seconds),
+                (self.left_interval[1], m.left_interval.end_seconds),
+                (self.right_interval[0], m.right_interval.start_seconds),
+                (self.right_interval[1], m.right_interval.end_seconds),
+                (self.rate, m.rate),
+                (self.offset_seconds, m.offset_seconds),
+                (self.mean_rgb_error, m.mean_rgb_error),
+                (self.review_score, m.review.score),
+            ]
+            .into_iter()
+            .all(|(a, b)| close(a, b))
+    }
 }
 
 #[derive(Default)]
@@ -156,7 +224,7 @@ impl ReviewSession {
         {
             self.dirty = true;
         }
-        ui.small("Decisions are local session annotations. Export them to save; source evidence stays unchanged.");
+        ui.small("Export decisions to save them, and import the saved JSON to resume a review.");
     }
 
     pub fn clear_dialog(&mut self, ctx: &egui::Context) {
@@ -179,6 +247,75 @@ impl ReviewSession {
                     });
                 });
         }
+    }
+
+    /// Validate every entry before replacing the current session. The old
+    /// source_report path is deliberately ignored: reports can be relocated.
+    pub fn import(&mut self, path: &Path, evidence: &Evidence) -> Result<(), String> {
+        if self.dirty {
+            return Err("Export or clear unsaved decisions before importing.".into());
+        }
+        let file = File::open(path).map_err(|e| e.to_string())?;
+        let saved: SavedReview =
+            serde_json::from_reader(BufReader::new(file)).map_err(|e| e.to_string())?;
+        let restored = Self::restore(saved, evidence)?;
+        *self = restored;
+        Ok(())
+    }
+
+    fn restore(saved: SavedReview, evidence: &Evidence) -> Result<Self, String> {
+        if saved.review_schema_version != 1
+            || saved.uncopy_version != evidence.version
+            || saved.source_match_count != evidence.matches.len()
+        {
+            return Err("Review schema, report version or match count differs.".into());
+        }
+        let pair_ids: BTreeMap<_, _> = evidence
+            .pairs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| ((p.left.as_str(), p.right.as_str()), i))
+            .collect();
+        let mut restored = Self::default();
+        for d in saved.decisions {
+            let index = d.match_index;
+            let candidate = evidence
+                .matches
+                .get(index)
+                .filter(|m| d.matches(m))
+                .ok_or_else(|| format!("Review does not match alignment #{index} (zero-based)."))?;
+            let pair = *pair_ids
+                .get(&(candidate.left.as_str(), candidate.right.as_str()))
+                .ok_or("Reviewed alignment has no pair.")?;
+            if restored
+                .entries
+                .insert(
+                    index,
+                    Decision {
+                        pair,
+                        verdict: d.verdict,
+                        note: d.note,
+                    },
+                )
+                .is_some()
+            {
+                return Err(format!("Duplicate decision for alignment #{index}."));
+            }
+        }
+        for p in saved.pairs {
+            if !p.intervals.is_empty() {
+                return Err("Only explicit negative pair labels can be imported.".into());
+            }
+            let pair = *pair_ids
+                .get(&(p.left.as_str(), p.right.as_str()))
+                .ok_or("Reviewed pair is not present in the report.")?;
+            if restored.unrelated.contains_key(&pair) || !restored.set_unrelated(pair) {
+                return Err("Duplicate or conflicting negative pair label.".into());
+            }
+            restored.unrelated.insert(pair, p.note);
+        }
+        restored.dirty = false;
+        Ok(restored)
     }
 
     pub fn export(
@@ -293,6 +430,102 @@ fn record(index: usize, d: &Decision, m: &Candidate) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture() -> Evidence {
+        let candidate: Candidate = serde_json::from_value(serde_json::json!({
+            "left": "a.mp4",
+            "right": "b.mp4",
+            "left_interval": {"start_seconds": 1.0, "end_seconds": 2.0, "coverage": 0.1},
+            "right_interval": {"start_seconds": 3.0, "end_seconds": 4.0, "coverage": 0.1},
+            "transform": "Identity",
+            "relationship": "SharedMaterial",
+            "spatial_match": "FullFrame",
+            "sampling_hz": 8,
+            "rate": 1.0,
+            "offset_seconds": 2.0,
+            "mean_rgb_error": 3.0,
+            "ambiguous": false,
+            "review": {"pair_rank": 1, "score": 2.0, "higher_scored_overlap": false}
+        }))
+        .unwrap();
+        Evidence {
+            version: "test".into(),
+            hz: 8,
+            videos: Default::default(),
+            incomplete: Default::default(),
+            matches: vec![candidate],
+            pairs: vec![crate::model::Pair {
+                left: "a.mp4".into(),
+                right: "b.mp4".into(),
+                groups: vec![],
+                count: 1,
+                search: String::new(),
+            }],
+            suppressed_lookups: 0,
+            suppressed_rate_groups: 0,
+            group_count: 0,
+        }
+    }
+
+    fn old_export(e: &Evidence) -> serde_json::Value {
+        let mut decision = record(
+            0,
+            &Decision {
+                pair: 0,
+                verdict: Verdict::FalsePositive,
+                note: "Keep my note".into(),
+            },
+            &e.matches[0],
+        );
+        decision.as_object_mut().unwrap().remove("sampling_hz");
+        serde_json::json!({
+            "review_schema_version": 1,
+            "uncopy_version": "test",
+            "source_match_count": 1,
+            "source_report": "old/location/evidence.json",
+            "decisions": [decision]
+        })
+    }
+
+    #[test]
+    fn restores_legacy_export_after_report_moves() {
+        let e = fixture();
+        let saved = serde_json::from_value(old_export(&e)).unwrap();
+        let restored = ReviewSession::restore(saved, &e).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored.marker(0), "[FP] ");
+        assert_eq!(restored.entries[&0].note, "Keep my note");
+        assert!(!restored.dirty);
+    }
+
+    #[test]
+    fn rejects_mismatched_alignment_and_duplicate_decisions() {
+        let e = fixture();
+        let mut doc = old_export(&e);
+        doc["decisions"][0]["offset_seconds"] = serde_json::json!(99.0);
+        assert!(ReviewSession::restore(serde_json::from_value(doc).unwrap(), &e).is_err());
+        let mut doc = old_export(&e);
+        let duplicate = doc["decisions"][0].clone();
+        doc["decisions"].as_array_mut().unwrap().push(duplicate);
+        assert!(ReviewSession::restore(serde_json::from_value(doc).unwrap(), &e).is_err());
+    }
+
+    #[test]
+    fn restores_negative_pair_and_rejects_conflict() {
+        let e = fixture();
+        let mut doc = old_export(&e);
+        doc["pairs"] = serde_json::json!([{
+            "left": "a.mp4", "right": "b.mp4", "intervals": [], "note": "Unrelated"
+        }]);
+        let restored =
+            ReviewSession::restore(serde_json::from_value(doc.clone()).unwrap(), &e).unwrap();
+        assert_eq!(restored.len(), 2);
+        assert!(restored.is_unrelated(0));
+        assert_eq!(restored.unrelated[&0], "Unrelated");
+        assert!(!restored.dirty);
+        doc["decisions"][0]["verdict"] = serde_json::json!("confirmed");
+        assert!(ReviewSession::restore(serde_json::from_value(doc).unwrap(), &e).is_err());
+    }
 
     #[test]
     fn unrelated_pair_cannot_conflict_with_confirmed_alignment() {
