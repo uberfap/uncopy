@@ -309,18 +309,21 @@ impl<'a> ClipView<'a> {
 }
 
 fn probe_duration(path: &Path) -> io::Result<f64> {
-    let duration_output = crate::media_process::capture(Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=nw=1:nk=1",
-        ])
-        .arg(path), 4096)?;
+    let duration_output = crate::media_process::capture(
+        Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=nw=1:nk=1",
+            ])
+            .arg(path),
+        4096,
+    )?;
     String::from_utf8_lossy(&duration_output.stdout)
         .trim()
         .parse::<f64>()
@@ -415,15 +418,23 @@ fn decode_attempt(
             decoder::collect_timestamps(
                 BufReader::new(stderr),
                 preserve_timeline,
-                |seconds, samples| context.stage.video_progress(&path, duration, seconds, samples),
+                |seconds, samples| {
+                    context
+                        .stage
+                        .video_progress(&path, duration, seconds, samples)
+                },
             )
         });
         // Only actual raw frame output extends the deadline. A decoder
         // emitting warnings or repeated status messages is not making progress.
         let status = crate::media_process::wait_with_idle(
-            &mut child, crate::media_process::DECODE_IDLE, || Ok(spool.metadata()?.len()),
+            &mut child,
+            crate::media_process::DECODE_IDLE,
+            || Ok(spool.metadata()?.len()),
         );
-        let collected = reader.join().map_err(|_| io::Error::other("timestamp reader stopped"))?;
+        let collected = reader
+            .join()
+            .map_err(|_| io::Error::other("timestamp reader stopped"))?;
         Ok::<_, io::Error>((status?, collected?))
     })?;
     // Timeout failures are not eligible for recovery or cache writes.

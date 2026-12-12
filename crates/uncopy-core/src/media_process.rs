@@ -39,7 +39,10 @@ pub(crate) fn wait_with_idle(
         if last.elapsed() >= idle {
             break Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                format!("media subprocess made no progress for {} seconds", idle.as_secs_f64()),
+                format!(
+                    "media subprocess made no progress for {} seconds",
+                    idle.as_secs_f64()
+                ),
             ));
         }
         std::thread::sleep(POLL.min(idle));
@@ -112,7 +115,12 @@ mod tests {
 
     fn fixture(path: &Path, advance: bool) -> Child {
         let mut command = Command::new(std::env::current_exe().unwrap());
-        command.args(["--ignored", "--exact", "media_process::tests::fixture_child"])
+        command
+            .args([
+                "--ignored",
+                "--exact",
+                "media_process::tests::fixture_child",
+            ])
             .env("UNCOPY_WATCHDOG_FIXTURE", path)
             .env_remove("UNCOPY_WATCHDOG_ADVANCE")
             .stdin(Stdio::null())
@@ -140,13 +148,12 @@ mod tests {
         let mut child = fixture(&path, true);
         let started = Instant::now();
         let idle = Duration::from_secs(1);
-        let status = wait_with_idle(&mut child, idle, || {
-            match path.metadata() {
-                Ok(metadata) => Ok(metadata.len()),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
-                Err(error) => Err(error),
-            }
-        }).unwrap();
+        let status = wait_with_idle(&mut child, idle, || match path.metadata() {
+            Ok(metadata) => Ok(metadata.len()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(error) => Err(error),
+        })
+        .unwrap();
         assert!(status.success());
         assert!(started.elapsed() > idle);
         assert_eq!(path.metadata().unwrap().len(), 15);
@@ -156,7 +163,10 @@ mod tests {
     fn progress_read_failure_also_reaps_child() {
         let dir = tempfile::tempdir().unwrap();
         let mut child = fixture(&dir.path().join("error"), false);
-        let error = wait_with_idle(&mut child, DECODE_IDLE, || Err(io::Error::other("fixture failure"))).unwrap_err();
+        let error = wait_with_idle(&mut child, DECODE_IDLE, || {
+            Err(io::Error::other("fixture failure"))
+        })
+        .unwrap_err();
         assert_eq!(error.to_string(), "fixture failure");
         assert!(child.try_wait().unwrap().is_some());
     }

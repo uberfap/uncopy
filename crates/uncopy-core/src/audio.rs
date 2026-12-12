@@ -20,8 +20,18 @@ fn audio_hash(path: &Path) -> io::Result<String> {
     }
     let stdout = tempfile::tempfile()?;
     let mut child = Command::new("ffmpeg")
-        .args(["-nostdin", "-v", "error", "-xerror", "-nostats", "-progress", "pipe:2",
-            "-protocol_whitelist", "file", "-i"])
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-xerror",
+            "-nostats",
+            "-progress",
+            "pipe:2",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+        ])
         .arg(&source)
         .args([
             "-map",
@@ -48,10 +58,13 @@ fn audio_hash(path: &Path) -> io::Result<String> {
     let (status, diagnostics) = std::thread::scope(|scope| {
         let reader = scope.spawn(|| collect_progress(BufReader::new(stderr), &progress));
         let status = crate::media_process::wait_with_idle(
-            &mut child, crate::media_process::DECODE_IDLE,
+            &mut child,
+            crate::media_process::DECODE_IDLE,
             || Ok(progress.load(Ordering::Relaxed)),
         );
-        let diagnostics = reader.join().map_err(|_| io::Error::other("audio progress reader stopped"))?;
+        let diagnostics = reader
+            .join()
+            .map_err(|_| io::Error::other("audio progress reader stopped"))?;
         Ok::<_, io::Error>((status?, diagnostics?))
     })?;
     if !status.success() {

@@ -25,8 +25,8 @@
 //! The pre-1.0 API and experimental formats may change.
 
 mod audio;
-mod media_process;
 mod exact;
+mod media_process;
 
 pub use audio::compare_audio;
 
