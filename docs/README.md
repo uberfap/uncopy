@@ -728,6 +728,20 @@ New detail sidecars include `source_report_blake3`, the digest of the exact emit
 main report bytes. The desktop inspector requires this binding before displaying
 verification evidence; version and match count alone are not sufficient.
 
+## Media subprocess reliability
+
+Visual interval decoding and normalized audio hashing allow arbitrarily long
+inputs while useful progress advances. The watchdog terminates and reaps a
+stalled FFmpeg child after 120 seconds without new raw-frame bytes or advancing
+reported audio output time, respectively. Timeout is an input issue, not a
+successful partial decode; timed-out visual fingerprints are not cached.
+Metadata probes and the single-frame requests used by `similar-videos` have a
+30-second wall-clock limit and bounded captured output. The new limits are fixed
+for this alpha; unusually slow media or blocked storage can exceed them. Core
+media inputs use the local `file` protocol whitelist (not a complete sandbox).
+The watchdog manages the direct subprocess, not arbitrary descendant processes
+or uninterruptible operating-system I/O.
+
 ## Report path identity
 
 Schema 1 identifies files by Unicode path strings. New visual evidence exports
