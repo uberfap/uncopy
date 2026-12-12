@@ -69,7 +69,9 @@ pub fn review_hint(detail: &DetailEvidence, motion: &LocalMotionEvidence) -> Rev
     }
     // A best observed static signal, not a held-out estimate of the
     // maximum's generalization. Each candidate retains its source.
-    let best = candidates.into_iter().reduce(|a, b| if b.0 > a.0 { b } else { a });
+    let best = candidates
+        .into_iter()
+        .reduce(|a, b| if b.0 > a.0 { b } else { a });
     let static_agrees = best.map(|(v, _)| v >= STATIC_THRESHOLD);
     let motion_cosine = motion.corrected_median_cosine.filter(|v| v.is_finite());
     let motion_agrees = if motion.corrected_informative >= MIN_MOTION_SUPPORT
