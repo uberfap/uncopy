@@ -28,7 +28,7 @@ No review group, score, or coverage is proof of duplication.
 The first version shows direct pairs, searchable paths, groups, ranked
 alternatives, coverage timelines, transformations, timing, RGB errors,
 ambiguity and incomplete-input/suppression warnings. It also has a dark desktop theme and an aligned frame scrubber. It does
-not yet play continuous video, run scans, persist decisions or delete files.
+not yet play continuous video, run scans, import saved decisions or delete files.
 
 Next: synchronized playback and spatial correction using bounded FFmpeg
 decode workers, then direct Rust core integration for scanning and
@@ -37,3 +37,18 @@ A Windows desktop smoke test is required before claiming usability;
 macOS and Linux display-server/driver compatibility need separate checks.
 GUI dependencies are kept separate until the desktop packaging strategy
 and compatibility contract are settled.
+
+## Review annotations
+
+Mark individual alignment candidates as confirmed, false positive or uncertain,
+with optional notes. The original evidence is never changed. Export decisions
+using the toolbar; the JSON includes original match indices and alignment
+metadata. It contains local paths and notes, so share only as appropriate.
+Exports never overwrite existing files. Unsaved annotations block opening a
+new report or closing the window until exported or explicitly cleared.
+A decision on one alignment is not an exhaustive label for a pair or group.
+Do not treat these annotations alone as a precision/recall truth manifest.
+
+UI modules: app (navigation/session), theme (style), widgets (reusable
+components), preview_panel (frame interaction), preview (media worker),
+model (evidence), reviews (annotations/export). No new dependencies.
