@@ -55,6 +55,9 @@ jobs:
           name: acoustic-profile-matrix
           path: audio-profile-matrix.json
           if-no-files-found: ignore
+      - name: Generated audiovisual independence controls
+        if: runner.os == 'Linux'
+        run: python3 tools/audiovisual_controls.py --uncopy target/debug/uncopy
       - name: CLI and shared reader report contract
         if: runner.os == 'Linux'
         shell: bash

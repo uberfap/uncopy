@@ -247,3 +247,23 @@ exactly equivalent; the baseline control positive and 35 designed negative
 pairs are regression gates. Experimental recall, negative counts and candidate
 counts are recorded without assuming they generalize to natural audio.
 CI uploads the full generated-only JSON matrix as an artifact.
+
+## Independent audiovisual evidence association
+
+```sh
+python tools/audiovisual_evidence.py visual.json audio.json --output audiovisual.json
+```
+
+Associates existing visual and acoustic evidence by exact unordered source
+paths. Output contains indices into both unchanged reports, not copied paths.
+Pair-level co-occurrence is not proof of synchronization. Audio times are
+relative to first decoded PCM, whereas video times are relative to first
+decoded video frame. For time-map checks, optionally supply an `--origins`
+JSON object mapping each exact source path to its first PCM sample's time
+relative to its first video frame (seconds). Missing corrections remain
+unknown; no zero-offset assumption is made. The tool checks common
+reported spans on both sides and endpoint residuals against a configurable
+`--tolerance` (default 0.15 s). This is an offline association, not joint
+retrieval, track equality, a calibrated confidence or deletion advice.
+Generated CI controls verify that the two modalities can independently
+match the same or different file pairs.

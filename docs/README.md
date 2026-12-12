@@ -903,3 +903,12 @@ Experimental matching switches are independent and disabled by default:
 The JSON matching object records settings and suppression counters. Cache
 fingerprints are unchanged. These experiments need natural-audio evaluation
 before becoming defaults.
+
+### Independent audiovisual association (experimental)
+
+The offline `tools/audiovisual_evidence.py` tool associates native visual
+and acoustic reports by exact source pair, without changing either report.
+Visual-only and audio-only candidates are kept separate. The tool does not
+assume that first decoded audio and video have the same timestamp origin;
+temporal agreement is checked only when explicit per-file corrections
+are supplied. See the [evaluation tools guide](../tools/README.md).
