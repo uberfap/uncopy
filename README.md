@@ -315,6 +315,27 @@ one second and the end of that third. The native samples require at least
 These diagnostics never choose a keeper. Run the synthetic controls with
 `cargo test --locked -p uncopy-core --test quality -- --ignored --nocapture`.
 
+### Compare detail in matching regions
+
+`uncopy_core::compare_detail` takes two `DetailSource` values and a
+`DetailCorrection`. Supply each interval in playback order, reversing the
+endpoints for a backwards match. Regions use the report's 64×64 grid.
+The correction moves B in the 1920×1080 display plane.
+
+For each of three paired samples, Uncopy compares narrow and broad
+brightness gradients in corresponding patches at a common scale. It skips
+flat areas and rejects patches where edge directions disagree. A patch
+needs a ratio difference above 22% to favor either side. A frame needs
+at least six accepted patches, at least as many accepted as rejected,
+and a two-thirds majority with at most 10% opposing to favor one source.
+At least two frames must agree with no opposite vote. Similar means
+comparable edge definition in the sampled areas. Inconclusive means
+there is too little agreement or usable structure to decide.
+
+Sharpening and compression can change apparent detail. The comparison
+cannot prove provenance, identify lost content outside the overlap,
+or decide that either file is safe to remove.
+
 ## Compare audio across containers
 
 ```sh

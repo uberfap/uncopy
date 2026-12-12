@@ -3,6 +3,10 @@
 use std::{io, path::Path};
 
 mod decode;
+mod detail;
+pub use detail::{
+    DetailComparison, DetailCorrection, DetailSample, DetailSource, DetailVerdict, compare_detail,
+};
 
 /// Measurements from several independent positions in one video interval.
 #[derive(Debug, Clone, PartialEq)]

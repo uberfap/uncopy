@@ -32,4 +32,7 @@ pub use timelines::{
 };
 
 mod quality;
-pub use quality::{QualityReport, inspect_quality};
+pub use quality::{
+    DetailComparison, DetailCorrection, DetailSample, DetailSource, DetailVerdict, QualityReport,
+    compare_detail, inspect_quality,
+};
