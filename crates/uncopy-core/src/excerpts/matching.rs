@@ -76,6 +76,37 @@ fn prefix(bucket: &[Posting], current: usize) -> &[Posting] {
     &bucket[..bucket.partition_point(|&(clip, _)| clip < current)]
 }
 
+// The eligibility and historical prefixes depend only on the current clip,
+// not on its individual frames. Band keys occupy exactly 14 bits.
+struct QueryIndex<'a> {
+    buckets: Vec<&'a [Posting]>,
+    eligible: Vec<bool>,
+}
+
+impl<'a> QueryIndex<'a> {
+    fn new(index: &'a Index, clips: &[ClipView<'_>], current: usize) -> Self {
+        let mut buckets = vec![&[][..]; 1 << 14];
+        for (&key, bucket) in index {
+            buckets[usize::from(key)] = prefix(bucket, current);
+        }
+        let eligible = clips
+            .iter()
+            .map(|clip| clip.path != clips[current].path)
+            .collect();
+        Self { buckets, eligible }
+    }
+
+    fn lookup(&self, key: u16, stats: &mut MatchingStats) -> &'a [Posting] {
+        let bucket = self.buckets[usize::from(key)];
+        if bucket.len() > MAX_POSTINGS {
+            stats.suppressed_lookups += 1;
+            &[]
+        } else {
+            bucket
+        }
+    }
+}
+
 // Four sorted posting lists, no per-transform hash table or duplicate
 // RGB comparisons. The sentinel check is performed before the union.
 fn unique_postings(mut lists: [&[Posting]; 4], mut visit: impl FnMut(Posting)) {
@@ -93,7 +124,7 @@ fn votes_for_sample(
     pos: usize,
     current: usize,
     clips: &[ClipView<'_>],
-    index: &Index,
+    query: &QueryIndex<'_>,
     step: f64,
     stats: &mut MatchingStats,
 ) -> BTreeSet<Vote> {
@@ -103,20 +134,9 @@ fn votes_for_sample(
     for transform in VisualTransform::ALL {
         let blocks = blocks.oriented(transform);
         let mut frame = None;
-        let lists = blocks.keys().map(|key| {
-            let Some(bucket) = index.get(&key) else {
-                return &[][..];
-            };
-            let bucket = prefix(bucket, current);
-            if bucket.len() > MAX_POSTINGS {
-                stats.suppressed_lookups += 1;
-                &[][..]
-            } else {
-                bucket
-            }
-        });
+        let lists = blocks.keys().map(|key| query.lookup(key, stats));
         unique_postings(lists, |(other, pos)| {
-            if clips[current].path == clips[other].path {
+            if !query.eligible[other] {
                 return;
             }
             stats.posting_candidates += 1;
@@ -177,11 +197,12 @@ pub(super) fn search(
         stage.start(clip.path);
         let mut stats = MatchingStats::default();
         let started = Instant::now();
+        let query = QueryIndex::new(&index, &views, current);
         let mut votes = BTreeMap::<Vote, usize>::new();
         for i in 0..clip.samples.len() {
             if clip.informative[i] {
                 stats.query_samples += 1;
-                for vote in votes_for_sample(i, current, &views, &index, step, &mut stats) {
+                for vote in votes_for_sample(i, current, &views, &query, step, &mut stats) {
                     *votes.entry(vote).or_default() += 1;
                 }
             }
@@ -242,6 +263,33 @@ mod tests {
     }
 
     #[test]
+    fn query_index_preserves_overflow_and_same_path_exclusion() {
+        let make = |path: &str| Clip {
+            path: path.into(),
+            duration: 1.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: vec![],
+        };
+        let clips = [make("a"), make("b"), make("a"), make("c")];
+        let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, 4, 4)).collect();
+        let mut index = Index::new();
+        index.insert(0x3fff, vec![(0, 0); MAX_POSTINGS + 1]);
+        index.insert(0, vec![(0, 0), (1, 0), (2, 0), (3, 0)]);
+        let query = QueryIndex::new(&index, &views, 2);
+        let mut stats = MatchingStats::default();
+        assert_eq!(query.eligible, vec![false, true, false, true]);
+        assert_eq!(query.lookup(0, &mut stats), &[(0, 0), (1, 0)]);
+        assert!(query.lookup(0x3fff, &mut stats).is_empty());
+        assert_eq!(stats.suppressed_lookups, 1);
+        assert!(query.lookup(1, &mut stats).is_empty());
+        assert_eq!(stats.suppressed_lookups, 1);
+        let first = QueryIndex::new(&index, &views, 0);
+        assert!(first.lookup(0x3fff, &mut stats).is_empty());
+        assert_eq!(stats.suppressed_lookups, 1);
+    }
+
+    #[test]
     fn sorted_union_visits_each_posting_once() {
         let a = [(0, 0), (1, 2), (4, 3)];
         let b = [(0, 0), (1, 1), (4, 3)];
@@ -275,10 +323,11 @@ mod tests {
         let mut old_suppressed = 0;
         let mut new_stats = MatchingStats::default();
         for (i, clip) in views.iter().enumerate() {
+            let query = QueryIndex::new(&full, &views, i);
             for (pos, sample) in clip.samples.iter().enumerate().step_by(17) {
                 assert_eq!(
                     vote_sample(sample, clip.path, &views, &old, 0.25, &mut old_suppressed),
-                    votes_for_sample(pos, i, &views, &full, 0.25, &mut new_stats)
+                    votes_for_sample(pos, i, &views, &query, 0.25, &mut new_stats)
                 );
             }
             insert(&mut old, i, clip);
@@ -373,6 +422,7 @@ mod tests {
         let mut suppressed = 0;
         let mut stats = MatchingStats::default();
         for (i, clip) in views.iter().enumerate() {
+            let query = QueryIndex::new(&full, &views, i);
             let sample = clip.samples[0];
             let expected = vote_sample(sample, clip.path, &views, &old, 0.25, &mut suppressed);
             if i == 1 {
@@ -380,7 +430,7 @@ mod tests {
             }
             assert_eq!(
                 expected,
-                votes_for_sample(0, i, &views, &full, 0.25, &mut stats)
+                votes_for_sample(0, i, &views, &query, 0.25, &mut stats)
             );
             insert(&mut old, i, clip);
         }
@@ -404,7 +454,8 @@ mod tests {
         insert(&mut index, 0, &views[0]);
         let mut stats = MatchingStats::default();
         assert_eq!(keys(&frame), keys(&shifted));
-        assert!(votes_for_sample(0, 1, &views, &index, 0.25, &mut stats).is_empty());
+        let query = QueryIndex::new(&index, &views, 1);
+        assert!(votes_for_sample(0, 1, &views, &query, 0.25, &mut stats).is_empty());
         assert!(stats.posting_candidates > 0);
         assert_eq!(stats.posting_candidates, stats.lower_bound_rejections);
         assert_eq!(stats.rgb_comparisons, 0);
