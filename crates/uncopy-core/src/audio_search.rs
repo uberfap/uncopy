@@ -486,7 +486,10 @@ fn verify_runs(
         |start: usize, last: usize, support: usize, pattern_count: usize, result: &mut Vec<Run>| {
             let frames = last - start + 1;
             let dense = support >= MIN_RUN && support * 4 >= frames * 3 && pattern_count >= 4;
-            let sparse = if signal_aware && support >= 10 && frames >= 12 && pattern_count >= 5
+            let sparse = if signal_aware
+                && support >= 10
+                && frames >= 12
+                && pattern_count >= 5
                 && support * 2 >= frames
             {
                 let right_start = (start as i64 + i64::from(offset)) as usize;
@@ -681,17 +684,19 @@ fn retrieve(
                     .chunks(chunk_size)
                     .map(|chunk| {
                         let verify_one = &verify_one;
-                        scope.spawn(move || {
-                            chunk.iter().flat_map(verify_one).collect::<Vec<_>>()
-                        })
+                        scope.spawn(move || chunk.iter().flat_map(verify_one).collect::<Vec<_>>())
                     })
                     .collect();
                 for handle in handles {
-                    report.matches.extend(handle.join().expect("verification worker"));
+                    report
+                        .matches
+                        .extend(handle.join().expect("verification worker"));
                 }
             });
         } else {
-            report.matches.extend(hypotheses.iter().flat_map(verify_one));
+            report
+                .matches
+                .extend(hypotheses.iter().flat_map(verify_one));
         }
         verification_time += started.elapsed();
         emit(
@@ -966,10 +971,18 @@ fn apply_reporting_filters(report: &mut AudioSearchReport) {
                     let k = &report.matches[j];
                     let other = k.right_start_seconds - k.left_start_seconds;
                     (offset - other).abs() <= HOP as f64 / RATE as f64 + 1e-8
-                        && overlap(m.left_start_seconds, m.duration_seconds,
-                            k.left_start_seconds, k.duration_seconds) >= 0.90 * m.duration_seconds
-                        && overlap(m.right_start_seconds, m.duration_seconds,
-                            k.right_start_seconds, k.duration_seconds) >= 0.90 * m.duration_seconds
+                        && overlap(
+                            m.left_start_seconds,
+                            m.duration_seconds,
+                            k.left_start_seconds,
+                            k.duration_seconds,
+                        ) >= 0.90 * m.duration_seconds
+                        && overlap(
+                            m.right_start_seconds,
+                            m.duration_seconds,
+                            k.right_start_seconds,
+                            k.duration_seconds,
+                        ) >= 0.90 * m.duration_seconds
                 });
             if redundant {
                 keep[i] = false;
