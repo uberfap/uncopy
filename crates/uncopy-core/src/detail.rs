@@ -172,7 +172,9 @@ fn gradient_metrics(a: &[u8], b: &[u8]) -> (f64, Option<f64>) {
         .sum::<u64>() as f64
         / BYTES as f64;
     let luma = |v: &[u8]| {
-        v.chunks_exact(3)
+        v.as_chunks::<3>()
+            .0
+            .iter()
             .map(|p| 77 * i64::from(p[0]) + 150 * i64::from(p[1]) + 29 * i64::from(p[2]))
             .collect::<Vec<_>>()
     };

@@ -2585,4 +2585,22 @@ fn native_detail_verifies_identical_video_frames() {
     assert!(detail.baseline_cosine.unwrap() > 0.99);
     assert!(detail.baseline.iter().all(|s| s.rgb_mae == 0.0));
     assert!(detail.trials.is_empty());
+    let json = root.join("evidence.json");
+    let sidecar = root.join("detail.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args(["find-excerpts", "--json-report"])
+        .arg(&json)
+        .arg("--detail-report")
+        .arg(&sidecar)
+        .arg(root.join("detail-a.mp4"))
+        .arg(root.join("detail-b.mp4"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let evidence = std::fs::read_to_string(json).unwrap();
+    let detail = std::fs::read_to_string(sidecar).unwrap();
+    assert!(evidence.contains("\"matches\":["));
+    assert!(detail.contains("\"selection\":\"highest_ranked_per_direct_pair\""));
+    assert!(detail.contains("\"match_index\":0"));
+    assert!(detail.contains("\"complete\":true"));
 }
