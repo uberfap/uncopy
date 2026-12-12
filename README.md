@@ -503,31 +503,26 @@ timestamp handling), not a guarantee of detecting every malformed source
 timestamp. It is not a general repair or corruption-concealment mode.
 A fresh affected file may require two decodes; old valid entries do not.
 
-### Hierarchical posting retrieval and native logs
+### Flat band ownership and native logs
 
-Each ordinary matching band keeps its original chronological cap and
-overflow sentinel. Its capped postings are spatially partitioned into a
-bounding tree. The L1 distance from a query descriptor to the node's
-component-wise min/max box is a lower bound for every member, and hence
-for every original RGB distance. Nodes with a bound strictly greater
-than the existing threshold are skipped in their entirety. Surviving
-historically eligible postings are deduplicated and checked using the
-original descriptor and full RGB distance. Matching thresholds, cadence,
-cache format, and common-bucket suppression semantics are unchanged.
-Experimental crop, overlay, and rate retrieval still use their original
-indexes.
+Ordinary matching uses the original chronological capped band postings.
+An eligible posting is owned by its first matching unsuppressed band:
+a later band can skip it when its stored key agrees with that earlier
+active band. Since the earlier historical prefix has not overflowed,
+that posting must be present in it. The union is exact without merging
+or sorting posting lists, and each eligible unique posting still receives
+the original descriptor and RGB checks. Suppression, sampling, cache
+format, and matching thresholds remain unchanged. Experimental crop,
+overlay, and rate retrieval still use their original indexes.
 
-New counters distinguish tree nodes tested/pruned, band memberships
-skipped by pruned nodes, memberships visited in leaves, and unique
-eligible postings reached after pruning. Memberships can include future
-or same-file entries and entries in multiple bands; they are not unique
-candidates, and should not be added to the old posting count. The
-`posting_candidates` counter now counts unique eligible postings reached
-after tree pruning. Individual lower-bound rejections and actual RGB
-comparisons partition that count. Compare RGB/offset/suppression counts
-and final evidence for parity with older builds. Index and view buffer
-estimates exclude map overhead, temporary build allocations, worker
-votes, fingerprints and total process memory.
+The alpha.9 tree experiment was slower on the benchmark library despite
+pruning many postings. Flat retrieval restores the alpha.8 meaning of
+posting_candidates (unique eligible postings before descriptor rejection).
+The tree counters remain in schema 1 with zero values for flat retrieval.
+Band membership counts include same-file entries, while unique posting
+counts exclude same-file entries. Buffer estimates exclude hash map
+overhead, worker votes, fingerprints and total process memory.
+The new flat scan still needs real-library performance validation.
 
 The decode display resets per-file positions at each FFmpeg attempt and
 tracks cumulative positive timestamp advances and sampled frames across

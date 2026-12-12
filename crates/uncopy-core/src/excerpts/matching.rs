@@ -2,9 +2,6 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-mod tree;
-use tree::Bucket;
-
 #[derive(Debug, Default)]
 pub struct MatchingStats {
     pub sampling_hz: u32,
@@ -12,15 +9,20 @@ pub struct MatchingStats {
     pub query_time: Duration,
     pub query_samples: u64,
     pub rgb_comparisons: u64,
-    /// Unique eligible postings reached after tree pruning.
+    /// Unique eligible postings across unsuppressed bands, before descriptor filtering.
     pub posting_candidates: u64,
+    /// Legacy tree telemetry, zero for flat retrieval.
     pub tree_nodes_tested: u64,
     pub tree_nodes_pruned: u64,
     /// Band memberships skipped by disjoint pruned nodes; includes future
     /// and duplicate memberships, not an exact unique-candidate count.
     pub tree_pruned_memberships: u64,
     pub tree_leaf_memberships: u64,
-    /// Estimated tree/posting buffers, excluding hash table overhead.
+    /// Band memberships in historically eligible, unsuppressed prefixes.
+    pub band_memberships: u64,
+    /// Memberships owned by an earlier eligible band, skipped without a descriptor check.
+    pub duplicate_band_memberships: u64,
+    /// Estimated posting buffers, excluding hash table overhead.
     pub index_bytes: usize,
     /// Estimated sample reference, contrast and descriptor view buffers.
     pub view_bytes: usize,
@@ -38,14 +40,44 @@ impl MatchingStats {
         self.tree_nodes_pruned += other.tree_nodes_pruned;
         self.tree_pruned_memberships += other.tree_pruned_memberships;
         self.tree_leaf_memberships += other.tree_leaf_memberships;
+        self.band_memberships += other.band_memberships;
+        self.duplicate_band_memberships += other.duplicate_band_memberships;
         self.lower_bound_rejections += other.lower_bound_rejections;
         self.offset_candidates += other.offset_candidates;
         self.suppressed_lookups += other.suppressed_lookups;
     }
 }
 
+#[derive(Clone, Copy)]
+struct BandPosting {
+    posting: Posting,
+    keys: [u16; 4],
+}
+
+type BandIndex = HashMap<u16, Vec<BandPosting>>;
+
+fn insert_band(index: &mut BandIndex, current: usize, clip: &ClipView<'_>) {
+    for (pos, blocks) in clip.blocks.iter().enumerate() {
+        if clip.informative[pos] {
+            let keys = blocks.keys();
+            let entry = BandPosting {
+                posting: (current, pos),
+                keys,
+            };
+            for key in keys {
+                let bucket = index.entry(key).or_default();
+                if bucket.len() <= MAX_POSTINGS {
+                    bucket.push(entry);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 type Index = HashMap<u16, Vec<Posting>>;
 
+#[cfg(test)]
 fn insert(index: &mut Index, current: usize, clip: &ClipView<'_>) {
     for (pos, blocks) in clip.blocks.iter().enumerate() {
         if clip.informative[pos] {
@@ -59,52 +91,70 @@ fn insert(index: &mut Index, current: usize, clip: &ClipView<'_>) {
     }
 }
 
-type TreeIndex = HashMap<u16, Bucket>;
-
-fn build_index(index: Index, clips: &[ClipView<'_>], jobs: usize) -> TreeIndex {
-    parallel_map(index.into_iter().collect(), jobs, |(key, postings)| {
-        (key, Bucket::new(postings, clips))
-    })
-    .into_iter()
-    .collect()
-}
-
 #[cfg(test)]
 fn prefix(bucket: &[Posting], current: usize) -> &[Posting] {
     &bucket[..bucket.partition_point(|&(clip, _)| clip < current)]
+}
+
+// A posting belongs to the first unsuppressed matching band. If it is
+// present in a later prefix, then any matching earlier unsuppressed band
+// must contain it: that historical prefix has not exceeded MAX_POSTINGS.
+// This avoids both a sorted union and per-query visited-set allocation.
+fn unique_postings(
+    lists: [&[BandPosting]; 4],
+    keys: [u16; 4],
+    mut visit: impl FnMut(Posting),
+) -> u64 {
+    let active = lists.map(|list| !list.is_empty());
+    let mut duplicates = 0;
+    for (band, list) in lists.into_iter().enumerate() {
+        for entry in list {
+            if (0..band).any(|prior| active[prior] && entry.keys[prior] == keys[prior]) {
+                duplicates += 1;
+            } else {
+                visit(entry.posting);
+            }
+        }
+    }
+    duplicates
 }
 
 fn votes_for_sample(
     pos: usize,
     current: usize,
     clips: &[ClipView<'_>],
-    index: &TreeIndex,
+    index: &BandIndex,
     step: f64,
     stats: &mut MatchingStats,
 ) -> BTreeSet<Vote> {
     let mut voted = BTreeSet::new();
     let sample = clips[current].samples[pos];
     let blocks = clips[current].blocks[pos];
-    let mut postings = Vec::new();
     for transform in VisualTransform::ALL {
         let blocks = blocks.oriented(transform);
+        let keys = blocks.keys();
         let mut frame = None;
-        postings.clear();
-        for key in blocks.keys() {
-            if let Some(bucket) = index.get(&key) {
-                bucket.search(current, &blocks, &mut postings, stats);
+        let lists = keys.map(|key| {
+            let Some(bucket) = index.get(&key) else {
+                return &[][..];
+            };
+            let end = bucket.partition_point(|entry| entry.posting.0 < current);
+            if end > MAX_POSTINGS {
+                stats.suppressed_lookups += 1;
+                &[][..]
+            } else {
+                &bucket[..end]
             }
-        }
-        postings.sort_unstable();
-        postings.dedup();
-        for &(other, pos) in &postings {
+        });
+        stats.band_memberships += lists.iter().map(|list| list.len() as u64).sum::<u64>();
+        let duplicates = unique_postings(lists, keys, |(other, pos)| {
             if clips[current].path == clips[other].path {
-                continue;
+                return;
             }
             stats.posting_candidates += 1;
             if blocks.lower_bound(&clips[other].blocks[pos]) > MAX_DISTANCE {
                 stats.lower_bound_rejections += 1;
-                continue;
+                return;
             }
             let target = &clips[other].samples[pos];
             let frame = frame.get_or_insert_with(|| transform.apply(&sample.frame));
@@ -113,7 +163,8 @@ fn votes_for_sample(
                 let bin = ((target.time - sample.time) / step).round() as i64;
                 voted.insert((other, transform, bin));
             }
-        }
+        });
+        stats.duplicate_band_memberships += duplicates;
     }
     voted
 }
@@ -132,13 +183,18 @@ pub(super) fn search(
         .iter()
         .map(|clip| ClipView::new(clip, hz, decoded_hz))
         .collect();
-    let mut index = Index::new();
+    let mut index = BandIndex::new();
     for (current, clip) in views.iter().enumerate() {
-        insert(&mut index, current, clip);
+        insert_band(&mut index, current, clip);
     }
-    let index = build_index(index, &views, jobs);
+    for bucket in index.values_mut() {
+        bucket.shrink_to_fit();
+    }
     let mut stats = MatchingStats {
-        index_bytes: index.values().map(Bucket::bytes).sum(),
+        index_bytes: index
+            .values()
+            .map(|bucket| bucket.capacity() * std::mem::size_of::<BandPosting>())
+            .sum(),
         view_bytes: views
             .iter()
             .map(|v| {
@@ -204,6 +260,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn band_ownership_falls_back_when_earlier_band_is_suppressed() {
+        let keys = [0, 4096, 8192, 12288];
+        let entry = BandPosting {
+            posting: (0, 0),
+            keys,
+        };
+        let bucket = [entry];
+        let mut seen = Vec::new();
+        assert_eq!(
+            unique_postings([&bucket, &bucket, &bucket, &bucket], keys, |p| seen.push(p)),
+            3
+        );
+        assert_eq!(seen, vec![(0, 0)]);
+        seen.clear();
+        assert_eq!(
+            unique_postings([&[], &bucket, &[], &bucket], keys, |p| seen.push(p)),
+            1
+        );
+        assert_eq!(seen, vec![(0, 0)]);
+    }
+
+    #[test]
     fn prefix_keeps_the_original_overflow_boundary() {
         let mut bucket = vec![(0, 0); MAX_POSTINGS - 1];
         bucket.push((1, 0));
@@ -229,11 +307,10 @@ mod tests {
         };
         let clips = [make("a", MAX_POSTINGS + 4), make("b", 48), make("c", 53)];
         let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, 4, 4)).collect();
-        let mut full = Index::new();
+        let mut full = BandIndex::new();
         for (i, clip) in views.iter().enumerate() {
-            insert(&mut full, i, clip);
+            insert_band(&mut full, i, clip);
         }
-        let full = build_index(full, &views, 1);
         let mut old = Index::new();
         let mut old_suppressed = 0;
         let mut new_stats = MatchingStats::default();
@@ -328,11 +405,10 @@ mod tests {
             make("d", 16),
         ];
         let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, 4, 4)).collect();
-        let mut full = Index::new();
+        let mut full = BandIndex::new();
         for (i, clip) in views.iter().enumerate() {
-            insert(&mut full, i, clip);
+            insert_band(&mut full, i, clip);
         }
-        let full = build_index(full, &views, 1);
         let mut old = Index::new();
         let mut suppressed = 0;
         let mut stats = MatchingStats::default();
@@ -364,15 +440,14 @@ mod tests {
         };
         let clips = [make("a", frame), make("b", shifted)];
         let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, 4, 4)).collect();
-        let mut index = Index::new();
-        insert(&mut index, 0, &views[0]);
-        let index = build_index(index, &views, 1);
+        let mut index = BandIndex::new();
+        insert_band(&mut index, 0, &views[0]);
         let mut stats = MatchingStats::default();
         assert_eq!(keys(&frame), keys(&shifted));
         assert!(votes_for_sample(0, 1, &views, &index, 0.25, &mut stats).is_empty());
-        assert!(stats.tree_pruned_memberships > 0);
-        assert_eq!(stats.posting_candidates, 0);
-        assert_eq!(stats.tree_leaf_memberships, 0);
+        assert!(stats.duplicate_band_memberships > 0);
+        assert!(stats.posting_candidates > 0);
+        assert_eq!(stats.lower_bound_rejections, stats.posting_candidates);
         assert_eq!(stats.rgb_comparisons, 0);
     }
 }

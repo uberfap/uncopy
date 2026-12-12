@@ -298,7 +298,7 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
         }
         write!(
             out,
-            "{{\"sampling_hz\":{},\"index_seconds\":{},\"query_seconds\":{},\"query_samples\":{},\"posting_candidates\":{},\"tree_nodes_tested\":{},\"tree_nodes_pruned\":{},\"tree_pruned_memberships\":{},\"tree_leaf_memberships\":{},\"index_bytes\":{},\"view_bytes\":{},\"lower_bound_rejections\":{},\"rgb_comparisons\":{},\"offset_candidates\":{},\"suppressed_lookups\":{}}}",
+            "{{\"sampling_hz\":{},\"index_seconds\":{},\"query_seconds\":{},\"query_samples\":{},\"posting_candidates\":{},\"tree_nodes_tested\":{},\"tree_nodes_pruned\":{},\"tree_pruned_memberships\":{},\"tree_leaf_memberships\":{},\"band_memberships\":{},\"duplicate_band_memberships\":{},\"index_bytes\":{},\"view_bytes\":{},\"lower_bound_rejections\":{},\"rgb_comparisons\":{},\"offset_candidates\":{},\"suppressed_lookups\":{}}}",
             pass.sampling_hz,
             number(pass.index_time.as_secs_f64()),
             number(pass.query_time.as_secs_f64()),
@@ -308,6 +308,8 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
             pass.tree_nodes_pruned,
             pass.tree_pruned_memberships,
             pass.tree_leaf_memberships,
+            pass.band_memberships,
+            pass.duplicate_band_memberships,
             pass.index_bytes,
             pass.view_bytes,
             pass.lower_bound_rejections,
