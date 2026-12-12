@@ -454,6 +454,30 @@ uses ASCII to avoid common Windows code-page mojibake; file paths may
 still contain Unicode. No persistent index or evidence acceptance
 change is introduced.
 
+### Experimental micro-excerpt detection
+
+`--sampling micro` retains both ordinary dense passes and enables an extra
+short-support policy in the 8 Hz ordinary visual matcher. This can discover
+sub-second clips with four to seven distinct aligned samples, rather than
+the ordinary eight-sample minimum. Only pairs with a source duration at
+most two seconds are eligible for the reduced three-vote threshold. A short
+run must cover at least 90% of a source of at most two seconds, have no
+adjacent timestamp gap greater than 1.5 sample steps on either side, pass
+the ordinary contrast/change and density requirements, and have every
+aligned RGB mean error at most 10/255. Adjacent spatial-cell motion must
+have mean change at least 4/255 and relative disagreement at most 0.25.
+Extra low-vote offsets cannot emit ordinary eight-or-more-sample runs.
+
+This is opt-in and reuses dense fingerprints. It does not relax ordinary
+dense/standard scans, enable low-support overlay/rate search, guarantee
+half-second detection, recover suppressed postings, or certify duplicates.
+The thresholds are conservative engineering heuristics, not calibrated
+accuracy guarantees. Review all short evidence before acting.
+
+```sh
+uncopy find-excerpts --sampling micro --summary --json-report micro.json ./Videos
+```
+
 ### Incomplete inputs and alignment review
 
 The decoder now reports the specific failure (missing or invalid timestamp,

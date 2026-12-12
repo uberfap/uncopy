@@ -205,6 +205,8 @@ pub enum ExcerptSampling {
     Standard,
     /// Target 8 Hz for all files, including short intervals in longer files.
     Dense,
+    /// Dense sampling with experimental, stricter sub-second verification.
+    Micro,
 }
 
 impl ExcerptSampling {
@@ -212,7 +214,7 @@ impl ExcerptSampling {
         match self {
             Self::Adaptive if shortest < SHORT_CLIP_SECONDS => DENSE_HZ,
             Self::Adaptive | Self::Standard => STANDARD_HZ,
-            Self::Dense => DENSE_HZ,
+            Self::Dense | Self::Micro => DENSE_HZ,
         }
     }
 }
@@ -833,7 +835,15 @@ pub fn scan_excerpts_with_decoder(
             clips.len(),
             execution.progress,
         );
-        matching::search(&clips, hz, decoded_hz, jobs, &mut report, &stage);
+        matching::search(
+            &clips,
+            hz,
+            decoded_hz,
+            jobs,
+            options.sampling == ExcerptSampling::Micro && hz == DENSE_HZ,
+            &mut report,
+            &stage,
+        );
         report.metrics.stages.push(stage.finish());
     }
     if options.overlay_search {
@@ -947,7 +957,25 @@ fn verify(
     offset: f64,
     sampling_hz: u32,
 ) -> Vec<IntervalMatch> {
-    verify_mode(left, right, transform, offset, sampling_hz, false)
+    verify_mode(
+        left,
+        right,
+        transform,
+        offset,
+        sampling_hz,
+        VerifyMode::Ordinary,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VerifyMode {
+    Ordinary,
+    Overlay,
+    Micro,
+}
+
+fn micro_pair(left: &ClipView<'_>, right: &ClipView<'_>) -> bool {
+    left.duration.min(right.duration) <= 2.0
 }
 
 fn verify_mode(
@@ -956,8 +984,9 @@ fn verify_mode(
     transform: VisualTransform,
     offset: f64,
     sampling_hz: u32,
-    overlay_search: bool,
+    mode: VerifyMode,
 ) -> Vec<IntervalMatch> {
+    let overlay_search = mode == VerifyMode::Overlay;
     let step = 1.0 / f64::from(sampling_hz);
     let mut matches = Vec::new();
     let mut run: Vec<(usize, usize)> = Vec::new();
@@ -1033,7 +1062,7 @@ fn verify_mode(
                     &run,
                     &mut matches,
                     sampling_hz,
-                    overlay_search,
+                    mode,
                 );
                 run.clear();
             }
@@ -1047,7 +1076,7 @@ fn verify_mode(
         &run,
         &mut matches,
         sampling_hz,
-        overlay_search,
+        mode,
     );
     matches
 }
@@ -1069,12 +1098,18 @@ fn finish_run(
     run: &[(usize, usize)],
     matches: &mut Vec<IntervalMatch>,
     sampling_hz: u32,
-    overlay_search: bool,
+    mode: VerifyMode,
 ) {
+    let overlay_search = mode == VerifyMode::Overlay;
     let step = 1.0 / f64::from(sampling_hz);
     // Require temporal change as well as spatial contrast. Repeated static
     // slides and black screens are not sufficient matching evidence.
-    if run.len() < 8 {
+    if run.len() < 8
+        && (mode != VerifyMode::Micro
+            || sampling_hz != DENSE_HZ
+            || run.len() < 4
+            || !micro_pair(left, right))
+    {
         return;
     }
     let (a, b) = run[0];
@@ -1101,6 +1136,30 @@ fn finish_run(
         .max(right_interval.end_seconds - right_interval.start_seconds);
     if run.len() as f64 * step < 0.75 * span {
         return;
+    }
+    if run.len() < 8 {
+        // Short evidence must cover almost all of a genuinely short source.
+        // Do not admit isolated short hits between two longer files.
+        let covers_short = (left.duration <= 2.0 && left_interval.coverage >= 0.9)
+            || (right.duration <= 2.0 && right_interval.coverage >= 0.9);
+        if !covers_short
+            || run.windows(2).any(|p| {
+                left.samples[p[1].0].time - left.samples[p[0].0].time > 1.5 * step
+                    || right.samples[p[1].1].time - right.samples[p[0].1].time > 1.5 * step
+            })
+            || run.iter().any(|&(i, j)| {
+                distance(
+                    &transform.apply(&left.samples[i].frame),
+                    &right.samples[j].frame,
+                ) > 10 * BYTES as u32
+            })
+        {
+            return;
+        }
+        let motion = descriptor::motion(left, right, transform, run);
+        if motion.mean_change < 4.0 || motion.relative_error.is_none_or(|error| error > 0.25) {
+            return;
+        }
     }
     let mut offsets: Vec<_> = run
         .iter()
@@ -1390,6 +1449,7 @@ mod tests {
         assert_eq!(ExcerptSampling::Adaptive.rate(f64::INFINITY), 4);
         assert_eq!(ExcerptSampling::Standard.rate(1.0), 4);
         assert_eq!(ExcerptSampling::Dense.rate(1200.0), 8);
+        assert_eq!(ExcerptSampling::Micro.rate(1200.0), 8);
     }
 
     #[test]
