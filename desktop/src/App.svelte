@@ -35,8 +35,9 @@
   let source = $state(""), revision = $state(0), saving = $state(false), dirty = $state(false);
   let status = $state(""), importPending = $state<Session | null>(null);
   let exportedUnsaved = $state(false), discardPending = $state(false);
-  let currentPair = $derived(report && match ? pairFor(report, match) : -1);
+  let editGeneration = 0;
   let match = $derived(report?.matches[selected]);
+  let currentPair = $derived(report && match ? pairFor(report, match) : -1);
   let pairs = $derived(
     report?.pairs.filter((p) =>
       p.search.toLowerCase().includes(query.trim().toLowerCase()),
@@ -64,7 +65,7 @@
     let dispose: (() => void) | undefined;
     let stopped = false;
     getCurrentWindow().onCloseRequested(event => {
-      if (saving || dirty || loading) {
+      if (saving || dirty || loading || discardPending) {
         event.preventDefault();
         error = saving || loading ? "Finish the current operation before closing." : "Unsaved review changes. Retry saving or export them before closing.";
       }
@@ -85,7 +86,7 @@
     notes = false;
   }
   function choose(index: number) {
-    if (loading || importPending || selected === index) return;
+    if (loading || importPending || discardPending || selected === index) return;
     selected = index;
     position = 0.5;
     notes = false;
@@ -93,6 +94,7 @@
   }
   function changed() {
     dirty = true;
+    editGeneration++;
     exportedUnsaved = false;
     void persist();
   }
@@ -169,7 +171,7 @@
     }
   }
   function save(change: Decision) {
-    if (!match || loading || importPending) return;
+    if (!match || loading || importPending || discardPending) return;
     if (change.verdict === "confirmed" && currentPair in unrelated) {
       error = "Undo the unrelated-pair label before confirming an alignment.";
       return;
@@ -182,7 +184,7 @@
     changed();
   }
   function togglePair() {
-    if (!pair || currentPair < 0 || loading || importPending) return;
+    if (!pair || currentPair < 0 || loading || importPending || discardPending) return;
     if (currentPair in unrelated) {
       const next = { ...unrelated };
       delete next[currentPair];
@@ -217,10 +219,11 @@
   }
   async function exportFile() {
     if (!report) return;
+    const generation = editGeneration;
     try {
       if (await invoke<boolean>("export_reviews", { data: portableReview(snapshot(), report, source) })) {
         status = "Portable review exported";
-        if (dirty && !saving) exportedUnsaved = true;
+        if (dirty && !saving && generation === editGeneration) exportedUnsaved = true;
       }
     } catch (e) {
       error = String(e);
@@ -290,7 +293,7 @@
     {#if report}
       <div class="session-status" role="status">
         {saving ? "Saving review…" : dirty ? "Unsaved review" : status}
-        {#if dirty && !saving}<button onclick={persist}>Retry save</button>
+        {#if dirty && !saving && !discardPending}<button onclick={persist}>Retry save</button>
           {#if exportedUnsaved}<button onclick={() => discardPending = true}>Discard exported unsaved changes</button>{/if}
         {/if}
       </div>
@@ -416,11 +419,11 @@
         {#if currentPair in unrelated}
           <div class="details">
             <b>Unrelated pair</b>
-            <textarea disabled={loading || !!importPending} aria-label="Pair review note" placeholder="Why these files are unrelated" value={unrelated[currentPair]} oninput={e => { unrelated = { ...unrelated, [currentPair]: e.currentTarget.value }; changed(); }}></textarea>
+            <textarea disabled={loading || !!importPending || discardPending} aria-label="Pair review note" placeholder="Why these files are unrelated" value={unrelated[currentPair]} oninput={e => { unrelated = { ...unrelated, [currentPair]: e.currentTarget.value }; changed(); }}></textarea>
           </div>
         {/if}
         {#if notes}<textarea
-            disabled={loading || !!importPending}
+            disabled={loading || !!importPending || discardPending}
             placeholder="Note about this alignment"
             value={decisions[selected]?.note ?? ""}
             oninput={(e) => save({ note: e.currentTarget.value })}
@@ -432,7 +435,7 @@
             ? "View note"
             : "Add note"}
         </button>
-        <button disabled={loading || !!importPending} onclick={togglePair}>{currentPair in unrelated ? "Undo unrelated pair" : "Mark pair unrelated"}</button>
+        <button disabled={loading || !!importPending || discardPending} onclick={togglePair}>{currentPair in unrelated ? "Undo unrelated pair" : "Mark pair unrelated"}</button>
         <div class="spacer"></div>
         {#each (["false_positive", "uncertain", "confirmed"] as Verdict[]) as verdict}
           {@const active = decisions[selected]?.verdict === verdict}
@@ -440,7 +443,7 @@
             class:primary={active ||
               (!decisions[selected]?.verdict && verdict === "confirmed")}
             aria-pressed={active}
-            disabled={loading || !!importPending || (verdict === "confirmed" && currentPair in unrelated)}
+            disabled={loading || !!importPending || discardPending || (verdict === "confirmed" && currentPair in unrelated)}
             onclick={() => save({ verdict: active ? undefined : verdict })}
           >
             {#if active}<Check size={16} />{/if}{label(verdict)}
