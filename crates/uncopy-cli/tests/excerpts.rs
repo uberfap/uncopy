@@ -2463,6 +2463,9 @@ fn filter_graph_reinitialization_preserves_timestamps_and_cache() {
         assert!(output.status.success(), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stdout).contains("Timeline-preserving decodes: 2"));
         let evidence = std::fs::read_to_string(root.join("recovered.json")).unwrap();
-        assert!(evidence.contains("\"timeline_recovered\":[\""));
+        let recovered = evidence.split_once("\"timeline_recovered\":[").unwrap().1;
+        let recovered = recovered.split_once(']').unwrap().0;
+        assert!(recovered.contains("a-change.mkv"));
+        assert!(recovered.contains("b-copy.mkv"));
     }
 }
