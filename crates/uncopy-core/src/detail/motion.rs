@@ -173,7 +173,7 @@ pub fn verify_local_motion(
     cache: &DetailFrameCache,
 ) -> LocalMotionEvidence {
     let geometry = detail.spatial.as_ref().map_or(IDENTITY, |s| s.geometry);
-    let offset = detail.chosen_trial.map_or(0.0, |i| detail.trials[i].offset_seconds);
+    let offset = detail.chosen_trial.and_then(|i| detail.trials.get(i)).map_or(0.0, |t| t.offset_seconds);
     let mut result = LocalMotionEvidence {
         geometry,
         right_offset_seconds: offset,
@@ -184,6 +184,10 @@ pub fn verify_local_motion(
         corrected_informative: 0,
         issue: None,
     };
+    if geometry.dx.unsigned_abs() > 4 || geometry.dy.unsigned_abs() > 4 || ![96, 100, 104].contains(&geometry.scale_percent) || !offset.is_finite() || detail.chosen_trial.is_some_and(|i| i >= detail.trials.len()) {
+        result.issue = Some("invalid fixed motion correction".into());
+        return result;
+    }
     if m.overlay.is_some() || m.sampling_hz == 0 || !right_duration.is_finite() || right_duration <= 0.0 {
         result.issue = Some("unsupported motion source".into());
         return result;
