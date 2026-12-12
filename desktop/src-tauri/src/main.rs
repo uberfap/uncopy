@@ -4,6 +4,7 @@
 #[allow(dead_code)] // The legacy GUI uses the fixed-size frame wrapper.
 mod frame;
 #[path = "../../../gui/src/model.rs"]
+#[allow(dead_code)] // The legacy GUI uses the path-based loader.
 mod model;
 
 mod decoder;
