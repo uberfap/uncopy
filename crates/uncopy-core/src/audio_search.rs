@@ -519,7 +519,13 @@ fn retrieve(
     report.indexed_landmarks = index.len();
     report.index_capacity_bytes = index.capacity() * std::mem::size_of::<Posting>();
     report.index_ms = index_started.elapsed().as_millis();
-    emit(progress, AudioStage::Index, clips.len(), clips.len(), index_started);
+    emit(
+        progress,
+        AudioStage::Index,
+        clips.len(),
+        clips.len(),
+        index_started,
+    );
     let search_started = Instant::now();
     emit(progress, AudioStage::Search, 0, clips.len(), search_started);
     let mut verification_time = std::time::Duration::ZERO;
@@ -589,7 +595,13 @@ fn retrieve(
                 }
             }
         }
-        emit(progress, AudioStage::Search, left + 1, clips.len(), search_started);
+        emit(
+            progress,
+            AudioStage::Search,
+            left + 1,
+            clips.len(),
+            search_started,
+        );
     }
     report.search_ms = search_started.elapsed().as_millis();
     report.verification_ms = verification_time.as_millis();
@@ -687,7 +699,13 @@ pub fn scan_audio_intervals_with_progress(
         discovery_started,
     );
     let decode_started = Instant::now();
-    emit(&mut progress, AudioStage::Decode, 0, paths.len(), decode_started);
+    emit(
+        &mut progress,
+        AudioStage::Decode,
+        0,
+        paths.len(),
+        decode_started,
+    );
     let store = cache_dir.and_then(|dir| match cache::Store::open(dir, validation) {
         Ok(store) => Some(store),
         Err(_) => {
@@ -943,7 +961,7 @@ mod tests {
             .collect();
         index.sort_unstable();
         let lookup = PostingLookup::new(&index);
-        for key in 0..=225 << 10 {
+        for key in 0..=(225 << 10) {
             let start = index.partition_point(|p| p.key < key);
             let end = index.partition_point(|p| p.key <= key);
             assert_eq!(lookup.postings(&index, key), &index[start..end]);
