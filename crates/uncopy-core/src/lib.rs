@@ -31,8 +31,9 @@ mod media_process;
 
 pub use audio::compare_audio;
 pub use audio_search::{
-    AudioCacheStats, AudioIntervalMatch, AudioOffsetProbe, AudioSearchReport,
-    probe_audio_alignment, scan_audio_intervals, scan_audio_intervals_cached,
+    AudioCacheStats, AudioIntervalMatch, AudioOffsetProbe, AudioProgress, AudioSearchOptions,
+    AudioSearchReport, AudioStage, probe_audio_alignment, scan_audio_intervals,
+    scan_audio_intervals_cached, scan_audio_intervals_with_progress,
     scan_audio_intervals_with_validation, scan_audio_intervals_with_workers,
 };
 

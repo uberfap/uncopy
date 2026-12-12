@@ -854,3 +854,13 @@ Fast mode is a heuristic and can miss edits that preserve observed metadata.
 Strict validation remains the default. The report identifies the validation
 mode and counts inventory hits and writes. The acoustic fingerprint format
 and existing strict caches are unchanged.
+
+The acoustic CLI now defaults to `--workers 0` (automatic, up to four
+available logical CPUs); explicit worker counts 1–8 remain supported.
+Existing library wrappers preserve their prior serial/explicit-worker
+behavior. Stage progress is written to stderr; `--no-progress` disables it.
+Decode progress counts finalized files, with two-second heartbeats while
+a batch is running. Search progress counts completed query files. ETA is
+a rough file-count estimate, not a media-duration or whole-scan prediction.
+Discovery, index sorting, single expensive queries and rare serial budget
+retries do not provide continuous granular progress. JSON evidence is unchanged.

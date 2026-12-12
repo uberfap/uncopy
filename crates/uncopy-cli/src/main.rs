@@ -111,9 +111,12 @@ enum Command {
         /// Trust matching file metadata for cached fingerprints; may miss source edits.
         #[arg(long, requires = "cache_dir")]
         fast_cache: bool,
-        /// Concurrent audio decode/load workers (1 to 8).
-        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..=8))]
+        /// Concurrent audio decode/load workers (0 = automatic, 1 to 8).
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u16).range(0..=8))]
         workers: u16,
+        /// Disable acoustic stage progress on stderr.
+        #[arg(long)]
+        no_progress: bool,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
@@ -364,6 +367,7 @@ fn main() -> ExitCode {
             cache_dir,
             fast_cache,
             workers,
+            no_progress,
         } => {
             if let Err(error) = reporting::preflight_outputs([json_report.as_deref()]) {
                 eprintln!("uncopy: {error}");
@@ -374,11 +378,42 @@ fn main() -> ExitCode {
             } else {
                 CacheValidation::Strict
             };
-            let report = uncopy_core::scan_audio_intervals_with_validation(
+            let mut last_stage = None;
+            let mut last_update = std::time::Instant::now();
+            let report = uncopy_core::scan_audio_intervals_with_progress(
                 paths,
-                cache_dir.as_deref(),
-                usize::from(workers),
-                validation,
+                uncopy_core::AudioSearchOptions {
+                    cache_dir: cache_dir.as_deref(),
+                    workers: usize::from(workers),
+                    validation,
+                },
+                |event| {
+                    if no_progress {
+                        return;
+                    }
+                    let stage_changed = last_stage != Some(event.stage);
+                    let finished = event.total > 0 && event.completed == event.total;
+                    if stage_changed || finished || last_update.elapsed().as_secs() >= 2 {
+                        last_stage = Some(event.stage);
+                        last_update = std::time::Instant::now();
+                        let eta = if event.completed > 0 && event.completed < event.total {
+                            let seconds = event.elapsed.as_secs_f64()
+                                * (event.total - event.completed) as f64
+                                / event.completed as f64;
+                            format!(" | file-based ETA ~{seconds:.1}s")
+                        } else {
+                            String::new()
+                        };
+                        eprintln!(
+                            "uncopy: audio {:?} {}/{} files | {:.1}s elapsed{}",
+                            event.stage,
+                            event.completed,
+                            event.total,
+                            event.elapsed.as_secs_f64(),
+                            eta
+                        );
+                    }
+                },
             );
             for m in &report.matches {
                 println!("{:?} and {:?}: shared audio candidate", m.left, m.right);

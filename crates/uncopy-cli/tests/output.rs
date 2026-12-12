@@ -132,3 +132,23 @@ fn audio_closed_stdout_preserves_report() {
             .contains("\"audio_evidence_only\":true")
     );
 }
+
+#[test]
+fn audio_progress_can_be_disabled_and_worker_range_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_uncopy"))
+            .arg("find-audio")
+            .args(args)
+            .arg(dir.path())
+            .output()
+            .unwrap()
+    };
+    let normal = run(&["--workers", "0"]);
+    assert!(normal.status.success());
+    assert!(String::from_utf8_lossy(&normal.stderr).contains("audio Discover"));
+    let quiet = run(&["--no-progress", "--workers", "1"]);
+    assert!(quiet.status.success());
+    assert!(quiet.stderr.is_empty());
+    assert!(!run(&["--workers", "9"]).status.success());
+}

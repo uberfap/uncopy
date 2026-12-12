@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 mod cache;
@@ -18,6 +18,7 @@ const WINDOW: usize = 1024;
 const HOP: usize = 512;
 const MAX_FRAMES: usize = 4_000_000;
 const MAX_WORKERS: usize = 8;
+const AUTO_WORKERS: usize = 4;
 const BUDGET_ERROR: &str = "audio fingerprint budget exceeded";
 const MAX_POSTINGS: usize = 128;
 const MAX_OFFSETS: usize = 250_000;
@@ -335,6 +336,50 @@ pub struct AudioSearchReport {
     pub decode_workers: usize,
 }
 
+/// Stage-local progress; counts files, not media duration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioStage {
+    Discover,
+    Decode,
+    Index,
+    Search,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AudioProgress {
+    pub stage: AudioStage,
+    pub completed: usize,
+    pub total: usize,
+    pub elapsed: Duration,
+}
+
+/// A zero worker count selects up to four available logical CPUs.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AudioSearchOptions<'a> {
+    pub cache_dir: Option<&'a Path>,
+    pub workers: usize,
+    pub validation: CacheValidation,
+}
+
+fn emit(
+    progress: &mut impl FnMut(AudioProgress),
+    stage: AudioStage,
+    completed: usize,
+    total: usize,
+    started: Instant,
+) {
+    progress(AudioProgress {
+        stage,
+        completed,
+        total,
+        elapsed: started.elapsed(),
+    });
+}
+
+fn auto_workers(available: usize) -> usize {
+    available.clamp(1, AUTO_WORKERS)
+}
+
 #[derive(Debug)]
 struct Run {
     left: usize,
@@ -418,8 +463,13 @@ fn verify_runs(left: &[Peaks], right: &[Peaks], offset: i32, bridge: bool) -> Ve
     result
 }
 
-fn retrieve(clips: &[(PathBuf, Vec<Peaks>)], report: &mut AudioSearchReport) {
+fn retrieve(
+    clips: &[(PathBuf, Vec<Peaks>)],
+    report: &mut AudioSearchReport,
+    progress: &mut impl FnMut(AudioProgress),
+) {
     let index_started = Instant::now();
+    emit(progress, AudioStage::Index, 0, clips.len(), index_started);
     let mut index = Vec::new();
     for (clip, (_, frames)) in clips.iter().enumerate() {
         for i in 0..frames.len() {
@@ -434,7 +484,9 @@ fn retrieve(clips: &[(PathBuf, Vec<Peaks>)], report: &mut AudioSearchReport) {
     report.indexed_landmarks = index.len();
     report.index_capacity_bytes = index.capacity() * std::mem::size_of::<Posting>();
     report.index_ms = index_started.elapsed().as_millis();
+    emit(progress, AudioStage::Index, clips.len(), clips.len(), index_started);
     let search_started = Instant::now();
+    emit(progress, AudioStage::Search, 0, clips.len(), search_started);
     let mut verification_time = std::time::Duration::ZERO;
     let seconds = |i: usize| i as f64 * HOP as f64 / RATE as f64;
     for (left, (left_path, frames)) in clips.iter().enumerate() {
@@ -496,6 +548,7 @@ fn retrieve(clips: &[(PathBuf, Vec<Peaks>)], report: &mut AudioSearchReport) {
                 }
             }
         }
+        emit(progress, AudioStage::Search, left + 1, clips.len(), search_started);
     }
     report.search_ms = search_started.elapsed().as_millis();
     report.verification_ms = verification_time.as_millis();
@@ -541,8 +594,36 @@ pub fn scan_audio_intervals_with_validation(
     workers: usize,
     validation: CacheValidation,
 ) -> AudioSearchReport {
-    let workers = workers.clamp(1, MAX_WORKERS);
+    scan_audio_intervals_with_progress(
+        roots,
+        AudioSearchOptions {
+            cache_dir,
+            workers: workers.clamp(1, MAX_WORKERS),
+            validation,
+        },
+        |_| {},
+    )
+}
+
+/// Progress callbacks run on the calling thread, never decoder workers.
+/// Decode heartbeats report finalized files; search progress counts queries.
+pub fn scan_audio_intervals_with_progress(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    options: AudioSearchOptions<'_>,
+    mut progress: impl FnMut(AudioProgress),
+) -> AudioSearchReport {
+    let AudioSearchOptions {
+        cache_dir,
+        workers,
+        validation,
+    } = options;
+    let workers = if workers == 0 {
+        auto_workers(std::thread::available_parallelism().map_or(1, usize::from))
+    } else {
+        workers.clamp(1, MAX_WORKERS)
+    };
     let discovery_started = Instant::now();
+    emit(&mut progress, AudioStage::Discover, 0, 0, discovery_started);
     let mut discovery = ScanReport::default();
     let paths: Vec<PathBuf> = discover(roots, audio_media, &mut discovery)
         .into_iter()
@@ -557,7 +638,15 @@ pub fn scan_audio_intervals_with_validation(
         },
         ..Default::default()
     };
+    emit(
+        &mut progress,
+        AudioStage::Discover,
+        paths.len(),
+        paths.len(),
+        discovery_started,
+    );
     let decode_started = Instant::now();
+    emit(&mut progress, AudioStage::Decode, 0, paths.len(), decode_started);
     let store = cache_dir.and_then(|dir| match cache::Store::open(dir, validation) {
         Ok(store) => Some(store),
         Err(_) => {
@@ -566,34 +655,57 @@ pub fn scan_audio_intervals_with_validation(
         }
     });
     let mut clips = Vec::new();
+    let mut completed = 0;
     for batch in paths.chunks(workers) {
         // Split the remaining budget across speculative workers. A file that
         // needs more can retry in discovery order with the full remaining cap.
         let cap = (MAX_FRAMES - report.fingerprint_frames) / batch.len();
-        let outcomes = if batch.len() == 1 {
-            vec![load_audio(&batch[0], cap, store.as_ref())]
-        } else {
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = batch
-                    .iter()
-                    .map(|path| {
-                        let store = store.as_ref();
-                        scope.spawn(move || load_audio(path, cap, store))
+        let outcomes = std::thread::scope(|scope| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let handles: Vec<_> = batch
+                .iter()
+                .enumerate()
+                .map(|(i, path)| {
+                    let store = store.as_ref();
+                    let sender = sender.clone();
+                    scope.spawn(move || {
+                        let outcome = load_audio(path, cap, store);
+                        let _ = sender.send((i, outcome));
                     })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|handle| {
-                        handle.join().unwrap_or_else(|_| {
-                            (
-                                Err(io::Error::other("acoustic decode worker stopped")),
-                                AudioCacheStats::default(),
-                            )
-                        })
+                })
+                .collect();
+            drop(sender);
+            let mut outcomes: Vec<_> = (0..batch.len()).map(|_| None).collect();
+            loop {
+                match receiver.recv_timeout(Duration::from_secs(2)) {
+                    Ok((i, outcome)) => outcomes[i] = Some(outcome),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        emit(
+                            &mut progress,
+                            AudioStage::Decode,
+                            completed,
+                            paths.len(),
+                            decode_started,
+                        );
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            for handle in handles {
+                let _ = handle.join();
+            }
+            outcomes
+                .into_iter()
+                .map(|outcome| {
+                    outcome.unwrap_or_else(|| {
+                        (
+                            Err(io::Error::other("acoustic decode worker stopped")),
+                            AudioCacheStats::default(),
+                        )
                     })
-                    .collect::<Vec<_>>()
-            })
-        };
+                })
+                .collect::<Vec<_>>()
+        });
         for (path, (mut result, stats)) in batch.iter().zip(outcomes) {
             report.cache.merge(stats);
             let remaining = MAX_FRAMES - report.fingerprint_frames;
@@ -623,10 +735,18 @@ pub fn scan_audio_intervals_with_validation(
                     error,
                 }),
             }
+            completed += 1;
+            emit(
+                &mut progress,
+                AudioStage::Decode,
+                completed,
+                paths.len(),
+                decode_started,
+            );
         }
     }
     report.decode_ms = decode_started.elapsed().as_millis();
-    retrieve(&clips, &mut report);
+    retrieve(&clips, &mut report, &mut progress);
     report
 }
 
@@ -769,6 +889,38 @@ mod tests {
     }
 
     #[test]
+    fn auto_worker_selection_is_bounded() {
+        for (available, expected) in [(0, 1), (1, 1), (2, 2), (4, 4), (32, 4)] {
+            assert_eq!(auto_workers(available), expected);
+        }
+    }
+
+    #[test]
+    fn empty_scan_reports_all_stages() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = Vec::new();
+        let report = scan_audio_intervals_with_progress(
+            [dir.path()],
+            AudioSearchOptions::default(),
+            |event| events.push(event),
+        );
+        assert!(report.issues.is_empty());
+        assert_eq!(report.decode_workers, 0);
+        assert_eq!(
+            events.iter().map(|e| e.stage).collect::<Vec<_>>(),
+            [
+                AudioStage::Discover,
+                AudioStage::Discover,
+                AudioStage::Decode,
+                AudioStage::Index,
+                AudioStage::Index,
+                AudioStage::Search,
+            ]
+        );
+        assert!(events.iter().all(|e| e.completed == 0 && e.total == 0));
+    }
+
+    #[test]
     fn retrieves_excerpt_and_rejects_unrelated_or_silence() {
         let a = varied(120);
         let b = a[33..81].to_vec();
@@ -779,7 +931,7 @@ mod tests {
             ("silence".into(), vec![Peaks::default(); 100]),
         ];
         let mut report = AudioSearchReport::default();
-        retrieve(&clips, &mut report);
+        retrieve(&clips, &mut report, &mut |_| {});
         assert!(report.matches.iter().any(|m| m.left == Path::new("source")
             && m.right == Path::new("excerpt")
             && (m.left_start_seconds - 33.0 * 0.064).abs() < 1e-8
@@ -797,7 +949,7 @@ mod tests {
         let tone = vec![Peaks([20, 40, 60]); 200];
         let clips = vec![("a".into(), tone.clone()), ("b".into(), tone)];
         let mut report = AudioSearchReport::default();
-        retrieve(&clips, &mut report);
+        retrieve(&clips, &mut report, &mut |_| {});
         assert!(report.indexed_landmarks > MAX_POSTINGS);
         assert!(report.suppressed_lookups > 0);
         assert!(
