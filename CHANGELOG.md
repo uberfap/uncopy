@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Reject existing or conflicting evidence output paths before visual scanning.
+- Preserve evidence and log export when terminal output is closed; report other output errors without panicking.
+- Run desktop compatibility checks when CLI report code changes.
+
 Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.

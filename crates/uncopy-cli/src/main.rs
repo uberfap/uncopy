@@ -349,7 +349,7 @@ fn main() -> ExitCode {
         },
     };
     if let Err(error) = logging::finish() {
-        std::eprintln!("uncopy: native log write failed: {error}");
+        let _ = writeln!(io::stderr().lock(), "uncopy: output write failed: {error}");
         return ExitCode::FAILURE;
     }
     status
@@ -415,6 +415,14 @@ fn find_excerpts(
     execution: ExecutionArgs,
     output: OutputArgs,
 ) -> ExitCode {
+    if let Err(error) = reporting::preflight_outputs([
+        output.json_report.as_deref(),
+        output.detail_report.as_deref(),
+        execution.log_file.as_deref(),
+    ]) {
+        eprintln!("uncopy: {error}");
+        return ExitCode::FAILURE;
+    }
     if !execution.start_log() {
         return ExitCode::FAILURE;
     }
