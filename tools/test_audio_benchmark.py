@@ -1,5 +1,5 @@
 import unittest
-from audio_benchmark import evaluate, signal_stats, stratify_signal
+from audio_benchmark import diagnostic_outcomes, evaluate, signal_stats, stratify_signal
 
 
 class AudioBenchmarkTest(unittest.TestCase):
@@ -29,6 +29,40 @@ class AudioBenchmarkTest(unittest.TestCase):
         self.assertEqual(result["digital_silence"]["cases"], 1)
         self.assertIsNone(result["digital_silence"]["recall"])
         self.assertEqual(result["unknown"]["cases"], 1)
+
+    def test_diagnostic_outcomes_distinguish_alignment_and_retrieval(self):
+        def row(**kwargs):
+            return dict(detected=False, decode_issue=False, **kwargs)
+        run = dict(left_start_seconds=0.0, right_start_seconds=2.373,
+                   duration_seconds=1.5)
+        trial = dict(runs=[run], pair_rank=2, landmark_votes=17,
+                     jointly_informative=20)
+        rows = [row(diagnostics={"offset_trials": [trial]}),
+                row(diagnostics={"offset_trials": [dict(trial, runs=[])]}),
+                row(diagnostics={"offset_trials": [dict(trial, runs=[],
+                                                         jointly_informative=0)]}),
+                row(), dict(detected=True, decode_issue=False),
+                dict(detected=True, decode_issue=True)]
+        truths = [("ref.wav", "excerpt.m4a", 1.5, 2.373)] * len(rows)
+        summary = diagnostic_outcomes(truths, rows)
+        self.assertEqual(summary["counts"], {
+            "aligned_oracle_run": 1, "no_aligned_oracle_run": 1,
+            "no_jointly_informative_windows": 1, "diagnostics_unavailable": 1,
+            "detected": 1, "decode_issue": 1})
+        self.assertEqual(summary["by_duration"]["1.5"], summary["counts"])
+        self.assertEqual(rows[0]["aligned_oracle_best_pair_rank"], 2)
+        self.assertEqual(rows[0]["aligned_oracle_max_votes"], 17)
+        self.assertIsNone(rows[1]["aligned_oracle_best_pair_rank"])
+
+    def test_diagnostic_oracle_requires_interval_coverage(self):
+        run = dict(left_start_seconds=0.0, right_start_seconds=2.373,
+                   duration_seconds=0.2)
+        trial = dict(runs=[run], pair_rank=1, landmark_votes=50,
+                     jointly_informative=20)
+        row = dict(detected=False, decode_issue=False,
+                   diagnostics={"offset_trials": [trial]})
+        diagnostic_outcomes([("ref.wav", "excerpt.m4a", 1.5, 2.373)], [row])
+        self.assertEqual(row["diagnostic_outcome"], "no_aligned_oracle_run")
 
     def test_reverse_path_order_and_duplicate_candidates(self):
         m = dict(left="excerpt-000-0.m4a", right="ref-000.wav",

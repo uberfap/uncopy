@@ -161,6 +161,51 @@ def diagnose(exe, fixtures, truths, summary):
         print(f"Diagnosed {row['case']}", flush=True)
 
 
+def diagnostic_outcomes(truths, rows):
+    """Classify controlled cases without attributing a unique cause to a miss."""
+    counts = {}
+    by_duration = {str(duration): {} for duration, _ in VARIANTS}
+    for (_, _, duration, offset), row in zip(truths, rows, strict=True):
+        diagnostics = row.get("diagnostics", {})
+        trials = diagnostics.get("offset_trials", [])
+        reference = diagnostics.get("reference_signal") or {}
+        excerpt = diagnostics.get("excerpt_signal") or {}
+        aligned_trials = []
+        for trial in trials:
+            for run in trial["runs"]:
+                # The probe uses excerpt as left and reference as right.
+                a, b = run["left_start_seconds"], run["right_start_seconds"]
+                length = run["duration_seconds"]
+                if (abs(b - a - offset) <= 0.15
+                        and min(iou(a, length, 0, duration),
+                                iou(b, length, offset, duration)) >= 0.5):
+                    aligned_trials.append(trial)
+                    break
+        if row["decode_issue"]:
+            outcome = "decode_issue"
+        elif row["detected"]:
+            outcome = "detected"
+        elif not trials:
+            outcome = "diagnostics_unavailable"
+        elif reference.get("digital_silence") and excerpt.get("digital_silence"):
+            outcome = "digital_silence"
+        elif aligned_trials:
+            outcome = "aligned_oracle_run"
+        elif not any(t["jointly_informative"] for t in trials):
+            outcome = "no_jointly_informative_windows"
+        else:
+            outcome = "no_aligned_oracle_run"
+        row["diagnostic_outcome"] = outcome
+        ranks = [t["pair_rank"] for t in aligned_trials if t["pair_rank"] is not None]
+        row["aligned_oracle_best_pair_rank"] = min(ranks) if ranks else None
+        row["aligned_oracle_max_votes"] = max(
+            (t["landmark_votes"] for t in aligned_trials), default=None)
+        counts[outcome] = counts.get(outcome, 0) + 1
+        group = by_duration[str(duration)]
+        group[outcome] = group.get(outcome, 0) + 1
+    return {"counts": counts, "by_duration": by_duration}
+
+
 def stratify_signal(rows):
     groups = {"non_silent": [], "digital_silence": [], "unknown": []}
     for row in rows:
@@ -255,6 +300,7 @@ def main():
         if args.diagnostics:
             diagnose(exe, fixtures, truths, summary)
             summary["signal_strata"] = stratify_signal(summary["cases"])
+            summary["diagnostic_outcomes"] = diagnostic_outcomes(truths, summary["cases"])
         summary.update({"schema_version": 1, "uncopy_version": report["uncopy_version"],
                         "seed": args.seed, "requested_sources": args.sources,
                         "eligible_paths": len(paths), "attempted_sources": attempted,

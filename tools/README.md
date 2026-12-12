@@ -196,3 +196,12 @@ non-silent cases and unknown/one-sided silence. Silent cases remain in the origi
 all-case strata; the signal strata report non-silent recall separately. Quiet-window
 counts retain the historical RMS 32 definition and add an RMS 8 count for the
 low-signal experiment. No benchmark thresholds depend on these counts.
+
+With diagnostics enabled, the benchmark also summarizes outcomes by duration.
+A missed case with an aligned oracle run meets the same interval IoU and
+offset criteria as a detection, but only in the pair-local probe. Its best
+pair-local rank and maximum vote count are reported; this does not prove which
+global retrieval limit caused the miss. Cases without such a run, cases with
+no jointly informative windows, digital silence, decode issues and unavailable
+diagnostics are counted separately. The probe tests only three adjacent
+offsets; absence of an aligned oracle run is not proof of impossibility.
