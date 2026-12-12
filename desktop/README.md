@@ -45,3 +45,8 @@ The timestamps are requested positions. FFmpeg seeks to available source frames.
 
 Dismiss the incomplete-report banner with ×. The inspector retains the counts.
 Dismissal is remembered for that report within this WebView profile.
+
+Scroll over either preview to zoom around the pointer, then drag to pan both
+frames. The − and + buttons zoom around the center. Click the percentage or
+double-click either preview to reset. Zoom ranges from 100% to 800% of the
+decoded preview and resets when you switch alignments.

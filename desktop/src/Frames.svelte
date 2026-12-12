@@ -177,6 +177,57 @@
       toggle();
     }
   }
+  // Translation is measured in viewport fractions so both panes stay
+  // registered when the queue is collapsed or the window is resized.
+  let zoom = $state(1);
+  let x = $state(0);
+  let y = $state(0);
+  function clampOffset(value: number) {
+    return Math.max(1 - zoom, Math.min(0, value));
+  }
+
+  function magnify(target: number, anchorX = 0.5, anchorY = 0.5) {
+    const previous = zoom;
+    zoom = Math.max(1, Math.min(8, target));
+    x = clampOffset(anchorX - (anchorX - x) * zoom / previous);
+    y = clampOffset(anchorY - (anchorY - y) * zoom / previous);
+  }
+
+  function viewport(node: HTMLElement) {
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal };
+    let lastX = 0;
+    let lastY = 0;
+
+    node.addEventListener("wheel", (event) => {
+      if (!visible || !event.deltaY) return;
+      event.preventDefault();
+      const rect = node.getBoundingClientRect();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+      magnify(zoom * Math.exp(-event.deltaY * unit * 0.002),
+        (event.clientX - rect.left) / rect.width,
+        (event.clientY - rect.top) / rect.height);
+    }, { ...options, passive: false });
+
+    node.addEventListener("pointerdown", (event) => {
+      if (!event.isPrimary || event.button !== 0 || zoom === 1) return;
+      node.setPointerCapture(event.pointerId);
+      lastX = event.clientX;
+      lastY = event.clientY;
+    }, options);
+
+    node.addEventListener("pointermove", (event) => {
+      if (!node.hasPointerCapture(event.pointerId)) return;
+      const rect = node.getBoundingClientRect();
+      x = clampOffset(x + (event.clientX - lastX) / rect.width);
+      y = clampOffset(y + (event.clientY - lastY) / rect.height);
+      lastX = event.clientX;
+      lastY = event.clientY;
+    }, options);
+
+    node.addEventListener("dblclick", () => magnify(1), options);
+    return { destroy: () => listeners.abort() };
+  }
 </script>
 
 <svelte:window onkeydown={shortcut} />
@@ -188,9 +239,11 @@
           {current ? clock(current[i]) : "—"}
         </time>
       </div>
-      <div class="picture">
+      <div class="picture" use:viewport class:zoomed={zoom > 1}
+        title="Scroll to zoom both previews · Drag to pan · Double-click to reset">
         <canvas
           bind:this={canvases[i]}
+          style:transform={`translate(${x * 100}%, ${y * 100}%) scale(${zoom})`}
           {width}
           {height}
           hidden={!visible}
@@ -248,11 +301,27 @@
     >
       <Repeat size={17} />
     </button>
+    <div class="zoom" role="group" aria-label="Linked zoom">
+      <button title="Zoom out" disabled={zoom === 1} onclick={() => magnify(zoom / 1.5)}>−</button>
+      <button title="Reset zoom and pan" onclick={() => magnify(1)}>{Math.round(zoom * 100)}%</button>
+      <button title="Zoom in" disabled={zoom === 8} onclick={() => magnify(zoom * 1.5)}>+</button>
+    </div>
   </div>
 {/if}
 
 <style>
+  .zoom {
+    display: flex;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    font-variant-numeric: tabular-nums;
+  }
+  .zoom button { padding: 6px 9px; }
+  .zoomed { cursor: grab; touch-action: none; user-select: none; }
+  .zoomed:active { cursor: grabbing; }
+
   canvas {
+    transform-origin: top left;
     width: 100%;
   }
   time {
