@@ -11,16 +11,33 @@
   } from "@lucide/svelte";
   import { nameOf, clock, times, type Match } from "./report";
   let { match }: { match: Match } = $props();
-  import { crop, unpack } from "./playback";
+  import { adjacent, crop, unpack } from "./playback";
   import Filmstrip from "./Filmstrip.svelte";
+  import { neutral, correctionStyle, plane, register } from "./registration";
+  const fields = [
+        ["dx", "X px", -960, 960, 1], ["dy", "Y px", -540, 540, 1],
+        ["scale", "Scale %", 25, 400, 0.1], ["angle", "Angle °", -180, 180, 0.1]
+      ] as const;
+  let native = $state(false);
+  let frameTimes: number[] = [];
+  let loupe = $state(false);
+  let lens = $state<HTMLCanvasElement>();
+  let pointer = $state<{x:number; y:number} | null>(null);
+  let revision = $state(0);
+  let precision = $state(false);
+  let correction = $state({ ...neutral });
+  let message = $state("");
+  let gain = $state(1);
+  let delay = $state(0);
+  let mapped = $derived({ ...match, offset_seconds: match.offset_seconds + delay / 1000 });
   let strips = $state(false);
   const fps = 24;
   const width = 1920, height = 1080;
   let session = "";
-  let start = $derived(times(match, 0));
-  let duration = $derived((times(match, 1)?.[0] ?? 0) - (start?.[0] ?? 0));
+  let start = $derived(times(mapped, 0));
+  let duration = $derived((times(mapped, 1)?.[0] ?? 0) - (start?.[0] ?? 0));
   let position = $state(0);
-  let current = $derived(times(match, position));
+  let current = $derived(times(mapped, position));
   let playing = $state(false),
     loop = $state(false),
     speed = $state(1);
@@ -60,15 +77,17 @@
         throw Error("Could not decode the preview pair.");
       draw(canvases[0], a.value);
       draw(canvases[1], b.value);
+      revision++;
     } finally {
       for (const image of pair) if (image.status === "fulfilled") image.value.close();
     }
   }
 
+  let nativeStill = $state(false);
   let detailUnavailable = $state(false);
   $effect(() => {
     detailUnavailable = false;
-    if (playing || busy || !visible || error || !current) return;
+    if (nativeStill || playing || busy || !visible || error || !current) return;
     const timestamps = current;
     const paths = [match.left, match.right];
     const token = generation;
@@ -90,6 +109,7 @@
         }
         draw(canvases[0], left.value);
         draw(canvases[1], right.value);
+        revision++;
       } finally {
         for (const result of [left, right])
           if (result.status === "fulfilled") result.value.close();
@@ -106,8 +126,8 @@
     const count = continuous
       ? Math.max(1, Math.min(6, Math.floor((duration - offset) * fps)))
       : 1;
-    const first = times(match, offset / duration)!;
-    const last = times(match, (offset + (count - 1) / fps) / duration)!;
+    const first = times(mapped, offset / duration)!;
+    const last = times(mapped, (offset + (count - 1) / fps) / duration)!;
     const pending = Promise.allSettled(
       [match.left, match.right].map((path, i) =>
         invoke<ArrayBuffer>("preview", { request: {
@@ -134,6 +154,7 @@
     stop();
     if (!start) return;
     const token = generation;
+    nativeStill = false;
     session = crypto.randomUUID();
     playing = continuous;
     busy = true;
@@ -200,16 +221,78 @@
     ended = false;
     void run(true);
   }
-  function seek(value: number) {
+  async function step(direction: number) {
+    if (!native) {
+      seek(position + direction / fps / duration);
+      return;
+    }
+    if (busy || !start || !current) return;
+    const time = current[0];
+    const origin = start[0];
+    stop();
+    const token = generation;
+    busy = true;
+    try {
+      let target = time >= frameTimes[0] ? adjacent(frameTimes, time, direction) : undefined;
+      if (target === undefined) {
+        const points = await invoke<number[]>("frame_times", {
+          path: match.left, seconds: Math.max(0, time - 0.75),
+        });
+        if (token !== generation) return;
+        frameTimes = points;
+        target = adjacent(points, time, direction);
+      }
+      if (target === undefined || target < origin || target >= origin + duration) {
+        message = "No adjacent A frame in the shared range.";
+        return;
+      }
+      message = "";
+      seek((target - origin) / duration, true);
+    } catch (e) {
+      if (token === generation) message = String(e);
+    } finally {
+      if (token === generation) busy = false;
+    }
+  }
+
+  function seek(value: number, exact = false) {
     stop();
     ended = false;
     position = Math.min(
       Math.max(0, value),
-      Math.max(0, 1 - Math.min(0.05, 1 / fps / duration)),
+      exact ? 1 : Math.max(0, 1 - Math.min(0.05, 1 / fps / duration)),
     );
     visible = false;
     busy = true;
-    timer = setTimeout(() => run(false), 100);
+    if (exact) {
+      // Bypass the fixed-cadence preview filter, including at the final frame.
+      void showNative(generation);
+    } else timer = setTimeout(() => run(false), 100);
+  }
+
+  async function showNative(token: number) {
+    await active;
+    if (token !== generation || !current) return;
+    const pair = current;
+    error = "";
+    nativeStill = true;
+    const pending = Promise.allSettled([match.left, match.right].map((path, i) =>
+      invoke<ArrayBuffer>("still", { path, seconds: pair[i], transform: orientation(i), region: region(i) }),
+    ));
+    active = pending;
+    try {
+      const results = await pending;
+      if (token !== generation) return;
+      await present(results.map(result => {
+        if (result.status === "rejected") throw Error(String(result.reason));
+        return new Blob([result.value], { type: "image/png" });
+      }), token);
+      if (token === generation) visible = true;
+    } catch (e) {
+      if (token === generation) error = String(e);
+    } finally {
+      if (token === generation) busy = false;
+    }
   }
   const modes = ["Side by side", "Wipe", "Overlay", "Blink", "Difference"] as const;
   type Mode = (typeof modes)[number];
@@ -232,7 +315,38 @@
     return index === 0 && aligned ? match.transform : "Identity";
   }
 
+  function adjustTime(ms: number) {
+    if (!Number.isFinite(ms)) return;
+    const next = { ...match, offset_seconds: match.offset_seconds + ms / 1000 };
+    const first = times(next, 0), last = times(next, 1);
+    if (!first || !last) {
+      message = "That offset leaves no shared footage.";
+      return;
+    }
+    const anchor = current?.[0] ?? first[0];
+    const reload = visible || busy;
+    message = "";
+    delay = ms;
+    if (reload) seek((anchor - first[0]) / (last[0] - first[0]));
+  }
+
+  function reset() {
+    correction = { ...neutral };
+    message = "";
+    if (delay) adjustTime(0);
+  }
+
+  function autoAlign() {
+    const shift = register(plane(canvases[0]), plane(canvases[1], correction));
+    if (shift) {
+      Object.assign(correction, shift);
+      message = "B shifted to match this frame. Check another frame to confirm.";
+    } else message = "No reliable improvement found. Try a more detailed frame.";
+  }
+
   function toggleAlignment() {
+    correction = { ...neutral };
+    message = "";
     aligned = !aligned;
     if (visible || busy) {
       visible = false;
@@ -273,7 +387,7 @@
     else if (e.code === "KeyF") void fullscreen();
     else if (/^[1-5]$/.test(e.key)) mode = modes[Number(e.key) - 1];
     else if (e.key === "ArrowLeft" || e.key === "ArrowRight")
-      seek(position + (e.key === "ArrowLeft" ? -1 : 1) / fps / duration);
+      void step(e.key === "ArrowLeft" ? -1 : 1);
     else return;
     e.preventDefault();
   }
@@ -301,6 +415,36 @@
     y = clampOffset(anchorY - (anchorY - y) * zoom / previous);
   }
 
+  // Sample both decoded canvases at a common point, undoing the linked
+  // camera transform and applying B's correction in the preview plane.
+  $effect(() => {
+    if (!lens || !loupe || !visible || !pointer || !revision) return;
+    const ctx = lens.getContext("2d")!;
+    const px = ((pointer.x - x) / zoom - 0.5) * width;
+    const py = ((pointer.y - y) / zoom - 0.5) * height;
+    const fit = Math.min(width / canvases[0].width, height / canvases[0].height);
+    ctx.fillStyle = "black";
+    ctx.fillRect(0, 0, 320, 160);
+    for (const [i, source] of canvases.entries()) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(i * 160, 0, 160, 160);
+      ctx.clip();
+      ctx.translate(i * 160 + 80, 80);
+      ctx.scale(1 / fit, 1 / fit);
+      ctx.translate(-px, -py);
+      if (i) {
+        ctx.translate(correction.dx, correction.dy);
+        ctx.rotate(correction.angle * Math.PI / 180);
+        ctx.scale(correction.scale / 100, correction.scale / 100);
+      }
+      const ratio = Math.min(width / source.width, height / source.height);
+      ctx.scale(ratio, ratio);
+      ctx.drawImage(source, -source.width / 2, -source.height / 2);
+      ctx.restore();
+    }
+  });
+
   function viewport(node: HTMLElement) {
     const listeners = new AbortController();
     const options = { signal: listeners.signal };
@@ -325,14 +469,16 @@
     }, options);
 
     node.addEventListener("pointermove", (event) => {
-      if (!node.hasPointerCapture(event.pointerId)) return;
       const rect = node.getBoundingClientRect();
+      if (loupe) pointer = { x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height };
+      if (!node.hasPointerCapture(event.pointerId)) return;
       x = clampOffset(x + (event.clientX - lastX) / rect.width);
       y = clampOffset(y + (event.clientY - lastY) / rect.height);
       lastX = event.clientX;
       lastY = event.clientY;
     }, options);
 
+    node.addEventListener("pointerleave", () => pointer = null, options);
     node.addEventListener("dblclick", () => magnify(1), options);
     return { destroy: () => listeners.abort() };
   }
@@ -352,12 +498,33 @@
       <button class="align" aria-pressed={aligned} title={(hasCrop ? "Match reported regions · " : "") + match.transform}
         onclick={toggleAlignment}>{aligned ? (hasCrop ? "Cropped & aligned" : "Aligned") : "Original"}</button>
     {/if}
+    <button class="fine" aria-pressed={precision} onclick={() => precision = !precision}>Fine tune</button>
     <button class="stripToggle" title="Dual filmstrip" disabled={!start}
       aria-pressed={strips} onclick={() => strips = !strips}><Film size={16} />Timeline</button>
     <button class="expand" title={expanded ? "Exit fullscreen" : "Fullscreen (F)"} onclick={fullscreen}>
       {#if expanded}<Minimize size={17} />{:else}<Maximize size={17} />{/if}
     </button>
   </div>
+  {#if precision}
+    <div class="adjust">
+      <button onclick={autoAlign} disabled={!visible || playing || busy} title="Pause on a detailed frame to estimate translation">Align B</button>
+      {#each fields as field}
+        <label>{field[1]}<input type="number" min={field[2]} max={field[3]} step={field[4]}
+          value={correction[field[0]]} onchange={(e) => {
+            const n = e.currentTarget.valueAsNumber;
+            if (Number.isFinite(n)) correction[field[0]] = Math.min(field[3], Math.max(field[2], n));
+            e.currentTarget.value = String(correction[field[0]]);
+            message = "";
+          }} /></label>
+      {/each}
+      <label>B ms<input type="number" step="1" value={delay}
+        onchange={(e) => { adjustTime(e.currentTarget.valueAsNumber); e.currentTarget.value = String(delay); }} /></label>
+      <button class="fine" aria-pressed={native} onclick={() => native = !native}>Native steps</button>
+      <button class="fine" aria-pressed={loupe} onclick={() => loupe = !loupe}>Loupe</button>
+      <button onclick={reset}>Reset</button>
+      {#if message}<small role="status">{message}</small>{/if}
+    </div>
+  {/if}
   <div class="sources">
     {#each [match.left, match.right] as path, i}
       <div class="source">
@@ -366,16 +533,17 @@
       </div>
     {/each}
   </div>
-  <div class="stage" class:stacked>
+  <div class="stage" class:stacked style:filter={visible && mode === "Difference" ? "brightness(" + gain + ")" : undefined}>
     {#each [match.left, match.right] as path, i}
       <div class="pane" use:viewport class:zoomed={zoom > 1}
         class:difference={i === 1 && mode === "Difference"}
         style:clip-path={i && mode === "Wipe" ? "inset(0 0 0 " + divider + "%)" : undefined}
         style:opacity={i && mode === "Overlay" ? opacity / 100 : i && mode === "Blink" && !showB ? 0 : 1}
         title="Scroll to zoom · Drag to pan · Double-click to reset">
-        <canvas bind:this={canvases[i]}
-          style:transform={`translate(${x * 100}%, ${y * 100}%) scale(${zoom})`}
+        <div class="camera" style:transform={`translate(${x * 100}%, ${y * 100}%) scale(${zoom})`}>
+        <canvas bind:this={canvases[i]} style:transform={i ? correctionStyle(correction) : undefined}
           {width} {height} hidden={!visible} aria-label={nameOf(path)}></canvas>
+        </div>
       </div>
     {/each}
     {#if !visible}
@@ -395,19 +563,29 @@
       <b class="badge">{showB ? "B" : "A"}</b>
     {/if}
   </div>
+  {#if loupe && visible && pointer}
+    <div class="lens">
+      <div>A · 1:1</div><div>B · matched</div>
+      <canvas bind:this={lens} width="320" height="160" aria-label="Magnified A and B"></canvas>
+    </div>
+  {/if}
   {#if mode === "Overlay"}
     <div class="blend">A<input type="range" min="0" max="100" aria-label="B opacity" bind:value={opacity} />B · {opacity}%</div>
   {:else if mode === "Difference"}
-    <small>Black indicates identical displayed pixels. Brighter areas show larger differences.</small>
+    <div class="blend"><small>Black means equal</small>
+      <select aria-label="Difference gain" bind:value={gain}>
+        {#each [1, 2, 4, 8, 16] as factor}<option value={factor}>{factor}× gain</option>{/each}
+      </select>
+    </div>
   {/if}
 {#if detailUnavailable}<p role="status">Source detail unavailable. Showing 1080p previews.</p>{/if}
 {#if error}<p role="alert">{error}</p>{/if}
 {#if !start}<p>No shared playback range.</p>{:else}
-  {#if strips}<Filmstrip {match} {aligned} {position} {seek} />{/if}
+  {#if strips}<Filmstrip match={mapped} {aligned} {position} {seek} />{/if}
   <div class="scrub">
     <button
       title="Step backward"
-      onclick={() => seek(position - 1 / fps / duration)}
+      onclick={() => step(-1)}
     >
       <ChevronLeft size={17} />
     </button>
@@ -420,7 +598,7 @@
     </button>
     <button
       title="Step forward"
-      onclick={() => seek(position + 1 / fps / duration)}
+      onclick={() => step(1)}
     >
       <ChevronRight size={17} />
     </button>
@@ -464,7 +642,7 @@
     position: fixed; inset: 0; z-index: 20; padding: 18px 24px;
     background: #101114; color: white; color-scheme: dark;
     --bg: #16171a; --text: white; --tint: #19345a; --blue: #65a6ff; --side: #212328; --line: #393c43; --muted: #bec1ca;
-    justify-content: center; overflow: auto;
+    justify-content: safe center; overflow: auto;
   }
   .tools, .modes, .sources, .source, .blend {
     display: flex; align-items: center; gap: 8px; min-width: 0;
@@ -518,10 +696,18 @@
   .zoomed { cursor: grab; touch-action: none; user-select: none; }
   .zoomed:active { cursor: grabbing; }
 
+  .fine[aria-pressed=true] { color: var(--blue); background: var(--tint); }
+  .adjust { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; padding: 6px; background: var(--side); border-radius: 12px; }
+  .adjust label { font-size: 12px; padding: 5px; gap: 4px; color: var(--muted); }
+  .adjust input { width: 70px; color: var(--text); font-variant-numeric: tabular-nums; }
+  .lens { position: fixed; bottom: 14px; right: 14px; pointer-events: none; z-index: 3;
+    background: #18191c; color: white; padding: 6px; border-radius: 12px; box-shadow: 0 4px 24px #0005;
+    display: grid; grid-template-columns: 160px 160px; text-align: center; font-size: 12px; }
+  .lens canvas { position: static; grid-column: span 2; width: 320px; height: 160px; }
+  .camera { position: absolute; inset: 0; transform-origin: top left; }
   canvas {
     position: absolute; inset: 0; height: 100%;
     object-fit: contain;
-    transform-origin: top left;
     width: 100%;
   }
   time {

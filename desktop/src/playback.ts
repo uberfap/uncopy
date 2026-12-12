@@ -25,3 +25,10 @@ export function unpack(packet: ArrayBuffer, count: number) {
   if (offset !== packet.byteLength) throw Error("Unexpected preview data");
   return frames;
 }
+
+// A paused FFmpeg seek displays the first available frame at or after the
+// requested instant. Step relative to that frame, including on VFR sources.
+export function adjacent(pts: number[], time: number, direction: number) {
+  const index = pts.findIndex(t => t >= time - 0.000001);
+  return index < 0 ? undefined : pts[index + direction];
+}

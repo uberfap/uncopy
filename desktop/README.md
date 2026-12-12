@@ -86,3 +86,18 @@ column samples the midpoint of one tenth of the shared interval using the
 report's time mapping. A left arrow beside B indicates reverse playback.
 Hover to inspect both timestamps, then click or drag to seek. Missing
 thumbnails are marked with a dash and do not block playback.
+
+### Fine tuning
+
+Pause on a detailed frame and choose **Fine tune → Align B**. Uncopy searches
+for a translation of up to 64 pixels per axis on a 1920×1080 plane. Verify
+the result on several frames. You can also set B's X/Y translation, scale
+and rotation manually. A positive B offset in milliseconds samples B later.
+The shared interval and filmstrip times follow that offset. Corrections last
+for this comparison only and never change source files or evidence.
+
+**Native steps** uses presentation timestamps from A for the step buttons
+and arrow keys, including variable frame rates. B follows the adjusted time
+mapping. The lookup is bounded to 300 frames starting up to 750 ms earlier.
+**Loupe** samples both views around the cursor at the decoded A resolution.
+Difference gain ranges from 1× to 16× and can saturate bright differences.

@@ -42,6 +42,12 @@ pub(crate) fn frame(path: &str, seconds: f64) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) fn input(path: &str, seconds: f64) -> Result<Command, String> {
+    let mut command = media_input(path, seconds)?;
+    command.args(["-map", "0:v:0", "-an", "-sn", "-dn"]);
+    Ok(command)
+}
+
+pub(crate) fn media_input(path: &str, seconds: f64) -> Result<Command, String> {
     let path = Path::new(path);
     if !seconds.is_finite() || seconds < 0.0 || !local_source(path) {
         return Err("Source is not an available absolute local file.".into());
@@ -66,7 +72,6 @@ pub(crate) fn input(path: &str, seconds: f64) -> Result<Command, String> {
             "-i",
         ])
         .arg(path)
-        .args(["-map", "0:v:0", "-an", "-sn", "-dn"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -82,9 +87,15 @@ pub(crate) fn decode(
     limit: usize,
     exact: bool,
 ) -> Result<Vec<u8>, String> {
-    let mut child = input(path, seconds)?
+    let mut command = input(path, seconds)?;
+    command
         .args(["-frames:v", &count.to_string(), "-vf", filter])
-        .args(output)
+        .args(output);
+    capture(command, limit, exact)
+}
+
+pub(crate) fn capture(mut command: Command, limit: usize, exact: bool) -> Result<Vec<u8>, String> {
+    let mut child = command
         .arg("pipe:1")
         .spawn()
         .map_err(|e| format!("Could not launch FFmpeg: {e}"))?;
@@ -115,7 +126,7 @@ pub(crate) fn decode(
         .map_err(|e| e.to_string())?;
     if !status?.success() || data.is_empty() || data.len() > limit || (exact && data.len() != limit)
     {
-        return Err("FFmpeg did not return a complete video frame at this time.".into());
+        return Err("FFmpeg did not return complete media data at this time.".into());
     }
     Ok(data)
 }

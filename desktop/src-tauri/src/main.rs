@@ -8,6 +8,7 @@ mod model;
 
 mod sessions;
 mod decoder;
+mod inspection;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -196,6 +197,12 @@ fn stop_preview(session: String) {
     decoder::stop(&session);
 }
 
+#[tauri::command]
+async fn frame_times(path: String, seconds: f64) -> Result<Vec<f64>, String> {
+    tauri::async_runtime::spawn_blocking(move || inspection::frame_times(&path, seconds))
+        .await.map_err(|e| e.to_string())?
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -204,6 +211,7 @@ fn main() {
             stop_preview,
             still,
             thumbnail,
+            frame_times,
             save_review_session,
             import_reviews,
             export_reviews

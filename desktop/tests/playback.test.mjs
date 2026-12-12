@@ -31,3 +31,30 @@ test("reverse filmstrip samples follow the shared range and rate", () => {
   assert.deepEqual(times(match, 0.25), [4,5]);
   assert.deepEqual(times(match, 0.75), [8,3]);
 });
+
+import { register } from "../src/registration.ts";
+
+test("registration recovers a known shift and declines blank frames", () => {
+  const width = 1920, height = 1080;
+  const a = { width, height, data: new Uint8Array(width * height) };
+  const b = { ...a, data: a.data.slice() };
+  assert.equal(register(a, b), null);
+  let seed = 12;
+  for (let i = 0; i < a.data.length; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    a.data[i] = seed >>> 24;
+    b.data[i + 17 - 9 * width] = a.data[i];
+  }
+  assert.deepEqual(register(a, b), { dx: -17, dy: 9 });
+  assert.equal(register(a, a), null);
+});
+
+import { adjacent } from "../src/playback.ts";
+
+test("native steps follow variable presentation timestamps", () => {
+  const pts = [0, 0.017, 0.083, 0.12];
+  assert.equal(adjacent(pts, 0.02, 1), 0.12);
+  assert.equal(adjacent(pts, 0.02, -1), 0.017);
+  assert.equal(adjacent(pts, 0, -1), undefined);
+  assert.equal(adjacent(pts, 0.12, 1), undefined);
+});
