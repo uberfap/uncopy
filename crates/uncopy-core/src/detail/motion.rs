@@ -4,7 +4,11 @@ use super::{DetailEvidence, DetailFrameCache, Geometry, SIDE, filter, median, sp
 use crate::{IntervalMatch, VisualTransform};
 use std::collections::BTreeSet;
 
-const IDENTITY: Geometry = Geometry { dx: 0, dy: 0, scale_percent: 100 };
+const IDENTITY: Geometry = Geometry {
+    dx: 0,
+    dy: 0,
+    scale_percent: 100,
+};
 const MARGIN: usize = 8;
 const STRIDE: usize = 2;
 const TILES: usize = 4;
@@ -82,7 +86,10 @@ impl Energy {
     }
 
     fn rms(self) -> (f64, f64) {
-        ((self.aa / self.n as f64).sqrt(), (self.bb / self.n as f64).sqrt())
+        (
+            (self.aa / self.n as f64).sqrt(),
+            (self.bb / self.n as f64).sqrt(),
+        )
     }
 
     fn cosine(self) -> Option<f64> {
@@ -122,9 +129,8 @@ fn compare(a0: &[u8], a1: &[u8], b0: &[u8], b1: &[u8], g: Geometry) -> MotionMea
         }
     }
     let (left_rms, right_rms) = total.rms();
-    let relative_residual = (left_rms >= MIN_RMS || right_rms >= MIN_RMS).then(|| {
-        ((total.aa + total.bb - 2.0 * total.ab).max(0.0) / (total.aa + total.bb)).sqrt()
-    });
+    let relative_residual = (left_rms >= MIN_RMS || right_rms >= MIN_RMS)
+        .then(|| ((total.aa + total.bb - 2.0 * total.ab).max(0.0) / (total.aa + total.bb)).sqrt());
     MotionMeasurement {
         left_rms,
         right_rms,
@@ -173,7 +179,10 @@ pub fn verify_local_motion(
     cache: &DetailFrameCache,
 ) -> LocalMotionEvidence {
     let geometry = detail.spatial.as_ref().map_or(IDENTITY, |s| s.geometry);
-    let offset = detail.chosen_trial.and_then(|i| detail.trials.get(i)).map_or(0.0, |t| t.offset_seconds);
+    let offset = detail
+        .chosen_trial
+        .and_then(|i| detail.trials.get(i))
+        .map_or(0.0, |t| t.offset_seconds);
     let mut result = LocalMotionEvidence {
         geometry,
         right_offset_seconds: offset,
@@ -184,22 +193,40 @@ pub fn verify_local_motion(
         corrected_informative: 0,
         issue: None,
     };
-    if geometry.dx.unsigned_abs() > 4 || geometry.dy.unsigned_abs() > 4 || ![96, 100, 104].contains(&geometry.scale_percent) || !offset.is_finite() || detail.chosen_trial.is_some_and(|i| i >= detail.trials.len()) {
+    if geometry.dx.unsigned_abs() > 4
+        || geometry.dy.unsigned_abs() > 4
+        || ![96, 100, 104].contains(&geometry.scale_percent)
+        || !offset.is_finite()
+        || detail
+            .chosen_trial
+            .is_some_and(|i| i >= detail.trials.len())
+    {
         result.issue = Some("invalid fixed motion correction".into());
         return result;
     }
-    if m.overlay.is_some() || m.sampling_hz == 0 || !right_duration.is_finite() || right_duration <= 0.0 {
+    if m.overlay.is_some()
+        || m.sampling_hz == 0
+        || !right_duration.is_finite()
+        || right_duration <= 0.0
+    {
         result.issue = Some("unsupported motion source".into());
         return result;
     }
-    let (lf, rf) = match (filter(m.left_region, m.transform), filter(m.right_region, VisualTransform::Identity)) {
+    let (lf, rf) = match (
+        filter(m.left_region, m.transform),
+        filter(m.right_region, VisualTransform::Identity),
+    ) {
         (Ok(l), Ok(r)) => (l, r),
         _ => {
             result.issue = Some("invalid motion region".into());
             return result;
         }
     };
-    let indices = transitions(&m.aligned_positions, 1.0 / f64::from(m.sampling_hz), m.temporal.rate);
+    let indices = transitions(
+        &m.aligned_positions,
+        1.0 / f64::from(m.sampling_hz),
+        m.temporal.rate,
+    );
     for j in indices {
         let (a, b) = m.aligned_positions[j];
         let (c, d) = m.aligned_positions[j + 1];
@@ -216,7 +243,10 @@ pub fn verify_local_motion(
             let b0 = cache.get(&m.right, b, &rf)?;
             let b1 = cache.get(&m.right, d, &rf)?;
             t.baseline = Some(compare(&a0, &a1, &b0, &b1, IDENTITY));
-            if [b + offset, d + offset].iter().any(|&v| v < 0.0 || v >= right_duration) {
+            if [b + offset, d + offset]
+                .iter()
+                .any(|&v| v < 0.0 || v >= right_duration)
+            {
                 t.issue = Some("corrected timestamps outside source".into());
                 return Ok(());
             }
@@ -239,8 +269,16 @@ pub fn verify_local_motion(
     if result.transitions.is_empty() {
         result.issue = Some("no suitable adjacent recorded timestamps".into());
     }
-    let baseline: Vec<_> = result.transitions.iter().filter_map(|t| t.baseline.as_ref()?.cosine).collect();
-    let corrected: Vec<_> = result.transitions.iter().filter_map(|t| t.corrected.as_ref()?.cosine).collect();
+    let baseline: Vec<_> = result
+        .transitions
+        .iter()
+        .filter_map(|t| t.baseline.as_ref()?.cosine)
+        .collect();
+    let corrected: Vec<_> = result
+        .transitions
+        .iter()
+        .filter_map(|t| t.corrected.as_ref()?.cosine)
+        .collect();
     result.baseline_informative = baseline.len();
     result.corrected_informative = corrected.len();
     result.baseline_median_cosine = median(baseline.into_iter().map(Some));
@@ -254,10 +292,10 @@ mod tests {
 
     fn patch(x: usize, y: usize, background: u8) -> Vec<u8> {
         let mut rgb = vec![background; SIDE * SIDE * 3];
-        for row in y..y+20 {
-            for col in x..x+20 {
+        for row in y..y + 20 {
+            for col in x..x + 20 {
                 let i = (row * SIDE + col) * 3;
-                rgb[i..i+3].fill(200);
+                rgb[i..i + 3].fill(200);
             }
         }
         rgb
@@ -288,7 +326,17 @@ mod tests {
         let b0 = patch(35, 30, 40);
         let b1 = patch(43, 30, 40);
         let baseline = compare(&a0, &a1, &b0, &b1, IDENTITY);
-        let corrected = compare(&a0, &a1, &b0, &b1, Geometry {dx:3,dy:-2,scale_percent:100});
+        let corrected = compare(
+            &a0,
+            &a1,
+            &b0,
+            &b1,
+            Geometry {
+                dx: 3,
+                dy: -2,
+                scale_percent: 100,
+            },
+        );
         assert!(corrected.cosine.unwrap() > 0.99999);
         assert!(baseline.cosine.unwrap() < corrected.cosine.unwrap());
     }
