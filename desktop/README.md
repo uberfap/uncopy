@@ -135,7 +135,7 @@ positions again, for example after reconnecting a drive.
 The possible source dimensions are an integer scaling hypothesis. Edge
 sharpness and 8-pixel block contrast are brightness measurements, not
 quality scores. Identical thumbnails include static shots. See the
-[quality measurement notes](../README.md#inspect-sampled-video-quality-experimental)
+[quality measurement notes](../docs/README.md#inspect-sampled-video-quality-experimental)
 for sampling limits and the generated controls.
 
 ### Engine verification sidecars
