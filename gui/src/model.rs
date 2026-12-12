@@ -270,9 +270,7 @@ mod tests {
     use serde_json::json;
 
     fn candidate(left: [f64; 2], right: [f64; 2], rank: usize) -> serde_json::Value {
-        let span = |v: [f64; 2]| {
-            json!({"start_seconds":v[0],"end_seconds":v[1],"coverage":0.1})
-        };
+        let span = |v: [f64; 2]| json!({"start_seconds":v[0],"end_seconds":v[1],"coverage":0.1});
         json!({
             "left":"a.mp4","right":"b.mp4",
             "left_interval":span(left),"right_interval":span(right),

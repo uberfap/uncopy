@@ -93,9 +93,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
         if self.loading.is_none() {
-            let drop = ctx.input(|i| {
-                i.raw.dropped_files.iter().find_map(|f| f.path.clone())
-            });
+            let drop = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()));
             if let Some(path) = drop {
                 self.open(path, ctx);
             }
@@ -234,9 +232,11 @@ impl eframe::App for App {
                 if let Some(g) = pair.groups.get(self.group) {
                     ui.heading("Ranked candidates");
                     ui.small(format!("{} tied for top rank", g.top_rank_count));
-                    egui::ScrollArea::vertical()
-                        .id_salt("members")
-                        .show_rows(ui, 24.0, g.members.len(), |ui, rows| {
+                    egui::ScrollArea::vertical().id_salt("members").show_rows(
+                        ui,
+                        24.0,
+                        g.members.len(),
+                        |ui, rows| {
                             for i in rows {
                                 let m = &e.matches[g.members[i]];
                                 if ui
@@ -252,7 +252,8 @@ impl eframe::App for App {
                                     self.member = i;
                                 }
                             }
-                        });
+                        },
+                    );
                 }
             });
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -292,11 +293,17 @@ impl eframe::App for App {
                         ("Transform (left → right)", m.transform.clone()),
                         ("Spatial match", m.spatial_match.clone()),
                         ("Sampling", format!("{} Hz", m.sampling_hz)),
-                        ("Time map", format!("right = {:.5} × left + {:.3}s", m.rate, m.offset_seconds)),
+                        (
+                            "Time map",
+                            format!("right = {:.5} × left + {:.3}s", m.rate, m.offset_seconds),
+                        ),
                         ("Mean RGB error", format!("{:.3}/255", m.mean_rgb_error)),
                         ("Review score", format!("{:.3}", m.review.score)),
                         ("Ambiguous", m.ambiguous.to_string()),
-                        ("Higher-scored overlap", m.review.higher_scored_overlap.to_string()),
+                        (
+                            "Higher-scored overlap",
+                            m.review.higher_scored_overlap.to_string(),
+                        ),
                     ] {
                         ui.label(label);
                         ui.label(value);
