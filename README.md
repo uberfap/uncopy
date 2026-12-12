@@ -502,3 +502,47 @@ This is based on FFmpeg's playback timeline (including its usual demuxer
 timestamp handling), not a guarantee of detecting every malformed source
 timestamp. It is not a general repair or corruption-concealment mode.
 A fresh affected file may require two decodes; old valid entries do not.
+
+### Hierarchical posting retrieval and native logs
+
+Each ordinary matching band keeps its original chronological cap and
+overflow sentinel. Its capped postings are spatially partitioned into a
+bounding tree. The L1 distance from a query descriptor to the node's
+component-wise min/max box is a lower bound for every member, and hence
+for every original RGB distance. Nodes with a bound strictly greater
+than the existing threshold are skipped in their entirety. Surviving
+historically eligible postings are deduplicated and checked using the
+original descriptor and full RGB distance. Matching thresholds, cadence,
+cache format, and common-bucket suppression semantics are unchanged.
+Experimental crop, overlay, and rate retrieval still use their original
+indexes.
+
+New counters distinguish tree nodes tested/pruned, band memberships
+skipped by pruned nodes, memberships visited in leaves, and unique
+eligible postings reached after pruning. Memberships can include future
+or same-file entries and entries in multiple bands; they are not unique
+candidates, and should not be added to the old posting count. The
+`posting_candidates` counter now counts unique eligible postings reached
+after tree pruning. Individual lower-bound rejections and actual RGB
+comparisons partition that count. Compare RGB/offset/suppression counts
+and final evidence for parity with older builds. Index and view buffer
+estimates exclude map overhead, temporary build allocations, worker
+votes, fingerprints and total process memory.
+
+The decode display resets per-file positions at each FFmpeg attempt and
+tracks cumulative positive timestamp advances and sampled frames across
+retries separately from duration-weighted work resolution. Failed and
+partial decodes count as resolved work, not complete footage. ETA is
+omitted when there is no measured advance; it is still approximate
+because future retries, gaps, cache hits and postprocessing costs vary.
+
+```sh
+uncopy find-excerpts --jobs 8 --sampling dense --cache-dir ./uncopy-cache --fast-cache --recover-partial --summary --log-file ./scan.log --json-report ./evidence.json ./Videos
+```
+
+`--log-file` for `find-excerpts` and `compare-timelines` mirrors progress,
+text results and diagnostics to a new UTF-8 file. No shell stderr merge is
+necessary. It refuses to overwrite an existing file; `--no-progress`
+also suppresses the mirrored live progress lines. Logs may contain
+private source paths. An interrupted or failed write can leave a partial
+log, and a log write failure is reported with nonzero exit status.

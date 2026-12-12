@@ -27,6 +27,8 @@ impl Bucket {
         if !postings.is_empty() {
             build(&mut postings, 0, clips, &mut nodes);
         }
+        postings.shrink_to_fit();
+        nodes.shrink_to_fit();
         Self { postings, nodes, overflow_at }
     }
 
@@ -104,6 +106,32 @@ fn build(postings: &mut [Posting], start: usize, clips: &[ClipView<'_>], nodes: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disjoint_groups_are_skipped_without_visiting_their_postings() {
+        let frame: Frame = std::array::from_fn(|i| (i * 17 % 120) as u8);
+        let shifted = frame.map(|p| p + 100);
+        let make = |path: &str, frame, count: usize| Clip {
+            path: path.into(), duration: count as f64 / 4.0, region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..count).map(|i| Sample { time: i as f64 / 4.0, frame }).collect(),
+        };
+        let clips = [make("a", frame, 64), make("b", shifted, 960)];
+        let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, 4, 4)).collect();
+        let postings = (0..64).map(|i| (0,i)).chain((0..960).map(|i| (1,i))).collect();
+        let bucket = Bucket::new(postings, &views);
+        let mut output = Vec::new();
+        let mut stats = MatchingStats::default();
+        bucket.search(2, &Blocks::new(&frame), &mut output, &mut stats);
+        output.sort_unstable();
+        assert_eq!(output, (0..64).map(|i| (0,i)).collect::<Vec<_>>());
+        assert_eq!(stats.tree_leaf_memberships, 64);
+        assert_eq!(stats.tree_pruned_memberships, 960);
+        // Equality with the existing threshold cannot be pruned.
+        let mut equal = Vec::new();
+        bucket.search(2, &Blocks::new(&frame.map(|p| p + 16)), &mut equal, &mut MatchingStats::default());
+        assert_eq!(equal.len(), 64);
+    }
+
     #[test]
     fn box_bound_is_exact_lower_bound_for_every_member() {
         let q = Blocks(std::array::from_fn(|i| (i * 73 % 4081) as u16));

@@ -22,6 +22,8 @@ pub struct MatchingStats {
     pub tree_leaf_memberships: u64,
     /// Estimated tree/posting buffers, excluding hash table overhead.
     pub index_bytes: usize,
+    /// Estimated sample reference, contrast and descriptor view buffers.
+    pub view_bytes: usize,
     pub lower_bound_rejections: u64,
     pub offset_candidates: u64,
     pub suppressed_lookups: usize,
@@ -59,8 +61,10 @@ fn insert(index: &mut Index, current: usize, clip: &ClipView<'_>) {
 
 type TreeIndex = HashMap<u16, Bucket>;
 
-fn build_index(index: Index, clips: &[ClipView<'_>]) -> TreeIndex {
-    index.into_iter().map(|(key, postings)| (key, Bucket::new(postings, clips))).collect()
+fn build_index(index: Index, clips: &[ClipView<'_>], jobs: usize) -> TreeIndex {
+    parallel_map(index.into_iter().collect(), jobs, |(key, postings)| {
+        (key, Bucket::new(postings, clips))
+    }).into_iter().collect()
 }
 
 #[cfg(test)]
@@ -130,9 +134,14 @@ pub(super) fn search(
     for (current, clip) in views.iter().enumerate() {
         insert(&mut index, current, clip);
     }
-    let index = build_index(index, &views);
+    let index = build_index(index, &views, jobs);
     let mut stats = MatchingStats {
         index_bytes: index.values().map(Bucket::bytes).sum(),
+        view_bytes: views.iter().map(|v| {
+            v.samples.capacity() * std::mem::size_of::<&Sample>()
+                + v.informative.capacity() * std::mem::size_of::<bool>()
+                + v.blocks.capacity() * std::mem::size_of::<Blocks>()
+        }).sum(),
         sampling_hz: hz,
         index_time: began.elapsed(),
         ..Default::default()
@@ -219,7 +228,7 @@ mod tests {
         for (i, clip) in views.iter().enumerate() {
             insert(&mut full, i, clip);
         }
-        let full = build_index(full, &views);
+        let full = build_index(full, &views, 1);
         let mut old = Index::new();
         let mut old_suppressed = 0;
         let mut new_stats = MatchingStats::default();
@@ -318,7 +327,7 @@ mod tests {
         for (i, clip) in views.iter().enumerate() {
             insert(&mut full, i, clip);
         }
-        let full = build_index(full, &views);
+        let full = build_index(full, &views, 1);
         let mut old = Index::new();
         let mut suppressed = 0;
         let mut stats = MatchingStats::default();
@@ -352,7 +361,7 @@ mod tests {
         let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, 4, 4)).collect();
         let mut index = Index::new();
         insert(&mut index, 0, &views[0]);
-        let index = build_index(index, &views);
+        let index = build_index(index, &views, 1);
         let mut stats = MatchingStats::default();
         assert_eq!(keys(&frame), keys(&shifted));
         assert!(votes_for_sample(0, 1, &views, &index, 0.25, &mut stats).is_empty());
