@@ -9,7 +9,7 @@ use std::{
 };
 use uncopy_core::{
     DetailFrameCache, DetailSample, ExcerptReport, LocalMotionEvidence, MotionMeasurement,
-    verify_detail_cached, verify_local_motion,
+    verify_detail_cached, verify_local_motion, review_hint,
 };
 
 fn optional(v: Option<f64>) -> String {
@@ -231,6 +231,13 @@ pub(crate) fn detail_export(path: &Path, report: &ExcerptReport, jobs: usize) ->
                     write!(out, ",\"spatial_registration\":null")?;
                 }
                 motion_json(&mut out, &motion)?;
+                let hint = review_hint(&e, &motion);
+                let boolean = |v: Option<bool>| v.map_or_else(|| "null".into(), |v| v.to_string());
+                write!(out, ",\"review_hint\":{{\"policy\":\"experimental-v1\",\"category\":{},\"static_cosine\":{},\"static_source\":{},\"motion_cosine\":{},\"motion_support\":{},\"static_agrees\":{},\"motion_agrees\":{}}}",
+                    quoted(hint.category.as_str()), optional(hint.static_cosine),
+                    hint.static_source.map_or_else(|| "null".into(), quoted),
+                    optional(hint.motion_cosine), hint.motion_support,
+                    boolean(hint.static_agrees), boolean(hint.motion_agrees))?;
                 write!(out, "}}")?;
             }
         }

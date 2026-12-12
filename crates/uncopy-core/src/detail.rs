@@ -11,8 +11,10 @@ use std::{
 
 mod motion;
 mod spatial;
+mod triage;
 pub use motion::{LocalMotionEvidence, MotionMeasurement, MotionTransition, verify_local_motion};
 pub use spatial::{Geometry, SpatialEvidence};
+pub use triage::{Corroboration, ReviewHint, review_hint};
 
 const SIDE: usize = 128;
 const BYTES: usize = SIDE * SIDE * 3;

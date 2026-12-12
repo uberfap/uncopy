@@ -35,5 +35,5 @@ mod detail;
 pub use detail::{
     DetailCacheStats, DetailEvidence, DetailFrameCache, DetailSample, DetailTrial, Geometry,
     LocalMotionEvidence, MotionMeasurement, MotionTransition, SpatialEvidence, verify_detail,
-    verify_detail_cached, verify_local_motion,
+    verify_detail_cached, verify_local_motion, Corroboration, ReviewHint, review_hint,
 };

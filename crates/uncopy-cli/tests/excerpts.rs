@@ -2603,5 +2603,6 @@ fn native_detail_verifies_identical_video_frames() {
     assert!(detail.contains("\"selection\":\"highest_ranked_per_direct_pair\""));
     assert!(detail.contains("\"match_index\":0"));
     assert!(detail.contains("\"local_motion\":{"));
+    assert!(detail.contains("\"review_hint\":{"));
     assert!(detail.contains("\"complete\":true"));
 }

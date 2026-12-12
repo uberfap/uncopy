@@ -660,3 +660,16 @@ confidence. Extra adjacent-frame decoding is needed, with the same bounded
 run-local cache. Failed or unsupported motion observations are recorded
 separately and do not alter original matches or the existing detail completion
 flag. No candidate is rejected.
+
+Detail sidecars include an additive `review_hint` object (policy
+`experimental-v1`). It distinguishes corroborated, conflicting, weak and
+insufficient evidence. Static agreement uses the best available baseline
+(at least three samples) or selected timing/spatial validation cosine (at
+least two validation samples), with a descriptive threshold of 0.6. Motion
+agreement uses corrected median cosine >= 0.5, at least two informative
+transitions, and no motion decoding issues. Missing measurements are unknown,
+not negative. The best observed static score is not an independent estimate
+of generalization; the two channels can use different geometry/time mappings.
+These provisional labels are review aids only, not probabilities, verdicts,
+or deletion recommendations. The original rank and candidate set remain
+unchanged. No additional frame decoding is needed for this hint.
