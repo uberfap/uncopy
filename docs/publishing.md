@@ -1,7 +1,8 @@
 # Publishing to crates.io
 
 The public packages are `uncopy-core` (library) and `uncopy` (CLI).
-The desktop and legacy GUI are private Cargo packages. The directory
+The desktop, legacy GUI and shared `uncopy-review` library are private Cargo
+packages. The directory
 `crates/uncopy-cli` is retained; the executable and all commands are unchanged.
 
 ## Initial publication (completed)
@@ -57,6 +58,10 @@ tag and `uncopy-core`. After it succeeds and the version is indexed, run the
 workflow again for `uncopy`. This preserves dependency order and permits
 retrying only the failed crate. The workflow validates release ancestry,
 version and package verification before requesting a short-lived credential.
+
+After both packages are published, run **Registry installation** on main with
+its `version` input set to the newly published version. Update the root README
+registry installation example and docs.rs link only after publication is verified.
 
 See the [Cargo publishing guide](https://doc.rust-lang.org/cargo/reference/publishing.html)
 and [Trusted Publishing announcement](https://blog.rust-lang.org/2025/07/11/crates-io-development-update-2025-07/).
