@@ -91,3 +91,84 @@ fn acoustic_excerpt_survives_lossy_encoding_and_gain_change() {
         report.matches
     );
 }
+
+// Exact grid-aligned cuts establish a short-interval baseline without making
+// the codec or sub-hop alignment sensitivity part of this assertion.
+#[test]
+#[ignore = "requires FFmpeg"]
+fn short_pcm_excerpts_survive_stereo_resampling() {
+    for (duration, minimum) in [("1.536", 1.15), ("3.072", 2.5)] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("a-source.wav");
+        let excerpt = dir.path().join("b-short.wav");
+        let unrelated = dir.path().join("c-unrelated.wav");
+        wav(&source, 42, false);
+        wav(&unrelated, 733, false);
+        let status = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-ss", "2.560", "-i"])
+            .arg(&source)
+            .args([
+                "-t",
+                duration,
+                "-af",
+                "volume=0.25",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-c:a",
+                "pcm_s16le",
+            ])
+            .arg(&excerpt)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let report = scan_audio_intervals([dir.path()]);
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
+        assert_eq!(report.decoded_files, 3);
+        assert!(
+            report.matches.iter().any(|m| {
+                m.left.ends_with("a-source.wav")
+                    && m.right.ends_with("b-short.wav")
+                    && (m.left_start_seconds - m.right_start_seconds - 2.560).abs() < 0.10
+                    && m.duration_seconds >= minimum
+            }),
+            "duration {duration}: {:?}",
+            report.matches
+        );
+        assert!(
+            report
+                .matches
+                .iter()
+                .all(|m| m.left.ends_with("a-source.wav") && m.right.ends_with("b-short.wav")),
+            "{:?}",
+            report.matches
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires FFmpeg"]
+fn failed_decode_is_reported_without_discarding_other_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("a-source.wav");
+    let copy = dir.path().join("b-copy.wav");
+    let corrupt = dir.path().join("c-corrupt.wav");
+    wav(&source, 42, false);
+    std::fs::copy(&source, &copy).unwrap();
+    std::fs::write(&corrupt, b"not a wave file").unwrap();
+    let report = scan_audio_intervals([dir.path()]);
+    assert_eq!(report.decoded_files, 2);
+    assert_eq!(report.issues.len(), 1);
+    assert!(report.issues[0].path.ends_with("c-corrupt.wav"));
+    assert!(
+        report.matches.iter().any(|m| {
+            m.left.ends_with("a-source.wav")
+                && m.right.ends_with("b-copy.wav")
+                && m.duration_seconds >= 10.0
+                && (m.left_start_seconds - m.right_start_seconds).abs() < 0.064
+        }),
+        "{:?}",
+        report.matches
+    );
+}

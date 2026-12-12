@@ -650,6 +650,32 @@ mod tests {
     }
 
     #[test]
+    fn frequent_landmark_suppression_is_observable() {
+        let tone = vec![Peaks([20, 40, 60]); 200];
+        let clips = vec![("a".into(), tone.clone()), ("b".into(), tone)];
+        let mut report = AudioSearchReport::default();
+        retrieve(&clips, &mut report);
+        assert!(report.indexed_landmarks > MAX_POSTINGS);
+        assert!(report.suppressed_lookups > 0);
+        assert!(report.matches.is_empty());
+    }
+
+    #[test]
+    fn short_exact_intervals_respect_minimum_support() {
+        let source = varied(120);
+        for n in [MIN_RUN - 1, MIN_RUN, 24, 48] {
+            let excerpt = source[33..33 + n].to_vec();
+            let runs = verify(&source, &excerpt, -33);
+            if n < MIN_RUN {
+                assert!(runs.is_empty());
+            } else {
+                assert_eq!(runs.len(), 1);
+                assert_eq!((runs[0].left, runs[0].right, runs[0].support), (33, 0, n));
+            }
+        }
+    }
+
+    #[test]
     fn oracle_distinguishes_landmarks_from_verification() {
         let source = varied(120);
         let excerpt = source[33..81].to_vec();

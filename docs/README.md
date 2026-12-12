@@ -803,3 +803,10 @@ video identities and reject potentially ambiguous U+FFFD paths in older reports
 whose flag is true or absent. A literal U+FFFD in a new lossless report is valid.
 This preserves schema 1 compatibility for ordinary Unicode paths but does not
 introduce a portable encoding for arbitrary native path bytes.
+
+Additional generated controls establish a baseline for short grid-aligned PCM
+excerpts (1.536 and 3.072 seconds), stereo resampling and gain changes, and
+ensure corrupt inputs do not erase evidence from successfully decoded files.
+Core tests separately exercise minimum verification support and observable
+frequent-key suppression. These are deliberately deterministic controls, not
+claims of recall or precision on natural recordings or sub-hop AAC excerpts.
