@@ -513,7 +513,7 @@ pub(super) fn export_audio(path: &Path, report: &uncopy_core::AudioSearchReport)
     let mut out = BufWriter::new(file);
     writeln!(
         out,
-        "{{\"schema_version\":1,\"audio_evidence_only\":true,\"time_origin\":\"decoded_pcm\",\"uncopy_version\":{},\"decoded_files\":{},\"fingerprint_frames\":{},\"indexed_landmarks\":{},\"suppressed_lookups\":{},\"suppressed_offsets\":{},\"suppressed_hypotheses\":{},\"performance\":{{\"decode_workers\":{},\"verification_workers\":{},\"cache_setup_ms\":{},\"discovery_ms\":{},\"decode_ms\":{},\"index_ms\":{},\"search_ms\":{},\"verification_ms\":{},\"fingerprint_capacity_bytes\":{},\"index_capacity_bytes\":{},\"lookup_capacity_bytes\":{},\"peak_query_offsets\":{},\"verified_hypotheses\":{}}},\"cache\":{{\"validation\":{},\"inventory_hits\":{},\"inventory_writes\":{},\"hits\":{},\"misses\":{},\"writes\":{},\"warnings\":{},\"decode_attempts\":{},\"source_hashes\":{},\"source_bytes_hashed\":{},\"worker_us\":{},\"inventory_read_us\":{},\"fingerprint_read_us\":{},\"source_hash_us\":{}}},\"matches\":[",
+        "{{\"schema_version\":1,\"audio_evidence_only\":true,\"time_origin\":\"decoded_pcm\",\"uncopy_version\":{},\"decoded_files\":{},\"fingerprint_frames\":{},\"indexed_landmarks\":{},\"suppressed_lookups\":{},\"suppressed_offsets\":{},\"suppressed_hypotheses\":{},\"matching\":{{\"signal_aware\":{},\"recover_frequent_keys\":{},\"consolidate\":{},\"min_duration_seconds\":{},\"recovered_lookups\":{},\"filtered_short_matches\":{},\"redundant_matches\":{}}},\"performance\":{{\"decode_workers\":{},\"verification_workers\":{},\"cache_setup_ms\":{},\"discovery_ms\":{},\"decode_ms\":{},\"index_ms\":{},\"search_ms\":{},\"verification_ms\":{},\"fingerprint_capacity_bytes\":{},\"index_capacity_bytes\":{},\"lookup_capacity_bytes\":{},\"peak_query_offsets\":{},\"verified_hypotheses\":{}}},\"cache\":{{\"validation\":{},\"inventory_hits\":{},\"inventory_writes\":{},\"hits\":{},\"misses\":{},\"writes\":{},\"warnings\":{},\"decode_attempts\":{},\"source_hashes\":{},\"source_bytes_hashed\":{},\"worker_us\":{},\"inventory_read_us\":{},\"fingerprint_read_us\":{},\"source_hash_us\":{}}},\"matches\":[",
         quoted(env!("CARGO_PKG_VERSION")),
         report.decoded_files,
         report.fingerprint_frames,
@@ -521,6 +521,13 @@ pub(super) fn export_audio(path: &Path, report: &uncopy_core::AudioSearchReport)
         report.suppressed_lookups,
         report.suppressed_offsets,
         report.suppressed_hypotheses,
+        report.signal_aware,
+        report.recover_frequent_keys,
+        report.consolidate,
+        number(report.min_duration_seconds),
+        report.recovered_lookups,
+        report.filtered_short_matches,
+        report.redundant_matches,
         report.decode_workers,
         report.verification_workers,
         report.cache_setup_ms,

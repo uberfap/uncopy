@@ -365,6 +365,13 @@ pub struct AudioSearchReport {
     pub decode_workers: usize,
     pub verification_workers: usize,
     pub cache_setup_ms: u128,
+    pub signal_aware: bool,
+    pub consolidate: bool,
+    pub min_duration_seconds: f64,
+    pub filtered_short_matches: usize,
+    pub redundant_matches: usize,
+    pub recover_frequent_keys: bool,
+    pub recovered_lookups: usize,
 }
 
 /// Stage-local progress; counts files, not media duration.
@@ -392,6 +399,14 @@ pub struct AudioSearchOptions<'a> {
     pub validation: CacheValidation,
     /// Verification concurrency; zero or one keeps serial verification.
     pub verification_workers: usize,
+    /// Experimental sparse-signal verification pass.
+    pub signal_aware: bool,
+    /// Remove redundant, nearly identical interval reports.
+    pub consolidate: bool,
+    /// Output duration filter only; zero disables it.
+    pub min_duration_seconds: f64,
+    /// Recover bounded, less-frequent per-file postings from common keys.
+    pub recover_frequent_keys: bool,
 }
 
 fn emit(
@@ -422,8 +437,8 @@ struct Run {
 }
 
 fn verify(left: &[Peaks], right: &[Peaks], offset: i32) -> Vec<Run> {
-    let strict = verify_runs(left, right, offset, false);
-    let mut bridged = verify_runs(left, right, offset, true);
+    let strict = verify_runs(left, right, offset, false, false);
+    let mut bridged = verify_runs(left, right, offset, true, false);
     // Keep original evidence unless a valid extended run covers it completely.
     // The additional pass cannot erase a strict detection when extension fails.
     let retained = strict
@@ -438,7 +453,26 @@ fn verify(left: &[Peaks], right: &[Peaks], offset: i32) -> Vec<Run> {
     bridged
 }
 
-fn verify_runs(left: &[Peaks], right: &[Peaks], offset: i32, bridge: bool) -> Vec<Run> {
+fn verify_signal_aware(left: &[Peaks], right: &[Peaks], offset: i32) -> Vec<Run> {
+    let mut runs = verify(left, right, offset);
+    for candidate in verify_runs(left, right, offset, true, true) {
+        if !runs.iter().any(|r| {
+            r.left <= candidate.left && r.left + r.frames >= candidate.left + candidate.frames
+        }) {
+            runs.push(candidate);
+        }
+    }
+    runs.sort_unstable_by_key(|r| (r.left, r.frames));
+    runs
+}
+
+fn verify_runs(
+    left: &[Peaks],
+    right: &[Peaks],
+    offset: i32,
+    bridge: bool,
+    signal_aware: bool,
+) -> Vec<Run> {
     let mut a = (-i64::from(offset)).max(0) as usize;
     let mut b = (a as i64 + i64::from(offset)) as usize;
     let mut result = Vec::new();
@@ -446,12 +480,26 @@ fn verify_runs(left: &[Peaks], right: &[Peaks], offset: i32, bridge: bool) -> Ve
     let mut last = 0;
     let mut support = 0;
     let mut gap_has_disagreement = false;
-    let mut patterns = [Peaks::default(); 4];
+    let mut patterns = [Peaks::default(); 5];
     let mut pattern_count = 0;
     let finish =
         |start: usize, last: usize, support: usize, pattern_count: usize, result: &mut Vec<Run>| {
             let frames = last - start + 1;
-            if support >= MIN_RUN && support * 4 >= frames * 3 && pattern_count >= 4 {
+            let dense = support >= MIN_RUN && support * 4 >= frames * 3 && pattern_count >= 4;
+            let sparse = if signal_aware && support >= 10 && frames >= 12 && pattern_count >= 5
+                && support * 2 >= frames
+            {
+                let right_start = (start as i64 + i64::from(offset)) as usize;
+                let jointly_informative = left[start..=last]
+                    .iter()
+                    .zip(&right[right_start..right_start + frames])
+                    .filter(|(a, b)| a.informative() && b.informative())
+                    .count();
+                jointly_informative < frames && support * 10 >= jointly_informative * 9
+            } else {
+                false
+            };
+            if dense || sparse {
                 result.push(Run {
                     left: start,
                     right: (start as i64 + i64::from(offset)) as usize,
@@ -475,9 +523,9 @@ fn verify_runs(left: &[Peaks], right: &[Peaks], offset: i32, bridge: bool) -> Ve
             gap_has_disagreement = false;
             last = a;
             support += 1;
-            // Keep at most four distinct spectral patterns; constant tones
-            // are not enough evidence for a shared interval.
-            if pattern_count < patterns.len() {
+            // Constant tones are not enough evidence. The sparse pass
+            // requires one additional distinct pattern.
+            if pattern_count < if signal_aware { 5 } else { 4 } {
                 let mut pattern = left[a];
                 pattern.0.sort_unstable();
                 if !patterns[..pattern_count].contains(&pattern) {
@@ -531,6 +579,7 @@ fn retrieve(
     emit(progress, AudioStage::Search, 0, clips.len(), search_started);
     let mut verification_time = Duration::ZERO;
     let verification_workers = report.verification_workers.max(1);
+    let signal_aware = report.signal_aware;
     let seconds = |i: usize| i as f64 * HOP as f64 / RATE as f64;
     for (left, (left_path, frames)) in clips.iter().enumerate() {
         // Admission remains in deterministic posting traversal order. The
@@ -540,11 +589,27 @@ fn retrieve(
         for i in 0..frames.len() {
             for key in keys(frames, i) {
                 let postings = lookup.postings(&index, key);
-                if postings.len() > MAX_POSTINGS {
+                let frequent = postings.len() > MAX_POSTINGS;
+                if frequent && (!report.recover_frequent_keys || postings.len() > 512) {
                     report.suppressed_lookups += 1;
                     continue;
                 }
+                if frequent {
+                    report.recovered_lookups += 1;
+                }
+                let mut skip_clip = None;
                 for p in postings {
+                    if frequent {
+                        if skip_clip == Some(p.clip) {
+                            continue;
+                        }
+                        let lo = postings.partition_point(|entry| entry.clip < p.clip);
+                        let hi = postings.partition_point(|entry| entry.clip <= p.clip);
+                        if hi - lo > MAX_POSTINGS {
+                            skip_clip = Some(p.clip);
+                            continue;
+                        }
+                    }
                     if p.clip as usize <= left {
                         continue;
                     }
@@ -589,8 +654,12 @@ fn retrieve(
         let started = Instant::now();
         let verify_one = |&(right, offset, votes): &(u32, i32, u32)| {
             let (right_path, right_frames) = &clips[right as usize];
-            verify(frames, right_frames, offset)
-                .into_iter()
+            let runs = if signal_aware {
+                verify_signal_aware(frames, right_frames, offset)
+            } else {
+                verify(frames, right_frames, offset)
+            };
+            runs.into_iter()
                 .map(|run| AudioIntervalMatch {
                     left: left_path.clone(),
                     right: right_path.clone(),
@@ -701,6 +770,10 @@ pub fn scan_audio_intervals_with_progress(
         workers,
         validation,
         verification_workers,
+        signal_aware,
+        consolidate,
+        min_duration_seconds,
+        recover_frequent_keys,
     } = options;
     let workers = if workers == 0 {
         auto_workers(std::thread::available_parallelism().map_or(1, usize::from))
@@ -718,6 +791,14 @@ pub fn scan_audio_intervals_with_progress(
         discovery_ms: discovery_started.elapsed().as_millis(),
         decode_workers: workers.min(paths.len()),
         verification_workers: verification_workers.clamp(1, MAX_WORKERS),
+        signal_aware,
+        consolidate,
+        min_duration_seconds: if min_duration_seconds.is_finite() {
+            min_duration_seconds.max(0.0)
+        } else {
+            0.0
+        },
+        recover_frequent_keys,
         cache: AudioCacheStats {
             validation,
             ..Default::default()
@@ -841,7 +922,70 @@ pub fn scan_audio_intervals_with_progress(
     }
     report.decode_ms = decode_started.elapsed().as_millis();
     retrieve(&clips, &mut report, &mut progress);
+    apply_reporting_filters(&mut report);
     report
+}
+
+// Remove only a near-duplicate that is almost entirely covered in both
+// timelines by a stronger candidate. Do not invent a combined interval.
+fn apply_reporting_filters(report: &mut AudioSearchReport) {
+    let before = report.matches.len();
+    report
+        .matches
+        .retain(|m| m.duration_seconds >= report.min_duration_seconds);
+    report.filtered_short_matches = before - report.matches.len();
+    if !report.consolidate {
+        return;
+    }
+    let mut pairs = BTreeMap::<(&Path, &Path), Vec<usize>>::new();
+    for (i, m) in report.matches.iter().enumerate() {
+        pairs.entry((&m.left, &m.right)).or_default().push(i);
+    }
+    let mut keep = vec![true; report.matches.len()];
+    let overlap = |a: f64, n: f64, b: f64, k: f64| (a + n).min(b + k) - a.max(b);
+    for indices in pairs.values_mut() {
+        indices.sort_unstable_by(|&a, &b| {
+            let x = &report.matches[a];
+            let y = &report.matches[b];
+            y.matching_frames
+                .cmp(&x.matching_frames)
+                .then_with(|| y.duration_seconds.total_cmp(&x.duration_seconds))
+                .then_with(|| y.landmark_votes.cmp(&x.landmark_votes))
+                .then_with(|| a.cmp(&b))
+        });
+        // Bound comparisons by grouping into one-hop offset bins.
+        let mut accepted = BTreeMap::<i64, Vec<usize>>::new();
+        for &i in indices.iter() {
+            let m = &report.matches[i];
+            let offset = m.right_start_seconds - m.left_start_seconds;
+            let bin = (offset * RATE as f64 / HOP as f64).round() as i64;
+            let redundant = accepted
+                .range(bin - 1..=bin + 1)
+                .flat_map(|(_, group)| group.iter())
+                .any(|&j| {
+                    let k = &report.matches[j];
+                    let other = k.right_start_seconds - k.left_start_seconds;
+                    (offset - other).abs() <= HOP as f64 / RATE as f64 + 1e-8
+                        && overlap(m.left_start_seconds, m.duration_seconds,
+                            k.left_start_seconds, k.duration_seconds) >= 0.90 * m.duration_seconds
+                        && overlap(m.right_start_seconds, m.duration_seconds,
+                            k.right_start_seconds, k.duration_seconds) >= 0.90 * m.duration_seconds
+                });
+            if redundant {
+                keep[i] = false;
+            } else {
+                accepted.entry(bin).or_default().push(i);
+            }
+        }
+    }
+    drop(pairs);
+    let mut i = 0;
+    report.matches.retain(|_| {
+        let retained = keep[i];
+        i += 1;
+        retained
+    });
+    report.redundant_matches = keep.iter().filter(|&&value| !value).count();
 }
 
 fn load_audio(
@@ -982,6 +1126,53 @@ mod tests {
         (0..n)
             .map(|i| Peaks([20 + (i * 13 % 173) as u16, 25 + (i * 19 % 171) as u16, 220]))
             .collect()
+    }
+
+    #[test]
+    fn sparse_verification_recovers_informative_gaps_without_matching_tones() {
+        let a = varied(24);
+        let mut b = a.clone();
+        b[4..8].fill(Peaks::default());
+        b[12..17].fill(Peaks::default());
+        assert!(verify(&a, &b, 0).is_empty());
+        let runs = verify_signal_aware(&a, &b, 0);
+        assert!(runs.iter().any(|r| r.frames == 24 && r.support == 15));
+        let tone = vec![Peaks([20, 40, 60]); 24];
+        assert!(verify_signal_aware(&tone, &tone, 0).is_empty());
+        b[4..8].fill(Peaks([1, 2, 3]));
+        b[12..17].fill(Peaks([1, 2, 3]));
+        assert!(verify_signal_aware(&a, &b, 0).is_empty());
+    }
+
+    #[test]
+    fn reporting_filters_preserve_distinct_offsets_and_separate_intervals() {
+        let candidate = |a: f64, b: f64, n: f64, support: usize| AudioIntervalMatch {
+            left: "a".into(),
+            right: "b".into(),
+            left_start_seconds: a,
+            right_start_seconds: b,
+            duration_seconds: n,
+            matching_frames: support,
+            compared_frames: support,
+            landmark_votes: 10,
+        };
+        let mut report = AudioSearchReport {
+            matches: vec![
+                candidate(0.0, 4.0, 3.0, 40),
+                candidate(0.064, 4.128, 2.8, 35),
+                candidate(0.0, 8.0, 3.0, 40),
+                candidate(10.0, 14.0, 3.0, 40),
+                candidate(20.0, 24.0, 1.0, 15),
+            ],
+            consolidate: true,
+            min_duration_seconds: 1.5,
+            ..Default::default()
+        };
+        apply_reporting_filters(&mut report);
+        assert_eq!(report.matches.len(), 3);
+        assert_eq!(report.filtered_short_matches, 1);
+        assert_eq!(report.redundant_matches, 1);
+        assert_eq!(report.matches[1].right_start_seconds, 8.0);
     }
 
     #[test]

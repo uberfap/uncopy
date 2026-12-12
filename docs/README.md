@@ -883,3 +883,23 @@ verifier calls. Cache setup time is reported separately within decode time.
 Cache worker, inventory-read, fingerprint-read and source-hash microseconds
 are summed across workers and can exceed wall time. These measurements help
 distinguish decoder signature startup, filesystem access and worker overhead.
+
+Experimental matching switches are independent and disabled by default:
+
+- `--signal-aware`: additionally verifies sparse intervals with at least ten
+  agreeing windows, at least twelve windows of span, five distinct patterns,
+  50% coverage, and 90% agreement among jointly informative windows.
+  The longer-gap bridge still rejects gaps containing informative disagreement.
+  Existing strict runs are retained. The change may increase false positives.
+- `--recover-frequent-keys`: admits otherwise suppressed keys with at most
+  512 global postings, skipping individual file groups exceeding 128.
+  Offset/hypothesis caps still apply; added votes can alter candidate ranking.
+- `--consolidate`: removes weaker, at least 90%-covered candidates on both
+  timelines with offsets within one hop. It never joins intervals or invents
+  coverage. Different offsets and separated intervals remain separate.
+- `--min-duration SECONDS`: filters output only; does not relax detection
+  thresholds or avoid verification work.
+
+The JSON matching object records settings and suppression counters. Cache
+fingerprints are unchanged. These experiments need natural-audio evaluation
+before becoming defaults.

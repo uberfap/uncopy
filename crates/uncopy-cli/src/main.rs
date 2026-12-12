@@ -117,6 +117,18 @@ enum Command {
         /// Concurrent verification workers (1 to 8, default serial).
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..=8))]
         verify_workers: u16,
+        /// Experimental sparse-signal verification (may add false positives).
+        #[arg(long)]
+        signal_aware: bool,
+        /// Suppress near-duplicate intervals without joining separate matches.
+        #[arg(long)]
+        consolidate: bool,
+        /// Minimum reported interval duration in seconds (not a retrieval threshold).
+        #[arg(long, default_value_t = 0.0)]
+        min_duration: f64,
+        /// Experimental bounded recovery of frequent landmark postings.
+        #[arg(long)]
+        recover_frequent_keys: bool,
         /// Disable acoustic stage progress on stderr.
         #[arg(long)]
         no_progress: bool,
@@ -371,6 +383,10 @@ fn main() -> ExitCode {
             fast_cache,
             workers,
             verify_workers,
+            signal_aware,
+            consolidate,
+            min_duration,
+            recover_frequent_keys,
             no_progress,
         } => {
             if let Err(error) = reporting::preflight_outputs([json_report.as_deref()]) {
@@ -382,6 +398,10 @@ fn main() -> ExitCode {
             } else {
                 CacheValidation::Strict
             };
+            if !min_duration.is_finite() || min_duration < 0.0 {
+                eprintln!("uncopy: minimum duration must be finite and nonnegative");
+                return ExitCode::FAILURE;
+            }
             let mut last_stage = None;
             let mut last_update = std::time::Instant::now();
             let report = uncopy_core::scan_audio_intervals_with_progress(
@@ -391,6 +411,10 @@ fn main() -> ExitCode {
                     workers: usize::from(workers),
                     validation,
                     verification_workers: usize::from(verify_workers),
+                    signal_aware,
+                    consolidate,
+                    min_duration_seconds: min_duration,
+                    recover_frequent_keys,
                 },
                 |event| {
                     if no_progress {
@@ -419,6 +443,16 @@ fn main() -> ExitCode {
                         );
                     }
                 },
+            );
+            println!(
+                "Audio matching: signal-aware {}, recover frequent keys {}, consolidate {}, minimum duration {:.3}s; {} recovered lookups, {} short and {} redundant reports filtered",
+                report.signal_aware,
+                report.recover_frequent_keys,
+                report.consolidate,
+                report.min_duration_seconds,
+                report.recovered_lookups,
+                report.filtered_short_matches,
+                report.redundant_matches
             );
             for m in &report.matches {
                 println!("{:?} and {:?}: shared audio candidate", m.left, m.right);
