@@ -222,8 +222,7 @@ fn legacy_lossy_paths() -> bool {
 }
 
 fn valid_path(path: &str, potentially_lossy: bool) -> bool {
-    !path.is_empty() && !path.contains('\0')
-        && !(potentially_lossy && path.contains('\u{fffd}'))
+    !path.is_empty() && !path.contains('\0') && !(potentially_lossy && path.contains('\u{fffd}'))
 }
 
 fn build(raw: Raw) -> Result<Evidence, String> {
@@ -232,9 +231,21 @@ fn build(raw: Raw) -> Result<Evidence, String> {
     }
     // Older reports could replace native path bytes with U+FFFD. Never
     // guess which real file such a string names, including incomplete inputs.
-    if raw.videos.iter().map(|v| v.path.as_str())
-        .chain(raw.partial_videos.iter().chain(&raw.issues).map(|i| i.path.as_str()))
-        .chain(raw.matches.iter().flat_map(|m| [m.left.as_str(), m.right.as_str()]))
+    if raw
+        .videos
+        .iter()
+        .map(|v| v.path.as_str())
+        .chain(
+            raw.partial_videos
+                .iter()
+                .chain(&raw.issues)
+                .map(|i| i.path.as_str()),
+        )
+        .chain(
+            raw.matches
+                .iter()
+                .flat_map(|m| [m.left.as_str(), m.right.as_str()]),
+        )
         .any(|p| !valid_path(p, raw.paths_may_be_lossy))
     {
         return Err("Invalid or potentially lossy source path. Re-export using a lossless report and valid Unicode filenames.".into());
