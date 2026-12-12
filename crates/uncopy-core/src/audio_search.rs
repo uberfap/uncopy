@@ -328,11 +328,11 @@ fn verify(left: &[Peaks], right: &[Peaks], offset: i32) -> Vec<Run> {
     let mut bridged = verify_runs(left, right, offset, true);
     // Keep original evidence unless a valid extended run covers it completely.
     // The additional pass cannot erase a strict detection when extension fails.
-    for run in strict {
-        if !bridged.iter().any(|b| b.left <= run.left && b.left + b.frames >= run.left + run.frames) {
-            bridged.push(run);
-        }
-    }
+    let retained = strict.into_iter().filter(|run| {
+        let i = bridged.partition_point(|b| b.left <= run.left);
+        i == 0 || bridged[i - 1].left + bridged[i - 1].frames < run.left + run.frames
+    }).collect::<Vec<_>>();
+    bridged.extend(retained);
     bridged.sort_unstable_by_key(|r| (r.left, r.frames));
     bridged
 }
