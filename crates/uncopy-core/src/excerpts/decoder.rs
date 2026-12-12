@@ -53,15 +53,24 @@ impl DecodeOptions {
         }
     }
 
-    pub(super) fn filter(self, hz: u32) -> String {
+    pub(super) fn filter(self, hz: u32, preserve_timeline: bool) -> String {
         let scale = if self.scale_first {
             "scale=64:64:flags=area,format=rgb24"
         } else {
             "format=rgb24,scale=64:64:flags=area"
         };
-        format!(
-            r"setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*{hz})\,floor(prev_selected_t*{hz})),{scale},showinfo=checksum=0"
-        )
+        // The retry avoids STARTPTS, which is reset by filter graph
+        // reinitialization. Select backwards bucket changes too, so the
+        // validator can reject a remaining timestamp discontinuity.
+        if preserve_timeline {
+            format!(
+                r"select=isnan(prev_selected_t)+ne(floor(t*{hz})\,floor(prev_selected_t*{hz})),{scale},showinfo=checksum=0"
+            )
+        } else {
+            format!(
+                r"setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*{hz})\,floor(prev_selected_t*{hz})),{scale},showinfo=checksum=0"
+            )
+        }
     }
 }
 
@@ -70,13 +79,23 @@ pub(super) struct DecodeContext<'a, 'b> {
     pub stage: &'a Stage<'b>,
 }
 
+pub(super) struct TimestampStream {
+    pub times: Vec<f64>,
+    pub diagnostics: String,
+    pub reinitializations: usize,
+}
+
 /// Drain stderr while FFmpeg is running. Keep exact sampled timestamps,
 /// but only a bounded diagnostic tail instead of all showinfo lines.
 pub(super) fn collect_timestamps(
     mut input: impl BufRead,
+    preserve_timeline: bool,
     mut progress: impl FnMut(f64, usize),
-) -> io::Result<(Vec<f64>, String)> {
+) -> io::Result<TimestampStream> {
     let mut times = Vec::new();
+    let mut origin = None;
+    let mut reinitializations = 0;
+    let mut previous_number = None;
     let mut tail = std::collections::VecDeque::new();
     let mut last = Instant::now();
     let mut buffer = Vec::new();
@@ -90,11 +109,23 @@ pub(super) fn collect_timestamps(
         if line.contains("showinfo") && line.contains(" n:") {
             // Keep a slot for every sampled frame, including a malformed
             // timestamp. Silently dropping a slot would shift RGB alignment.
-            let time = line
+            let number = line.split_once(" n:")
+                .and_then(|(_, tail)| tail.split_whitespace().next())
+                .and_then(|value| value.parse::<usize>().ok());
+            if number == Some(0) && previous_number.is_some() {
+                reinitializations += 1;
+            }
+            previous_number = number;
+            let mut time = line
                 .split_once("pts_time:")
                 .and_then(|(_, tail)| tail.split_whitespace().next())
                 .and_then(|value| value.parse::<f64>().ok())
                 .unwrap_or(f64::NAN);
+            if preserve_timeline && time.is_finite() {
+                // One origin for the entire decoded stream, not per graph.
+                // Keep invalid first samples invalid for validation.
+                time -= *origin.get_or_insert(time);
+            }
             times.push(time);
             if time.is_finite()
                 && time >= 0.0
@@ -113,7 +144,11 @@ pub(super) fn collect_timestamps(
     if let Some(&time) = times.last().filter(|t| t.is_finite() && **t >= 0.0) {
         progress(time, times.len());
     }
-    Ok((times, tail.into_iter().collect::<Vec<_>>().join("\n")))
+    Ok(TimestampStream {
+        times,
+        diagnostics: tail.into_iter().collect::<Vec<_>>().join("\n"),
+        reinitializations,
+    })
 }
 
 /// A safely paired prefix, not a claim that the rest of the media is unique.
@@ -197,16 +232,21 @@ mod tests {
     fn timestamp_stream_keeps_exact_pts_and_reports_final_progress() {
         let input = b"header\n[showinfo] n:0 pts_time:0\n[showinfo] n:1 pts_time:0.137\nwarning\n[showinfo] n:2 pts_time:0.281\n";
         let mut events = Vec::new();
-        let (times, tail) = collect_timestamps(&input[..], |t, n| events.push((t, n))).unwrap();
+        let stream = collect_timestamps(&input[..], false, |t, n| events.push((t, n))).unwrap();
+        let times = stream.times;
+        let tail = stream.diagnostics;
         assert_eq!(times, vec![0.0, 0.137, 0.281]);
         assert_eq!(events.first(), Some(&(0.0, 1)));
         assert_eq!(events.last(), Some(&(0.281, 3)));
         assert_eq!(tail, "header\nwarning");
-        let (times, tail) = collect_timestamps(
+        let stream = collect_timestamps(
             &b"bad path \xff\n[showinfo] n:0 pts_time:0.25\n"[..],
+            false,
             |_, _| {},
         )
         .unwrap();
+        let times = stream.times;
+        let tail = stream.diagnostics;
         assert_eq!(times, vec![0.25]);
         assert!(tail.contains('\u{fffd}'));
     }
@@ -255,10 +295,22 @@ mod tests {
     #[test]
     fn malformed_showinfo_retains_timestamp_slot() {
         let input = b"[showinfo] n:0 pts_time:0\nother pts_time:123\n[showinfo] n:1 pts_time:NOPTS\n[showinfo] n:2 pts_time:0.25\n";
-        let (times, _) = collect_timestamps(&input[..], |_, _| {}).unwrap();
+        let times = collect_timestamps(&input[..], false, |_, _| {}).unwrap().times;
         assert_eq!(times.len(), 3);
         assert!(times[1].is_nan());
         assert_eq!(times[2], 0.25);
+    }
+
+    #[test]
+    fn timeline_origin_survives_showinfo_counter_reset() {
+        let input = b"[showinfo] n:0 pts_time:7.25\n[showinfo] n:1 pts_time:7.5\n[showinfo] n:0 pts_time:9.25\n[showinfo] n:1 pts_time:9.5\n";
+        let stream = collect_timestamps(&input[..], true, |_, _| {}).unwrap();
+        assert_eq!(stream.times, vec![0.0, 0.25, 2.0, 2.25]);
+        assert_eq!(stream.reinitializations, 1);
+        let backwards = b"[showinfo] n:0 pts_time:7.25\n[showinfo] n:1 pts_time:7.5\n[showinfo] n:0 pts_time:6.25\n";
+        let mut stream = collect_timestamps(&backwards[..], true, |_, _| {}).unwrap();
+        assert_eq!(stream.times, vec![0.0, 0.25, -1.0]);
+        assert!(validate_samples(&mut stream.times, 3 * GRID_BYTES as u64, None, true).is_err());
     }
 
     #[test]

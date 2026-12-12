@@ -239,6 +239,8 @@ pub struct ExcerptReport {
     pub video_durations: BTreeMap<PathBuf, f64>,
     /// Incomplete inputs with a safely paired prefix. Also reported as scan issues.
     pub partial_videos: BTreeMap<PathBuf, PartialDecode>,
+    /// Complete inputs decoded using the graph-reinitialization retry (including cache hits).
+    pub timeline_recovered: Vec<PathBuf>,
     /// Present only when a persistent cache was requested.
     pub cache: Option<FingerprintCacheStats>,
     pub issues: Vec<ScanIssue>,
@@ -325,6 +327,7 @@ fn probe_duration(path: &Path) -> io::Result<f64> {
 }
 
 struct Decoded {
+    timeline_recovered: bool,
     partial: Option<PartialDecode>,
     clips: Vec<Clip>,
     crop_source: Option<crops::CropSource>,
@@ -336,6 +339,17 @@ fn decode(
     sampling_hz: u32,
     crop_search: bool,
     context: &DecodeContext<'_, '_>,
+) -> io::Result<Decoded> {
+    decode_attempt(path, duration, sampling_hz, crop_search, context, false)
+}
+
+fn decode_attempt(
+    path: PathBuf,
+    duration: f64,
+    sampling_hz: u32,
+    crop_search: bool,
+    context: &DecodeContext<'_, '_>,
+    preserve_timeline: bool,
 ) -> io::Result<Decoded> {
     // Select the first decoded frame in each PTS bucket.
     // Unlike the fps filter, select does not synthesize duplicate frames.
@@ -376,7 +390,7 @@ fn decode(
             "-sn",
             "-dn",
             "-vf",
-            &context.options.filter(sampling_hz),
+            &context.options.filter(sampling_hz, preserve_timeline),
             "-fps_mode",
             "passthrough",
             "-threads",
@@ -389,7 +403,7 @@ fn decode(
         .stderr(Stdio::piped())
         .spawn()?;
     let stderr = child.stderr.take().unwrap();
-    let collected = decoder::collect_timestamps(BufReader::new(stderr), |seconds, samples| {
+    let collected = decoder::collect_timestamps(BufReader::new(stderr), preserve_timeline, |seconds, samples| {
         context
             .stage
             .video_progress(&path, duration, seconds, samples);
@@ -398,7 +412,17 @@ fn decode(
         let _ = child.kill();
     }
     let status = child.wait()?;
-    let (mut times, diagnostics) = collected?;
+    let stream = collected?;
+    let mut times = stream.times;
+    let diagnostics = stream.diagnostics;
+    // A restarted showinfo frame counter is evidence of a filter graph
+    // restart. Retry on the FFmpeg playback timeline rather than guessing
+    // an offset from the old prefix. Drop the first spool before retry.
+    if !preserve_timeline && stream.reinitializations > 0 {
+        drop(spool);
+        drop(named);
+        return decode_attempt(path, duration, sampling_hz, crop_search, context, true);
+    }
     let failure = (!status.success()).then(|| format!("FFmpeg {status}: {diagnostics}"));
     let partial = decoder::validate_samples(
         &mut times,
@@ -454,6 +478,7 @@ fn decode(
         raw: file.into_temp_path(),
     });
     Ok(Decoded {
+        timeline_recovered: preserve_timeline && partial.is_none(),
         clips,
         crop_source,
         partial,
@@ -748,6 +773,9 @@ pub fn scan_excerpts_with_decoder(
         }
         match result {
             Ok(decoded) => {
+                if decoded.timeline_recovered {
+                    report.timeline_recovered.push(path.clone());
+                }
                 if let Some(partial) = decoded.partial {
                     report.issues.push(ScanIssue {
                         path: path.clone(),
