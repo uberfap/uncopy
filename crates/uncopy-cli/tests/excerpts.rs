@@ -2349,3 +2349,85 @@ exit 1
     );
     assert!(stdout.contains("1 writes"), "{stdout}");
 }
+
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn filter_graph_reinitialization_preserves_timestamps_and_cache() {
+    use uncopy_core::{CacheValidation, scan_excerpts_cached_with_validation};
+
+    for (second_scale, second_format, gap) in [
+        ("160:96", "yuv420p", false),
+        ("96:64", "yuv444p", true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for (seed, name, scale, format) in [
+            (521_u32, "first.ts", "96:64", "yuv420p"),
+            (873_u32, "second.ts", second_scale, second_format),
+        ] {
+            write_scenes(root, &[(seed, 24)], 1);
+            let filter = format!("scale={scale}");
+            ffmpeg(&[
+                "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", "96x64",
+                "-framerate", "8", "-i", root.join("source.rgb").to_str().unwrap(),
+                "-vf", &filter, "-c:v", "libx264", "-threads", "1",
+                "-pix_fmt", format, "-f", "mpegts", root.join(name).to_str().unwrap(),
+            ]);
+        }
+        let manifest = if gap {
+            "file first.ts\nduration 5.0\nfile second.ts\n"
+        } else {
+            "file first.ts\nfile second.ts\n"
+        };
+        std::fs::write(root.join("concat.txt"), manifest).unwrap();
+        let source = root.join("a-change.mkv");
+        ffmpeg(&[
+            "-f", "concat", "-safe", "0", "-i", root.join("concat.txt").to_str().unwrap(),
+            "-c", "copy", source.to_str().unwrap(),
+        ]);
+        let copy = root.join("b-copy.mkv");
+        std::fs::copy(&source, &copy).unwrap();
+        let cache = root.join("cache");
+        let paths = [&source, &copy];
+        let options = ExcerptOptions {
+            sampling: ExcerptSampling::Dense,
+            ..Default::default()
+        };
+        let report = scan_excerpts_cached_with_validation(paths, options, &cache, CacheValidation::Strict);
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
+        assert_eq!(report.timeline_recovered.len(), 2);
+        assert!(report.partial_videos.is_empty());
+        assert_eq!(report.video_durations.len(), 2);
+        assert_eq!(report.metrics.fingerprint_samples, 96);
+        assert_eq!(report.cache.as_ref().unwrap().writes, 1);
+        assert_eq!(report.cache.as_ref().unwrap().hits, 1);
+        let last = if gap { 7.875 } else { 5.875 };
+        assert!(report.matches.iter().any(|m| m.aligned_positions.iter().any(|&(a,b)| {
+            (a-last).abs() < 0.001 && (b-last).abs() < 0.001
+        })), "{:?}", report.matches);
+        if gap {
+            assert!(report.matches.iter().all(|m| {
+                m.left_interval.end_seconds <= 3.01 || m.left_interval.start_seconds >= 4.99
+            }), "matches must not bridge the unsampled gap");
+        }
+        let warm = scan_excerpts_cached_with_validation(paths, options, &cache, CacheValidation::Fast);
+        assert!(warm.issues.is_empty(), "{:?}", warm.issues);
+        assert_eq!(warm.timeline_recovered, report.timeline_recovered);
+        assert_eq!(warm.cache.as_ref().unwrap().hits, 2);
+        assert_eq!(warm.cache.as_ref().unwrap().decode_attempts, 0);
+        assert_eq!(format!("{:?}", warm.matches), format!("{:?}", report.matches));
+        let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+            .args(["find-excerpts", "--sampling", "dense", "--cache-dir"])
+            .arg(&cache)
+            .args(["--fast-cache", "--summary", "--json-report"])
+            .arg(root.join("recovered.json"))
+            .args(paths)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Timeline-preserving decodes: 2"));
+        let evidence = std::fs::read_to_string(root.join("recovered.json")).unwrap();
+        assert!(evidence.contains("\"timeline_recovered\":[\""));
+    }
+}

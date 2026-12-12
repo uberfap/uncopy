@@ -64,7 +64,7 @@ impl DecodeOptions {
         // validator can reject a remaining timestamp discontinuity.
         if preserve_timeline {
             format!(
-                r"select=isnan(prev_selected_t)+ne(floor(t*{hz})\,floor(prev_selected_t*{hz})),{scale},showinfo=checksum=0"
+                r"select=isnan(prev_selected_t)+not(eq(floor(t*{hz})\,floor(prev_selected_t*{hz}))),{scale},showinfo=checksum=0"
             )
         } else {
             format!(
