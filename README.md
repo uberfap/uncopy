@@ -650,5 +650,74 @@ independently annotated video pairs. These tools require Python 3 only.
 
 ### Native desktop preview
 
-The experimental Rust-only UI lives in the separate `gui/` workspace.
-See [desktop GUI documentation](docs/desktop-gui.md) for scope and build instructions.
+The redesigned desktop reviewer lives in `desktop/` (Tauri/Rust backend and Svelte frontend). See [desktop preview](desktop/README.md) for build instructions, synchronized playback, local review persistence and comparison tools. The earlier Rust-only `gui/` workspace remains available; see [native GUI documentation](docs/desktop-gui.md). Both are experimental.
+
+### Experimental native detail verification
+
+Add `--detail-report detail-native.json` alongside `--json-report evidence.json`
+to a `find-excerpts` scan. The optional stage checks the top-ranked candidate
+of each direct pair using up to seven recorded timestamp pairs at 128×128,
+signed edge cosine and RGB MAE. Weak baseline agreement below 0.6 triggers
+five shared timing corrections; selection uses alternating calibration frames
+and separate held-out frames. The original report and cache remain unchanged.
+The new sidecar uses zero-based match indices into the evidence report from
+the same invocation. No threshold rejects candidates, and no confidence
+probability is implied. Overlay hypotheses are unsupported; incomplete or
+undefined measurements are reported explicitly and produce a nonzero exit.
+FFmpeg seeks are approximate. At most eight detail workers run concurrently;
+this extra stage is intentionally opt-in and may be slow on long-GOP footage.
+
+Detail verification reports its own elapsed time (separate from the original
+scan wall time), frame requests, decode attempts and cache hits. Successful
+identical seek/geometry requests share decoded frames within a run, including
+concurrent requests. This transient cache retains at most 2,048 RGB frames
+(96 MiB of pixel data); additional keys bypass it, and failed requests can
+be retried. As with the fingerprint scan, do not modify sources during a run.
+Dynamic worker dispatch reduces idle time near the end. No permanent frame
+cache or report schema changes beyond additive sidecar metrics.
+
+Weak baseline edge agreement also triggers a bounded spatial registration
+experiment on the original decoded frame pairs (no additional FFmpeg requests).
+It searches integer right-image sampling translations of ±4 normalized pixels
+at isotropic scales of 96%, 100% and 104%, using the same fixed interior and
+stride for every hypothesis. One geometry is chosen by median signed gradient
+cosine on alternating calibration frames; the remaining frames are held out.
+The sidecar adds optional `spatial_registration` evidence with both identity
+and registered scores on the same grid, the chosen geometry and validation
+sample scores. Undefined or insufficient registration is null, not rejection.
+Geometry maps left coordinates to right sampling coordinates around the frame
+center, after the reported orientation and region normalization. Timing and
+spatial refinement are evaluated independently, not jointly optimized. Existing
+matching and baseline/detail timing measurements are unchanged. This bounded
+search does not handle arbitrary rotation, perspective or large crop changes.
+
+The optional detail stage also exports `local_motion`: up to three short
+adjacent recorded transitions near alternating baseline anchors, with bounded
+cadence gaps (0.4–1.75 sample periods on each side after rate normalization).
+It compares signed luminance changes on a fixed interior grid after removing
+uniform brightness changes. A 4×4 tile grid reports joint motion, one-sided
+motion and quiet regions, alongside whole-grid and median active-tile cosine,
+RMS change and symmetric relative residual. RMS below 2/255 is uninformative
+rather than agreement. Baseline identity and previously selected fixed
+spatial/time corrections are evaluated independently on these transitions;
+there is no per-transition optimization. The aggregate medians exclude
+undefined values and report informative counts, so always compare support.
+Short windows can share calibration frames and approximate seeks can affect
+results. This is diagnostic change consistency, not optical flow or calibrated
+confidence. Extra adjacent-frame decoding is needed, with the same bounded
+run-local cache. Failed or unsupported motion observations are recorded
+separately and do not alter original matches or the existing detail completion
+flag. No candidate is rejected.
+
+Detail sidecars include an additive `review_hint` object (policy
+`experimental-v1`). It distinguishes corroborated, conflicting, weak and
+insufficient evidence. Static agreement uses the best available baseline
+(at least three samples) or selected timing/spatial validation cosine (at
+least two validation samples), with a descriptive threshold of 0.6. Motion
+agreement uses corrected median cosine >= 0.5, at least two informative
+transitions, and no motion decoding issues. Missing measurements are unknown,
+not negative. The best observed static score is not an independent estimate
+of generalization; the two channels can use different geometry/time mappings.
+These provisional labels are review aids only, not probabilities, verdicts,
+or deletion recommendations. The original rank and candidate set remain
+unchanged. No additional frame decoding is needed for this hint.

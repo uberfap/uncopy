@@ -1,9 +1,9 @@
 name: Desktop preview
 on:
   push:
-    branches: [feature/desktop-redesign, fix/desktop-review-persistence]
+    branches: [feature/desktop-redesign, fix/desktop-review-persistence, 'integration/**', main]
   pull_request:
-    paths: ['desktop/**', 'gui/src/**']
+    paths: ['desktop/**', 'gui/**', 'crates/uncopy-core/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/desktop-preview.yml']
 permissions:
   contents: read
 jobs:

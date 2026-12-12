@@ -2566,3 +2566,43 @@ fn filter_graph_reinitialization_preserves_timestamps_and_cache() {
         assert_eq!(std::fs::read_to_string(log).unwrap(), native);
     }
 }
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn native_detail_verifies_identical_video_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    episode(root, "detail-a.mp4", &[(731, 20)]);
+    std::fs::copy(root.join("detail-a.mp4"), root.join("detail-b.mp4")).unwrap();
+    let report = compare_pair(root, "detail-a.mp4", "detail-b.mp4");
+    let m = report
+        .matches
+        .iter()
+        .min_by_key(|m| m.review.pair_rank)
+        .unwrap();
+    let detail = uncopy_core::verify_detail(m, report.video_durations[&m.right]).unwrap();
+    assert_eq!(detail.baseline.len(), 7);
+    assert!(detail.baseline_cosine.unwrap() > 0.99);
+    assert!(detail.baseline.iter().all(|s| s.rgb_mae == 0.0));
+    assert!(detail.trials.is_empty());
+    let json = root.join("evidence.json");
+    let sidecar = root.join("detail.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args(["find-excerpts", "--json-report"])
+        .arg(&json)
+        .arg("--detail-report")
+        .arg(&sidecar)
+        .arg(root.join("detail-a.mp4"))
+        .arg(root.join("detail-b.mp4"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let evidence = std::fs::read_to_string(json).unwrap();
+    let detail = std::fs::read_to_string(sidecar).unwrap();
+    assert!(evidence.contains("\"matches\":["));
+    assert!(detail.contains("\"selection\":\"highest_ranked_per_direct_pair\""));
+    assert!(detail.contains("\"match_index\":0"));
+    assert!(detail.contains("\"local_motion\":{"));
+    assert!(detail.contains("\"review_hint\":{"));
+    assert!(detail.contains("\"complete\":true"));
+}

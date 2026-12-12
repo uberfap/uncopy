@@ -115,3 +115,50 @@ publishing private media paths or truth annotations without permission.
 
     python -m unittest discover -s tools -p "test_*.py"
 
+
+
+## Experimental higher-resolution verification measurements
+
+```sh
+python tools/detail_probe.py evidence.json uncopy-review.json --samples 7 --jobs 4 --output detail-evidence.json
+```
+
+This offline research tool reads reviewed alignment indices, checks the
+record identity against the original schema-1 evidence, and seeks to
+stratified actual aligned timestamp pairs using local FFmpeg. It applies the
+reported normalized 64-grid regions and left-to-right orientation, then
+compares 16/64/128-pixel RGB errors, signed luminance-gradient error and
+cosine similarity, and edge energy. It does not choose thresholds or alter
+the scanner, cache, source files, or report. Output contains anonymous
+alignment indices, labels, measurements, timestamps, motion metadata and
+a source report digest, not paths or notes. Only confirmed and false-positive
+individual annotations are measured. Incomplete measurements are excluded
+from aggregate summaries; failed samples are reported. Overlay exclusions
+are not supported. The first implementation uses approximate single-frame
+FFmpeg seeks, not exact decoded PTS verification; timing and resampling can
+affect scores. A high score is not a calibrated probability. The sample
+count and worker count bound the experiment; avoid untrusted reports,
+which specify local files to decode. A negative candidate does not establish
+a negative pair. Evaluate held-out labeled examples before changing matcher
+defaults.
+
+### Timing refinement for weak spatial agreement
+
+```sh
+python tools/detail_refine.py evidence.json uncopy-review.json detail-evidence.json --jobs 4 --output refined-detail.json
+```
+
+This optional follow-up selects complete baseline records with median gradient
+cosine below 0.6 (adjustable using `--max-cosine`), independent of verdict.
+The exact report-byte digest and annotation identities are checked. It reuses
+the recorded timestamp pairs, excluding any that cannot support every trial
+within the right source's duration. Five fixed right-time corrections cover
+plus/minus one matching sample period, at half-period increments. A single
+offset is chosen using alternating calibration samples; remaining samples
+are held out to test that offset against zero correction. No per-frame
+optimization is allowed. At least four common samples are required, and
+incomplete or undefined calibration trials are not used to select an offset.
+The output contains numerical diagnostics and match indices, not file paths.
+This is a timing sensitivity experiment, not evidence that the revised
+alignment is globally correct or that any particular threshold generalizes.
+It does not modify scan evidence, cache or media.
