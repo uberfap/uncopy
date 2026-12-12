@@ -531,11 +531,13 @@ pub(super) fn export_audio(path: &Path, report: &uncopy_core::AudioSearchReport)
         report.index_capacity_bytes,
         report.peak_query_offsets,
         report.verified_hypotheses,
-        quoted(if report.cache.validation == uncopy_core::CacheValidation::Fast {
-            "fast"
-        } else {
-            "strict"
-        }),
+        quoted(
+            if report.cache.validation == uncopy_core::CacheValidation::Fast {
+                "fast"
+            } else {
+                "strict"
+            }
+        ),
         report.cache.inventory_hits,
         report.cache.inventory_writes,
         report.cache.hits,

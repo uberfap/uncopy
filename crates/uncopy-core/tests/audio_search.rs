@@ -261,9 +261,8 @@ fn fast_acoustic_cache_skips_hashes_and_revalidates_changes() {
     std::fs::copy(&source, &copy).unwrap();
     let strict =
         scan_audio_intervals_with_validation([&media], Some(&cache), 1, CacheValidation::Strict);
-    let scan = || {
-        scan_audio_intervals_with_validation([&media], Some(&cache), 2, CacheValidation::Fast)
-    };
+    let scan =
+        || scan_audio_intervals_with_validation([&media], Some(&cache), 2, CacheValidation::Fast);
     let prime = scan();
     assert!(prime.issues.is_empty(), "{:?}", prime.issues);
     assert_eq!(prime.cache.source_hashes, 2);

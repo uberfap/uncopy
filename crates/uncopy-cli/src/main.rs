@@ -434,9 +434,7 @@ fn main() -> ExitCode {
             );
             println!(
                 "Audio cache validation: {:?}; {} inventory hits, {} inventory writes",
-                report.cache.validation,
-                report.cache.inventory_hits,
-                report.cache.inventory_writes
+                report.cache.validation, report.cache.inventory_hits, report.cache.inventory_writes
             );
             if fast_cache {
                 println!(
