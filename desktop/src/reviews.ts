@@ -76,8 +76,10 @@ function reviewedIndex(d: any, report: Report) {
     `Review does not match alignment #${i + 1}`);
   return i;
 }
-export function importReview(raw: unknown, report: Report): Session {
-  require(object(raw) && raw.review_schema_version === 1 && raw.uncopy_version === report.version && raw.source_match_count === report.matches.length && Array.isArray(raw.decisions), "Review schema, report version or match count differs");
+export function importReview(raw: unknown, report: Report, allowVersionChange = false): Session {
+  require(object(raw) && raw.review_schema_version === 1 && typeof raw.uncopy_version === "string" && raw.uncopy_version.length > 0 && raw.source_match_count === report.matches.length && Array.isArray(raw.decisions), "Review schema or match count differs");
+  const versionChanged = raw.uncopy_version !== report.version;
+  require(!versionChanged || allowVersionChange, "Review is from another Uncopy version. Use Import reviews to validate and confirm migration.");
   const s = emptySession(report.pairs[0]?.groups[0]?.representative ?? 0);
   for (const d of raw.decisions) {
     const i = reviewedIndex(d, report);

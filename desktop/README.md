@@ -26,8 +26,10 @@ desktop WebView profile are migrated when accessible. Otherwise a matching
 alignment. **Import reviews** also accepts older egui review JSON from any
 folder, with confirmation before replacing the current session. **Export
 reviews** creates a portable evaluator-compatible JSON file, never overwriting
-an existing file. If a new scan changes the report bytes, import an export
-explicitly; indices and alignment metadata must still match. No labels are
+an existing file. If a new scan changes the report bytes or Uncopy version, import an export
+explicitly; match count, annotated indices and alignment metadata must still match.
+Cross-version migration requires explicit confirmation, not automatic sibling import.
+Whole-pair labels retain exact path identities; recheck them if source contents changed. No labels are
 silently transferred to changed alignments. Pair labels remain distinct from
 single-alignment verdicts.
 

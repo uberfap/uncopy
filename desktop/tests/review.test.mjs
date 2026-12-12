@@ -56,3 +56,21 @@ test("saved selection and empty session are valid; mismatches rejected", () => {
   assert.throws(() => validateSession({...s, selected:2},report));
   assert.deepEqual(validateSession(emptySession(),report).decisions,{});
 });
+
+test("cross-version reviews require explicit migration and still validate every identity", () => {
+  const report = fixture();
+  const s = emptySession();
+  s.decisions[0] = {verdict:"false_positive", note:"wrong alignment"};
+  s.decisions[1] = {note:"investigate"};
+  s.unrelated[0] = "reviewed pair";
+  const doc = JSON.parse(JSON.stringify(portableReview(s,report,"old/path.json")));
+  const next = {...report, version:"next"};
+  assert.throws(() => importReview(doc,next), /another Uncopy version/);
+  const restored = importReview(doc,next,true);
+  assert.equal(restored.decisions[0].note,"wrong alignment");
+  assert.equal(restored.decisions[1].note,"investigate");
+  assert.equal(restored.unrelated[0],"reviewed pair");
+  const changed = {...next, matches:[{...next.matches[0],offset_seconds:99},next.matches[1]]};
+  assert.throws(() => importReview(doc,changed,true), /does not match/);
+  assert.throws(() => importReview(doc,{...next,matches:next.matches.slice(0,1)},true), /match count/);
+});

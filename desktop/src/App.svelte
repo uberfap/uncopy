@@ -38,6 +38,7 @@
   let unrelated = $state<Record<number, string>>({});
   let source = $state(""), revision = $state(0), saving = $state(false), dirty = $state(false);
   let status = $state(""), importPending = $state<Session | null>(null);
+  let importVersionNotice = $state("");
   let exportedUnsaved = $state(false), discardPending = $state(false);
   let editGeneration = 0;
   let match = $derived(report?.matches[selected]);
@@ -226,7 +227,12 @@
     try {
       const raw = await invoke<unknown>("import_reviews");
       if (raw === null) return;
-      importPending = importReview(raw, report);
+      const pending = importReview(raw, report, true);
+      const oldVersion = (raw as { uncopy_version: string }).uncopy_version;
+      importVersionNotice = oldVersion === report.version ? "" :
+        "Migrating reviews from " + oldVersion + " to " + report.version +
+        ". All annotated alignment identities were checked. Whole-pair labels refer to the same paths; recheck them if source contents changed.";
+      importPending = pending;
     } catch (e) {
       error = String(e);
     } finally {
@@ -237,6 +243,7 @@
     if (!importPending) return;
     apply(importPending);
     importPending = null;
+    importVersionNotice = "";
     changed();
   }
   async function exportFile() {
@@ -330,7 +337,8 @@
     {#if importPending}
       <div class="details import-confirm">
         Replace this report's current reviews with {Object.values(importPending.decisions).filter(d => d.verdict).length} imported decisions and {Object.keys(importPending.unrelated).length} pair labels?
-        <div class="row"><button onclick={() => (importPending = null)}>Cancel</button><button class="primary" onclick={acceptImport}>Replace and save</button></div>
+        {#if importVersionNotice}<small>{importVersionNotice}</small>{/if}
+        <div class="row"><button onclick={() => { importPending = null; importVersionNotice = ""; }}>Cancel</button><button class="primary" onclick={acceptImport}>Replace and save</button></div>
       </div>
     {/if}
     {#if report && match && pair}
