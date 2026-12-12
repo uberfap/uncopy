@@ -1,7 +1,7 @@
 name: Desktop preview
 on:
   push:
-    branches: [feature/desktop-redesign]
+    branches: [feature/desktop-redesign, fix/desktop-review-persistence]
   pull_request:
     paths: ['desktop/**', 'gui/src/**']
 permissions:
@@ -16,7 +16,9 @@ jobs:
           node-version: 22
       - run: npm ci
         working-directory: desktop
+      - run: node --experimental-strip-types --test tests/review.test.mjs
+        working-directory: desktop
       - run: npm run build
         working-directory: desktop
-      - run: cargo check --locked --manifest-path desktop/src-tauri/Cargo.toml
+      - run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
       - run: cargo test --locked --manifest-path gui/Cargo.toml

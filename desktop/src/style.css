@@ -279,3 +279,9 @@ p {
     gap: 14px;
   }
 }
+
+.session-status { display:flex; align-items:center; gap:8px; padding: 5px 22px; color: var(--muted); font-size:12px; border-bottom:1px solid var(--line); }
+.pair-negative { color:#b85a43; }
+.import-confirm { margin: 8px 22px; }
+.import-confirm .row { margin-top: 8px; justify-content: flex-end; }
+header, footer { flex-wrap: wrap; }

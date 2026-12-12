@@ -16,9 +16,11 @@ export type Match = {
   ambiguous: boolean;
   mean_rgb_error: number;
   sampling_hz: number;
-  review: { score: number; pair_rank: number };
+  motion?: unknown;
+  review: { score: number; pair_rank: number; higher_scored_overlap?: boolean };
 };
 export type Report = {
+  version: string;
   matches: Match[];
   videos: Record<string, number>;
   incomplete: string[];

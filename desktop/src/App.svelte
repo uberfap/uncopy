@@ -1,5 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { onMount } from "svelte";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
     Film,
     Search,
@@ -15,6 +17,7 @@
   } from "@lucide/svelte";
   import Frames from "./Frames.svelte";
   import { nameOf, clock, sessionKey, type Report } from "./report";
+  import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, label, pairFor, type Session, type Decision, type Verdict } from "./reviews";
   let report = $state.raw<Report>();
   let selected = $state(0),
     position = $state(0.5),
@@ -26,9 +29,15 @@
   let dark = $state(matchMedia("(prefers-color-scheme: dark)").matches);
   let error = $state(""),
     key = $state("");
-  type Review = { verdict?: string; note?: string };
-  let decisions = $state<Record<number, Review>>({});
+  type Opened = { report: Report; path: string; key: string; saved: { revision: number; data: unknown } | null; nearby_review: unknown; warning: string | null };
+  let decisions = $state<Record<number, Decision>>({});
+  let unrelated = $state<Record<number, string>>({});
+  let source = $state(""), revision = $state(0), saving = $state(false), dirty = $state(false);
+  let status = $state(""), importPending = $state<Session | null>(null);
+  let exportedUnsaved = $state(false), discardPending = $state(false);
+  let editGeneration = 0;
   let match = $derived(report?.matches[selected]);
+  let currentPair = $derived(report && match ? pairFor(report, match) : -1);
   let pairs = $derived(
     report?.pairs.filter((p) =>
       p.search.toLowerCase().includes(query.trim().toLowerCase()),
@@ -52,41 +61,172 @@
   let reviewed = $derived(
     Object.values(decisions).filter((d) => d.verdict).length,
   );
-  function choose(index: number) {
-    selected = index;
+  onMount(() => {
+    let dispose: (() => void) | undefined;
+    let stopped = false;
+    getCurrentWindow().onCloseRequested(event => {
+      if (saving || dirty || loading || discardPending) {
+        event.preventDefault();
+        error = saving || loading ? "Finish the current operation before closing." : "Unsaved review changes. Retry saving or export them before closing.";
+      }
+    }).then(unlisten => {
+      if (stopped) unlisten();
+      else dispose = unlisten;
+    }).catch(e => { error = "Close protection unavailable: " + String(e); });
+    return () => { stopped = true; dispose?.(); };
+  });
+  function snapshot(): Session {
+    return JSON.parse(JSON.stringify({ schema: 1, decisions, unrelated, selected }));
+  }
+  function apply(s: Session) {
+    decisions = s.decisions;
+    unrelated = s.unrelated;
+    selected = s.selected;
     position = 0.5;
     notes = false;
   }
+  function choose(index: number) {
+    if (loading || importPending || discardPending || selected === index) return;
+    selected = index;
+    position = 0.5;
+    notes = false;
+    changed();
+  }
+  function changed() {
+    dirty = true;
+    editGeneration++;
+    exportedUnsaved = false;
+    void persist();
+  }
+  async function persist() {
+    if (saving || !key || !dirty) return;
+    saving = true;
+    try {
+      while (dirty) {
+        const data = snapshot();
+        dirty = false;
+        try {
+          revision = await invoke<number>("save_review_session", { key, revision, data });
+          status = "Reviews saved locally";
+          error = "";
+        } catch (e) {
+          dirty = true;
+          error = String(e);
+          status = "Unsaved changes — retry or export";
+          break;
+        }
+      }
+    } finally {
+      saving = false;
+    }
+  }
   async function open() {
+    if (loading || saving || dirty || importPending) return;
     loading = true;
     error = "";
     try {
-      const next = await invoke<Report | null>("open_report");
+      const next = await invoke<Opened | null>("open_report");
       if (!next) return;
-      const id = await sessionKey(next);
-      const saved = JSON.parse(localStorage.getItem(id) ?? "{}");
-      decisions = saved;
-      key = id;
-      report = next;
+      let s = emptySession(next.report.pairs[0]?.groups[0]?.representative ?? 0);
+      let migrate = false;
+      let warning = next.warning ?? "";
+      if (next.saved) {
+        s = validateSession(next.saved.data, next.report);
+      } else {
+        try {
+          const oldKey = await sessionKey(next.report);
+          const old = localStorage.getItem(oldKey);
+          if (old !== null) {
+            const legacy = migrateLocalStorage(JSON.parse(old), next.report);
+            if (Object.keys(legacy.decisions).length) {
+              s = legacy;
+              migrate = true;
+            }
+          }
+        } catch (e) {
+          warning = "Previous WebView reviews could not be read: " + String(e);
+        }
+        if (!migrate && next.nearby_review !== null) {
+          try {
+            s = importReview(next.nearby_review, next.report);
+            migrate = true;
+          } catch (e) {
+            warning = "Nearby review does not match this report: " + String(e);
+          }
+        }
+      }
+      report = next.report;
+      key = next.key;
+      source = next.path;
+      revision = next.saved?.revision ?? 0;
       query = "";
-      choose(next.pairs[0]?.groups[0].representative ?? 0);
+      apply(s);
+      status = next.saved || migrate ? `Restored ${Object.values(s.decisions).filter(d => d.verdict).length} decisions and ${Object.keys(s.unrelated).length} pair labels` : "Reviews save automatically";
+      error = warning;
+      if (migrate) changed();
     } catch (e) {
       error = String(e);
     } finally {
       loading = false;
     }
   }
-  function save(change: Review) {
-    const next = {
-      ...decisions,
-      [selected]: { ...decisions[selected], ...change },
-    };
+  function save(change: Decision) {
+    if (!match || loading || importPending || discardPending) return;
+    if (change.verdict === "confirmed" && currentPair in unrelated) {
+      error = "Undo the unrelated-pair label before confirming an alignment.";
+      return;
+    }
+    const d = { ...decisions[selected], ...change };
+    const next = { ...decisions };
+    if (d.note || d.verdict) next[selected] = d;
+    else delete next[selected];
+    decisions = next;
+    changed();
+  }
+  function togglePair() {
+    if (!pair || currentPair < 0 || loading || importPending || discardPending) return;
+    if (currentPair in unrelated) {
+      const next = { ...unrelated };
+      delete next[currentPair];
+      unrelated = next;
+    } else {
+      if (pair.groups.some(g => g.members.some(i => decisions[i]?.verdict === "confirmed"))) {
+        error = "Clear confirmed alignments before marking the pair unrelated.";
+        return;
+      }
+      unrelated = { ...unrelated, [currentPair]: "" };
+    }
+    changed();
+  }
+  async function importFile() {
+    if (!report || loading || dirty || saving || importPending) return;
+    loading = true;
     try {
-      localStorage.setItem(key, JSON.stringify(next));
-      decisions = next;
-      error = "";
-    } catch {
-      error = "Could not save this decision. Check local storage.";
+      const raw = await invoke<unknown>("import_reviews");
+      if (raw === null) return;
+      importPending = importReview(raw, report);
+    } catch (e) {
+      error = String(e);
+    } finally {
+      loading = false;
+    }
+  }
+  function acceptImport() {
+    if (!importPending) return;
+    apply(importPending);
+    importPending = null;
+    changed();
+  }
+  async function exportFile() {
+    if (!report) return;
+    const generation = editGeneration;
+    try {
+      if (await invoke<boolean>("export_reviews", { data: portableReview(snapshot(), report, source) })) {
+        status = "Portable review exported";
+        if (dirty && !saving && generation === editGeneration) exportedUnsaved = true;
+      }
+    } catch (e) {
+      error = String(e);
     }
   }
 </script>
@@ -114,16 +254,15 @@
             <Film size={19} /><span>
               <strong>{nameOf(p.left)}</strong><small>{nameOf(p.right)}</small>
             </span>
-            {#if p.groups.every( (g) => g.members.every((i) => decisions[i]?.verdict) )}<Check
-                size={16}
-              />{/if}
+            {#if report && report.pairs.indexOf(p) in unrelated}<small class="pair-negative">Unrelated</small>
+            {:else if p.groups.some(g => g.members.some(i => decisions[i]?.verdict))}<Check size={16}/>{/if}
           </button>
         {:else}<small>
             {report ? "No matching pairs" : "Open a report to get started"}
           </small>{/each}
       </nav>
       <small>
-        {reviewed} of {report?.matches.length ?? 0} alignments reviewed
+        {reviewed} of {report?.matches.length ?? 0} alignments reviewed · {Object.keys(unrelated).length} unrelated pairs
       </small>
     </aside>
   {/if}
@@ -132,9 +271,11 @@
       <button title="Toggle queue" onclick={() => (sidebar = !sidebar)}>
         <PanelLeft size={18} />
       </button>
-      <button disabled={loading} onclick={open}>
+      <button disabled={loading || saving || dirty || !!importPending} onclick={open}>
         <FolderOpen size={18} />{loading ? "Opening…" : "Open report"}
       </button>
+      <button disabled={!report || loading || saving || dirty || !!importPending} onclick={importFile}>Import reviews</button>
+      <button disabled={!report || loading || !!importPending} onclick={exportFile}>Export reviews</button>
       <div class="spacer"></div>
       <button title="Toggle appearance" onclick={() => (dark = !dark)}>
         {#if dark}<Sun size={18} />{:else}<Moon size={18} />{/if}
@@ -149,6 +290,26 @@
       </button>
     </header>
     {#if error}<p role="alert">{error}</p>{/if}
+    {#if report}
+      <div class="session-status" role="status">
+        {saving ? "Saving review…" : dirty ? "Unsaved review" : status}
+        {#if dirty && !saving && !discardPending}<button onclick={persist}>Retry save</button>
+          {#if exportedUnsaved}<button onclick={() => discardPending = true}>Discard exported unsaved changes</button>{/if}
+        {/if}
+      </div>
+    {/if}
+    {#if discardPending}
+      <div class="details import-confirm">
+        Close this review without saving its exported changes to local session storage? The export remains intact.
+        <div class="row"><button onclick={() => discardPending = false}>Cancel</button><button onclick={() => { discardPending = false; dirty = false; report = undefined; decisions = {}; unrelated = {}; key = ""; status = ""; error = ""; }}>Discard and close report</button></div>
+      </div>
+    {/if}
+    {#if importPending}
+      <div class="details import-confirm">
+        Replace this report's current reviews with {Object.values(importPending.decisions).filter(d => d.verdict).length} imported decisions and {Object.keys(importPending.unrelated).length} pair labels?
+        <div class="row"><button onclick={() => (importPending = null)}>Cancel</button><button class="primary" onclick={acceptImport}>Replace and save</button></div>
+      </div>
+    {/if}
     {#if report && match && pair}
       <article>
         {#if report.incomplete.length || report.suppressed_lookups || report.suppressed_rate_groups}<p
@@ -185,7 +346,7 @@
             >
               {#each candidates.slice(start, start + pageSize) as item}
                 <option value={item.id}>
-                  Group {item.group} · Rank {report.matches[item.id].review
+                  {decisions[item.id]?.verdict ? label(decisions[item.id]?.verdict) + " · " : ""}Group {item.group} · Rank {report.matches[item.id].review
                     .pair_rank} · #{item.id + 1}
                 </option>
               {/each}
@@ -255,7 +416,14 @@
             <ChevronRight size={18} />
           </button>
         </div>
+        {#if currentPair in unrelated}
+          <div class="details">
+            <b>Unrelated pair</b>
+            <textarea disabled={loading || !!importPending || discardPending} aria-label="Pair review note" placeholder="Why these files are unrelated" value={unrelated[currentPair]} oninput={e => { unrelated = { ...unrelated, [currentPair]: e.currentTarget.value }; changed(); }}></textarea>
+          </div>
+        {/if}
         {#if notes}<textarea
+            disabled={loading || !!importPending || discardPending}
             placeholder="Note about this alignment"
             value={decisions[selected]?.note ?? ""}
             oninput={(e) => save({ note: e.currentTarget.value })}
@@ -267,16 +435,18 @@
             ? "View note"
             : "Add note"}
         </button>
+        <button disabled={loading || !!importPending || discardPending} onclick={togglePair}>{currentPair in unrelated ? "Undo unrelated pair" : "Mark pair unrelated"}</button>
         <div class="spacer"></div>
-        {#each ["False positive", "Unsure", "Confirm match"] as verdict}
+        {#each (["false_positive", "uncertain", "confirmed"] as Verdict[]) as verdict}
           {@const active = decisions[selected]?.verdict === verdict}
           <button
             class:primary={active ||
-              (!decisions[selected]?.verdict && verdict === "Confirm match")}
+              (!decisions[selected]?.verdict && verdict === "confirmed")}
             aria-pressed={active}
+            disabled={loading || !!importPending || discardPending || (verdict === "confirmed" && currentPair in unrelated)}
             onclick={() => save({ verdict: active ? undefined : verdict })}
           >
-            {#if active}<Check size={16} />{/if}{verdict}
+            {#if active}<Check size={16} />{/if}{label(verdict)}
           </button>
         {/each}
       </footer>
@@ -287,7 +457,7 @@
         <span>Open a local Uncopy visual evidence report.</span><button
           class="primary"
           onclick={open}
-          disabled={loading}
+          disabled={loading || saving || dirty || !!importPending}
         >
           Choose JSON report
         </button>
