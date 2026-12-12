@@ -12,9 +12,9 @@
   import { nameOf, clock, times, type Match } from "./report";
   let { match }: { match: Match } = $props();
   const fps = 12;
-  const width = 480,
-    height = 270,
-    bytes = width * height * 3;
+  const width = 1280,
+    height = 720,
+    bytes = width * height * 4;
   let start = $derived(times(match, 0));
   let duration = $derived((times(match, 1)?.[0] ?? 0) - (start?.[0] ?? 0));
   let position = $state(0);
@@ -39,17 +39,50 @@
   onDestroy(stop);
 
   function draw(canvas: HTMLCanvasElement, data: Uint8Array, index: number) {
-    const ctx = canvas.getContext("2d")!;
-    const pixels = ctx.createImageData(width, height);
-    let src = index * bytes;
-    for (let dest = 0; dest < pixels.data.length; dest += 4) {
-      pixels.data[dest] = data[src++];
-      pixels.data[dest + 1] = data[src++];
-      pixels.data[dest + 2] = data[src++];
-      pixels.data[dest + 3] = 255;
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
     }
-    ctx.putImageData(pixels, 0, 0);
+    const pixels = new Uint8ClampedArray(data.buffer as ArrayBuffer, index * bytes, bytes);
+    canvas.getContext("2d")!.putImageData(new ImageData(pixels, width), 0, 0);
   }
+
+  let detailUnavailable = $state(false);
+  $effect(() => {
+    detailUnavailable = false;
+    if (playing || busy || !visible || error || !current) return;
+    const timestamps = current;
+    const paths = [match.left, match.right];
+    const token = generation;
+    // Let rapid stepping settle. Only replace the pair once both images decode.
+    const delay = setTimeout(async () => {
+      await active;
+      if (token !== generation) return;
+      const pending = Promise.allSettled(paths.map(async (path, i) => {
+        const data = await invoke<ArrayBuffer>("still", { path, seconds: timestamps[i] });
+        return createImageBitmap(new Blob([data], { type: "image/png" }));
+      }));
+      active = pending;
+      const [left, right] = await pending;
+      try {
+        if (token !== generation) return;
+        if (left.status === "rejected" || right.status === "rejected") {
+          detailUnavailable = true;
+          return;
+        }
+        [left.value, right.value].forEach((image, i) => {
+          const canvas = canvases[i];
+          canvas.width = image.width;
+          canvas.height = image.height;
+          canvas.getContext("2d")!.drawImage(image, 0, 0);
+        });
+      } finally {
+        for (const result of [left, right])
+          if (result.status === "fulfilled") result.value.close();
+      }
+    }, 140);
+    return () => clearTimeout(delay);
+  });
 
   // Seek once per block. Decode reverse mappings from the earliest timestamp
   // and read the resulting right-hand frames in reverse order.
@@ -57,7 +90,7 @@
     await active;
     if (token !== generation) return null;
     const count = continuous
-      ? Math.max(1, Math.min(12, Math.floor((duration - offset) * fps)))
+      ? Math.max(1, Math.min(4, Math.floor((duration - offset) * fps)))
       : 1;
     const first = times(match, offset / duration)!;
     const last = times(match, (offset + (count - 1) / fps) / duration)!;
@@ -254,6 +287,7 @@
     </section>
   {/each}
 </div>
+{#if detailUnavailable}<p role="status">Source detail unavailable. Showing 720p previews.</p>{/if}
 {#if error}<p role="alert">{error}</p>{/if}
 {#if !start}<p>No shared playback range.</p>{:else}
   <div class="scrub">
@@ -321,6 +355,8 @@
   .zoomed:active { cursor: grabbing; }
 
   canvas {
+    aspect-ratio: 16 / 9;
+    object-fit: contain;
     transform-origin: top left;
     width: 100%;
   }

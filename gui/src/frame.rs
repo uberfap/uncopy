@@ -29,20 +29,19 @@ pub(crate) fn local_source(path: &Path) -> bool {
 }
 
 pub(crate) fn frame(path: &str, seconds: f64) -> Result<Vec<u8>, String> {
-    frames(path, seconds, 1, 1.0)
+    let scale = "scale=480:270:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2,setsar=1";
+    decode(path, seconds, 1, scale, &["-pix_fmt", "rgb24", "-f", "rawvideo"], BYTES, true)
 }
 
-pub(crate) fn frames(path: &str, seconds: f64, count: usize, step: f64) -> Result<Vec<u8>, String> {
-    if !(1..=12).contains(&count) || !(0.001..=2.0).contains(&step) {
-        return Err("Invalid preview cadence.".into());
-    }
-    let expected = count * BYTES;
-    let scale = "scale=480:270:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2,setsar=1";
-    let filter = if count == 1 {
-        scale.to_owned()
-    } else {
-        format!("fps={:.9}:start_time=0:round=near,{scale}", 1.0 / step)
-    };
+pub(crate) fn decode(
+    path: &str,
+    seconds: f64,
+    count: usize,
+    filter: &str,
+    output: &[&str],
+    limit: usize,
+    exact: bool,
+) -> Result<Vec<u8>, String> {
     let path = Path::new(path);
     if !seconds.is_finite() || seconds < 0.0 || !local_source(path) {
         return Err("Source is not an available absolute local file.".into());
@@ -76,13 +75,10 @@ pub(crate) fn frames(path: &str, seconds: f64, count: usize, step: f64) -> Resul
             "-frames:v",
             &count.to_string(),
             "-vf",
-            &filter,
-            "-pix_fmt",
-            "rgb24",
-            "-f",
-            "rawvideo",
-            "pipe:1",
+            filter,
         ])
+        .args(output)
+        .arg("pipe:1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -90,8 +86,8 @@ pub(crate) fn frames(path: &str, seconds: f64, count: usize, step: f64) -> Resul
         .map_err(|e| format!("Could not launch FFmpeg: {e}"))?;
     let stdout = child.stdout.take().expect("piped stdout");
     let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::with_capacity(expected);
-        stdout.take((expected + 1) as u64).read_to_end(&mut bytes)?;
+        let mut bytes = Vec::with_capacity(limit.min(4 << 20));
+        stdout.take((limit + 1) as u64).read_to_end(&mut bytes)?;
         Ok::<_, std::io::Error>(bytes)
     });
     let started = Instant::now();
@@ -113,7 +109,7 @@ pub(crate) fn frames(path: &str, seconds: f64, count: usize, step: f64) -> Resul
         .join()
         .map_err(|_| "Preview reader stopped unexpectedly.".to_owned())?
         .map_err(|e| e.to_string())?;
-    if !status?.success() || data.len() != expected {
+    if !status?.success() || data.is_empty() || data.len() > limit || (exact && data.len() != limit) {
         return Err("FFmpeg did not return a complete video frame at this time.".into());
     }
     Ok(data)

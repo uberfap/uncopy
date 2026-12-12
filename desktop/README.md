@@ -37,7 +37,9 @@ to compile the native executable.
 ### Review playback
 
 Click Play or press Space outside an input or button to play both sources
-together. The preview is silent, at 480×270 and 12 samples per second.
+together. The preview is silent, at 1280×720 and 12 samples per second.
+Pausing or stepping loads both source frames as lossless PNGs, capped at
+3840 pixels on the longest edge. If either fails, both previews stay at 720p.
 The right video follows the report's time offset and rate, including reverse
 alignment. Both pictures wait for the slower decoder. Seek or step to pause,
 use the speed menu for slow motion, and enable Loop to repeat the overlap.

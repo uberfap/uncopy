@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[path = "../../../gui/src/frame.rs"]
+#[allow(dead_code)] // The legacy GUI uses the fixed-size frame wrapper.
 mod frame;
 #[path = "../../../gui/src/model.rs"]
 mod model;
@@ -111,8 +112,41 @@ async fn export_reviews(data: Value) -> Result<bool, String> {
 }
 
 #[tauri::command]
+async fn still(path: String, seconds: f64) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        // Preserve native pixels up to 4K in either orientation.
+        let filter = "scale='min(iw,3840)':'min(ih,3840)':force_original_aspect_ratio=decrease,setsar=1";
+        frame::decode(
+            &path, seconds, 1, filter,
+            &["-c:v", "png", "-pix_fmt", "rgb24", "-compression_level", "1", "-f", "image2pipe"],
+            48 << 20, false,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+fn playback(path: &str, seconds: f64, count: usize, step: f64) -> Result<Vec<u8>, String> {
+    if !(1..=4).contains(&count) || !(0.001..=2.0).contains(&step) {
+        return Err("Invalid preview cadence.".into());
+    }
+    let scale = "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1";
+    let filter = if count == 1 {
+        scale.to_owned()
+    } else {
+        format!("fps={:.9}:start_time=0:round=near,{scale}", 1.0 / step)
+    };
+    frame::decode(
+        path, seconds, count, &filter,
+        &["-pix_fmt", "rgba", "-f", "rawvideo"],
+        count * 1280 * 720 * 4, true,
+    )
+}
+
+#[tauri::command]
 async fn preview(path: String, seconds: f64, count: usize, step: f64) -> Result<tauri::ipc::Response, String> {
-    let bytes = tauri::async_runtime::spawn_blocking(move || frame::frames(&path, seconds, count, step))
+    let bytes = tauri::async_runtime::spawn_blocking(move || playback(&path, seconds, count, step))
         .await
         .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
@@ -120,7 +154,7 @@ async fn preview(path: String, seconds: f64, count: usize, step: f64) -> Result<
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![open_report, preview, save_review_session, import_reviews, export_reviews])
+        .invoke_handler(tauri::generate_handler![open_report, preview, still, save_review_session, import_reviews, export_reviews])
         .run(tauri::generate_context!())
         .expect("could not launch Uncopy");
 }
