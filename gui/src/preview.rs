@@ -1,8 +1,8 @@
 //! Explicit, bounded local frame requests. No shell, network or media writes.
+use decoder::{HEIGHT, WIDTH, frame};
 use eframe::egui;
 use std::sync::mpsc::{self, Receiver};
 use uncopy_review::frame as decoder;
-use decoder::{HEIGHT, WIDTH, frame};
 #[cfg(test)]
 use {
     decoder::{BYTES, local_source},
