@@ -324,12 +324,27 @@ struct Run {
 }
 
 fn verify(left: &[Peaks], right: &[Peaks], offset: i32) -> Vec<Run> {
+    let strict = verify_runs(left, right, offset, false);
+    let mut bridged = verify_runs(left, right, offset, true);
+    // Keep original evidence unless a valid extended run covers it completely.
+    // The additional pass cannot erase a strict detection when extension fails.
+    for run in strict {
+        if !bridged.iter().any(|b| b.left <= run.left && b.left + b.frames >= run.left + run.frames) {
+            bridged.push(run);
+        }
+    }
+    bridged.sort_unstable_by_key(|r| (r.left, r.frames));
+    bridged
+}
+
+fn verify_runs(left: &[Peaks], right: &[Peaks], offset: i32, bridge: bool) -> Vec<Run> {
     let mut a = (-i64::from(offset)).max(0) as usize;
     let mut b = (a as i64 + i64::from(offset)) as usize;
     let mut result = Vec::new();
     let mut start = None;
     let mut last = 0;
     let mut support = 0;
+    let mut gap_has_disagreement = false;
     let mut patterns = BTreeSet::new();
     let finish = |start: usize,
                   last: usize,
@@ -350,6 +365,7 @@ fn verify(left: &[Peaks], right: &[Peaks], offset: i32) -> Vec<Run> {
         if left[a].agrees(right[b]) {
             if let Some(s) = start
                 && a - last > 3
+                && !(bridge && a - last <= 9 && !gap_has_disagreement)
             {
                 finish(s, last, support, &patterns, &mut result);
                 start = None;
@@ -357,6 +373,7 @@ fn verify(left: &[Peaks], right: &[Peaks], offset: i32) -> Vec<Run> {
                 patterns.clear();
             }
             start.get_or_insert(a);
+            gap_has_disagreement = false;
             last = a;
             support += 1;
             // Keep at most four distinct spectral patterns; constant tones
@@ -366,6 +383,8 @@ fn verify(left: &[Peaks], right: &[Peaks], offset: i32) -> Vec<Run> {
                 pattern.0.sort_unstable();
                 patterns.insert(pattern);
             }
+        } else if left[a].informative() && right[b].informative() {
+            gap_has_disagreement = true;
         }
         a += 1;
         b += 1;
@@ -653,6 +672,38 @@ mod tests {
         assert_eq!(runs.len(), 2);
         assert_eq!((runs[0].left, runs[0].right, runs[0].support), (8, 0, 25));
         assert_eq!((runs[1].left, runs[1].right, runs[1].support), (48, 40, 40));
+    }
+
+    #[test]
+    fn bridges_short_unobservable_gap_without_relaxing_density() {
+        let mut a = varied(44);
+        let b = a.clone();
+        a[19..25].fill(Peaks::default());
+        let runs = verify(&a, &b, 0);
+        assert_eq!(runs.len(), 1);
+        assert_eq!((runs[0].left, runs[0].frames, runs[0].support), (0, 44, 38));
+        // A jointly informative disagreement prohibits the longer bridge.
+        a[22] = Peaks([1, 2, 3]);
+        let runs = verify(&a, &b, 0);
+        assert_eq!(runs.len(), 2);
+        // Even a short bridge cannot turn sparse matching into dense evidence.
+        let mut a = varied(32);
+        let b = a.clone();
+        a[8..16].fill(Peaks::default());
+        a[16..24].fill(Peaks([1, 2, 3]));
+        assert!(verify(&a, &b, 0).is_empty());
+    }
+
+    #[test]
+    fn preserves_strict_runs_when_extended_density_is_too_low() {
+        let mut a = varied(40);
+        let b = a.clone();
+        a[16..24].fill(Peaks::default());
+        a[26..28].fill(Peaks::default());
+        a[30..32].fill(Peaks::default());
+        a[34..36].fill(Peaks::default());
+        let runs = verify(&a, &b, 0);
+        assert!(runs.iter().any(|r| r.left == 0 && r.frames == 16 && r.support == 16));
     }
 
     #[test]
