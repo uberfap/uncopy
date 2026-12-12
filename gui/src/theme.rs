@@ -27,4 +27,3 @@ pub fn configure_style(ctx: &egui::Context) {
     );
     ctx.set_style(style);
 }
-

@@ -142,4 +142,3 @@ impl Preview {
         ui.small("Raw displayed frames · approximate FFmpeg seeks · no spatial correction yet");
     }
 }
-

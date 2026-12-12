@@ -1,16 +1,16 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod app;
 mod model;
 mod preview;
-mod app;
 mod preview_panel;
 mod reviews;
 mod theme;
 mod widgets;
 
+use app::App;
 use eframe::egui;
 use std::path::PathBuf;
-use app::App;
 use theme::configure_style;
 
 fn main() -> eframe::Result<()> {

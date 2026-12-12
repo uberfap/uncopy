@@ -1,6 +1,14 @@
-use crate::{model::{self, Evidence}, preview_panel::Preview, reviews::ReviewSession, widgets::{filename, timeline, metric}};
+use crate::{
+    model::{self, Evidence},
+    preview_panel::Preview,
+    reviews::ReviewSession,
+    widgets::{filename, metric, timeline},
+};
 use eframe::egui;
-use std::{path::PathBuf, sync::mpsc::{self, Receiver}};
+use std::{
+    path::PathBuf,
+    sync::mpsc::{self, Receiver},
+};
 
 #[derive(Default)]
 pub struct App {
@@ -24,7 +32,8 @@ impl App {
             return;
         }
         if self.reviews.dirty {
-            self.export_status = Some("Export or clear unsaved decisions before opening another report.".into());
+            self.export_status =
+                Some("Export or clear unsaved decisions before opening another report.".into());
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -74,7 +83,8 @@ impl eframe::App for App {
         self.preview.poll(ctx);
         if ctx.input(|i| i.viewport().close_requested()) && self.reviews.dirty {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.export_status = Some("Export unsaved decisions or clear them before closing.".into());
+            self.export_status =
+                Some("Export unsaved decisions or clear them before closing.".into());
         }
         if self.loading.is_none() {
             let drop = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()));
@@ -258,7 +268,9 @@ impl eframe::App for App {
                                         format!(
                                             "{}#{} · {:.3} · {}",
                                             self.reviews.marker(g.members[i]),
-                                            m.review.pair_rank, m.review.score, m.transform
+                                            m.review.pair_rank,
+                                            m.review.score,
+                                            m.transform
                                         ),
                                     )
                                     .clicked()
@@ -334,4 +346,3 @@ impl eframe::App for App {
         });
     }
 }
-

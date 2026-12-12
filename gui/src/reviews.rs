@@ -75,7 +75,10 @@ impl ReviewSession {
                 (Verdict::FalsePositive, "False positive"),
                 (Verdict::Uncertain, "Uncertain"),
             ] {
-                if ui.selectable_label(selected == Some(verdict), label).clicked() {
+                if ui
+                    .selectable_label(selected == Some(verdict), label)
+                    .clicked()
+                {
                     self.set(pair, index, verdict);
                 }
             }
@@ -85,7 +88,11 @@ impl ReviewSession {
         });
         if let Some(d) = self.entries.get_mut(&index) {
             if ui
-                .add(egui::TextEdit::multiline(&mut d.note).hint_text("Optional reason or observation").desired_rows(2))
+                .add(
+                    egui::TextEdit::multiline(&mut d.note)
+                        .hint_text("Optional reason or observation")
+                        .desired_rows(2),
+                )
                 .changed()
             {
                 self.dirty = true;
@@ -115,11 +122,20 @@ impl ReviewSession {
         }
     }
 
-    pub fn export(&mut self, path: &Path, source: &Path, evidence: &Evidence) -> Result<(), String> {
-        let records = self.entries.iter().map(|(&index, d)| {
-            let candidate = &evidence.matches[index];
-            record(index, d, candidate)
-        }).collect::<Vec<_>>();
+    pub fn export(
+        &mut self,
+        path: &Path,
+        source: &Path,
+        evidence: &Evidence,
+    ) -> Result<(), String> {
+        let records = self
+            .entries
+            .iter()
+            .map(|(&index, d)| {
+                let candidate = &evidence.matches[index];
+                record(index, d, candidate)
+            })
+            .collect::<Vec<_>>();
         let doc = serde_json::json!({
             "review_schema_version": 1,
             "source_report": source.to_string_lossy(),
