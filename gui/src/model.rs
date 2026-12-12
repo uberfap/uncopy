@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize)]
 pub struct Interval {
     pub start_seconds: f64,
     pub end_seconds: f64,
@@ -26,14 +26,14 @@ impl Interval {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, serde::Serialize)]
 pub struct Review {
     pub pair_rank: usize,
     pub score: f64,
     pub higher_scored_overlap: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, serde::Serialize)]
 pub struct Candidate {
     pub left: String,
     pub right: String,
@@ -78,14 +78,14 @@ struct Raw {
     suppressed_rate_groups: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Group {
     pub representative: usize,
     pub members: Vec<usize>,
     pub top_rank_count: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Pair {
     pub left: String,
     pub right: String,
@@ -94,7 +94,7 @@ pub struct Pair {
     pub search: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Evidence {
     pub version: String,
     pub hz: u32,
