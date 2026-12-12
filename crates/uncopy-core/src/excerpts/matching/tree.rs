@@ -29,7 +29,11 @@ impl Bucket {
         }
         postings.shrink_to_fit();
         nodes.shrink_to_fit();
-        Self { postings, nodes, overflow_at }
+        Self {
+            postings,
+            nodes,
+            overflow_at,
+        }
     }
 
     pub(super) fn suppressed(&self, current: usize) -> bool {
@@ -41,7 +45,13 @@ impl Bucket {
             + self.nodes.capacity() * std::mem::size_of::<Node>()
     }
 
-    pub(super) fn search(&self, current: usize, query: &Blocks, output: &mut Vec<Posting>, stats: &mut MatchingStats) {
+    pub(super) fn search(
+        &self,
+        current: usize,
+        query: &Blocks,
+        output: &mut Vec<Posting>,
+        stats: &mut MatchingStats,
+    ) {
         if self.suppressed(current) {
             stats.suppressed_lookups += 1;
         } else if !self.nodes.is_empty() {
@@ -49,7 +59,14 @@ impl Bucket {
         }
     }
 
-    fn visit(&self, index: usize, current: usize, query: &Blocks, output: &mut Vec<Posting>, stats: &mut MatchingStats) {
+    fn visit(
+        &self,
+        index: usize,
+        current: usize,
+        query: &Blocks,
+        output: &mut Vec<Posting>,
+        stats: &mut MatchingStats,
+    ) {
         let node = &self.nodes[index];
         if node.first_clip >= current {
             return;
@@ -76,7 +93,12 @@ impl Bucket {
     }
 }
 
-fn build(postings: &mut [Posting], start: usize, clips: &[ClipView<'_>], nodes: &mut Vec<Node>) -> usize {
+fn build(
+    postings: &mut [Posting],
+    start: usize,
+    clips: &[ClipView<'_>],
+    nodes: &mut Vec<Node>,
+) -> usize {
     let mut low = [u16::MAX; 48];
     let mut high = [0; 48];
     let mut first_clip = usize::MAX;
@@ -89,13 +111,20 @@ fn build(postings: &mut [Posting], start: usize, clips: &[ClipView<'_>], nodes: 
     }
     let index = nodes.len();
     nodes.push(Node {
-        low: Blocks(low), high: Blocks(high), start, end: start + postings.len(), first_clip, right: 0,
+        low: Blocks(low),
+        high: Blocks(high),
+        start,
+        end: start + postings.len(),
+        first_clip,
+        right: 0,
     });
     if postings.len() > LEAF {
         let dimension = (0..48).max_by_key(|&i| high[i] - low[i]).unwrap();
         let middle = postings.len() / 2;
-        postings.select_nth_unstable_by_key(middle, |&(clip,pos)| (clips[clip].blocks[pos].0[dimension], clip, pos));
-        let (left,right) = postings.split_at_mut(middle);
+        postings.select_nth_unstable_by_key(middle, |&(clip, pos)| {
+            (clips[clip].blocks[pos].0[dimension], clip, pos)
+        });
+        let (left, right) = postings.split_at_mut(middle);
         build(left, start, clips, nodes);
         let right = build(right, start + middle, clips, nodes);
         nodes[index].right = right;
@@ -111,24 +140,39 @@ mod tests {
         let frame: Frame = std::array::from_fn(|i| (i * 17 % 120) as u8);
         let shifted = frame.map(|p| p + 100);
         let make = |path: &str, frame, count: usize| Clip {
-            path: path.into(), duration: count as f64 / 4.0, region: VisualRegion::FULL,
+            path: path.into(),
+            duration: count as f64 / 4.0,
+            region: VisualRegion::FULL,
             is_crop: false,
-            samples: (0..count).map(|i| Sample { time: i as f64 / 4.0, frame }).collect(),
+            samples: (0..count)
+                .map(|i| Sample {
+                    time: i as f64 / 4.0,
+                    frame,
+                })
+                .collect(),
         };
         let clips = [make("a", frame, 64), make("b", shifted, 960)];
         let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, 4, 4)).collect();
-        let postings = (0..64).map(|i| (0,i)).chain((0..960).map(|i| (1,i))).collect();
+        let postings = (0..64)
+            .map(|i| (0, i))
+            .chain((0..960).map(|i| (1, i)))
+            .collect();
         let bucket = Bucket::new(postings, &views);
         let mut output = Vec::new();
         let mut stats = MatchingStats::default();
         bucket.search(2, &Blocks::new(&frame), &mut output, &mut stats);
         output.sort_unstable();
-        assert_eq!(output, (0..64).map(|i| (0,i)).collect::<Vec<_>>());
+        assert_eq!(output, (0..64).map(|i| (0, i)).collect::<Vec<_>>());
         assert_eq!(stats.tree_leaf_memberships, 64);
         assert_eq!(stats.tree_pruned_memberships, 960);
         // Equality with the existing threshold cannot be pruned.
         let mut equal = Vec::new();
-        bucket.search(2, &Blocks::new(&frame.map(|p| p + 16)), &mut equal, &mut MatchingStats::default());
+        bucket.search(
+            2,
+            &Blocks::new(&frame.map(|p| p + 16)),
+            &mut equal,
+            &mut MatchingStats::default(),
+        );
         assert_eq!(equal.len(), 64);
     }
 
@@ -139,7 +183,12 @@ mod tests {
         let b = Blocks(std::array::from_fn(|i| (i * 111 % 4081) as u16));
         let low = Blocks(std::array::from_fn(|i| a.0[i].min(b.0[i])));
         let high = Blocks(std::array::from_fn(|i| a.0[i].max(b.0[i])));
-        let scalar: u32 = (0..48).map(|i| u32::from(low.0[i].saturating_sub(q.0[i])) + u32::from(q.0[i].saturating_sub(high.0[i]))).sum();
+        let scalar: u32 = (0..48)
+            .map(|i| {
+                u32::from(low.0[i].saturating_sub(q.0[i]))
+                    + u32::from(q.0[i].saturating_sub(high.0[i]))
+            })
+            .sum();
         assert_eq!(q.box_bound(&low, &high), scalar);
         assert!(scalar <= q.lower_bound(&a));
         assert!(scalar <= q.lower_bound(&b));

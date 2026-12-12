@@ -64,7 +64,9 @@ type TreeIndex = HashMap<u16, Bucket>;
 fn build_index(index: Index, clips: &[ClipView<'_>], jobs: usize) -> TreeIndex {
     parallel_map(index.into_iter().collect(), jobs, |(key, postings)| {
         (key, Bucket::new(postings, clips))
-    }).into_iter().collect()
+    })
+    .into_iter()
+    .collect()
 }
 
 #[cfg(test)]
@@ -137,11 +139,14 @@ pub(super) fn search(
     let index = build_index(index, &views, jobs);
     let mut stats = MatchingStats {
         index_bytes: index.values().map(Bucket::bytes).sum(),
-        view_bytes: views.iter().map(|v| {
-            v.samples.capacity() * std::mem::size_of::<&Sample>()
-                + v.informative.capacity() * std::mem::size_of::<bool>()
-                + v.blocks.capacity() * std::mem::size_of::<Blocks>()
-        }).sum(),
+        view_bytes: views
+            .iter()
+            .map(|v| {
+                v.samples.capacity() * std::mem::size_of::<&Sample>()
+                    + v.informative.capacity() * std::mem::size_of::<bool>()
+                    + v.blocks.capacity() * std::mem::size_of::<Blocks>()
+            })
+            .sum(),
         sampling_hz: hz,
         index_time: began.elapsed(),
         ..Default::default()

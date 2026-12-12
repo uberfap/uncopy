@@ -74,9 +74,12 @@ impl Blocks {
             // SAFETY: feature checked and all three arrays have 48 u16 values.
             return unsafe { box_avx2(&self.0, &low.0, &high.0) };
         }
-        self.0.iter().zip(low.0).zip(high.0).map(|((&q,l),h)| {
-            u32::from(l.saturating_sub(q)) + u32::from(q.saturating_sub(h))
-        }).sum()
+        self.0
+            .iter()
+            .zip(low.0)
+            .zip(high.0)
+            .map(|((&q, l), h)| u32::from(l.saturating_sub(q)) + u32::from(q.saturating_sub(h)))
+            .sum()
     }
 
     pub(super) fn lower_bound(&self, other: &Self) -> u32 {
@@ -123,12 +126,22 @@ unsafe fn box_avx2(q: &[u16; 48], low: &[u16; 48], high: &[u16; 48]) -> u32 {
     use std::arch::x86_64::*;
     let mut total = _mm256_setzero_si256();
     let ones = _mm256_set1_epi16(1);
-    for ((q, l), h) in q.as_chunks::<16>().0.iter().zip(low.as_chunks::<16>().0).zip(high.as_chunks::<16>().0) {
+    for ((q, l), h) in q
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .zip(low.as_chunks::<16>().0)
+        .zip(high.as_chunks::<16>().0)
+    {
         // SAFETY: all blocks contain 32 bytes; unaligned loads are allowed.
-        let (q,l,h) = unsafe {
-            (_mm256_loadu_si256(q.as_ptr().cast()), _mm256_loadu_si256(l.as_ptr().cast()), _mm256_loadu_si256(h.as_ptr().cast()))
+        let (q, l, h) = unsafe {
+            (
+                _mm256_loadu_si256(q.as_ptr().cast()),
+                _mm256_loadu_si256(l.as_ptr().cast()),
+                _mm256_loadu_si256(h.as_ptr().cast()),
+            )
         };
-        let diff = _mm256_or_si256(_mm256_subs_epu16(l,q), _mm256_subs_epu16(q,h));
+        let diff = _mm256_or_si256(_mm256_subs_epu16(l, q), _mm256_subs_epu16(q, h));
         total = _mm256_add_epi32(total, _mm256_madd_epi16(diff, ones));
     }
     let mut lanes = [0_u32; 8];

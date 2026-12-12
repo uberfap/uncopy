@@ -164,7 +164,10 @@ impl ExecutionArgs {
         if let Some(path) = &self.log_file
             && let Err(error) = logging::start(path)
         {
-            eprintln!("uncopy: could not create log {}: {error}", progress::display_path(path));
+            eprintln!(
+                "uncopy: could not create log {}: {error}",
+                progress::display_path(path)
+            );
             return false;
         }
         true
@@ -752,7 +755,10 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
         );
         println!(
             "    Tree: {} nodes tested; {} pruned; {} band memberships skipped; {} leaf memberships visited; {:.2} MiB estimated posting/tree buffers; {:.2} MiB view buffers",
-            pass.tree_nodes_tested, pass.tree_nodes_pruned, pass.tree_pruned_memberships, pass.tree_leaf_memberships,
+            pass.tree_nodes_tested,
+            pass.tree_nodes_pruned,
+            pass.tree_pruned_memberships,
+            pass.tree_leaf_memberships,
             pass.index_bytes as f64 / (1024.0 * 1024.0),
             pass.view_bytes as f64 / (1024.0 * 1024.0)
         );
@@ -763,7 +769,10 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
     );
     println!(
         "  Source duration: {:.1}s; cumulative positive timestamp advance: {:.1}s; {} FFmpeg decoder processes; {} sampled frames observed",
-        metrics.source_video_seconds, metrics.decoded_video_seconds, metrics.decoder_processes, metrics.decoded_samples
+        metrics.source_video_seconds,
+        metrics.decoded_video_seconds,
+        metrics.decoder_processes,
+        metrics.decoded_samples
     );
     println!(
         "  Fingerprint buffers: {} samples, {:.2} MiB (estimated; excludes index, FFmpeg and other memory)",

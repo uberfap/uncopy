@@ -197,7 +197,11 @@ impl<'a> Stage<'a> {
         work.prior_samples += work.samples;
         work.samples = 0;
         drop(decoded);
-        self.emit(ScanProgress::VideoAttempt { path: path.to_owned(), duration, attempt });
+        self.emit(ScanProgress::VideoAttempt {
+            path: path.to_owned(),
+            duration,
+            attempt,
+        });
     }
 
     pub(super) fn video_progress(&self, path: &Path, duration: f64, seconds: f64, samples: usize) {
@@ -211,18 +215,34 @@ impl<'a> Stage<'a> {
         work.last_position = seconds;
         work.samples = samples;
         drop(decoded);
-        self.emit(ScanProgress::VideoProgress { path: path.to_owned(), duration, seconds, samples });
+        self.emit(ScanProgress::VideoProgress {
+            path: path.to_owned(),
+            duration,
+            seconds,
+            samples,
+        });
     }
 
     pub(super) fn video_complete(&self, path: &Path, duration: f64, success: bool, partial: bool) {
-        self.emit(ScanProgress::VideoCompleted { path: path.to_owned(), duration, success, partial });
+        self.emit(ScanProgress::VideoCompleted {
+            path: path.to_owned(),
+            duration,
+            success,
+            partial,
+        });
     }
 
     pub(super) fn decode_work(&self) -> (f64, usize, usize) {
         let decoded = self.decoded.lock().unwrap();
-        decoded.values().fold((0.0, 0, 0), |(seconds, attempts, samples), work| {
-            (seconds + work.seconds, attempts + work.attempts, samples + work.prior_samples + work.samples)
-        })
+        decoded
+            .values()
+            .fold((0.0, 0, 0), |(seconds, attempts, samples), work| {
+                (
+                    seconds + work.seconds,
+                    attempts + work.attempts,
+                    samples + work.prior_samples + work.samples,
+                )
+            })
     }
 
     pub(super) fn finish(self) -> StageTiming {

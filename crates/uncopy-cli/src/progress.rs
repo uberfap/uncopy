@@ -171,18 +171,40 @@ impl Display {
             ScanProgress::VideoPlan { total_seconds } => {
                 self.total_video = total_seconds;
             }
-            ScanProgress::VideoAttempt { path, duration, attempt } => {
+            ScanProgress::VideoAttempt {
+                path,
+                duration,
+                attempt,
+            } => {
                 if let Some(video) = self.video.remove(&path) {
                     self.decoded_video += video.work_seconds;
                     self.decoded_samples += video.samples;
                 }
-                self.video.insert(path, VideoProgress {
-                    duration, seconds: 0.0, samples: 0, updated: Instant::now(), attempt, work_seconds: 0.0,
-                });
+                self.video.insert(
+                    path,
+                    VideoProgress {
+                        duration,
+                        seconds: 0.0,
+                        samples: 0,
+                        updated: Instant::now(),
+                        attempt,
+                        work_seconds: 0.0,
+                    },
+                );
             }
-            ScanProgress::VideoProgress { path, duration, seconds, samples } => {
+            ScanProgress::VideoProgress {
+                path,
+                duration,
+                seconds,
+                samples,
+            } => {
                 let video = self.video.entry(path).or_insert_with(|| VideoProgress {
-                    duration, seconds: 0.0, samples: 0, updated: Instant::now(), attempt: 1, work_seconds: 0.0,
+                    duration,
+                    seconds: 0.0,
+                    samples: 0,
+                    updated: Instant::now(),
+                    attempt: 1,
+                    work_seconds: 0.0,
                 });
                 video.work_seconds += (seconds - video.seconds).max(0.0);
                 if samples > video.samples {
@@ -191,7 +213,12 @@ impl Display {
                 video.seconds = seconds;
                 video.samples = samples;
             }
-            ScanProgress::VideoCompleted { path, duration, success, partial } => {
+            ScanProgress::VideoCompleted {
+                path,
+                duration,
+                success,
+                partial,
+            } => {
                 self.resolved_video += duration;
                 if success {
                     self.completed_video += 1;
@@ -351,7 +378,11 @@ impl Display {
                     v.seconds,
                     v.duration,
                     v.attempt,
-                    if v.attempt > 1 { " (timeline retry)" } else { "" },
+                    if v.attempt > 1 {
+                        " (timeline retry)"
+                    } else {
+                        ""
+                    },
                     display_path(path)
                 );
             } else {
@@ -373,17 +404,40 @@ mod tests {
     fn retry_resets_display_position_but_keeps_cumulative_work() {
         let mut display = Display::new(1);
         let path = PathBuf::from("a.mp4");
-        display.update(ScanProgress::VideoAttempt { path: path.clone(), duration: 100.0, attempt: 1 });
-        display.update(ScanProgress::VideoProgress { path: path.clone(), duration: 100.0, seconds: 80.0, samples: 640 });
-        display.update(ScanProgress::VideoAttempt { path: path.clone(), duration: 100.0, attempt: 2 });
+        display.update(ScanProgress::VideoAttempt {
+            path: path.clone(),
+            duration: 100.0,
+            attempt: 1,
+        });
+        display.update(ScanProgress::VideoProgress {
+            path: path.clone(),
+            duration: 100.0,
+            seconds: 80.0,
+            samples: 640,
+        });
+        display.update(ScanProgress::VideoAttempt {
+            path: path.clone(),
+            duration: 100.0,
+            attempt: 2,
+        });
         assert_eq!(display.video[&path].seconds, 0.0);
         assert_eq!(display.decoded_video, 80.0);
         assert_eq!(display.decoded_samples, 640);
-        display.update(ScanProgress::VideoProgress { path: path.clone(), duration: 100.0, seconds: 10.0, samples: 80 });
+        display.update(ScanProgress::VideoProgress {
+            path: path.clone(),
+            duration: 100.0,
+            seconds: 10.0,
+            samples: 80,
+        });
         assert_eq!(display.video[&path].seconds, 10.0);
         assert_eq!(display.video[&path].attempt, 2);
         assert_eq!(display.video[&path].work_seconds, 10.0);
-        display.update(ScanProgress::VideoCompleted { path, duration: 100.0, success: false, partial: true });
+        display.update(ScanProgress::VideoCompleted {
+            path,
+            duration: 100.0,
+            success: false,
+            partial: true,
+        });
         assert_eq!(display.decoded_video, 90.0);
         assert_eq!(display.decoded_samples, 720);
         assert_eq!(display.partial_video, 1);

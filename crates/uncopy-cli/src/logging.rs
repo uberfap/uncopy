@@ -24,10 +24,10 @@ pub(super) fn line(stderr: bool, args: fmt::Arguments<'_>) {
     if let Some(log) = LOG.get() {
         let mut log = log.lock().unwrap();
         let line = args.to_string();
-        if log.error.is_none() {
-            if let Err(error) = writeln!(log.file, "{line}") {
-                log.error = Some(error);
-            }
+        if log.error.is_none()
+            && let Err(error) = writeln!(log.file, "{line}")
+        {
+            log.error = Some(error);
         }
         terminal(stderr, format_args!("{line}"));
     } else {

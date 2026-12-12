@@ -402,7 +402,9 @@ fn decode_attempt(
         .stdout(Stdio::from(spool.try_clone()?))
         .stderr(Stdio::piped())
         .spawn()?;
-    context.stage.video_attempt(&path, duration, if preserve_timeline { 2 } else { 1 });
+    context
+        .stage
+        .video_attempt(&path, duration, if preserve_timeline { 2 } else { 1 });
     let stderr = child.stderr.take().unwrap();
     let collected = decoder::collect_timestamps(
         BufReader::new(stderr),
@@ -802,7 +804,11 @@ pub fn scan_excerpts_with_decoder(
             Err(error) => report.issues.push(ScanIssue { path, error }),
         }
     }
-    (report.metrics.decoded_video_seconds, report.metrics.decoder_processes, report.metrics.decoded_samples) = fingerprints.decode_work();
+    (
+        report.metrics.decoded_video_seconds,
+        report.metrics.decoder_processes,
+        report.metrics.decoded_samples,
+    ) = fingerprints.decode_work();
     report.metrics.stages.push(fingerprints.finish());
     report.metrics.fingerprint_samples = clips.iter().map(|clip| clip.samples.len()).sum();
     report.metrics.fingerprint_bytes = clips

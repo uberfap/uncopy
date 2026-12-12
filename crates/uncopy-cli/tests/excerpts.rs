@@ -2019,8 +2019,14 @@ fn parallel_scan_preserves_evidence_and_cache_reuse() {
         assert_eq!(serial.posting_candidates, concurrent.posting_candidates);
         assert_eq!(serial.tree_nodes_tested, concurrent.tree_nodes_tested);
         assert_eq!(serial.tree_nodes_pruned, concurrent.tree_nodes_pruned);
-        assert_eq!(serial.tree_leaf_memberships, concurrent.tree_leaf_memberships);
-        assert_eq!(serial.tree_pruned_memberships, concurrent.tree_pruned_memberships);
+        assert_eq!(
+            serial.tree_leaf_memberships,
+            concurrent.tree_leaf_memberships
+        );
+        assert_eq!(
+            serial.tree_pruned_memberships,
+            concurrent.tree_pruned_memberships
+        );
         assert_eq!(
             serial.lower_bound_rejections,
             concurrent.lower_bound_rejections
