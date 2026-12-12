@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    io::BufReader,
+    io::{BufReader, Read},
     path::Path,
 };
 
@@ -109,7 +109,11 @@ pub struct Evidence {
 
 pub fn load(path: &Path) -> Result<Evidence, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
-    let raw: Raw = serde_json::from_reader(BufReader::new(file)).map_err(|e| e.to_string())?;
+    load_reader(BufReader::new(file))
+}
+
+pub fn load_reader(reader: impl Read) -> Result<Evidence, String> {
+    let raw: Raw = serde_json::from_reader(reader).map_err(|e| e.to_string())?;
     build(raw)
 }
 
