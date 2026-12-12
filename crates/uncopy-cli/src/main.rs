@@ -203,6 +203,8 @@ enum SamplingArg {
     Adaptive,
     Standard,
     Dense,
+    /// Experimental sub-second full/excerpt detection at 8 Hz.
+    Micro,
 }
 
 impl From<SamplingArg> for ExcerptSampling {
@@ -211,6 +213,7 @@ impl From<SamplingArg> for ExcerptSampling {
             SamplingArg::Adaptive => Self::Adaptive,
             SamplingArg::Standard => Self::Standard,
             SamplingArg::Dense => Self::Dense,
+            SamplingArg::Micro => Self::Micro,
         }
     }
 }

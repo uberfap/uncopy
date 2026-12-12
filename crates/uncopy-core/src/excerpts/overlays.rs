@@ -218,7 +218,7 @@ pub(super) fn search(
                 transform,
                 bin as f64 * step,
                 hz,
-                true,
+                VerifyMode::Overlay,
             ));
         }
         for (pos, sample) in clip.samples.iter().enumerate() {

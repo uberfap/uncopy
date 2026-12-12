@@ -487,6 +487,60 @@ fn detects_both_diagonal_reflections_of_rectangular_video() {
 
 #[test]
 #[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn micro_sampling_finds_subsecond_rotated_excerpt_without_changing_dense() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_scenes(root, &[(1237, 80)], 1);
+    let source = root.join("a-source.mp4");
+    ffmpeg(&[
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "rgb24",
+        "-video_size",
+        "96x64",
+        "-framerate",
+        "8",
+        "-i",
+        root.join("source.rgb").to_str().unwrap(),
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "2",
+        source.to_str().unwrap(),
+    ]);
+    let excerpt = root.join("b-micro.mp4");
+    ffmpeg(&[
+        "-ss",
+        "2.0",
+        "-i",
+        source.to_str().unwrap(),
+        "-frames:v",
+        "6",
+        "-vf",
+        "transpose=clock",
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "2",
+        excerpt.to_str().unwrap(),
+    ]);
+    let dense = scan_excerpts_with_sampling([&source, &excerpt], ExcerptSampling::Dense);
+    assert!(dense.issues.is_empty(), "{:?}", dense.issues);
+    assert!(dense.matches.is_empty(), "{:?}", dense.matches);
+    let micro = scan_excerpts_with_sampling([&source, &excerpt], ExcerptSampling::Micro);
+    assert!(micro.issues.is_empty(), "{:?}", micro.issues);
+    assert_eq!(micro.sampling_hz, 8);
+    assert!(micro.matches.iter().any(|m| {
+        m.transform == VisualTransform::Rotate270Clockwise
+            && m.left_interval.coverage >= 0.9
+            && (m.right_interval.start_seconds - 2.0).abs() <= 0.125
+            && (4..8).contains(&m.aligned_positions.len())
+    }), "{:?}", micro.matches);
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
 fn adaptive_sampling_finds_one_second_and_other_short_excerpts() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
