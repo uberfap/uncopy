@@ -3,8 +3,10 @@ members = ["crates/uncopy-core", "crates/uncopy-cli"]
 resolver = "3"
 
 [workspace.package]
-version = "0.6.0-alpha.2"
+version = "0.6.0-alpha.3"
 edition = "2024"
-publish = false
 license = "MIT"
 repository = "https://github.com/uberfap/uncopy"
+
+[workspace.dependencies]
+uncopy-core = { path = "crates/uncopy-core", version = "=0.6.0-alpha.3" }

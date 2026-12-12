@@ -1,4 +1,28 @@
-//! Duplicate detection for local media libraries.
+//! Read-only duplicate detection and media comparison for local libraries.
+//!
+//! Use [`scan_exact`] for byte-identical files, [`scan_videos`] for similar
+//! full-length videos and [`scan_excerpts`] for shared visual intervals.
+//! [`build_timelines`] reconstructs edit maps from existing interval evidence.
+//! The optional [`verify_detail`] and [`inspect_quality`] APIs provide
+//! additional review diagnostics.
+//!
+//! # Example
+//!
+//! ```no_run
+//! use uncopy_core::scan_exact;
+//!
+//! let report = scan_exact(["./Videos", "./Backups"]);
+//! for group in report.groups {
+//!     println!("{} matching paths", group.paths.len());
+//! }
+//! ```
+//!
+//! # Requirements and limitations
+//!
+//! Exact matching needs no external programs. Video matching requires FFmpeg
+//! and ffprobe on PATH. Audio and quality analysis use FFmpeg. Results are
+//! approximate evidence, not calibrated probabilities or deletion advice.
+//! The pre-1.0 API and experimental formats may change.
 
 mod audio;
 mod exact;

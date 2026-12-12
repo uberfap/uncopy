@@ -3,7 +3,7 @@ resolver = "3"
 
 [package]
 name = "uncopy-desktop"
-version = "0.6.0-alpha.2"
+version = "0.6.0-alpha.3"
 edition = "2024"
 publish = false
 license = "MIT"
