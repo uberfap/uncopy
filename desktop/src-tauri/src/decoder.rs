@@ -60,10 +60,10 @@ static LANES: [Mutex<Option<Stream>>; 2] = [Mutex::new(None), Mutex::new(None)];
 
 pub fn stop(session: &str) {
     for lane in &LANES {
-        if let Ok(mut slot) = lane.lock() {
-            if slot.as_ref().is_some_and(|s| s.session == session) {
-                *slot = None;
-            }
+        if let Ok(mut slot) = lane.lock()
+            && slot.as_ref().is_some_and(|s| s.session == session)
+        {
+            *slot = None;
         }
     }
 }
