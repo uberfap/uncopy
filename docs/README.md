@@ -727,3 +727,16 @@ unchanged. No additional frame decoding is needed for this hint.
 New detail sidecars include `source_report_blake3`, the digest of the exact emitted
 main report bytes. The desktop inspector requires this binding before displaying
 verification evidence; version and match count alone are not sufficient.
+
+## Report path identity
+
+Schema 1 identifies files by Unicode path strings. New visual evidence exports
+validate every source path before creating the report and set
+`paths_may_be_lossy: false`; non-Unicode native paths cause an explicit export
+error, not a replacement string. This is not a new scan filter: terminal results
+and cached fingerprints are unaffected. Rename unsupported filenames and rescan
+(or reuse the fingerprint cache) before exporting. Both reviewers reject duplicate
+video identities and reject potentially ambiguous U+FFFD paths in older reports
+whose flag is true or absent. A literal U+FFFD in a new lossless report is valid.
+This preserves schema 1 compatibility for ordinary Unicode paths but does not
+introduce a portable encoding for arbitrary native path bytes.

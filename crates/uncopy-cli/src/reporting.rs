@@ -161,7 +161,7 @@ fn quoted(value: &str) -> String {
 }
 
 fn json_path(path: &Path) -> String {
-    quoted(&path.to_string_lossy())
+    quoted(path.to_str().expect("validated report path"))
 }
 
 fn number(n: f64) -> String {
@@ -265,7 +265,26 @@ impl<W: Write> Write for DigestWriter<W> {
     }
 }
 
+// Schema 1 uses Unicode strings as file identities. A lossy conversion can
+// point a reviewer at a different, real filename, even without a duplicate
+// string in the report. Validate every path before creating the destination.
+fn validate_report_paths(report: &ExcerptReport) -> io::Result<()> {
+    let paths = report.video_durations.keys().map(|p| p.as_path())
+        .chain(report.partial_videos.keys().map(|p| p.as_path()))
+        .chain(report.timeline_recovered.iter().map(|p| p.as_path()))
+        .chain(report.matches.iter().flat_map(|m| [m.left.as_path(), m.right.as_path()]))
+        .chain(report.issues.iter().map(|i| i.path.as_path()));
+    for path in paths {
+        if path.to_str().is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData,
+                format!("schema 1 cannot represent source path losslessly: {path:?}")));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn export(path: &Path, report: &ExcerptReport) -> io::Result<String> {
+    validate_report_paths(report)?;
     // Hash the exact emitted bytes, never reopen a possibly changed report.
     let file = OpenOptions::new().write(true).create_new(true).open(path)?;
     let mut out = DigestWriter {
@@ -280,7 +299,7 @@ pub(super) fn export(path: &Path, report: &ExcerptReport) -> io::Result<String> 
 fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> {
     writeln!(
         out,
-        "{{\"schema_version\":1,\"uncopy_version\":{},\"sampling_hz\":{},\"visual_evidence_only\":true,\"paths_may_be_lossy\":true,",
+        "{{\"schema_version\":1,\"uncopy_version\":{},\"sampling_hz\":{},\"visual_evidence_only\":true,\"paths_may_be_lossy\":false,",
         quoted(env!("CARGO_PKG_VERSION")),
         report.sampling_hz
     )?;
@@ -500,6 +519,47 @@ mod tests {
                 .to_hex()
                 .to_string()
         );
+    }
+
+    #[test]
+    fn valid_unicode_replacement_character_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("evidence.json");
+        let mut report = ExcerptReport::default();
+        report.video_durations.insert("literal-\u{fffd}.mp4".into(), 1.0);
+        export(&path, &report).unwrap();
+        let json = std::fs::read_to_string(path).unwrap();
+        assert!(json.contains("literal-\u{fffd}.mp4"));
+        assert!(json.contains("\"paths_may_be_lossy\":false"));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn refuses_unrepresentable_paths_without_creating_report() {
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(b"invalid-\xff.mp4".to_vec())
+        };
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0xd800, 46, 109, 112, 52])
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("evidence.json");
+        let mut report = ExcerptReport::default();
+        report.video_durations.insert(invalid.clone().into(), 1.0);
+        report.video_durations.insert(invalid.to_string_lossy().into_owned().into(), 1.0);
+        assert_eq!(export(&path, &report).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(!path.exists());
+        report.video_durations.clear();
+        report.issues.push(uncopy_core::ScanIssue {
+            path: invalid.into(),
+            error: io::Error::other("fixture"),
+        });
+        assert_eq!(export(&path, &report).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(!path.exists());
     }
 
     #[test]

@@ -80,6 +80,8 @@ struct Issue {
 struct Raw {
     schema_version: u32,
     visual_evidence_only: bool,
+    #[serde(default = "legacy_lossy_paths")]
+    paths_may_be_lossy: bool,
     uncopy_version: String,
     sampling_hz: u32,
     videos: Vec<Video>,
@@ -215,14 +217,31 @@ fn groups(matches: &[Candidate], indices: &[usize]) -> Vec<Group> {
     groups
 }
 
+fn legacy_lossy_paths() -> bool {
+    true
+}
+
+fn valid_path(path: &str, potentially_lossy: bool) -> bool {
+    !path.is_empty() && !path.contains('\0')
+        && !(potentially_lossy && path.contains('\u{fffd}'))
+}
+
 fn build(raw: Raw) -> Result<Evidence, String> {
     if raw.schema_version != 1 || !raw.visual_evidence_only {
         return Err("Unsupported evidence format (expected visual schema 1).".into());
     }
+    // Older reports could replace native path bytes with U+FFFD. Never
+    // guess which real file such a string names, including incomplete inputs.
+    if raw.videos.iter().map(|v| v.path.as_str())
+        .chain(raw.partial_videos.iter().chain(&raw.issues).map(|i| i.path.as_str()))
+        .chain(raw.matches.iter().flat_map(|m| [m.left.as_str(), m.right.as_str()]))
+        .any(|p| !valid_path(p, raw.paths_may_be_lossy))
+    {
+        return Err("Invalid or potentially lossy source path. Re-export using a lossless report and valid Unicode filenames.".into());
+    }
     let mut videos = BTreeMap::new();
     for v in raw.videos {
-        if v.path.is_empty()
-            || !v.duration_seconds.is_finite()
+        if !v.duration_seconds.is_finite()
             || v.duration_seconds <= 0.0
             || videos.insert(v.path, v.duration_seconds).is_some()
         {
@@ -330,6 +349,39 @@ mod tests {
         assert!(build(serde_json::from_value(v).unwrap()).is_err());
         let mut v = fixture();
         v["matches"][0]["left_interval"]["end_seconds"] = json!(100);
+        assert!(build(serde_json::from_value(v).unwrap()).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_video_identities() {
+        let mut v = fixture();
+        let duplicate = v["videos"][0].clone();
+        v["videos"].as_array_mut().unwrap().push(duplicate);
+        assert!(build(serde_json::from_value(v).unwrap()).is_err());
+    }
+
+    #[test]
+    fn old_lossy_report_with_replacement_character_is_rejected() {
+        let mut v = fixture();
+        v["issues"] = json!([{"path":"ambiguous-\u{fffd}.mp4"}]);
+        assert!(build(serde_json::from_value(v.clone()).unwrap()).is_err());
+        v["paths_may_be_lossy"] = json!(true);
+        assert!(build(serde_json::from_value(v.clone()).unwrap()).is_err());
+        v["paths_may_be_lossy"] = json!(false);
+        assert!(build(serde_json::from_value(v).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn lossless_unicode_video_identity_is_accepted() {
+        let mut v = fixture();
+        v["paths_may_be_lossy"] = json!(false);
+        v["videos"][0]["path"] = json!("a-\u{fffd}.mp4");
+        for m in v["matches"].as_array_mut().unwrap() {
+            m["left"] = json!("a-\u{fffd}.mp4");
+        }
+        let e = build(serde_json::from_value(v.clone()).unwrap()).unwrap();
+        assert!(e.videos.contains_key("a-\u{fffd}.mp4"));
+        v["paths_may_be_lossy"] = json!(true);
         assert!(build(serde_json::from_value(v).unwrap()).is_err());
     }
 
