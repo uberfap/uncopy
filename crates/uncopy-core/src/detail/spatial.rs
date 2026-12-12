@@ -214,7 +214,8 @@ mod tests {
 
     #[test]
     fn flat_frames_do_not_create_registration_evidence() {
-        let a = vec![Arc::new(vec![128; SIDE * SIDE * 3]); 4];
+        let flat = Arc::new(vec![128; SIDE * SIDE * 3]);
+        let a = vec![flat; 4];
         assert!(register(&a, &a).is_none());
     }
 
