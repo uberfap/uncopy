@@ -1,6 +1,10 @@
 import unittest
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
 
-from detail_probe import SIDE, BYTES, metrics, positions, filter_graph, selections
+from detail_probe import SIDE, BYTES, metrics, positions, filter_graph, selections, frame, source_path
 
 
 class DetailTests(unittest.TestCase):
@@ -34,6 +38,25 @@ class DetailTests(unittest.TestCase):
         self.assertTrue(graph.endswith(",vflip"))
         with self.assertRaises(ValueError):
             filter_graph(dict(region, width=65), "Identity")
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires FFmpeg")
+    def test_generated_video_frame(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "fixture.mkv"
+            original = bytes(32 if (i//3)%2 == 0 else 224 for i in range(BYTES))
+            subprocess.run(
+                ["ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo",
+                 "-pixel_format", "rgb24", "-video_size", f"{SIDE}x{SIDE}",
+                 "-framerate", "8", "-i", "pipe:0", "-frames:v", "1",
+                 "-c:v", "ffv1", "-pix_fmt", "bgr0", str(path)],
+                input=original, capture_output=True, check=True, timeout=15)
+            region = {"x": 0, "y": 0, "width": 64, "height": 64}
+            a = frame(source_path(str(path)), 0, filter_graph(region, "Identity"))
+            b = frame(source_path(str(path)), 0, filter_graph(region, "ReflectHorizontal"))
+            self.assertEqual(len(a), BYTES)
+            self.assertEqual(metrics(a, a)["rgb_mae_128"], 0)
+            self.assertLess(metrics(a, b)["rgb_mae_16"], 1)
+            self.assertGreater(metrics(a, b)["rgb_mae_128"], 100)
 
     def test_review_cannot_silently_point_at_other_record(self):
         report = {"schema_version": 1, "visual_evidence_only": True, "matches": [{
