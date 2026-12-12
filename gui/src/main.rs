@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod model;
+mod preview;
 
 use eframe::egui;
 use model::{Evidence, Interval};
@@ -19,6 +20,7 @@ struct App {
     pair: usize,
     group: usize,
     member: usize,
+    preview: Preview,
 }
 
 impl App {
@@ -41,6 +43,7 @@ impl App {
         self.pair = 0;
         self.group = 0;
         self.member = 0;
+        self.preview.reset();
     }
 
     fn poll(&mut self) {
@@ -61,6 +64,148 @@ impl App {
             }
         }
     }
+}
+
+#[derive(Default)]
+struct Preview {
+    selected: Option<usize>,
+    discard_pending: bool,
+    time: f64,
+    pending: Option<Receiver<(preview::Request, preview::Frames)>>,
+    shown: Option<preview::Request>,
+    left: Option<Result<egui::TextureHandle, String>>,
+    right: Option<Result<egui::TextureHandle, String>>,
+}
+
+impl Preview {
+    fn reset(&mut self) {
+        self.selected = None;
+        self.discard_pending = self.pending.is_some();
+        self.shown = None;
+        self.left = None;
+        self.right = None;
+        // Keep a pending receiver so switching reports cannot spawn more workers.
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.pending else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok((request, (left, right))) => {
+                self.pending = None;
+                if !self.discard_pending && self.selected == Some(request.index) {
+                    self.left = Some(left.map(|data| preview::texture(ctx, "left-frame", &data)));
+                    self.right = Some(right.map(|data| preview::texture(ctx, "right-frame", &data)));
+                    self.shown = Some(request);
+                }
+            }
+            Err(mpsc::TryRecvError::Disconnected) => self.pending = None,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, index: usize, m: &model::Candidate) {
+        let Some((start, end)) =
+            preview::bounds(m.left_interval, m.right_interval, m.rate, m.offset_seconds)
+        else {
+            ui.label("The reported time map has no common preview range.");
+            return;
+        };
+        if self.selected != Some(index) {
+            self.reset();
+            self.selected = Some(index);
+            self.time = (start + end) / 2.0;
+        }
+        // A report replacement may reuse an index. Require matching paths and
+        // discard frames while switching rather than mislabeling a preview.
+        self.poll(ui.ctx());
+        if self.shown.as_ref().is_some_and(|r| r.left != m.left || r.right != m.right) {
+            self.shown = None;
+            self.left = None;
+            self.right = None;
+        }
+        ui.columns(2, |cols| {
+            for (col, title, result) in [
+                (0, "LEFT SOURCE", &self.left),
+                (1, "RIGHT SOURCE", &self.right),
+            ] {
+                let ui = &mut cols[col];
+                ui.small(title);
+                let width = ui.available_width().max(40.0);
+                if let Some(Ok(texture)) = result {
+                    ui.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(width, width * 9.0 / 16.0)));
+                } else {
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(width, width * 9.0 / 16.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(rect, 8.0, egui::Color32::from_rgb(12, 16, 23));
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Frame preview",
+                        egui::FontId::proportional(14.0),
+                        egui::Color32::GRAY,
+                    );
+                    if let Some(Err(error)) = result {
+                        ui.colored_label(egui::Color32::from_rgb(238, 166, 87), error);
+                    }
+                }
+            }
+        });
+        if let Some(request) = &self.shown {
+            ui.small(format!(
+                "Displayed: left {:.3}s · right {:.3}s",
+                request.left_time, request.right_time
+            ));
+        }
+        // Do not request exactly the exclusive end of an interval.
+        let last = (end - 0.000001).max(start);
+        self.time = self.time.clamp(start, last);
+        ui.add(egui::Slider::new(&mut self.time, start..=last).text("Left time").suffix(" s"));
+        let target = self.time.mul_add(m.rate, m.offset_seconds).max(0.0);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(self.pending.is_none(), egui::Button::new("Load aligned frames")).clicked() {
+                self.discard_pending = false;
+                self.pending = Some(preview::start(
+                    preview::Request {
+                        index,
+                        left: m.left.clone(),
+                        right: m.right.clone(),
+                        left_time: self.time,
+                        right_time: target,
+                    },
+                    ui.ctx(),
+                ));
+            }
+            ui.small(format!("Right: {target:.3}s"));
+            if self.pending.is_some() {
+                ui.spinner();
+            }
+        });
+        ui.small("Raw displayed frames · approximate FFmpeg seeks · no spatial correction yet");
+    }
+}
+
+fn configure_style(ctx: &egui::Context) {
+    use egui::{Color32, FontFamily, FontId, TextStyle};
+    let mut style = (*ctx.style()).clone();
+    style.visuals = egui::Visuals::dark();
+    style.visuals.panel_fill = Color32::from_rgb(20, 25, 34);
+    style.visuals.window_fill = Color32::from_rgb(25, 31, 42);
+    style.visuals.extreme_bg_color = Color32::from_rgb(12, 16, 23);
+    style.visuals.faint_bg_color = Color32::from_rgb(30, 37, 49);
+    style.visuals.selection.bg_fill = Color32::from_rgb(40, 100, 145);
+    style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(35, 44, 58);
+    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(49, 65, 84);
+    style.visuals.widgets.active.bg_fill = Color32::from_rgb(41, 101, 146);
+    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.text_styles.insert(TextStyle::Heading, FontId::new(23.0, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Button, FontId::new(14.0, FontFamily::Proportional));
+    ctx.set_style(style);
 }
 
 fn filename(path: &str) -> &str {
@@ -92,6 +237,7 @@ fn timeline(ui: &mut egui::Ui, duration: f64, interval: Interval) {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+        self.preview.poll(ctx);
         if self.loading.is_none() {
             let drop = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()));
             if let Some(path) = drop {
@@ -100,7 +246,7 @@ impl eframe::App for App {
         }
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("uncopy");
+                ui.label(egui::RichText::new("uncopy").size(26.0).strong().color(egui::Color32::from_rgb(104, 210, 218)));
                 ui.separator();
                 if ui
                     .add_enabled(self.loading.is_none(), egui::Button::new("Open report…"))
@@ -161,10 +307,10 @@ impl eframe::App for App {
         };
         egui::SidePanel::left("pairs")
             .resizable(true)
-            .default_width(300.0)
+            .default_width(275.0)
             .show(ctx, |ui| {
-                ui.heading("Direct file pairs");
-                ui.text_edit_singleline(&mut self.filter);
+                ui.heading("Library");
+                ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Search file paths…"));
                 let filter = self.filter.to_lowercase();
                 let visible: Vec<_> = e
                     .pairs
@@ -174,7 +320,7 @@ impl eframe::App for App {
                     .map(|(i, _)| i)
                     .collect();
                 ui.small(format!("{} pairs", visible.len()));
-                egui::ScrollArea::vertical().show_rows(ui, 48.0, visible.len(), |ui, rows| {
+                egui::ScrollArea::vertical().show_rows(ui, 54.0, visible.len(), |ui, rows| {
                     for row in rows {
                         let i = visible[row];
                         let p = &e.pairs[i];
@@ -206,14 +352,14 @@ impl eframe::App for App {
         };
         egui::SidePanel::right("groups")
             .resizable(true)
-            .default_width(250.0)
+            .default_width(265.0)
             .show(ctx, |ui| {
                 ui.heading("Review groups");
                 ui.small("Connected alternatives, not confirmed duplicates");
                 egui::ScrollArea::vertical()
                     .id_salt("group-list")
                     .max_height(ui.available_height() * 0.45)
-                    .show_rows(ui, 28.0, pair.groups.len(), |ui, rows| {
+                    .show_rows(ui, 32.0, pair.groups.len(), |ui, rows| {
                         for i in rows {
                             let g = &pair.groups[i];
                             if ui
@@ -234,7 +380,7 @@ impl eframe::App for App {
                     ui.small(format!("{} tied for top rank", g.top_rank_count));
                     egui::ScrollArea::vertical().id_salt("members").show_rows(
                         ui,
-                        24.0,
+                        30.0,
                         g.members.len(),
                         |ui, rows| {
                             for i in rows {
@@ -271,6 +417,8 @@ impl eframe::App for App {
                 } else {
                     "Alternative hypothesis"
                 });
+                ui.add_space(6.0);
+                self.preview.show(ui, index, m);
                 for (title, path, interval) in [
                     ("Left source", &m.left, m.left_interval),
                     ("Right source", &m.right, m.right_interval),
@@ -328,6 +476,7 @@ fn main() -> eframe::Result<()> {
             ..Default::default()
         },
         Box::new(move |cc| {
+            configure_style(&cc.egui_ctx);
             let mut app = App::default();
             if let Some(path) = initial {
                 app.open(path, &cc.egui_ctx);
