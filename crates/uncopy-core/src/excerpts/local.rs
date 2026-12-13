@@ -110,22 +110,42 @@ impl Patch {
     }
 }
 
-fn cell(frame: &Frame, x: u8, y: u8, step: u8) -> [u8; 3] {
-    let mut sum = [0u16; 3];
-    for row in y..y + step {
-        for col in x..x + step {
-            let i = (usize::from(row) * SIDE + usize::from(col)) * 3;
-            for c in 0..3 {
-                sum[c] += u16::from(frame[i + c]);
+// Integral RGB sums amortize the heavily overlapping 3x3 and 4x4
+// cell queries. Integer division matches the original cell averages.
+struct CellSums {
+    sums: [[[u32; 3]; SIDE + 1]; SIDE + 1],
+}
+
+impl CellSums {
+    fn new(frame: &Frame) -> Self {
+        let mut sums = [[[0; 3]; SIDE + 1]; SIDE + 1];
+        for y in 0..SIDE {
+            let mut row = [0; 3];
+            for x in 0..SIDE {
+                for (c, value) in row.iter_mut().enumerate() {
+                    *value += u32::from(frame[(y * SIDE + x) * 3 + c]);
+                    sums[y + 1][x + 1][c] = sums[y][x + 1][c] + *value;
+                }
             }
         }
+        Self { sums }
     }
-    sum.map(|v| (v / u16::from(step * step)) as u8)
+
+    fn cell(&self, x: u8, y: u8, step: u8) -> [u8; 3] {
+        let (x, y, step) = (usize::from(x), usize::from(y), usize::from(step));
+        std::array::from_fn(|c| {
+            let sum = self.sums[y + step][x + step][c] + self.sums[y][x][c]
+                - self.sums[y + step][x][c]
+                - self.sums[y][x + step][c];
+            (sum / (step * step) as u32) as u8
+        })
+    }
 }
 
 // Keep high-contrast corners at both scales. Brightness layout encodes
 // shape, while mean red and blue distinguish similarly shaped patches.
 fn features(frame: &Frame) -> Vec<(Patch, [u64; 3])> {
+    let sums = CellSums::new(frame);
     let mut result = Vec::new();
     for step in [1u8, 2, 3, 4] {
         let mut candidates = Vec::new();
@@ -136,7 +156,7 @@ fn features(frame: &Frame) -> Vec<(Patch, [u64; 3])> {
         for y in coords() {
             for x in coords() {
                 let rgb = [(x, y), (x + step, y), (x, y + step), (x + step, y + step)]
-                    .map(|(a, b)| cell(frame, a, b, step));
+                    .map(|(a, b)| sums.cell(a, b, step));
                 let l = rgb.map(|[r, g, b]| (u32::from(r) + 2 * u32::from(g) + u32::from(b)) / 4);
                 let horizontal = l[0].abs_diff(l[1]) + l[2].abs_diff(l[3]);
                 let vertical = l[0].abs_diff(l[2]) + l[1].abs_diff(l[3]);
@@ -787,6 +807,35 @@ mod tests {
     use super::*;
     fn patch(x: u8, y: u8, step: u8) -> Patch {
         Patch { x, y, step }
+    }
+
+    #[test]
+    fn integral_cells_match_direct_integer_averages() {
+        for frame in [
+            [255; BYTES],
+            std::array::from_fn(|i| (i.wrapping_mul(37) % 256) as u8),
+        ] {
+            let sums = CellSums::new(&frame);
+            for step in 1..=4 {
+                for y in 0..=16 - step {
+                    for x in 0..=16 - step {
+                        let mut direct = [0u32; 3];
+                        for row in y..y + step {
+                            for col in x..x + step {
+                                let i = (usize::from(row) * SIDE + usize::from(col)) * 3;
+                                for c in 0..3 {
+                                    direct[c] += u32::from(frame[i + c]);
+                                }
+                            }
+                        }
+                        assert_eq!(
+                            sums.cell(x, y, step),
+                            direct.map(|v| (v / u32::from(step * step)) as u8)
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
