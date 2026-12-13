@@ -13,6 +13,10 @@ fn explicit_pair_preview_without_media_tools() {
         .output()
         .unwrap();
     assert!(result.status.success());
+    let progress = String::from_utf8_lossy(&result.stderr);
+    assert!(progress.contains("Hash source files"));
+    assert!(progress.contains("Exact comparison"));
+    assert!(progress.contains("Revalidate source files"));
     let text = String::from_utf8(result.stdout).unwrap();
     assert!(text.contains("IdenticalGroup"));
     assert!(text.contains("Visual scope: NotAnalyzed"));
@@ -140,7 +144,8 @@ fn spatial_json_keeps_native_assignments_and_explicit_scope() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    let report: serde_json::Value = serde_json::from_slice(&fs::read(destination).unwrap()).unwrap();
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(destination).unwrap()).unwrap();
     let spatial = &report["spatial"];
     assert_eq!(spatial["status"], "reported_profile");
     assert_eq!(spatial["continuous_coverage"], false);

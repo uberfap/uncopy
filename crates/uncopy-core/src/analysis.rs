@@ -4,7 +4,9 @@ use crate::{
     AudioSearchReport, ExcerptOptions, ExcerptReport, ScanReport, audio_tracks,
     excerpts::content_identity,
     pair_analysis::{self, PairAnalysis},
-    scan_audio_intervals, scan_exact, scan_excerpts_with_options,
+    scan_audio_intervals, scan_audio_intervals_with_progress, scan_exact,
+    scan_excerpts_with_execution, scan_excerpts_with_options, AudioProgress, AudioSearchOptions,
+    CacheValidation, ScanExecution, ScanProgress,
     spatial_features::pair_search::{self, PairSearch},
     track_analysis, tracks,
 };
@@ -162,6 +164,38 @@ impl Analysis {
 /// restored before the final hash. Reported issues and budgets still
 /// constrain evidence, even when both content hashes remain unchanged.
 pub fn analyze(left: &Path, right: &Path, options: Options<'_>) -> io::Result<Analysis> {
+    analyze_inner(left, right, options, None)
+}
+
+/// Forward stage transitions and the original matcher progress events.
+/// Visual events can be emitted from decoder workers.
+#[derive(Clone, Debug)]
+pub enum Progress {
+    Stage(&'static str),
+    Visual(ScanProgress),
+    Audio(AudioProgress),
+}
+
+pub fn analyze_with_progress(
+    left: &Path,
+    right: &Path,
+    options: Options<'_>,
+    observer: &(dyn Fn(Progress) + Sync),
+) -> io::Result<Analysis> {
+    analyze_inner(left, right, options, Some(observer))
+}
+
+fn analyze_inner(
+    left: &Path,
+    right: &Path,
+    options: Options<'_>,
+    observer: Option<&(dyn Fn(Progress) + Sync)>,
+) -> io::Result<Analysis> {
+    let stage = |name| {
+        if let Some(observer) = observer {
+            observer(Progress::Stage(name));
+        }
+    };
     if options
         .audio_track_limit
         .is_some_and(|limit| !(1..=audio_tracks::MAX_TRACKS_PER_SIDE).contains(&limit))
@@ -173,26 +207,70 @@ pub fn analyze(left: &Path, right: &Path, options: Options<'_>) -> io::Result<An
     if left == right || !left.is_file() || !right.is_file() {
         return Err(io::Error::other("expected distinct regular media files"));
     }
+    stage("Hash source files");
     let before_left = content_identity(&left)?;
     let before_right = content_identity(&right)?;
     let paths = [&left, &right];
-    let exact = options.exact.then(|| scan_exact(paths));
-    let visual = options
-        .visual
-        .map(|config| scan_excerpts_with_options(paths, config));
-    let audio = options.audio.then(|| scan_audio_intervals(paths));
+    let exact = options.exact.then(|| {
+        stage("Exact comparison");
+        scan_exact(paths)
+    });
+    let visual = options.visual.map(|config| {
+        stage("Visual intervals");
+        if let Some(observer) = observer {
+            let progress = |event| observer(Progress::Visual(event));
+            scan_excerpts_with_execution(
+                paths,
+                config,
+                None,
+                CacheValidation::Strict,
+                ScanExecution {
+                    jobs: 1,
+                    progress: Some(&progress),
+                },
+            )
+        } else {
+            scan_excerpts_with_options(paths, config)
+        }
+    });
+    let audio = options.audio.then(|| {
+        stage("Acoustic intervals");
+        if let Some(observer) = observer {
+            scan_audio_intervals_with_progress(
+                paths,
+                AudioSearchOptions {
+                    workers: 1,
+                    ..Default::default()
+                },
+                |event| observer(Progress::Audio(event)),
+            )
+        } else {
+            scan_audio_intervals(paths)
+        }
+    });
     let probe_tracks = options.tracks || options.audio_track_limit.is_some();
-    let left_tracks = probe_tracks.then(|| tracks::inspect(&left));
-    let right_tracks = probe_tracks.then(|| tracks::inspect(&right));
+    let left_tracks = probe_tracks.then(|| {
+        stage("Inspect left tracks");
+        tracks::inspect(&left)
+    });
+    let right_tracks = probe_tracks.then(|| {
+        stage("Inspect right tracks");
+        tracks::inspect(&right)
+    });
     let audio_tracks = options
         .audio_track_limit
-        .map(|limit| match (&left_tracks, &right_tracks) {
-            (Some(Ok(a)), Some(Ok(b))) => audio_tracks::compare(a, b, limit),
-            _ => Err(io::Error::other("audio track inventory unavailable")),
+        .map(|limit| {
+            stage("Compare decoded audio tracks");
+            match (&left_tracks, &right_tracks) {
+                (Some(Ok(a)), Some(Ok(b))) => audio_tracks::compare(a, b, limit),
+                _ => Err(io::Error::other("audio track inventory unavailable")),
+            }
         });
-    let spatial = options
-        .spatial
-        .map(|config| pair_search::search(&left, &right, config.cache, config.request));
+    let spatial = options.spatial.map(|config| {
+        stage("Experimental spatial search");
+        pair_search::search(&left, &right, config.cache, config.request)
+    });
+    stage("Revalidate source files");
     if content_identity(&left)? != before_left || content_identity(&right)? != before_right {
         return Err(io::Error::other("source changed during analysis"));
     }
@@ -245,7 +323,17 @@ mod tests {
         let b = dir.path().join("b.mp4");
         fs::write(&a, b"same bytes").unwrap();
         fs::copy(&a, &b).unwrap();
-        let report = analyze(&a, &b, Options::default()).unwrap();
+        let stages = std::sync::Mutex::new(Vec::new());
+        let report = analyze_with_progress(&a, &b, Options::default(), &|event| {
+            if let Progress::Stage(name) = event {
+                stages.lock().unwrap().push(name);
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            stages.into_inner().unwrap(),
+            ["Hash source files", "Exact comparison", "Revalidate source files"]
+        );
         let pair = report.pair().unwrap();
         assert!(matches!(pair.bytes, ByteEvidence::IdenticalGroup { .. }));
         assert_eq!(pair.left.visual_scope, Scope::NotAnalyzed);

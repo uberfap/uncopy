@@ -2,10 +2,10 @@
 //! Text output is not a machine-readable evidence format.
 use crate::progress::display_path;
 use clap::Args;
-use std::{io, path::PathBuf, process::ExitCode};
+use std::{io, path::PathBuf, process::ExitCode, sync::Mutex, time::{Duration, Instant}};
 use uncopy_core::{
-    ExcerptOptions, ExcerptSampling,
-    analysis::{self, Analysis, Options, SpatialOptions},
+    ExcerptOptions, ExcerptSampling, ScanProgress,
+    analysis::{self, Analysis, Options, Progress, SpatialOptions},
     audio_tracks,
     coverage::Coverage,
     pair_analysis::Scope,
@@ -235,7 +235,39 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
         eprintln!("uncopy: invalid spatial window");
         return ExitCode::FAILURE;
     }
-    let result = analysis::analyze(
+    let started = Instant::now();
+    let last = Mutex::new(started);
+    let observer = |event| {
+        let mut last = last.lock().unwrap();
+        let message = match event {
+            Progress::Stage(name) => Some(name.to_owned()),
+            Progress::Visual(ScanProgress::StageStarted { stage, .. }) => {
+                Some(format!("Visual: {stage}"))
+            }
+            Progress::Visual(ScanProgress::VideoProgress { seconds, duration, .. })
+                if last.elapsed() >= Duration::from_secs(2) =>
+            {
+                Some(format!("Visual decode: {seconds:.1}/{duration:.1}s"))
+            }
+            Progress::Visual(ScanProgress::MatchProgress { phase, completed, total, .. })
+                if last.elapsed() >= Duration::from_secs(2) =>
+            {
+                Some(format!("Visual {phase}: {completed}/{total}"))
+            }
+            Progress::Audio(event)
+                if event.completed == 0 || event.completed == event.total
+                    || last.elapsed() >= Duration::from_secs(2) =>
+            {
+                Some(format!("Acoustic {:?}: {}/{}", event.stage, event.completed, event.total))
+            }
+            _ => None,
+        };
+        if let Some(message) = message {
+            eprintln!("uncopy: [{:.1}s] {message}", started.elapsed().as_secs_f64());
+            *last = Instant::now();
+        }
+    };
+    let result = analysis::analyze_with_progress(
         &args.left,
         &args.right,
         Options {
@@ -249,11 +281,14 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
             spatial,
             ..Options::default()
         },
+        &observer,
     )
     .and_then(|report| {
         if let Some(path) = &args.json_report {
+            eprintln!("uncopy: [{:.1}s] Export unified JSON", started.elapsed().as_secs_f64());
             crate::pair_report::export(path, &report)?;
         }
+        eprintln!("uncopy: [{:.1}s] Summarize evidence", started.elapsed().as_secs_f64());
         preview(&report)
     });
     match result {
