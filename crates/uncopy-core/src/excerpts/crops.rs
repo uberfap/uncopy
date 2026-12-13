@@ -108,9 +108,49 @@ pub(super) fn search(
         .filter(|clip| clip.region.is_full_frame())
         .map(|clip| ClipView::new(clip, hz, decoded_hz))
         .collect();
+    // Keep the full-frame index independent: adding border variants to it
+    // could suppress previously usable bands through the posting cap.
+    let borders: Vec<_> = clips
+        .iter()
+        .filter(|clip| !clip.region.is_full_frame())
+        .map(|clip| ClipView::new(clip, hz, decoded_hz))
+        .collect();
     if views.len() < 2 {
         return;
     }
+    let index = build_index(&views);
+    let border_index = build_index(&borders);
+    for source in sources {
+        stage.start(&source.path);
+        match search_source(source, &views, &index, hz, &mut report.suppressed_lookups) {
+            Ok(matches) => report.matches.extend(matches),
+            Err(error) => report.issues.push(ScanIssue {
+                path: source.path.clone(),
+                error,
+            }),
+        }
+        // No same-path match is eligible, so skip the second search if
+        // there are no border-normalized targets from another file.
+        if borders.iter().any(|clip| clip.path != source.path) {
+            match search_source(
+                source,
+                &borders,
+                &border_index,
+                hz,
+                &mut report.suppressed_lookups,
+            ) {
+                Ok(matches) => report.matches.extend(matches),
+                Err(error) => report.issues.push(ScanIssue {
+                    path: source.path.clone(),
+                    error,
+                }),
+            }
+        }
+        stage.complete(&source.path);
+    }
+}
+
+fn build_index(views: &[ClipView<'_>]) -> HashMap<u16, Vec<Posting>> {
     let mut index: HashMap<u16, Vec<Posting>> = HashMap::new();
     for (other, clip) in views.iter().enumerate() {
         for (pos, sample) in clip.samples.iter().enumerate() {
@@ -124,17 +164,7 @@ pub(super) fn search(
             }
         }
     }
-    for source in sources {
-        stage.start(&source.path);
-        match search_source(source, &views, &index, hz, &mut report.suppressed_lookups) {
-            Ok(matches) => report.matches.extend(matches),
-            Err(error) => report.issues.push(ScanIssue {
-                path: source.path.clone(),
-                error,
-            }),
-        }
-        stage.complete(&source.path);
-    }
+    index
 }
 
 fn search_source(

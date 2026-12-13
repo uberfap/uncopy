@@ -129,8 +129,10 @@ The coarse grid considers 0%, 12.5% and 25% insets per edge; refinement
 can move edges at 1/64-frame increments. At least half of each dimension
 must remain. This is not exhaustive arbitrary cropping: a coarse candidate
 must first survive fingerprint retrieval and temporal verification. Two
-independently cropped versions, moving crops, and crop-plus-border
-combinations are not yet searched. The opt-in mode retains the temporary
+independently cropped versions and moving crops are not yet searched.
+The crop pass also searches a separate border-normalized target index,
+so a fixed crop can align with footage embedded within stable black padding.
+Both matched rectangles are reported; this is not arbitrary two-sided crop search. The opt-in mode retains the temporary
 64×64 grids for the library until crop search finishes and performs many
 more comparisons. Use it on smaller collections for now.
 
