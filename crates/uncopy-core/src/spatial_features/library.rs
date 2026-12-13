@@ -886,8 +886,7 @@ mod tests {
             global: 1,
             workers: 1,
         };
-        let (report, times) =
-            shortlist_sequence(&query, [target(1, 0, &footage)], limits).unwrap();
+        let (report, times) = shortlist_sequence(&query, [target(1, 0, &footage)], limits).unwrap();
         assert_eq!(report.eligible_starts, 45);
         assert_eq!(report.candidates.len(), 1);
         assert_eq!(report.candidates[0].target_seconds, 8.0);
@@ -898,7 +897,10 @@ mod tests {
         let (again, _) = shortlist_sequence(
             &query,
             [target(1, 0, &footage)],
-            Limits { workers: 3, ..limits },
+            Limits {
+                workers: 3,
+                ..limits
+            },
         )
         .unwrap();
         assert_eq!(report, again);
