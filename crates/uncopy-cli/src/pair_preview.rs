@@ -45,10 +45,7 @@ fn coverage(label: &str, scope: Scope, value: &Coverage) {
     }
 }
 
-fn probe_result(
-    label: &str,
-    result: Option<&io::Result<uncopy_core::tracks::Inventory>>,
-) -> bool {
+fn probe_result(label: &str, result: Option<&io::Result<uncopy_core::tracks::Inventory>>) -> bool {
     match result {
         None => {
             println!("{label} track inventory: not requested");
@@ -166,7 +163,9 @@ fn preview(report: &Analysis) -> io::Result<bool> {
             complete = false;
         }
     }
-    println!("Unconfirmed material is not proven unique. Sample equality does not prove timing or metadata retention. No deletion advice.");
+    println!(
+        "Unconfirmed material is not proven unique. Sample equality does not prove timing or metadata retention. No deletion advice."
+    );
     Ok(complete)
 }
 
