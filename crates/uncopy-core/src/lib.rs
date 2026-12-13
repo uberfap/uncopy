@@ -81,3 +81,6 @@ pub use detail::{
 
 /// Independent frame-level spatial feature research API.
 pub mod spatial_features;
+
+/// Conservative, modality-specific coverage aggregation for unified analysis.
+pub mod coverage;
