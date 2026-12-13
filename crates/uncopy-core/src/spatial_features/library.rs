@@ -266,7 +266,7 @@ pub fn shortlist(
     targets: impl IntoIterator<Item = io::Result<TargetPage>>,
     limits: Limits,
 ) -> io::Result<(Shortlist, SearchTimings)> {
-    shortlist_inner(query, targets, limits, false, None)
+    shortlist_inner(query, targets, limits, Layout::Legacy, None)
 }
 
 /// Query-independent pages overlap by 31 samples. Each nonfinal page
@@ -279,16 +279,37 @@ pub fn shortlist_fixed(
     limits: Limits,
     cache: Option<&PostingCache>,
 ) -> io::Result<(Shortlist, SearchTimings)> {
-    shortlist_inner(query, targets, limits, true, cache)
+    shortlist_inner(query, targets, limits, Layout::Fixed, cache)
+}
+
+/// Stable file-ID buckets confine insertion/removal churn to one bucket.
+/// IDs must be persistent, sorted, and unique per source (not renumbered
+/// after edits). Ranking is deterministic within this layout, not across
+/// layouts: shard-local frequency weights depend on the page grouping.
+pub fn shortlist_incremental(
+    query: &SketchPage,
+    targets: impl IntoIterator<Item = io::Result<TargetPage>>,
+    limits: Limits,
+    cache: Option<&PostingCache>,
+) -> io::Result<(Shortlist, SearchTimings)> {
+    shortlist_inner(query, targets, limits, Layout::Stable, cache)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Legacy,
+    Fixed,
+    Stable,
 }
 
 fn shortlist_inner(
     query: &SketchPage,
     targets: impl IntoIterator<Item = io::Result<TargetPage>>,
     limits: Limits,
-    fixed: bool,
+    layout: Layout,
     cache: Option<&PostingCache>,
 ) -> io::Result<(Shortlist, SearchTimings)> {
+    let fixed = layout != Layout::Legacy;
     let n = query.sample_count();
     if !(5..=32).contains(&n)
         || !(1..=8).contains(&limits.shard_pages)
@@ -345,6 +366,25 @@ fn shortlist_inner(
         }
         overlap = target.page.samples[tail..].to_vec();
         previous = Some((target.file, next, !fixed || count == 256));
+        // Stable buckets never mix file IDs across a bucket boundary.
+        // Changes inside a bucket may repartition only that bucket.
+        if layout == Layout::Stable
+            && pages.first().is_some_and(|first: &TargetPage| {
+                first.file / limits.shard_pages as u64 != target.file / limits.shard_pages as u64
+            })
+        {
+            search_shard(
+                query,
+                &pages,
+                (&owned, cache),
+                limits,
+                &mut file,
+                &mut report,
+                &mut timings,
+            )?;
+            pages.clear();
+            owned.clear();
+        }
         pages.push(target);
         owned.push(starts);
         if pages.len() == limits.shard_pages {
@@ -669,10 +709,9 @@ mod tests {
         assert!(shortlist_fixed(&query, wrong, LIMITS, None).is_err());
         let shard = std::fs::read_dir(dir.path().join("spatial-postings-v1"))
             .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "ucpi"))
+            .unwrap();
         let mut bytes = std::fs::read(&shard).unwrap();
         bytes[40] ^= 1;
         std::fs::write(&shard, &bytes).unwrap();
@@ -680,5 +719,59 @@ mod tests {
             shortlist_fixed(&query, pages.iter().cloned().map(Ok), LIMITS, Some(&cache),).is_err()
         );
         assert_eq!(std::fs::read(shard).unwrap(), bytes);
+    }
+
+    #[test]
+    fn stable_buckets_isolate_insert_remove_replace_and_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = PostingCache::open(dir.path());
+        let frames: Vec<_> = (0..5).map(frame).collect();
+        let query = SketchPage::extract(0.0, &frames).unwrap();
+        let mut pages: Vec<_> = (0..24)
+            .filter(|&file| file != 9)
+            .map(|file| target(file, 0, &frames).unwrap())
+            .collect();
+        let limits = Limits {
+            shard_pages: 8,
+            per_file: 2,
+            global: 64,
+            workers: 1,
+        };
+        let run = |pages: &[TargetPage], cache| {
+            shortlist_incremental(&query, pages.iter().cloned().map(Ok), limits, cache)
+                .unwrap()
+        };
+        let (initial, times) = run(&pages, Some(&cache));
+        assert_eq!(initial, run(&pages, None).0);
+        // All pages above are content-identical, so two full 8-page
+        // buckets intentionally share a posting record.
+        assert_eq!(times.posting_cache_misses, 2);
+        assert_eq!(times.posting_cache_hits, 1);
+        // Replace fixture pages with distinct content to measure bucket
+        // locality without accidental deduplication of equal shards.
+        for page in &mut pages {
+            let distinct: Vec<_> = (0..5).map(|i| frame(page.file as u32 * 10 + i)).collect();
+            *page = target(page.file, 0, &distinct).unwrap();
+        }
+        let (initial, times) = run(&pages, Some(&cache));
+        assert_eq!(initial, run(&pages, None).0);
+        assert_eq!(times.posting_cache_misses, 3);
+        let inserted: Vec<_> = (90..95).map(frame).collect();
+        pages.insert(9, target(9, 0, &inserted).unwrap());
+        let (report, times) = run(&pages, Some(&cache));
+        assert_eq!(report, run(&pages, None).0);
+        assert_eq!((times.posting_cache_hits, times.posting_cache_misses), (2, 1));
+        pages.remove(9);
+        let (report, times) = run(&pages, Some(&cache));
+        assert_eq!(report, initial);
+        assert_eq!((times.posting_cache_hits, times.posting_cache_misses), (3, 0));
+        pages[9] = target(10, 0, &inserted).unwrap();
+        let (report, times) = run(&pages, Some(&cache));
+        assert_eq!(report, run(&pages, None).0);
+        assert_eq!((times.posting_cache_hits, times.posting_cache_misses), (2, 1));
+        // A path rename does not change the supplied persistent ID or page.
+        let (again, times) = run(&pages, Some(&cache));
+        assert_eq!(again, report);
+        assert_eq!((times.posting_cache_hits, times.posting_cache_misses), (3, 0));
     }
 }

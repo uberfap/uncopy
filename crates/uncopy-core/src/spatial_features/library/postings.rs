@@ -217,3 +217,77 @@ impl PostingCache {
         Ok(index)
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spatial_features::{SpatialFrame, sketches::SketchPage};
+
+    fn page(id: u64) -> TargetPage {
+        let pixels = (0..1024).map(|i| ((i * 13 + id) % 251) as u8).collect();
+        let frames = vec![SpatialFrame::new(32, 32, pixels).unwrap(); 5];
+        TargetPage {
+            file: id,
+            page: SketchPage::extract(0.0, &frames).unwrap(),
+        }
+    }
+
+    fn fetch(cache: &PostingCache, page: TargetPage) -> (Index, SearchTimings) {
+        let mut report = Shortlist::default();
+        let mut times = SearchTimings::default();
+        let index = cache.get(&[page], &mut report, &mut times).unwrap();
+        (index, times)
+    }
+
+    #[test]
+    fn cap_skips_publication_but_preserves_index_and_existing_hits() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = PostingCache::bounded(root.path(), 0);
+        let (expected, times) = fetch(&cache, page(1));
+        assert_eq!(times.posting_cache_skipped, 1);
+        assert_eq!(times.posting_cache_writes, 0);
+        assert_eq!(occupied(&cache.dir).unwrap(), 0);
+        let size = (8 + 32 + KEY_COUNT + 32 + 2 * expected.iter().map(Vec::len).sum::<usize>()) as u64;
+        let unrelated = cache.dir.join("keep.txt");
+        fs::write(&unrelated, b"x").unwrap();
+        let cache = PostingCache::bounded(root.path(), size);
+        let (actual, times) = fetch(&cache, page(1));
+        assert_eq!(actual, expected);
+        assert_eq!(times.posting_cache_skipped, 1);
+        let cache = PostingCache::bounded(root.path(), size + 1);
+        let (actual, times) = fetch(&cache, page(1));
+        assert_eq!(actual, expected);
+        assert_eq!(times.posting_cache_writes, 1);
+        assert_eq!(occupied(&cache.dir).unwrap(), size + 1);
+        let cache = PostingCache::bounded(root.path(), 0);
+        let (actual, times) = fetch(&cache, page(1));
+        assert_eq!(actual, expected);
+        assert_eq!(times.posting_cache_hits, 1);
+        assert_eq!(fs::read(unrelated).unwrap(), b"x");
+    }
+
+    #[test]
+    fn cooperating_writers_share_capacity_and_do_not_duplicate_publications() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = PostingCache::bounded(root.path(), 0);
+        let (index, _) = fetch(&cache, page(1));
+        let size = (8 + 32 + KEY_COUNT + 32 + 2 * index.iter().map(Vec::len).sum::<usize>()) as u64;
+        let cache = PostingCache::bounded(root.path(), size);
+        let barrier = std::sync::Barrier::new(2);
+        let run = || {
+            barrier.wait();
+            fetch(&cache, page(1)).1
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let a = scope.spawn(run);
+            let b = scope.spawn(run);
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_eq!(a.posting_cache_writes + b.posting_cache_writes, 1);
+        assert_eq!(a.posting_cache_hits + b.posting_cache_hits, 1);
+        let (_, times) = fetch(&cache, page(2));
+        assert_eq!(times.posting_cache_skipped, 1);
+        assert_eq!(occupied(&cache.dir).unwrap(), size);
+    }
+}
