@@ -186,9 +186,10 @@ fn search_shard(
                 let mut handles = Vec::new();
                 for &anchor in group {
                     let idx = &index;
-                    handles.push(std::thread::Builder::new().spawn_scoped(scope, move || {
-                        vote(query, anchor, pages, idx)
-                    })?);
+                    handles.push(
+                        std::thread::Builder::new()
+                            .spawn_scoped(scope, move || vote(query, anchor, pages, idx))?,
+                    );
                 }
                 for handle in handles {
                     votes.push(handle.join().map_err(|_| io::Error::other("vote failed"))?);
@@ -333,7 +334,9 @@ mod tests {
                     shard_pages,
                     ..LIMITS
                 };
-                shortlist(&q, pages.iter().cloned().map(Ok), limits).unwrap().0
+                shortlist(&q, pages.iter().cloned().map(Ok), limits)
+                    .unwrap()
+                    .0
             };
             let report = run(1, 3);
             assert_eq!(report, run(2, 3));
@@ -341,9 +344,11 @@ mod tests {
             assert_eq!(report.eligible_starts, 21);
             assert_eq!(report.candidates.len(), 3);
             for (file, seconds) in [(1, 1.75), (1, 4.75), (2, 0.0)] {
-                assert!(report.candidates.iter().any(|c| {
-                    c.file == file && c.approximate_offset_seconds == seconds - 1.0
-                }));
+                assert!(
+                    report.candidates.iter().any(|c| {
+                        c.file == file && c.approximate_offset_seconds == seconds - 1.0
+                    })
+                );
             }
             let capped = run(1, 2);
             assert_eq!(capped.omitted_global, 1);
