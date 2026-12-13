@@ -3,6 +3,7 @@
 use uncopy_review::{frame, model};
 
 mod decoder;
+mod gallery;
 mod inspection;
 mod pair_import;
 mod sessions;
@@ -351,10 +352,69 @@ async fn quality(path: String, start: f64, end: f64) -> Result<Value, String> {
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn choose_library_media(single: bool) -> Result<Vec<gallery::Choice>, String> {
+    let picker = rfd::AsyncFileDialog::new().set_title(
+        "Choose local videos for previews. Legacy reports cannot verify the original bytes.",
+    );
+    let files = if single {
+        picker.pick_file().await.into_iter().collect()
+    } else {
+        picker.pick_files().await.unwrap_or_default()
+    };
+    let paths = files
+        .into_iter()
+        .map(|file| file.path().to_path_buf())
+        .collect();
+    tauri::async_runtime::spawn_blocking(move || gallery::GALLERY.register(paths))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn forget_library_media(ids: Vec<u32>) {
+    gallery::GALLERY.forget(&ids);
+}
+
+#[tauri::command]
+async fn library_playback(ids: [u32; 2]) -> Result<[String; 2], String> {
+    tauri::async_runtime::spawn_blocking(move || gallery::GALLERY.playback(ids))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn library_thumbnail(
+    app: tauri::AppHandle,
+    id: u32,
+    job: String,
+) -> Result<tauri::ipc::Response, String> {
+    let root = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("gallery-v1");
+    let bytes =
+        tauri::async_runtime::spawn_blocking(move || gallery::GALLERY.thumbnail(id, job, &root))
+            .await
+            .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn cancel_library_thumbnail(job: String) {
+    gallery::GALLERY.cancel(&job);
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             open_report,
+            choose_library_media,
+            forget_library_media,
+            library_playback,
+            library_thumbnail,
+            cancel_library_thumbnail,
             open_pair_report,
             save_pair_review,
             locate_pair_source,
