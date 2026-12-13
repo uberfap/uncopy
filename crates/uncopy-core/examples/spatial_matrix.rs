@@ -5,9 +5,8 @@ use std::{path::Path, process::Command, time::Instant};
 use uncopy_core::spatial_features::{
     SPATIAL_FRAME_SIZES, SpatialFrame,
     comparison::{FrameProfile, compare_frames},
-    decode_spatial_frame,
     correspondence::{DescriptorProfile, Similarity, correspond_profile, estimate_similarity},
-    extract_oriented_spatial_features, extract_spatial_features,
+    decode_spatial_frame, extract_oriented_spatial_features, extract_spatial_features,
     verification::verify_similarity,
 };
 
@@ -127,11 +126,20 @@ fn encode_decode(frame: &SpatialFrame, root: &Path, name: &str, quality: &str) -
     pgm.extend_from_slice(frame.pixels());
     std::fs::write(&image, pgm).unwrap();
     let result = Command::new("ffmpeg")
-        .args(["-nostdin", "-v", "error", "-y", "-loop", "1", "-framerate", "8", "-i"])
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-loop",
+            "1",
+            "-framerate",
+            "8",
+            "-i",
+        ])
         .arg(image)
         .args([
-            "-t", "1", "-c:v", "mpeg4", "-q:v", quality, "-pix_fmt", "yuv420p",
-            "-threads", "1",
+            "-t", "1", "-c:v", "mpeg4", "-q:v", quality, "-pix_fmt", "yuv420p", "-threads", "1",
         ])
         .arg(&video)
         .output()
@@ -182,17 +190,21 @@ fn run_cascade(encoded: bool) {
                     error.is_some_and(|e| e <= 3.0)
                 };
                 let (profile, inliers, error, correlation) =
-                    result.result.map_or(("", 0, String::new(), String::new()), |m| {
-                        (
-                            match m.profile {
-                                FrameProfile::Upright => "upright",
-                                FrameProfile::GradientOriented => "oriented",
-                            },
-                            m.geometry.inliers.len(),
-                            format!("{:.3}", error.unwrap()),
-                            m.pixels.correlation.map_or(String::new(), |c| format!("{c:.5}")),
-                        )
-                    });
+                    result
+                        .result
+                        .map_or(("", 0, String::new(), String::new()), |m| {
+                            (
+                                match m.profile {
+                                    FrameProfile::Upright => "upright",
+                                    FrameProfile::GradientOriented => "oriented",
+                                },
+                                m.geometry.inliers.len(),
+                                format!("{:.3}", error.unwrap()),
+                                m.pixels
+                                    .correlation
+                                    .map_or(String::new(), |c| format!("{c:.5}")),
+                            )
+                        });
                 println!(
                     "{seed},{size},{name},{encoded},{},{profile},{inliers},{error},{correct},{correlation},{elapsed}",
                     result.attempts
