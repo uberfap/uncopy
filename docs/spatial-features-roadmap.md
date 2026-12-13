@@ -165,3 +165,35 @@ interpolate missing observations or establish contiguous interval coverage.
 The encoded control uses independently encoded changing synthetic frames,
 known geometry, and scheduled seek positions; it does not prove PTS accuracy.
 No ordinary matching or existing cache behavior changes.
+
+## Automatic normal-rate sampled containment
+
+`discover_sampled_excerpts` searches a full 5–32-sample query over a
+maximum of 256 target samples. Timelines must lie on regular 4 Hz
+schedules (1 ms input tolerance); their origins can differ. The middle,
+first and last query samples act as alternative anchors for each eligible
+start. Lazily prepared descriptors are reused within the search. An anchor
+proposal is accepted only if the existing aligned-sequence checker accepts
+the entire query. Each offset is returned separately, along with its anchor,
+sampled times and corroboration diagnostics. Both upright and oriented
+frame comparison behavior are retained. The first pixel-accepted geometry
+at each anchor is used; there is no exhaustive alternate-geometry search.
+
+`discover_paged_excerpts` permits up to 8,192 target samples (about 34
+minutes at 4 Hz). The 256-sample pages overlap by query length minus one,
+partitioning eligible starts without duplicates. Query descriptors survive
+across pages; target descriptor memory is bounded by one page. Caller-owned
+rasters remain in memory. The work is still linear in target length, not
+an indexed lookup. This is a bounded research API; excessive lengths and
+irregular schedules are rejected rather than silently truncated.
+
+Generated controls include two occurrences of a five-second transformed
+query, rejection of a single-frame decoy, first and last eligible starts,
+frozen sequences, malformed inputs and independently encoded samples with
+an unknown start. Page tests cover a boundary-spanning excerpt and the
+last possible start; the partition test checks a 4,801-sample target (a
+20-minute sampled span) and the configured maximum. Paged partitioning is
+not a benchmark of decoding or searching a real 20-minute clip. No partial
+query, variable-rate, sub-grid, affine or moving-region discovery is claimed.
+Next: build candidate retrieval and persistent spatial cache contracts,
+then connect measured-timestamp decoding and library-level discovery.

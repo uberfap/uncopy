@@ -16,6 +16,8 @@ Research branch for a dedicated higher-resolution spatial feature engine.
 
 - Add fixed-geometry verification across caller-aligned sequences, requiring distributed spatially consistent frame changes and rejecting frozen or contradictory transitions. This is a bounded normal-rate sample corroboration API, not automatic interval discovery. Add generated moving-raster and encoded-sequence controls.
 
+- Add bounded automatic normal-rate query containment search on already sampled 4 Hz rasters. Search every eligible offset with up to three anchor comparisons, reuse lazily extracted descriptors, and require full-query geometric and temporal corroboration. Report sampled timestamps and repeated occurrences. Add paged search with overlapping target pages, unique candidate starts, and explicit limits (32 query samples, 256 target samples per page, 8,192 per paged target). Synthetic controls include a five-second excerpt repeated twice, an isolated matching-frame decoy, frozen inputs, and a separately encoded target with an unknown start. This is not a persistent index, measured PTS decoder, or library-wide retrieval engine.
+
 ## 0.6.0-alpha.5 — 2026-12-13
 
 Experimental discovery prerelease. The independent acoustic and transformed-visual passes are opt-in.

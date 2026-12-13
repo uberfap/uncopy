@@ -155,7 +155,9 @@ pub fn discover_paged_excerpts(
     target: &[TimedFrame<'_>],
 ) -> io::Result<ExcerptSearch> {
     if !(5..=MAX_ALIGNED_PAIRS).contains(&query.len()) || target.len() > MAX_PAGED_TARGET_SAMPLES {
-        return Err(io::Error::other("paged excerpt search budget exceeded or query too short"));
+        return Err(io::Error::other(
+            "paged excerpt search budget exceeded or query too short",
+        ));
     }
     validate(query)?;
     validate(target)?;
@@ -168,10 +170,12 @@ pub fn discover_paged_excerpts(
         report.anchor_comparisons += page.anchor_comparisons;
         report.frame_proposals += page.frame_proposals;
         report.verified_sequences += page.verified_sequences;
-        report.matches.extend(page.matches.into_iter().map(|mut hit| {
-            hit.target_start_index += start;
-            hit
-        }));
+        report
+            .matches
+            .extend(page.matches.into_iter().map(|mut hit| {
+                hit.target_start_index += start;
+                hit
+            }));
     }
     Ok(report)
 }
