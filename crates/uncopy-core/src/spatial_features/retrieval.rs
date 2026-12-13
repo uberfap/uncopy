@@ -31,6 +31,7 @@ fn keys(frame: &PreparedFrame<'_>) -> BTreeSet<u32> {
 pub(super) struct RankedStarts {
     pub starts: Vec<usize>,
     pub suppressed_keys: usize,
+    pub ranks: Option<Vec<usize>>,
 }
 
 /// Score eligible time offsets by shared distinct frame-level keys from
@@ -47,6 +48,7 @@ pub(super) fn rank_starts(
         return RankedStarts {
             starts: (0..eligible).collect(),
             suppressed_keys: 0,
+            ranks: None,
         };
     }
     let mut index: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
@@ -81,11 +83,16 @@ pub(super) fn rank_starts(
     }
     let mut starts: Vec<_> = (0..eligible).collect();
     starts.sort_unstable_by_key(|&start| (std::cmp::Reverse(scores[start]), start));
+    let mut ranks = vec![0; eligible];
+    for (rank, &start) in starts.iter().enumerate() {
+        ranks[start] = rank + 1;
+    }
     starts.truncate(limit);
     // Keep result ordering identical to the exhaustive reference.
     starts.sort_unstable();
     RankedStarts {
         starts,
         suppressed_keys,
+        ranks: Some(ranks),
     }
 }

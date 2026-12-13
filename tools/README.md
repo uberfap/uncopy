@@ -583,3 +583,26 @@ retrieval, rate changes, automatic EOF handling or guaranteed recall.
 Scheduled sample origins can differ from native PTS and the local
 ±125 ms refinement radius can miss offsets. A generated regression
 exercises a scheduled motion failure rescued by native verification.
+
+### Unknown-offset retrieval audit
+
+Two natural-media cropped-query searches over 5000 scheduled target
+samples produced identical shortlisted offsets, none near the known
+approximately 579 s occurrence. All 16 shortlisted candidates failed
+strict native verification, with no decoder errors. Of 4981 eligible
+offsets, 676 were selected and 55 passed the spatial proposal gate.
+This is a retrieval/shortlist miss, not proof of which gate failed.
+Average measured decoding time was about 61 s, retrieval 4 s and
+native candidate verification 10 s.
+
+Append `--audit EXPECTED_OFFSET` to `spatial_discover_refine` to inspect
+nine scheduled starts within one second of a known offset, using the
+same page boundaries and index budget. Report whether each was selected,
+its one-based page rank (None if ranking bypassed), whether it would
+pass the spatial proposal gate, its global rank among the top 256
+selected proposals, and whether it is shortlisted. Unselected starts
+are evaluated only for diagnostics, never added to verification.
+An absent global rank means the offset was not among those 256.
+The original native shortlist, thresholds and sampling batches remain
+unchanged. Scheduled progress messages use stdout to avoid Windows
+PowerShell NativeCommandError for ordinary progress.

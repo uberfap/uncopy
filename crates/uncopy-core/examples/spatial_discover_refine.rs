@@ -109,10 +109,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .position(|p| p.target_start_index == item.target_start_index)
                 .map(|i| i + 1);
             println!(
-                "audit_start={} scheduled_offset={:.6} index_selected={} spatial_proposal={} global_rank={rank:?} shortlisted={}",
+                "audit_start={} scheduled_offset={:.6} index_selected={} page_rank={:?} spatial_proposal={} global_rank={rank:?} shortlisted={}",
                 item.target_start_index,
                 ts + item.target_start_index as f64 * 0.25 - qs,
                 item.selected_by_index,
+                item.page_rank,
                 item.proposal.is_some(),
                 rank.is_some_and(|r| r <= limit)
             );

@@ -384,6 +384,8 @@ fn evaluate_offset(
 pub struct OffsetAudit {
     pub target_start_index: usize,
     pub selected_by_index: bool,
+    /// One-based page-local descriptor rank; None when ranking was bypassed.
+    pub page_rank: Option<usize>,
     pub proposal: Option<OffsetProposal>,
 }
 
@@ -428,6 +430,7 @@ pub fn audit_sampled_offsets(
             result.push(OffsetAudit {
                 target_start_index: i,
                 selected_by_index: ranked.starts.contains(&(i - begin)),
+                page_rank: ranked.ranks.as_ref().map(|ranks| ranks[i - begin]),
                 proposal: evaluate_offset(query, page, &left, &right, &anchors, i - begin, i)?,
             });
         }
