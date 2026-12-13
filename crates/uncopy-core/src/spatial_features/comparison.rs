@@ -46,7 +46,7 @@ impl<'a> PreparedFrame<'a> {
         }
     }
 
-    fn features(&self, profile: FrameProfile) -> &[SpatialFeature] {
+    pub(super) fn features(&self, profile: FrameProfile) -> &[SpatialFeature] {
         match profile {
             FrameProfile::Upright => self
                 .upright

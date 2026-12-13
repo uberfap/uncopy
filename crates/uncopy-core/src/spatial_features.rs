@@ -3,6 +3,7 @@
 pub mod comparison;
 pub mod correspondence;
 pub mod discovery;
+mod retrieval;
 pub mod temporal;
 pub mod verification;
 

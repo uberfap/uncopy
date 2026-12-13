@@ -3,6 +3,7 @@
 use super::{
     SpatialFrame,
     comparison::{FrameMatch, PreparedFrame, compare_prepared},
+    retrieval::rank_starts,
     temporal::{AlignedPair, MAX_ALIGNED_PAIRS, SequenceCheck, verify_aligned_sequence},
 };
 use std::io;
@@ -34,6 +35,8 @@ pub struct SampledExcerpt {
 pub struct ExcerptSearch {
     pub pages: usize,
     pub candidate_offsets: usize,
+    pub selected_offsets: usize,
+    pub suppressed_posting_keys: usize,
     pub anchor_comparisons: usize,
     pub frame_proposals: usize,
     pub verified_sequences: usize,
@@ -79,13 +82,14 @@ pub fn discover_sampled_excerpts(
     validate(query)?;
     validate(target)?;
     let left: Vec<_> = query.iter().map(|s| PreparedFrame::new(s.frame)).collect();
-    search_page(query, target, &left)
+    search_page(query, target, &left, None)
 }
 
 fn search_page(
     query: &[TimedFrame<'_>],
     target: &[TimedFrame<'_>],
     left: &[PreparedFrame<'_>],
+    ranked_limit: Option<usize>,
 ) -> io::Result<ExcerptSearch> {
     let mut report = ExcerptSearch::default();
     if target.len() < query.len() {
@@ -94,8 +98,16 @@ fn search_page(
     report.pages = 1;
     let right: Vec<_> = target.iter().map(|s| PreparedFrame::new(s.frame)).collect();
     let anchors = [query.len() / 2, 0, query.len() - 1];
-    for start in 0..=target.len() - query.len() {
-        report.candidate_offsets += 1;
+    report.candidate_offsets = target.len() - query.len() + 1;
+    let starts = if let Some(limit) = ranked_limit {
+        let ranked = rank_starts(left, &right, &anchors, limit);
+        report.suppressed_posting_keys = ranked.suppressed_keys;
+        ranked.starts
+    } else {
+        (0..report.candidate_offsets).collect()
+    };
+    report.selected_offsets = starts.len();
+    for start in starts {
         for anchor_index in anchors {
             report.anchor_comparisons += 1;
             let comparison = compare_prepared(&left[anchor_index], &right[start + anchor_index])?;
@@ -154,6 +166,28 @@ pub fn discover_paged_excerpts(
     query: &[TimedFrame<'_>],
     target: &[TimedFrame<'_>],
 ) -> io::Result<ExcerptSearch> {
+    discover_paged(query, target, None)
+}
+
+/// Approximate retrieval: evaluate at most `limit_per_page` ranked offsets.
+/// Offsets not selected are not verified; missing matches are inconclusive.
+/// Compare against the exhaustive paged search before using this profile.
+pub fn discover_ranked_excerpts(
+    query: &[TimedFrame<'_>],
+    target: &[TimedFrame<'_>],
+    limit_per_page: usize,
+) -> io::Result<ExcerptSearch> {
+    if !(1..=MAX_TARGET_SAMPLES).contains(&limit_per_page) {
+        return Err(io::Error::other("invalid ranked offset budget"));
+    }
+    discover_paged(query, target, Some(limit_per_page))
+}
+
+fn discover_paged(
+    query: &[TimedFrame<'_>],
+    target: &[TimedFrame<'_>],
+    ranked_limit: Option<usize>,
+) -> io::Result<ExcerptSearch> {
     if !(5..=MAX_ALIGNED_PAIRS).contains(&query.len()) || target.len() > MAX_PAGED_TARGET_SAMPLES {
         return Err(io::Error::other(
             "paged excerpt search budget exceeded or query too short",
@@ -164,9 +198,11 @@ pub fn discover_paged_excerpts(
     let left: Vec<_> = query.iter().map(|s| PreparedFrame::new(s.frame)).collect();
     let mut report = ExcerptSearch::default();
     for (start, end) in pages(query.len(), target.len()) {
-        let page = search_page(query, &target[start..end], &left)?;
+        let page = search_page(query, &target[start..end], &left, ranked_limit)?;
         report.pages += page.pages;
         report.candidate_offsets += page.candidate_offsets;
+        report.selected_offsets += page.selected_offsets;
+        report.suppressed_posting_keys += page.suppressed_posting_keys;
         report.anchor_comparisons += page.anchor_comparisons;
         report.frame_proposals += page.frame_proposals;
         report.verified_sequences += page.verified_sequences;
@@ -177,6 +213,7 @@ pub fn discover_paged_excerpts(
                 hit
             }));
     }
+    report.matches.sort_by_key(|hit| hit.target_start_index);
     Ok(report)
 }
 
