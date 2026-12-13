@@ -344,7 +344,9 @@ binary is present, newly missed or newly flagged pairs also fail the run,
 even if aggregate recall is unchanged. The output records permitted
 misses and gate failures. Seed 173 also sweeps caps 0, 8 and 4 on the
 same generated files using the same binary (`--shard-sweep 0 8 4`).
-These alternative caps are observational for recall but must preserve
-ordinary evidence and reject designed negatives. No absolute timing
+Caps 8 and 4 recovered all 12 intended seed-173 relationships and must
+retain them (`--require-complete-caps 8 4`). Cap 0 remains observational
+for recall. All alternatives must preserve ordinary evidence and reject
+designed negatives. No absolute timing
 gate is imposed. Small synthetic fixtures do not
 establish natural-media accuracy or large-library performance.

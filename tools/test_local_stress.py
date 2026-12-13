@@ -37,6 +37,18 @@ class LocalStressGateTest(unittest.TestCase):
         self.assertTrue(regression_failures(self.report(ordinary_evidence_equal=False)))
         self.assertTrue(regression_failures(self.report(worker_evidence_equal=False)))
 
+    def test_required_complete_shard_cap(self):
+        pair = ["source.mp4", "inset.mp4"]
+        row = self.report([pair])
+        row["shard_sweep"] = {
+            "8": {"measurement": self.report()["candidate"],
+                  "ordinary_evidence_equal": True}
+        }
+        self.assertEqual(regression_failures(row, [pair], True, [8]), [])
+        row["shard_sweep"]["8"]["measurement"]["missed_pairs"] = [pair]
+        self.assertTrue(regression_failures(row, [pair], True, [8]))
+        self.assertTrue(regression_failures(row, [pair], True, [4]))
+
     def test_skipped_budget(self):
         row = self.report()
         row["candidate"]["local_diagnostics"]["skipped_budget"] = True

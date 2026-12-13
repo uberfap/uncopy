@@ -205,7 +205,7 @@ def diagnose_misses(exe, media, root, required, ancestry, row, jobs, label):
     return results
 
 
-def regression_failures(output, allowed_misses=(), strict=False):
+def regression_failures(output, allowed_misses=(), strict=False, complete_caps=()):
     """Gate individual relationships, not just aggregate recall."""
     candidate = output["candidate"]
     failures = []
@@ -232,6 +232,11 @@ def regression_failures(output, allowed_misses=(), strict=False):
             failures.append(f"shard cap {cap}: local pass skipped")
         if row["flagged_negative_pairs"]:
             failures.append(f"shard cap {cap}: negative alerts: {row['flagged_negative_pairs']}")
+        if int(cap) in complete_caps and row["missed_pairs"]:
+            failures.append(f"shard cap {cap}: missed pairs: {row['missed_pairs']}")
+    for cap in complete_caps:
+        if str(cap) not in output.get("shard_sweep", {}):
+            failures.append(f"required shard cap {cap} not measured")
     return failures
 
 
@@ -249,6 +254,8 @@ def main():
                         help="rerun with this worker count and require identical local evidence")
     parser.add_argument("--shard-sweep", type=int, nargs="+", default=[],
                         help="also measure these target-file caps (0 = sample-only)")
+    parser.add_argument("--require-complete-caps", type=int, nargs="+", default=[],
+                        help="shard-sweep caps that must recover every intended relationship")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--diagnose-misses", action="store_true",
                         help="rerun missed relationships as isolated file pairs")
@@ -265,6 +272,8 @@ def main():
         parser.error("invalid seed, distractor count, family count or job count")
     if any(n < 0 for n in args.shard_sweep) or len(set(args.shard_sweep)) != len(args.shard_sweep):
         parser.error("shard sweep caps must be distinct nonnegative integers")
+    if not set(args.require_complete_caps).issubset(args.shard_sweep):
+        parser.error("--require-complete-caps must name measured shard sweep caps")
     if args.allow_missed_pair and not args.strict:
         parser.error("--allow-missed-pair requires --strict")
     if args.output.exists():
@@ -330,8 +339,9 @@ def main():
                     "local_evidence_equal": local == alt_local,
                 }
     output["allowed_missed_pairs"] = args.allow_missed_pair
+    output["required_complete_caps"] = args.require_complete_caps
     output["regression_failures"] = regression_failures(
-        output, args.allow_missed_pair, args.strict)
+        output, args.allow_missed_pair, args.strict, args.require_complete_caps)
     with args.output.open("x", encoding="utf-8") as file:
         json.dump(output, file, indent=2, allow_nan=False)
         file.write("\n")
