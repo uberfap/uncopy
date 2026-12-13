@@ -3994,6 +3994,7 @@ dependencies = [
  "tempfile",
  "uncopy-core",
  "uncopy-review",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

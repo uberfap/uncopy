@@ -34,6 +34,13 @@ jobs:
           }
           cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml -- --ignored gallery::tests::generated_ spatial_replay::tests::generated_
       - run: cargo +stable test --locked --manifest-path gui/Cargo.toml
+      - name: Build the same-version scan worker
+        run: cargo +stable build --locked -p uncopy
+      - name: Exercise contained scan worker protocol
+        shell: pwsh
+        run: |
+          $env:UNCOPY_SCAN_TEST_CLI = (Resolve-Path target/debug/uncopy.exe).Path
+          cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib -- --ignored scan_worker::tests::real_cli_worker
       - name: Build the archive browser test bridge
         run: cargo +stable build --locked --manifest-path desktop/src-tauri/Cargo.toml --example library_archive_bridge
       - name: Install the pinned browser test runner
