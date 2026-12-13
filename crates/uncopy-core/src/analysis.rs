@@ -1,7 +1,7 @@
 //! One explicit pair, independent analysis stages and original provenance.
 //! No automatic deletion, exhaustive-match guarantee or new legacy format.
 use crate::{
-    AudioSearchReport, ExcerptOptions, ExcerptReport, ScanReport,
+    AudioSearchReport, ExcerptOptions, ExcerptReport, ScanReport, audio_tracks,
     excerpts::content_identity,
     pair_analysis::{self, PairAnalysis},
     scan_audio_intervals, scan_exact, scan_excerpts_with_options,
@@ -28,6 +28,8 @@ pub struct Options<'a> {
     pub visual: Option<ExcerptOptions>,
     pub audio: bool,
     pub tracks: bool,
+    /// Also inventory and compare full decoded audio streams.
+    pub audio_track_limit: Option<usize>,
     pub spatial: Option<SpatialOptions<'a>>,
 }
 
@@ -38,6 +40,7 @@ impl Default for Options<'_> {
             visual: None,
             audio: false,
             tracks: false,
+            audio_track_limit: None,
             spatial: None,
         }
     }
@@ -57,6 +60,7 @@ pub struct Analysis {
     left_tracks: Option<io::Result<tracks::Inventory>>,
     right_tracks: Option<io::Result<tracks::Inventory>>,
     spatial: Option<io::Result<PairSearch>>,
+    audio_tracks: Option<io::Result<audio_tracks::Report>>,
 }
 
 impl Analysis {
@@ -94,6 +98,10 @@ impl Analysis {
 
     pub fn spatial(&self) -> Option<&io::Result<PairSearch>> {
         self.spatial.as_ref()
+    }
+
+    pub fn audio_tracks(&self) -> Option<&io::Result<audio_tracks::Report>> {
+        self.audio_tracks.as_ref()
     }
 
     pub fn revalidate(&self) -> io::Result<()> {
@@ -139,6 +147,12 @@ impl Analysis {
 /// restored before the final hash. Reported issues and budgets still
 /// constrain evidence, even when both content hashes remain unchanged.
 pub fn analyze(left: &Path, right: &Path, options: Options<'_>) -> io::Result<Analysis> {
+    if options
+        .audio_track_limit
+        .is_some_and(|limit| !(1..=audio_tracks::MAX_TRACKS_PER_SIDE).contains(&limit))
+    {
+        return Err(io::Error::other("invalid audio track budget"));
+    }
     let left = left.canonicalize()?;
     let right = right.canonicalize()?;
     if left == right || !left.is_file() || !right.is_file() {
@@ -152,8 +166,15 @@ pub fn analyze(left: &Path, right: &Path, options: Options<'_>) -> io::Result<An
         .visual
         .map(|config| scan_excerpts_with_options(paths, config));
     let audio = options.audio.then(|| scan_audio_intervals(paths));
-    let left_tracks = options.tracks.then(|| tracks::inspect(&left));
-    let right_tracks = options.tracks.then(|| tracks::inspect(&right));
+    let probe_tracks = options.tracks || options.audio_track_limit.is_some();
+    let left_tracks = probe_tracks.then(|| tracks::inspect(&left));
+    let right_tracks = probe_tracks.then(|| tracks::inspect(&right));
+    let audio_tracks = options.audio_track_limit.map(|limit| {
+        match (&left_tracks, &right_tracks) {
+            (Some(Ok(a)), Some(Ok(b))) => audio_tracks::compare(a, b, limit),
+            _ => Err(io::Error::other("audio track inventory unavailable")),
+        }
+    });
     let spatial = options
         .spatial
         .map(|config| pair_search::search(&left, &right, config.cache, config.request));
@@ -171,6 +192,7 @@ pub fn analyze(left: &Path, right: &Path, options: Options<'_>) -> io::Result<An
         left_tracks,
         right_tracks,
         spatial,
+        audio_tracks,
     };
     // A successfully returned probe or spatial report must be bound to
     // this same pair snapshot; failed stages remain explicit errors.
@@ -212,6 +234,7 @@ mod tests {
         assert_eq!(pair.left.audio_scope, Scope::NotAnalyzed);
         assert!(report.track_comparison().unwrap().is_none());
         assert!(report.spatial().is_none());
+        assert!(report.audio_tracks().is_none());
         fs::write(&a, b"new bytes!").unwrap();
         assert!(report.pair().is_err());
     }

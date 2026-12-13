@@ -68,3 +68,88 @@ fn inventory_multistream_fixture_and_source_mutation() {
     assert!(uncopy_core::track_analysis::compare(&inventory, &copy_inventory).is_err());
     assert!(inspect(&path).is_err());
 }
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe"]
+fn decoded_audio_matches_reordered_streams_without_matching_extra_track() {
+    use uncopy_core::{
+        analysis::{Options, analyze},
+        audio_tracks::{Outcome, compare},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.mka");
+    let b = dir.path().join("b.mka");
+    let status = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:sample_rate=48000:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=660:sample_rate=48000:duration=1",
+            "-map",
+            "0:a",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-c:a",
+            "pcm_s16le",
+        ])
+        .arg(&a)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-i"])
+        .arg(&a)
+        .args(["-map", "0:a:1", "-map", "0:a:0", "-c", "copy"])
+        .arg(&b)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let report = analyze(
+        &a,
+        &b,
+        Options {
+            audio_track_limit: Some(3),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let audio = report.audio_tracks().unwrap().as_ref().unwrap();
+    assert_eq!(
+        audio
+            .matches
+            .iter()
+            .map(|m| (m.left_index, m.right_index))
+            .collect::<Vec<_>>(),
+        vec![(0, 1), (1, 0)]
+    );
+    assert_eq!(audio.left.len(), 3);
+    assert_eq!(audio.right.len(), 2);
+    assert!(
+        audio.left.iter().all(|t| matches!(t.outcome, Outcome::Decoded(_)))
+    );
+    assert!(
+        audio.right.iter().all(|t| matches!(t.outcome, Outcome::Decoded(_)))
+    );
+    let left = report.left_tracks().unwrap().as_ref().unwrap();
+    let right = report.right_tracks().unwrap().as_ref().unwrap();
+    let capped = compare(left, right, 1).unwrap();
+    assert!(matches!(capped.left[1].outcome, Outcome::BudgetSkipped));
+    assert!(matches!(capped.right[1].outcome, Outcome::BudgetSkipped));
+    assert!(capped.matches.is_empty());
+    assert!(compare(left, right, 0).is_err());
+    fs::write(&b, b"changed").unwrap();
+    assert!(compare(left, right, 3).is_err());
+}
