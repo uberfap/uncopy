@@ -319,7 +319,17 @@ default; pass `--strict` to gate both.
 
 Use `--baseline path/to/reference/uncopy` to compare two binaries against
 the exact same generated files and verify unchanged ordinary evidence.
-CI measures seeds 42 and 91 and, on the research PR, compares against
-the pre-retrieval-change revision. No absolute timing gate is imposed.
-Small synthetic fixtures do not establish natural-media accuracy or
-large-library performance.
+The report includes newly missed relationships, newly flagged negatives,
+local evidence equality, and deltas for available retrieval counters.
+CI requires all intended hits and no negative alerts on seeds 42 and 91.
+On the research PR, the pinned reference is the last validated sharded
+revision (`56e6ce2`). An additional 50-file library uses four source
+families and 32 distractors, then checks evidence parity at four workers:
+
+```sh
+python tools/local_stress.py --uncopy target/release/uncopy --families 4 --distractors 32 --seed 173 --repeat-jobs 4 --output local-stress-173.json
+```
+
+The larger library's recall is observational, not a hard gate. No
+absolute timing gate is imposed. Small synthetic fixtures do not
+establish natural-media accuracy or large-library performance.
