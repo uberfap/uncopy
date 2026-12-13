@@ -90,12 +90,23 @@ pub(super) fn search(
     progress: Option<&ProgressObserver<'_>>,
     metrics: &mut ScanMetrics,
 ) -> PhotometricReport {
+    search_with_budget(clips, hz, jobs, progress, metrics, MAX_SAMPLES)
+}
+
+fn search_with_budget(
+    clips: &[Clip],
+    hz: u32,
+    jobs: usize,
+    progress: Option<&ProgressObserver<'_>>,
+    metrics: &mut ScanMetrics,
+    budget: usize,
+) -> PhotometricReport {
     let started = std::time::Instant::now();
     let mut result = PhotometricReport {
         source_samples: clips.iter().map(|c| c.samples.len()).sum(),
         ..Default::default()
     };
-    let Some((cadence, count)) = choose_cadence(clips, hz, MAX_SAMPLES) else {
+    let Some((cadence, count)) = choose_cadence(clips, hz, budget) else {
         result.skipped_budget = true;
         result.elapsed = started.elapsed();
         return result;
@@ -243,6 +254,44 @@ mod tests {
         assert_eq!(
             times,
             view.samples.iter().map(|s| s.time).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn fallback_verifies_real_timestamps_and_records_exhaustion() {
+        let mut clips = [fixture("a", 0, true), fixture("b", 60, true)];
+        for clip in &mut clips {
+            for (i, sample) in clip.samples.iter_mut().enumerate() {
+                sample.time = i as f64 / 8.0;
+            }
+        }
+        let run =
+            |budget| search_with_budget(&clips, 8, 1, None, &mut ScanMetrics::default(), budget);
+        let reduced = run(16);
+        assert!(reduced.reduced_cadence && !reduced.skipped_budget);
+        assert_eq!(
+            (reduced.source_samples, reduced.samples, reduced.sampling_hz),
+            (32, 16, 4)
+        );
+        assert!(reduced.matches.iter().any(|m| {
+            let positions = &m.alignment.aligned_positions;
+            positions.len() == 8
+                && positions
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &(l, r))| l == i as f64 / 4.0 && r == l)
+                && (m.original_mean_rgb_error - 60.0).abs() < 0.1
+        }));
+        let skipped = run(15);
+        assert!(skipped.skipped_budget && skipped.matches.is_empty());
+        assert_eq!(
+            (
+                skipped.source_samples,
+                skipped.samples,
+                skipped.sampling_hz,
+                skipped.normalized_bytes
+            ),
+            (32, 0, 0, 0)
         );
     }
 

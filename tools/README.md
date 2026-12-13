@@ -274,29 +274,16 @@ match the same or different file pairs.
 python tools/visual_profiles.py --uncopy target/release/uncopy --output visual-profile-matrix.json
 ```
 
-Measures default dense and combined experimental passes on identical generated
-pairs covering 13 known transformations and one independent negative. A positive
-requires 0.5 interval IoU on both timelines and endpoint time-map residuals
-within 0.5 s, including the sign of the expected rate. Only basic identity
-and the independent negative are gates; more complex transformations are
-observational. Reports contain generated case IDs and counts, not source paths.
-CI uploads the matrix. See [visual research roadmap](../docs/visual-roadmap.md).
+CI uploads results from four profiles on 18 generated positives and three
+negative controls. A hit requires at least 0.5 interval IoU on both timelines
+and signed endpoint time-map residuals within 0.5 s. Combined crop cases
+also check region coordinates. The short cases use five or six seconds of
+source footage, including a three-second accelerated output.
 
-The visual matrix also runs the independent normalized-luminance profile
-and records its aligned candidates separately from ordinary RGB matches.
-The negative gate includes both collections.
-
-The photometric profile also gates exact ordinary-match parity against dense
-scanning on every generated pair, and reports total and photometric elapsed
-time plus copied thumbnail capacity. The independent evidence must never
-silently replace the original RGB results.
-
-The visual matrix also evaluates fixed-rate reverse playback with signed
-time maps. Reverse evidence is scored independently, ordinary RGB match
-parity is a gate, and the negative gate includes all independent results.
-
-The validated color-grade and grayscale photometric positives are now hard
-regression gates in the generated matrix. Dense-to-photometric and
-dense-to-reverse ordinary evidence parity remain gates. A large photometric
-scan can explicitly reduce to 4 Hz to stay within its existing thumbnail
-budget; generated small fixtures must retain full cadence.
+CI requires identity in every profile, the short quarter turn in dense,
+padded and accelerated crops in extended, grayscale and color grading in
+photometric, and reversed footage in reverse. Each profile must reject
+unrelated footage, unrelated padded footage and a frozen frame. Other
+positives remain observational. Both independent passes must preserve
+ordinary dense matches exactly. Small photometric fixtures must run at 8 Hz.
+These synthetic checks do not estimate recall or precision on real libraries.

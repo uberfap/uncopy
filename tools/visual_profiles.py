@@ -31,6 +31,16 @@ VARIANTS = (
      0.5, 0.0, DURATION / 2),
     ("reverse", "reverse", -1.0, DURATION - 1 / FPS, DURATION),
 )
+# Trim before transforming. Keep truth in original source coordinates.
+SHORT = {
+    "short_turn": (1.5, 6.5, "transpose=clock", 1.0, -1.5, 5.0),
+    "short_reverse": (1.5, 6.5, "reverse", -1.0, 6.5 - 1/FPS, 5.0),
+    "short_gray": (1.0, 7.0, "hue=s=0", 1.0, -1.0, 6.0),
+    "short_crop_pad": (1.5, 6.5, "crop=72:48:12:8,pad=96:64:12:8:black", 1.0, -1.5, 5.0),
+    "short_crop_speed": (1.0, 7.0, "crop=72:48:12:8,setpts=0.5*PTS,fps=8", 0.5, -0.5, 3.0),
+}
+NEGATIVES = {"unrelated", "unrelated_pad", "frozen"}
+
 PROFILES = {
     "dense": ["--sampling", "dense"],
     "photometric": ["--sampling", "dense", "--photometric-search"],
@@ -61,7 +71,8 @@ def encode_source(path, seed):
     raw.unlink()
 
 
-def check_pair(report, rate, offset, duration):
+def check_pair(report, rate, offset, duration, name):
+
     if (report.get("schema_version") != 1
             or report.get("visual_evidence_only") is not True):
         raise ValueError("unexpected visual schema")
@@ -69,23 +80,42 @@ def check_pair(report, rate, offset, duration):
         raise RuntimeError("generated visual pair not fully decoded")
     paths = {Path(v["path"]).name: v["path"] for v in report["videos"]}
     source, target = paths["a.mp4"], paths["b.mp4"]
-    _, truth = alignment(source, target, (0.0, DURATION), (0.0, duration), rate, offset)
+    span = SHORT[name][:2] if name in SHORT else (0.0, DURATION)
+    turn = "Rotate90Clockwise" if name in ("quarter_turn", "short_turn") else None
+    crop = name in ("crop_pad", "crop_speed_2x", "short_crop_pad", "short_crop_speed")
+    _, truth = alignment(source, target, span, (0.0, duration), rate, offset,
+                         turn or ("Identity" if crop else None), "Crop" if crop else None)
+
+    def geometry(item):
+        if not crop:
+            return True
+        for side in ("left", "right"):
+            region = item[side + "_region"]
+            padded = name in ("crop_pad", "short_crop_pad")
+            expected = (8, 8, 48, 48) if padded or item[side] == source else (0, 0, 64, 64)
+            if any(abs(region[k] - v) > 2
+                   for k, v in zip(("x", "y", "width", "height"), expected)):
+                return False
+        return True
+
+    def aligned(item):
+        key, (candidate, _) = predicted(item)
+        return (key == tuple(sorted((source, target))) and geometry(item)
+                and compatible(candidate, truth, 0.5, 0.5))
+
     hits = 0
     photo = report.get("photometric", {})
     photo_hits = 0
     reverse = report.get("reverse", {})
     reverse_hits = 0
     for item in reverse.get("matches", []):
-        key, (candidate, _) = predicted(item)
-        if key == tuple(sorted((source, target))) and compatible(candidate, truth, 0.5, 0.5):
+        if aligned(item):
             reverse_hits += 1
     for item in photo.get("matches", []):
-        key, (candidate, _) = predicted(item)
-        if key == tuple(sorted((source, target))) and compatible(candidate, truth, 0.5, 0.5):
+        if aligned(item):
             photo_hits += 1
     for item in report["matches"]:
-        key, (candidate, _) = predicted(item)
-        if key == tuple(sorted((source, target))) and compatible(candidate, truth, 0.5, 0.5):
+        if aligned(item):
             hits += 1
     return {"detected": hits + photo_hits + reverse_hits > 0, "aligned_candidates": hits,
             "reverse_aligned_candidates": reverse_hits,
@@ -95,6 +125,29 @@ def check_pair(report, rate, offset, duration):
             "total_candidates": len(report["matches"]),
             "suppressed_lookups": report["suppressed_lookups"],
             "suppressed_rate_groups": report["suppressed_rate_groups"]}
+
+
+def regressions(rows):
+    by_name = {row["variant"]: row["profiles"] for row in rows}
+    failures = []
+    for profile in PROFILES:
+        if not by_name["identity"][profile]["detected"]:
+            failures.append("identity / " + profile)
+        for name in sorted(NEGATIVES):
+            if by_name[name][profile]["negative_pair_flagged"]:
+                failures.append(name + " / " + profile)
+    for name in ("color_grade", "grayscale", "short_gray"):
+        if not by_name[name]["photometric"]["photometric_aligned_candidates"]:
+            failures.append(name + " / photometric")
+    for name in ("reverse", "short_reverse"):
+        if not by_name[name]["reverse"]["reverse_aligned_candidates"]:
+            failures.append(name + " / reverse")
+    for name in ("crop_pad", "crop_speed_2x", "short_crop_pad", "short_crop_speed"):
+        if not by_name[name]["extended"]["aligned_candidates"]:
+            failures.append(name + " / extended")
+    if not by_name["short_turn"]["dense"]["aligned_candidates"]:
+        failures.append("short_turn / dense")
+    return failures
 
 
 def main():
@@ -110,16 +163,22 @@ def main():
         root = Path(directory)
         source = root / "a.mp4"
         encode_source(source, 42)
-        for name, filters, rate, offset, duration in VARIANTS + (
-                ("unrelated", None, 1.0, 0.0, DURATION),):
+        short = tuple((name, f"trim=start={a}:end={b},setpts=PTS-STARTPTS,{vf}", rate, offset, length)
+                      for name, (a, b, vf, rate, offset, length) in SHORT.items())
+        negative = root / "negative.mp4"
+        encode_source(negative, 733)
+        controls = (("unrelated_pad", "crop=72:48:12:8,pad=96:64:12:8:black", 1.0, 0.0, DURATION),
+                    ("frozen", "trim=end_frame=1,tpad=stop_mode=clone:stop=63", 1.0, 0.0, DURATION),
+                    ("unrelated", None, 1.0, 0.0, DURATION))
+        for name, filters, rate, offset, duration in VARIANTS + short + controls:
             pair = root / name
             pair.mkdir()
             target = pair / "b.mp4"
             if filters is None:
-                encode_source(target, 733)
+                target.write_bytes(negative.read_bytes())
             else:
                 run(["ffmpeg", "-nostdin", "-v", "error", "-filter_threads", "1",
-                     "-i", source, "-vf", filters, "-c:v", "mpeg4", "-q:v", "5", target])
+                     "-i", negative if name == "unrelated_pad" else source, "-vf", filters, "-c:v", "mpeg4", "-q:v", "5", target])
             profiles = {}
             ordinary = None
             for profile, flags in PROFILES.items():
@@ -127,7 +186,7 @@ def main():
                 run([exe, "find-excerpts", "--no-progress", "--summary", "--json-report",
                      dest, *flags, source, target])
                 report = json.loads(dest.read_text(encoding="utf-8"))
-                result = check_pair(report, rate, offset, duration)
+                result = check_pair(report, rate, offset, duration, name)
                 if profile == "dense":
                     ordinary = report["matches"]
                 elif profile == "photometric":
@@ -140,7 +199,7 @@ def main():
                     result["photometric_elapsed_seconds"] = photo["elapsed_seconds"]
                     result["photometric_normalized_bytes"] = photo["normalized_bytes"]
                     result["photometric_sampling_hz"] = photo["sampling_hz"]
-                    if photo["reduced_cadence"]:
+                    if photo["reduced_cadence"] or photo["sampling_hz"] != 8:
                         raise RuntimeError("unexpected generated photometric cadence reduction")
                 elif profile == "reverse":
                     if ordinary != report["matches"]:
@@ -151,33 +210,26 @@ def main():
                         raise RuntimeError("unexpected generated reverse budget skip")
                     result["reverse_elapsed_seconds"] = reverse["elapsed_seconds"]
                 result["scan_elapsed_seconds"] = report["metrics"]["elapsed_seconds"]
-                if filters is None:
+                if name in NEGATIVES:
                     result["negative_pair_flagged"] = (result["total_candidates"]
                                                        + result["photometric_candidates"]
                                                        + result["reverse_candidates"]) > 0
                     del result["detected"]
                     del result["aligned_candidates"]
                 profiles[profile] = result
-            rows.append({"variant": name, "positive": filters is not None, "profiles": profiles})
+            rows.append({"variant": name, "positive": name not in NEGATIVES, "profiles": profiles})
             print(name + ": " + json.dumps(profiles, sort_keys=True), flush=True)
-    output = {"schema_version": 1, "cases": rows,
+    failures = regressions(rows)
+    for failure in failures:
+        print("REGRESSION: " + failure)
+    output = {"regressions": failures, "schema_version": 1, "cases": rows,
               "note": "Designed transformations of synthetic footage. A miss does not prove "
                       "a transformation is universally unsupported; a hit does not establish "
                       "general robustness. No natural footage was evaluated."}
     with args.output.open("x", encoding="utf-8") as file:
         json.dump(output, file, indent=2, allow_nan=False)
         file.write("\n")
-    # Gate basic identity, the independent negative and validated photometric
-    # cases. Other transformations remain observational.
-    identity, negative = rows[0], rows[-1]
-    by_name = {row["variant"]: row for row in rows}
-    # These two photometric positives passed the preceding full CI matrix.
-    photometric_regression = any(
-        not by_name[name]["profiles"]["photometric"]["photometric_aligned_candidates"]
-        for name in ("color_grade", "grayscale"))
-    return int(any(not row["detected"] for row in identity["profiles"].values())
-               or any(row["negative_pair_flagged"] for row in negative["profiles"].values())
-               or photometric_regression)
+    return int(bool(failures))
 
 
 if __name__ == "__main__":
