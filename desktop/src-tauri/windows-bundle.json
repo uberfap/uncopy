@@ -1,0 +1,12 @@
+{
+  "mainBinaryName": "uncopy-desktop",
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "externalBin": [
+      "binaries/uncopy"
+    ]
+  }
+}
