@@ -123,6 +123,75 @@ changes three parameters together. These single-run fixtures cannot
 isolate resolution or batch effects, predict natural-media recall or
 establish large-library throughput. The operating system may cache files.
 
+## Native library verification
+
+The optional `Shortlist::prioritize` pass scores only retained starts.
+For each query it tests the same crop and quarter turn across all samples.
+It counts agreeing luminance signs on the 8×8 grid and agreeing changes
+in those signs between consecutive samples, centering each count at 32.
+A missing texture map breaks the motion chain. One static side contributes
+no change score. These heuristics have no calibrated threshold. A stable
+sort preserves the original order on ties. The pass reads each referenced
+sketch page once and checks its key and scheduled location before applying
+the scores. It cannot restore an offset lost during retrieval. Repetitive
+targets can crowd out other files under a small verification budget.
+
+`NativeQuery::decode` selects native query samples once and binds the
+shortlist to the query page key. `NativeQuery::verify` attempts up to 256
+entries in order, even after an individual failure. Its callback receives
+one outcome for every retained candidate. An attempt can decode up to 256
+dense native frames beginning 125 ms before the predicted first actual
+query timestamp, clamped to zero. The verifier retains the measured
+normalized filter PTS and rational time bases. A shorter target window
+can still cover the full query near EOF. The decoder requires intact
+rasters, matching timestamps, successful FFmpeg exit and no reported
+decoding errors under `-xerror`. The original exact-count APIs still reject
+short output.
+
+| Outcome | Interpretation |
+| --- | --- |
+| Verified | A fixed similarity and full monotonic assignment passed unchanged strict pixel and motion checks. |
+| Rejected | At least one complete timing assignment was evaluated and none passed the bounded model search. |
+| Unaligned | No complete assignment was available. Check the dense frame budget, gaps and offsets. |
+| Unavailable, decode or refinement failure | The attempt could not finish. Later candidates are still eligible. |
+| Budget skipped | No native work was attempted for this start. |
+
+A verified window can have multiple passing models or temporal assignments.
+The report retains the best model, its paired target indices and alternative
+model diagnostics. It does not enumerate every passing assignment.
+A rejection applies only to the tested window and hypotheses. Unaligned
+and skipped starts cannot be counted as verified negatives.
+
+Callers must associate file IDs with the correct source inventory.
+The [library search example](../crates/uncopy-core/examples/spatial_library_search.rs)
+holds its textual output until it rechecks the full source digests for
+all inputs. A digest check cannot exclude transient changes that were
+restored between reads. Native frames and verification results are never
+written to the sketch or scheduled caches.
+
+### Encoded 32-file measurements
+
+The [Linux run on 5d69a8a](https://github.com/uberfap/uncopy/actions/runs/49134810565/artifacts/16685112161)
+encoded the two stress libraries with FFV1, required byte-exact scheduled
+round trips and verified the retrieved starts against fresh native frames.
+Each library contains seven occurrences of a five-second query. One crosses
+a page boundary, one ends at EOF, four occur in the same file and one is
+in a third file. The default stress test remains retrieval-only.
+
+| Profile | File cap | Retained | Attempted | Verified | Rejected | Skipped | Verification wall time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 2 | 36 | 36 | 5 | 31 | 0 | 2.52–2.58 s |
+| Wide | 4 | 112 | 112 | 7 | 105 | 0 | 6.53–6.69 s |
+| Wide, reordered | 4 | 112 | 12 | 7 | 5 | 100 | 1.44–1.51 s |
+
+The two additional baseline misses were excluded by the per-file cap.
+All attempted offsets completed in these runs. Reordering took 3.59–3.78 ms
+outside the reported wall time. Timings exclude fixture preparation,
+retrieval and the shared native query decode. The profiles ran in a fixed
+order on a single runner. Small lossless synthetic libraries with identical
+positive rasters do not predict transformed natural-media performance.
+No production default or ordinary evidence schema changed.
+
 ## Remaining work
 
 - Measure process memory and retrieval on larger independent libraries.
@@ -130,7 +199,7 @@ establish large-library throughput. The operating system may cache files.
   variable frame rates under binding file and shard budgets.
 - Validate a source-to-page inventory, bounded disk management, persistent
   indexes and reuse across queries with different lengths.
-- Verify candidates independently with native PTS, preserving ambiguities,
-  skipped work, source changes and decode errors in an opt-in report before
-  considering CLI or reviewer integration. No ordinary schema changes,
-  deletion decisions or whole-file equivalence claims.
+- Define an independent, versioned spatial evidence format covering
+  geometry, normalized timestamps, ambiguity, sampled coverage, omissions
+  and failures before integrating into the production CLI or viewer.
+  Shared pixels alone cannot establish file equivalence or justify deletion.

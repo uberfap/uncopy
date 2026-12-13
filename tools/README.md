@@ -713,3 +713,62 @@ Preparation is measured once per seed. The two shard sizes need not
 rank offsets identically. Worker counts must give identical results and
 diagnostics for the same shard size. This test uses generated rasters
 and exercises neither codecs nor native verification.
+
+### Encoded verification and budget comparison
+
+```sh
+cargo run --release --locked -p uncopy-core --example spatial_library_bench -- --native
+```
+
+This separate run encodes the same two 32-file libraries and their queries
+with FFV1. It checks every scheduled raster against the originals, including
+the last occurrence at EOF. CI uploads `spatial-native-library.csv`. The
+baseline and wide runs verify the entire retained list. The prioritized
+run spends twelve attempts on the reordered wide list. The gate compares
+the complete native reports and normalized timestamps at shared offsets.
+The CSV reports target decoding, refinement, verification wall time and
+reordering separately. The query decode is shared across the three trials.
+
+Additional independent controls require a recovered quarter turn, rejection
+of a shared static background with unrelated center motion, copied anchors,
+frozen and nearly frozen clips, and a one-frame shift. Duplicating frames
+at 8 fps tests insufficient coverage and multiple passing assignments.
+A missing file followed by a valid one tests failure isolation.
+
+### Search selected video windows
+
+This research example uses a private cache and prints diagnostic text.
+In PowerShell, from the repository root with FFmpeg on PATH, run the
+following with a five-second query and two targets of at least 30 seconds.
+
+```powershell
+cargo build --release --locked -p uncopy-core --example spatial_library_search
+$query = Read-Host "Query video"
+$first = Read-Host "First target"
+$second = Read-Host "Second target"
+$cache = Join-Path $env:LOCALAPPDATA "uncopy-spatial-research"
+& .\target\release\examples\spatial_library_search.exe $cache 96 12 $query 0 20 $first 0 120 $second 0 120
+```
+
+The first three arguments are the cache directory, long-edge pixels
+(64, 96 or 128) and maximum native attempts (1–256). Supply one query
+and one or more targets as groups of path, starting seconds and 4 Hz
+sample count. Query length is 5–32 samples. Targets must cover at least
+the query length and may contain up to 8,192 samples each. The example
+holds one scheduled window at a time and uses 64-sample cache batches.
+A requested scheduled window beyond EOF fails. Each target has a one-based
+file ID in argument order.
+
+The example uses eight pages per shard, four candidates per target,
+256 globally and 256 dense native frames per attempt. It reads the full
+source content again before printing results. Rerunning the same command
+can reuse pages and rasters. Native verification always runs afresh.
+Report assignments, geometry and actual query and paired target PTS
+separately from the scheduled offsets. Check omitted counts, unaligned
+starts, failures and skipped attempts. No result can establish absence
+of shared content. Keep caches and decoder diagnostics private.
+
+The generated CI smoke test passes `--library-example` and the executable
+path to `tools/spatial_cache_bench.py`. It requires cold/warm candidate
+and native output equality, both expected occurrences, no accepted
+unrelated target, and zero scheduled decodes on the warm run.
