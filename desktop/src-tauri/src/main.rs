@@ -7,6 +7,7 @@ mod gallery;
 mod inspection;
 mod pair_import;
 mod sessions;
+mod spatial_replay;
 mod strict_json;
 
 use serde::Serialize;
@@ -406,6 +407,15 @@ fn cancel_library_thumbnail(job: String) {
     gallery::GALLERY.cancel(&job);
 }
 
+#[tauri::command]
+async fn spatial_samples(
+    request: spatial_replay::Replay,
+) -> Result<Vec<[spatial_replay::Raster; 2]>, String> {
+    tauri::async_runtime::spawn_blocking(move || request.render())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -416,6 +426,7 @@ fn main() {
             library_thumbnail,
             cancel_library_thumbnail,
             open_pair_report,
+            spatial_samples,
             save_pair_review,
             locate_pair_source,
             revalidate_pair_source,
