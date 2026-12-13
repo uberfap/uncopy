@@ -2,6 +2,7 @@
 use std::path::Path;
 use uncopy_core::spatial_features::{
     correspondence::Similarity,
+    native_refinement::refine_native_auto,
     timestamps::{
         decode_dense_spatial_batch, decode_timestamped_spatial_batch, refine_native_identity,
         refine_native_similarity,
@@ -10,9 +11,10 @@ use uncopy_core::spatial_features::{
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.len() != 7 && (args.len() != 12 || args[7] != "--similarity") {
+    let auto = args.len() == 8 && args[7] == "--auto";
+    if args.len() != 7 && !auto && (args.len() != 12 || args[7] != "--similarity") {
         return Err(
-            "usage: spatial_pts_refine QUERY TARGET QUERY_START APPROX_OFFSET QUERY_COUNT TARGET_NATIVE_COUNT SIZE [--similarity A B TX TY]".into(),
+            "usage: spatial_pts_refine QUERY TARGET QUERY_START APPROX_OFFSET QUERY_COUNT TARGET_NATIVE_COUNT SIZE [--auto | --similarity A B TX TY]".into(),
         );
     }
     let start: f64 = args[2].to_string_lossy().parse()?;
@@ -35,6 +37,58 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     if right[dense - 1].seconds() < left[count - 1].seconds() + offset + 0.125 {
         println!("warning: target native window may not cover full refinement range");
+    }
+    if auto {
+        let started = std::time::Instant::now();
+        let report = refine_native_auto(&left, &right, offset)?;
+        println!(
+            "auto_refinement: seconds={:.6} eligible_anchors={} compared_anchors={} pixel_proposals={} similar_skipped={} budget_skipped={} models_tested={} strict_passing_models={}",
+            started.elapsed().as_secs_f64(),
+            report.eligible_anchor_pairs,
+            report.compared_anchor_pairs,
+            report.pixel_passing_proposals,
+            report.similar_proposals_skipped,
+            report.budget_proposals_skipped,
+            report.tested_models,
+            report.strict_passing_models
+        );
+        let Some(hit) = report.best else {
+            println!("auto_refinement_found=false");
+            return Ok(());
+        };
+        println!(
+            "auto_refinement_found=true offset={:.9} max_time_error_ms={:.6} mean_pixel_corr={:.9} strict_accepted={} frame_pass={}/{} motion={}/{} contradictory={} strict_passing_alignments={}",
+            hit.refinement.offset_seconds,
+            hit.refinement.max_time_error_seconds * 1000.0,
+            hit.refinement.mean_pixel_correlation,
+            hit.refinement.sequence.accepted,
+            hit.refinement.sequence.frames.iter().filter(|f| f.accepted).count(),
+            count,
+            hit.refinement.sequence.agreeing_transitions,
+            hit.refinement.sequence.transitions.len(),
+            hit.refinement.sequence.contradictory_transitions,
+            hit.strict_passing_alignments
+        );
+        println!(
+            "model: a={:.9} b={:.9} tx={:.9} ty={:.9} scale={:.6} rotation_deg={:.6} profile={:?}",
+            hit.model.a,
+            hit.model.b,
+            hit.model.tx,
+            hit.model.ty,
+            hit.model.scale(),
+            hit.model.rotation_radians().to_degrees(),
+            hit.anchor.as_ref().map(|anchor| anchor.profile)
+        );
+        for (i, &j) in hit.refinement.paired_target_indices.iter().enumerate() {
+            println!(
+                "pair={i} query_time={:.9} target_time={:.9} observed_offset={:.9} corr={:?}",
+                left[i].seconds(),
+                right[j].seconds(),
+                right[j].seconds() - left[i].seconds(),
+                hit.refinement.sequence.frames[i].correlation
+            );
+        }
+        return Ok(());
     }
     if args.len() == 12 {
         let model = Similarity {

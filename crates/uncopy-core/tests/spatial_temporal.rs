@@ -631,3 +631,39 @@ fn refine_native_similarity_recovers_translated_nonidentical_rasters() {
     assert!(negative.pixel_passing_alignments > 0);
     assert!(negative.best.is_none());
 }
+
+#[test]
+fn automatic_native_refinement_recovers_geometry_and_offset() {
+    use uncopy_core::spatial_features::{
+        native_refinement::refine_native_auto, timestamps::TimestampedFrame,
+    };
+    let frame = |pts, frame| TimestampedFrame {
+        pts,
+        time_base_num: 1,
+        time_base_den: 1000,
+        frame,
+    };
+    let query: Vec<_> = (0..8)
+        .map(|i| frame(1060 + i * 250, texture(1000 + i as u32 * 99)))
+        .collect();
+    let mut target = Vec::new();
+    for (i, q) in query.iter().enumerate() {
+        target.push(frame(q.pts + 549_022 - 33, shifted(&texture(9000 + i as u32))));
+        target.push(frame(q.pts + 549_022, shifted(&q.frame)));
+        target.push(frame(q.pts + 549_022 + 33, shifted(&texture(10000 + i as u32))));
+    }
+    let report = refine_native_auto(&query, &target, 549.0).unwrap();
+    let best = report.best.unwrap();
+    assert!(best.anchor.is_some());
+    assert!(best.refinement.sequence.accepted);
+    assert!((best.refinement.offset_seconds - 549.022).abs() < 1e-8);
+    assert!((best.model.tx - MODEL.tx).abs() < 0.5);
+    assert!((best.model.ty - MODEL.ty).abs() < 0.5);
+    assert!(report.tested_models <= 9);
+    assert!(report.compared_anchor_pairs <= 27);
+    assert!(refine_native_auto(&query, &target, 548.0).unwrap().best.is_none());
+
+    let frozen_query: Vec<_> = query.iter().map(|q| frame(q.pts, query[0].frame.clone())).collect();
+    let frozen_target: Vec<_> = target.iter().map(|t| frame(t.pts, shifted(&query[0].frame))).collect();
+    assert!(refine_native_auto(&frozen_query, &frozen_target, 549.0).unwrap().best.is_none());
+}
