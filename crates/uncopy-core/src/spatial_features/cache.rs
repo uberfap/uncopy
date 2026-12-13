@@ -392,9 +392,12 @@ mod tests {
             dir: dir.path().to_owned(),
             decoder: blake3::hash(b"decoder"),
         };
-        let interrupted = store.get_with(&source, request(), || {
-            Err(io::ErrorKind::Interrupted.into())
-        });
+        let interrupted =
+            store.get_with(
+                &source,
+                request(),
+                || Err(io::ErrorKind::Interrupted.into()),
+            );
         assert_eq!(interrupted.unwrap_err().kind(), io::ErrorKind::Interrupted);
         let old_time = source.metadata().unwrap().modified().unwrap();
         let replaced = store.get_with(&source, request(), || {
@@ -406,7 +409,11 @@ mod tests {
         });
         assert!(replaced.is_err());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-        assert!(store.get_with(dir.path(), request(), || unreachable!()).is_err());
+        assert!(
+            store
+                .get_with(dir.path(), request(), || unreachable!())
+                .is_err()
+        );
     }
 
     #[test]
@@ -435,8 +442,13 @@ mod tests {
                 let second = write(conflict);
                 (first.join().unwrap(), second)
             });
-            assert_eq!(a.is_err() as usize + b.is_err() as usize, usize::from(conflict));
-            let hit = store.get_with(&source, request(), || unreachable!()).unwrap();
+            assert_eq!(
+                a.is_err() as usize + b.is_err() as usize,
+                usize::from(conflict)
+            );
+            let hit = store
+                .get_with(&source, request(), || unreachable!())
+                .unwrap();
             assert!(hit.hit);
             assert_eq!(hit.frames, a.or(b).unwrap().frames);
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
