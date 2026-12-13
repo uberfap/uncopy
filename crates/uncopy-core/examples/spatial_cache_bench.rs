@@ -11,6 +11,7 @@ use uncopy_core::spatial_features::{
         OffsetRetrieval, ProposalSearch, TimedFrame, propose_sampled_offsets_with_profile,
     },
     native_refinement::{AutoNativeReport, refine_native_auto},
+    sketches::SketchPage,
     timestamps::{decode_dense_spatial_batch, decode_timestamped_spatial_batch},
 };
 
@@ -111,6 +112,30 @@ fn run(root: &Path, seed: u32, size: usize, batch: usize, origin: f64) -> io::Re
     let right = t.decode(&target)?;
     let direct = started.elapsed();
     let (reference, _) = verify(root, &left, &right, origin, size)?;
+    let grid_dir = tempfile::tempdir()?;
+    let grid = ScheduledSpatialCache::open(grid_dir.path())?;
+    let prefix = grid.get_range(&target, t, 0..64)?;
+    assert_eq!(prefix.frames, right[..64]);
+    let overlap = grid.get_range(&target, t, 52..136)?;
+    assert_eq!(overlap.frames, right[52..]);
+    let complete = grid.get_range(&target, t, 0..136)?;
+    assert!(complete.hit);
+    assert!(complete.frames == right);
+    assert_eq!(prefix.frames_decoded + overlap.frames_decoded, right.len());
+    let reused = overlap.entries_read;
+    let decoded = overlap.frames_decoded;
+    let grid_bytes = storage(grid_dir.path())?;
+
+    let started = Instant::now();
+    let page = SketchPage::extract(origin, &right)?;
+    let extract = started.elapsed();
+    let started = Instant::now();
+    let sketch_bytes = page.save(grid_dir.path())?;
+    let save = started.elapsed();
+    let started = Instant::now();
+    let restored = SketchPage::load(grid_dir.path(), page.key())?;
+    let restore = started.elapsed();
+    assert_eq!(page, restored);
     let dir = tempfile::tempdir()?;
     let cache = ScheduledSpatialCache::open(dir.path())?;
     let bytes = query.metadata()?.len() + target.metadata()?.len();
@@ -138,7 +163,7 @@ fn run(root: &Path, seed: u32, size: usize, batch: usize, origin: f64) -> io::Re
         let stored = storage(dir.path())?;
         let proposals = actual.search.proposals.len();
         println!(
-            "{seed},{size},{batch},{origin},{mode},{hashed},{stored},{},{},{},{},{},{},{},{},{},{},{proposals},2,0",
+            "{seed},{size},{batch},{origin},{mode},{hashed},{stored},{},{},{},{},{},{},{},{},{},{},{proposals},2,0,{reused},{decoded},{grid_bytes},{sketch_bytes},{},{},{}",
             direct.as_micros(),
             (x.hashing + y.hashing).as_micros(),
             (x.reading + y.reading).as_micros(),
@@ -148,7 +173,10 @@ fn run(root: &Path, seed: u32, size: usize, batch: usize, origin: f64) -> io::Re
             stages.retrieval.as_micros(),
             stages.native_decode.as_micros(),
             stages.refinement.as_micros(),
-            elapsed.as_micros()
+            elapsed.as_micros(),
+            extract.as_micros(),
+            save.as_micros(),
+            restore.as_micros()
         );
     }
     Ok(())
@@ -160,7 +188,7 @@ fn main() -> io::Result<()> {
     let seed: u32 = args[2].to_str().unwrap().parse().unwrap();
     if seed == 42 {
         println!(
-            "seed,size,batch,origin_s,mode,hashed_bytes,stored_bytes,direct_us,hash_us,read_us,decode_us,write_us,load_us,retrieval_us,native_decode_us,refine_us,total_us,proposals,accepted,control_hits"
+            "seed,size,batch,origin_s,mode,hashed_bytes,stored_bytes,direct_us,hash_us,read_us,decode_us,write_us,load_us,retrieval_us,native_decode_us,refine_us,total_us,proposals,accepted,control_hits,overlap_read,overlap_frames_decoded,grid_bytes,sketch_bytes,extract_us,save_us,restore_us"
         );
     }
     for (size, batch, origin) in [(64, 16, 0.0), (96, 64, 0.25), (128, 256, 1.25)] {
