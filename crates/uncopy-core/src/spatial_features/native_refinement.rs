@@ -225,7 +225,11 @@ pub fn refine_native_auto(
             .collect();
         report.eligible_anchor_pairs += candidates.len();
         candidates.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        let selected: Vec<_> = candidates.into_iter().take(ANCHOR_LIMIT).map(|(j, _)| j).collect();
+        let selected: Vec<_> = candidates
+            .into_iter()
+            .take(ANCHOR_LIMIT)
+            .map(|(j, _)| j)
+            .collect();
         for &j in &selected {
             report.compared_anchor_pairs += 1;
             for diagnostic in diagnose_frames(&q.frame, &target[j].frame)? {
@@ -278,9 +282,7 @@ pub fn refine_native_auto(
         let mut consensus = Vec::new();
         for anchor in proposals {
             let model = anchor.geometry.transform;
-            if let Some((score, pairs)) =
-                anchor_consensus(query, target, &anchor_windows, model)?
-            {
+            if let Some((score, pairs)) = anchor_consensus(query, target, &anchor_windows, model)? {
                 consensus.push((score, pairs, anchor));
             }
         }
@@ -370,7 +372,10 @@ mod tests {
                     pixels.push(bilinear(&frame, u, v).unwrap().round() as u8);
                 }
             }
-            query.push(timestamped(i * 250, SpatialFrame::new(96, 96, pixels).unwrap()));
+            query.push(timestamped(
+                i * 250,
+                SpatialFrame::new(96, 96, pixels).unwrap(),
+            ));
             target.push(timestamped(i * 250 + 10022, frame));
         }
         let seed = Similarity {
@@ -380,9 +385,13 @@ mod tests {
             ty: 9.0,
         };
         let anchors = vec![(0, 0), (4, 4), (7, 7)];
-        let before = fixed_score(&query, &target, &anchors, seed).unwrap().unwrap();
+        let before = fixed_score(&query, &target, &anchors, seed)
+            .unwrap()
+            .unwrap();
         let model = polish_model(&query, &target, &anchors, seed, before).unwrap();
-        let after = fixed_score(&query, &target, &anchors, model).unwrap().unwrap();
+        let after = fixed_score(&query, &target, &anchors, model)
+            .unwrap()
+            .unwrap();
         assert!(after > before, "{before} -> {after}");
         assert!(similar_model(model, truth, 96, 96) || after > 0.99);
         let result = refine_native_similarity(&query, &target, 10.0, model).unwrap();
