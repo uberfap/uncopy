@@ -401,3 +401,13 @@ pairs per anchor/profile. No thresholds or matching verdicts are changed.
 Diagnostic work is additional to the reported search timings. Confirm the
 known occurrence is inside the tested window before interpreting missed
 matches; the diagnostics do not search fractional time offsets.
+
+Sequence diagnostics additionally verify the query against itself with identity
+geometry, and evaluate both profiles' pixel-accepted anchors on their full
+eligible alignment windows. Report the eight strongest distinct offsets,
+frame and transition correlations (scaled by 1000), failed frames,
+contradictory motion, and the number of proposals passing every frame check.
+These are diagnostics only; alternate profiles do not change the production
+cascade. The known offset must lie inside the selected window. A fractional
+target start (e.g. 300.125 rather than 300.0) changes the scheduled sampling
+phase; it is not measured timestamp recovery.

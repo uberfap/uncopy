@@ -4,12 +4,13 @@ use std::{io, path::Path, time::Instant};
 use uncopy_core::spatial_features::{
     MAX_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame,
     comparison::{FrameDiagnostic, diagnose_frames},
+    correspondence::Similarity,
     decode_spatial_batch,
     discovery::{
         ExcerptSearch, MAX_PAGED_TARGET_SAMPLES, TimedFrame, discover_paged_excerpts,
         discover_ranked_excerpts,
     },
-    temporal::MAX_ALIGNED_PAIRS,
+    temporal::{AlignedPair, MAX_ALIGNED_PAIRS, SequenceCheck, verify_aligned_sequence},
 };
 
 fn load(path: &Path, start: f64, count: usize, size: usize) -> io::Result<Vec<SpatialFrame>> {
@@ -92,18 +93,143 @@ fn print_diagnostic(label: &str, query_time: f64, target_time: f64, d: &FrameDia
     );
 }
 
+fn sequence_check(
+    query: &[TimedFrame<'_>],
+    target: &[TimedFrame<'_>],
+    model: Similarity,
+) -> io::Result<SequenceCheck> {
+    let aligned: Vec<_> = query
+        .iter()
+        .zip(target)
+        .map(|(l, r)| AlignedPair {
+            left_seconds: l.seconds,
+            right_seconds: r.seconds,
+            left: l.frame,
+            right: r.frame,
+        })
+        .collect();
+    verify_aligned_sequence(&aligned, model)
+}
+
+fn print_sequence(label: &str, check: &SequenceCheck) {
+    let frames = check.frames.iter().filter(|f| f.accepted).count();
+    let informative = check.transitions.iter().filter(|t| t.informative).count();
+    let min_pixel = check
+        .frames
+        .iter()
+        .filter_map(|f| f.correlation)
+        .reduce(f64::min);
+    println!(
+        "{label}: offset={:.3} frames={}/{} motion={}/{} informative={} contradictory={} min_pixel={min_pixel:?} accepted={}",
+        check.offset_seconds,
+        frames,
+        check.frames.len(),
+        check.agreeing_transitions,
+        check.transitions.len(),
+        informative,
+        check.contradictory_transitions,
+        check.accepted
+    );
+    let frame_pixels: Vec<_> = check
+        .frames
+        .iter()
+        .map(|f| f.correlation.map(|c| (c * 1000.0).round() as i32))
+        .collect();
+    let motion_pixels: Vec<_> = check
+        .transitions
+        .iter()
+        .map(|t| t.correlation.map(|c| (c * 1000.0).round() as i32))
+        .collect();
+    let failed_frames: Vec<_> = check
+        .frames
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| (!f.accepted).then_some(i))
+        .collect();
+    let failed_motion: Vec<_> = check
+        .transitions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| (t.informative && !t.accepted).then_some(i))
+        .collect();
+    println!(
+        "  frame_corr_x1000={frame_pixels:?} motion_corr_x1000={motion_pixels:?} failed_frames={failed_frames:?} contradictory_transitions={failed_motion:?}"
+    );
+}
+
+#[derive(Debug)]
+struct SequenceCandidate {
+    start: usize,
+    anchor: usize,
+    profile: uncopy_core::spatial_features::comparison::FrameProfile,
+    model: Similarity,
+    check: SequenceCheck,
+}
+
+impl SequenceCandidate {
+    fn score(&self) -> (bool, usize, usize, std::cmp::Reverse<usize>) {
+        (
+            self.check.accepted,
+            self.check.agreeing_transitions,
+            self.check.frames.iter().filter(|f| f.accepted).count(),
+            std::cmp::Reverse(self.check.contradictory_transitions),
+        )
+    }
+}
+
 fn diagnose(query: &[TimedFrame<'_>], target: &[TimedFrame<'_>]) -> io::Result<()> {
+    let identity = Similarity {
+        a: 1.0,
+        b: 0.0,
+        tx: 0.0,
+        ty: 0.0,
+    };
+    print_sequence("sequence_self_control", &sequence_check(query, query, identity)?);
+    let mut candidates: Vec<SequenceCandidate> = Vec::new();
+    let mut checked = 0;
+    let mut all_frames_pass = 0;
+    let mut accepted_sequences = 0;
     for index in [0, query.len() / 2, query.len() - 1] {
         let anchor = &query[index];
         for d in diagnose_frames(anchor.frame, anchor.frame)? {
             print_diagnostic("self_control", anchor.seconds, anchor.seconds, &d);
         }
         let mut rows = [Vec::new(), Vec::new()];
-        for sample in target {
+        for (position, sample) in target.iter().enumerate() {
             for (i, d) in diagnose_frames(anchor.frame, sample.frame)?
                 .into_iter()
                 .enumerate()
             {
+                if let Some(start) = position.checked_sub(index)
+                    && start <= target.len() - query.len()
+                    && d.pixels.as_ref().is_some_and(|p| p.accepted)
+                    && let Some(geometry) = &d.geometry
+                {
+                    let model = geometry.transform;
+                    let check = sequence_check(
+                        query,
+                        &target[start..start + query.len()],
+                        model,
+                    )?;
+                    checked += 1;
+                    all_frames_pass += usize::from(check.frames.iter().all(|f| f.accepted));
+                    accepted_sequences += usize::from(check.accepted);
+                    let candidate = SequenceCandidate {
+                        start,
+                        anchor: index,
+                        profile: d.profile,
+                        model,
+                        check,
+                    };
+                    // Retain one best diagnostic per offset; no verdicts change.
+                    if let Some(previous) = candidates.iter_mut().find(|c| c.start == start) {
+                        if candidate.score() > previous.score() {
+                            *previous = candidate;
+                        }
+                    } else {
+                        candidates.push(candidate);
+                    }
+                }
                 rows[i].push((sample.seconds, d));
             }
         }
@@ -144,6 +270,24 @@ fn diagnose(query: &[TimedFrame<'_>], target: &[TimedFrame<'_>]) -> io::Result<(
             }
         }
     }
+    println!(
+        "sequence_diagnostic_summary: proposals_checked={checked} all_frames_pass={all_frames_pass} accepted={accepted_sequences} distinct_starts={}",
+        candidates.len()
+    );
+    candidates.sort_by_key(|c| (std::cmp::Reverse(c.score()), c.start));
+    for candidate in candidates.iter().take(8) {
+        println!(
+            "sequence_candidate: target_start={:.3} anchor={} profile={:?} scale={:.5} rotation_deg={:.3} tx={:.3} ty={:.3}",
+            target[candidate.start].seconds,
+            candidate.anchor,
+            candidate.profile,
+            candidate.model.scale(),
+            candidate.model.rotation_radians().to_degrees(),
+            candidate.model.tx,
+            candidate.model.ty
+        );
+        print_sequence("sequence_check", &candidate.check);
+    }
     Ok(())
 }
 
@@ -176,6 +320,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         env!("CARGO_PKG_VERSION")
     );
     println!("scheduled 4 Hz samples, not measured PTS; full-query normal-rate containment only");
+    println!("window_origins: query={query_start:.3} target={target_start:.3}");
     let start = Instant::now();
     let query = load(Path::new(&args[0]), query_start, query_count, size)?;
     let target = load(Path::new(&args[1]), target_start, target_count, size)?;
