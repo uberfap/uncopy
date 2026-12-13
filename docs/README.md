@@ -997,3 +997,9 @@ keeps up to 32,768 offset bins and tries up to 32 fits. Inspect suppression
 counts before interpreting a missing match. Off-center rotation, moving
 crops, stabilization, different canvas sizes and very short or low-motion
 overlaps can all defeat this search.
+
+Repeated scenes can support multiple offsets. Rotation candidates are
+ranked together for a file pair regardless of source direction. An overlap
+exceeding 0.25 seconds on either file marks both candidates `ambiguous`,
+including ties. The `review.higher_scored_overlap` flag distinguishes a
+strictly better-scoring alternative. Rank is a review aid, not proof.

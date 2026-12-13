@@ -323,14 +323,15 @@ fn independent_matches<'a>(
         if let Some(hit) = rotation {
             write!(
                 out,
-                "\"clockwise_degrees\":{},\"estimated_aspect\":{},",
+                "\"clockwise_degrees\":{},\"estimated_aspect\":{},\"ambiguous\":{},",
                 hit.clockwise_degrees,
-                number(hit.estimated_aspect)
+                number(hit.estimated_aspect),
+                m.ambiguous
             )?;
         }
         write!(
             out,
-            "\"left\":{},\"right\":{},\"transform\":{},\"spatial_match\":{},\"sampling_hz\":{},\"rate\":{},\"offset_seconds\":{},\"left_interval\":{},\"right_interval\":{},\"left_region\":{},\"right_region\":{},\"mean_rgb_error\":{},\"review\":{{\"score\":{}}},\"aligned_positions\":[",
+            "\"left\":{},\"right\":{},\"transform\":{},\"spatial_match\":{},\"sampling_hz\":{},\"rate\":{},\"offset_seconds\":{},\"left_interval\":{},\"right_interval\":{},\"left_region\":{},\"right_region\":{},\"mean_rgb_error\":{},\"review\":{{\"score\":{}{}}},\"aligned_positions\":[",
             json_path(&m.left),
             json_path(&m.right),
             if rotation.is_some() {
@@ -347,7 +348,15 @@ fn independent_matches<'a>(
             region(m.left_region),
             region(m.right_region),
             number(m.mean_rgb_error),
-            number(m.review.score)
+            number(m.review.score),
+            if rotation.is_some() {
+                format!(
+                    ",\"pair_rank\":{},\"higher_scored_overlap\":{}",
+                    m.review.pair_rank, m.review.higher_scored_overlap
+                )
+            } else {
+                String::new()
+            }
         )?;
         for (j, &(a, b)) in m.aligned_positions.iter().enumerate() {
             if j > 0 {

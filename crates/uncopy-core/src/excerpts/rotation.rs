@@ -197,8 +197,7 @@ fn check(
             .collect(),
     };
     let query = ClipView::new(&warped, HZ, HZ);
-    let mut matches = verify(&query, right, VisualTransform::Identity, offset, HZ);
-    review::rank(&mut matches);
+    let matches = verify(&query, right, VisualTransform::Identity, offset, HZ);
     for alignment in matches {
         if alignment.motion.mean_change >= 3.
             && alignment.motion.relative_error.is_some_and(|e| e <= 0.4)
@@ -297,6 +296,7 @@ pub(super) fn search(
         let views: Vec<_> = full.map(|c| ClipView::new(c, HZ, hz)).collect();
         let stage = Stage::new("Rotation 4 Hz", views.len(), progress);
         search_views(&views, &stage, &mut report);
+        review::rank_rotations(&mut report.matches);
         metrics.stages.push(stage.finish());
     }
     report.elapsed = start.elapsed();

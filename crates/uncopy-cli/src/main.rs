@@ -810,6 +810,11 @@ fn find_excerpts(
                 hit.estimated_aspect,
                 m.mean_rgb_error
             );
+            println!(
+                "  {}. Ambiguous: {}",
+                reporting::review_text(m),
+                m.ambiguous
+            );
         }
     }
     let status = report_excerpt_diagnostics(&report);
