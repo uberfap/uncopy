@@ -2,8 +2,9 @@
 //! on identical decoded real-video windows. No files are modified.
 use std::{io, path::Path, time::Instant};
 use uncopy_core::spatial_features::{
-    MAX_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame, decode_spatial_batch,
+    MAX_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame,
     comparison::{FrameDiagnostic, diagnose_frames},
+    decode_spatial_batch,
     discovery::{
         ExcerptSearch, MAX_PAGED_TARGET_SAMPLES, TimedFrame, discover_paged_excerpts,
         discover_ranked_excerpts,
@@ -99,12 +100,18 @@ fn diagnose(query: &[TimedFrame<'_>], target: &[TimedFrame<'_>]) -> io::Result<(
         }
         let mut rows = [Vec::new(), Vec::new()];
         for sample in target {
-            for (i, d) in diagnose_frames(anchor.frame, sample.frame)?.into_iter().enumerate() {
+            for (i, d) in diagnose_frames(anchor.frame, sample.frame)?
+                .into_iter()
+                .enumerate()
+            {
                 rows[i].push((sample.seconds, d));
             }
         }
         for mut profile in rows {
-            let enough = profile.iter().filter(|(_, d)| d.correspondences >= 6).count();
+            let enough = profile
+                .iter()
+                .filter(|(_, d)| d.correspondences >= 6)
+                .count();
             let geometry = profile.iter().filter(|(_, d)| d.geometry.is_some()).count();
             let accepted = profile
                 .iter()
@@ -112,7 +119,12 @@ fn diagnose(query: &[TimedFrame<'_>], target: &[TimedFrame<'_>]) -> io::Result<(
                 .count();
             println!(
                 "diagnostic_summary: query={:.3} profile={:?} tested={} six_correspondences={} geometry={} pixel_accepted={}",
-                anchor.seconds, profile[0].1.profile, profile.len(), enough, geometry, accepted
+                anchor.seconds,
+                profile[0].1.profile,
+                profile.len(),
+                enough,
+                geometry,
+                accepted
             );
             // Rank by progress through the unchanged cascade, then by
             // correspondence count. This is diagnostic, not retrieval.
@@ -155,6 +167,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || !(query_count..=MAX_PAGED_TARGET_SAMPLES).contains(&target_count)
         || !SPATIAL_FRAME_SIZES.contains(&size)
         || !(1..=256).contains(&limit)
+        || (diagnostics && target_count > 256)
     {
         return Err("invalid benchmark arguments; use query samples 5..32, target samples query..8192, size 64/96/128, rank limit 1..256".into());
     }
@@ -219,9 +232,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if diagnostics {
         // Keep this deliberately bounded. Use a smaller search window to
         // investigate a known relationship; do not dump media or features.
-        if right.len() > 256 {
-            return Err("diagnostics require at most 256 target samples".into());
-        }
         diagnose(&left, &right)?;
     }
     Ok(())

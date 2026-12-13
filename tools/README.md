@@ -392,3 +392,12 @@ Repeat at k=32 or k=64 if a ranked hit is missing; try 64/128 resolution
 only after establishing a baseline. No measured PTS, persistent cache or
 library-wide scan is implied. A decode timeout, short read or missed known
 relationship is useful diagnostic evidence, not proof of no shared footage.
+
+For failure-stage analysis, append `--diagnose` (target at most 256
+samples). This prints dimensions, three query anchor self-controls, both
+profiles' feature and mutual correspondence counts, geometry proposal counts,
+pixel-check coverage and correlation, and the five strongest candidate frame
+pairs per anchor/profile. No thresholds or matching verdicts are changed.
+Diagnostic work is additional to the reported search timings. Confirm the
+known occurrence is inside the tested window before interpreting missed
+matches; the diagnostics do not search fractional time offsets.
