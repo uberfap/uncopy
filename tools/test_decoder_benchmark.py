@@ -74,3 +74,23 @@ class DecoderBenchmark(unittest.TestCase):
         with patch.object(benchmark, "run", partial):
             self.assertEqual(benchmark.main(self.args), 1)
         self.assertEqual([r["phase"] for r in self.rows()], ["cold", "cold"])
+
+    def test_strict_profiles_reject_a_software_restart(self):
+        row, report = self.fake(None, None, None, "cuda", 2, "cold")
+        report["decoder"] = {"hardware_requested": "cuda", "software_fallbacks": [{}]}
+        report["metrics"].update(decoded_samples=400, stages=[
+            {"stage": "Load/decode fingerprints", "seconds": 2}])
+        report["issues"] = [{"error": "No decoder surfaces left"}]
+        row.update(benchmark.summarize(report))
+        self.assertEqual(row["sampled_fps"], 200)
+        self.assertEqual(row["surface_errors"], 1)
+        self.assertFalse(benchmark.check_run(row, report, self.files))
+        self.assertIn("unexpected decoder profile or fallback", row["problems"])
+
+    def test_mutated_subset_stops_the_comparison(self):
+        def changed(*args):
+            result = self.fake(*args)
+            self.files[0].write_bytes(b"changed")
+            return result
+        with patch.object(benchmark, "run", changed), self.assertRaises(SystemExit):
+            benchmark.main(self.args)

@@ -5,6 +5,7 @@ cache; the optional warm pass reuses only its own cache. Reports are retained
 locally, including paths. Exact evidence differences are recorded, not hidden.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,32 @@ from evidence import compare, read_json, report_schema
 
 
 PROFILES = ("software", "cuda", "cuda-thumbnail")
+
+
+def fingerprint(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def summarize(report):
+    metrics = report["metrics"]
+    seconds = next((stage["seconds"] for stage in metrics.get("stages", [])
+                    if stage["stage"] == "Load/decode fingerprints"), None)
+    decoder = report.get("decoder", {})
+    return dict(
+        uncopy_version=report["uncopy_version"],
+        requested_profile=decoder.get("hardware_requested"),
+        software_fallbacks=len(decoder.get("software_fallbacks", [])),
+        surface_errors=sum("No decoder surfaces left" in issue.get("error", "")
+                           for issue in report["issues"]),
+        decode_seconds=seconds,
+        sampled_fps=metrics["decoded_samples"] / seconds if seconds and metrics["decoded_samples"] else None,
+        suppressed_lookups=report["suppressed_lookups"],
+        retained_samples=metrics.get("fingerprint_samples"),
+    )
 
 
 def run(exe, files, directory, profile, jobs, phase):
@@ -45,6 +72,7 @@ def run(exe, files, directory, profile, jobs, phase):
             issues=len(report["issues"]),
             partial_videos=len(report.get("partial_videos", [])),
             metrics=report["metrics"],
+            **summarize(report),
         )
         return row, report
     return row, None
@@ -52,6 +80,8 @@ def run(exe, files, directory, profile, jobs, phase):
 
 def check_run(row, report, files):
     problems = row["problems"] = []
+    if row.get("software_fallbacks") or row.get("requested_profile") not in (None, row["profile"]):
+        problems.append("unexpected decoder profile or fallback")
     if row["exit_code"]:
         problems.append("command failed")
     if report is None:
@@ -96,6 +126,19 @@ def main(argv=None):
         parser.error("provide at least two distinct regular files, not a whole library directory")
     args.output_dir.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="decoder-", dir=args.output_dir.resolve()))
+    # Hash outside the timed interval. These are fresh fingerprint caches,
+    # not a claim that the operating system file cache is cold.
+    expected = [fingerprint(p) for p in [exe, *files]]
+
+    def measured(directory, profile, jobs, phase):
+        if [fingerprint(p) for p in [exe, *files]] != expected:
+            parser.error("executable or input changed before benchmark pass")
+        row, report = run(exe, files, directory, profile, jobs, phase)
+        row["executable_sha256"] = expected[0]
+        if [fingerprint(p) for p in [exe, *files]] != expected:
+            parser.error("executable or input changed during benchmark pass")
+        return row, report
+
     rows = []
     baseline = None
     failed = False
@@ -105,7 +148,7 @@ def main(argv=None):
         for jobs in args.jobs:
             directory = root / f"{profile}-j{jobs}"
             directory.mkdir()
-            cold, report = run(exe, files, directory, profile, jobs, "cold")
+            cold, report = measured(directory, profile, jobs, "cold")
             usable = check_run(cold, report, files)
             if usable:
                 if profile == "software" and baseline is None:
@@ -120,7 +163,7 @@ def main(argv=None):
             rows.append(cold)
             checkpoint(root, rows)
             if args.warm and usable:
-                warm, second = run(exe, files, directory, profile, jobs, "warm")
+                warm, second = measured(directory, profile, jobs, "warm")
                 if check_run(warm, second, files):
                     warm["cold_comparison"] = compare(report, second)
                     if not warm["cold_comparison"]["evidence_equal"]:

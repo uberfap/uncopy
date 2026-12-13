@@ -176,3 +176,36 @@ reference, or decoding on a warm pass. Inspect each row’s `problems` and
 the local JSON and logs. A change in evidence requires review and does not
 by itself prove either profile is more accurate. A GPU-only selection has
 no software comparison. Each finished pass is checkpointed independently.
+
+## CUDA surface recovery and diagnostics
+
+For ordinary visual scans or pair analysis, opt into `--hwaccel cuda-fallback`
+to restart a file in software after FFmpeg exits unsuccessfully with
+`No decoder surfaces left`. The hardware prefix is discarded before a new
+software process starts at the beginning. An invalid NAL diagnostic alone,
+a timeout or an unavailable device does not select this retry. Existing
+timeline recovery and explicit partial recovery still apply. A failed
+restart is a scan issue. Partial results remain incomplete.
+
+Completed hardware fingerprints share the ordinary CUDA key. Retained
+software restarts bypass cache writes, even when complete. Expect those
+files to be decoded again on a warm scan. The visual report's additive
+`decoder` object records the requested policy and a `software_fallbacks`
+list with path, reason and cache status. Pair JSON includes it under
+`visual.evidence`. Requested acceleration is not proof of GPU execution.
+
+For comparisons use the three strict profiles. Choose two to six short
+representative files, including a known relationship and a source that hit
+the surface error. Keep damaged bitstreams in a separate recovery test.
+The benchmark hashes the executable and selected files outside each timed
+pass and stops on a change. A cold pass starts with an empty Uncopy cache.
+It does not flush the operating system file cache. The recorded sampled
+throughput includes retry work and is distinct from retained samples.
+
+Each ordinary matching pass reports `suppressed_band_histogram`. Entry K
+counts oriented sample queries that lost K of their four bands to the
+posting cap. Weight each entry by K and sum to recover the suppressed
+lookup total. `fully_suppressed_samples` counts positions losing every
+band under every orientation. Neither quantity measures missed matches.
+A surviving band may still retrieve a vote. The posting limit and
+verification thresholds are unchanged.

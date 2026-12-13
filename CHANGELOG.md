@@ -70,6 +70,11 @@ Prospective integration milestone. Existing matching commands and evidence forma
   and decoded audio findings against the evidence. Flag decoder benchmark
   divergence, partial scans and unexpected decoding on warm runs.
 
+- Add explicit `--hwaccel cuda-fallback` for NVDEC surface exhaustion.
+  Restart the affected file in software and keep the result uncached.
+  Expose per-file fallback provenance and per-cadence band suppression.
+  Check executable and input stability during decoder comparisons.
+
 ## 0.6.0-alpha.9 — 2026-12-13
 
 Experimental geometric proposal and transformed-excerpt recall research.
