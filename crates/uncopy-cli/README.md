@@ -4,7 +4,7 @@ Find duplicated footage, not just duplicated files. A read-only command-line
 media scanner backed by the `uncopy-core` Rust library.
 
 ```sh
-cargo install --locked uncopy --version 0.6.0-alpha.4
+cargo install --locked uncopy --version 0.6.0-alpha.5
 uncopy scan ./Videos ./Backups
 uncopy find-excerpts --sampling micro --cache-dir ./uncopy-cache --summary --json-report evidence.json ./Videos
 ```
