@@ -41,8 +41,8 @@ jobs:
           target/release/examples/spatial_library_bench --native | tee spatial-native-library.csv
       - name: Compare scheduled rasters, hybrid proposals and strict native reports
         run: |
-          cargo +stable build --release --locked -p uncopy-core --example spatial_cache_bench
-          python3 tools/spatial_cache_bench.py target/release/examples/spatial_cache_bench | tee spatial-cache.csv
+          cargo +stable build --release --locked -p uncopy-core --example spatial_cache_bench --example spatial_library_search
+          python3 tools/spatial_cache_bench.py target/release/examples/spatial_cache_bench --library-example target/release/examples/spatial_library_search | tee spatial-cache.csv
         shell: bash
       - uses: actions/upload-artifact@v4
         if: always()

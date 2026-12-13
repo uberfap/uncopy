@@ -95,10 +95,25 @@ pub struct CacheTimings {
     pub writing: Duration,
 }
 
+/// Content identity observed by the raster cache. Recheck after a separate
+/// native pass before reporting any evidence for the original source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceDigest([u8; 32]);
+
+impl SourceDigest {
+    pub fn revalidate(self, path: &Path) -> io::Result<()> {
+        if !path.metadata()?.is_file() || content_identity(path)?.hash_key() != self.0 {
+            return Err(io::Error::other("spatial source content changed"));
+        }
+        Ok(())
+    }
+}
+
 /// Result of loading one complete scheduled window. A miss includes decoding
 /// and a second source hash; a hit still hashes the source before reading.
 #[derive(Debug)]
 pub struct CachedSpatialWindow {
+    pub source: SourceDigest,
     pub frames: Vec<SpatialFrame>,
     /// True only when every required entry was already present.
     pub hit: bool,
@@ -250,6 +265,7 @@ impl ScheduledSpatialCache {
         }
         source.check(path)?;
         Ok(CachedSpatialWindow {
+            source: SourceDigest(source.hash_key()),
             frames,
             hit: entries_decoded == 0,
             entries_read,
@@ -421,7 +437,9 @@ mod tests {
         assert!(warm.hit);
         assert_eq!(warm.source_bytes_hashed, 6);
         assert_eq!(warm.frames, cold.frames);
+        warm.source.revalidate(&source).unwrap();
         fs::write(&source, b"change").unwrap();
+        assert!(warm.source.revalidate(&source).is_err());
         assert!(store.get_with(&source, request(), || Ok(vec![])).is_err());
         let fresh = store.get_with(&source, request(), || Ok(frames())).unwrap();
         assert!(!fresh.hit);
