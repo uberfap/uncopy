@@ -1,5 +1,6 @@
 //! Independent, bounded spatial feature extraction experiments.
 //! These are frame-level proposals, not verified shared-footage evidence.
+pub mod cache;
 pub mod comparison;
 pub mod correspondence;
 pub mod discovery;
@@ -18,7 +19,7 @@ const RADII: [usize; 3] = [4, 8, 12];
 const PER_SCALE: usize = 64;
 
 /// An aspect-preserving grayscale raster in decoded pixel coordinates.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpatialFrame {
     width: usize,
     height: usize,

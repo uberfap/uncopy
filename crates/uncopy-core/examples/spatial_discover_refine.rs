@@ -2,6 +2,7 @@
 use std::{path::Path, time::Instant};
 use uncopy_core::spatial_features::{
     MAX_EXTENDED_SPATIAL_BATCH, MAX_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame,
+    cache::{ScheduledSpatialCache, ScheduledWindow},
     decode_spatial_extended_batch,
     discovery::{
         MAX_PAGED_TARGET_SAMPLES, OffsetRetrieval, TimedFrame, audit_sampled_offsets_with_profile,
@@ -47,12 +48,13 @@ fn timed(frames: &[SpatialFrame], origin: f64) -> Vec<TimedFrame<'_>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() < 10 {
-        return Err("usage: spatial_discover_refine QUERY TARGET QUERY_START QUERY_COUNT TARGET_START TARGET_COUNT SIZE PER_PAGE PROPOSALS DENSE_COUNT [--audit EXPECTED_OFFSET] [--hybrid] [--batch-size N] [--compare-batches]".into());
+        return Err("usage: spatial_discover_refine QUERY TARGET QUERY_START QUERY_COUNT TARGET_START TARGET_COUNT SIZE PER_PAGE PROPOSALS DENSE_COUNT [--audit EXPECTED_OFFSET] [--hybrid] [--batch-size N] [--compare-batches] [--cache-dir DIR]".into());
     }
     let mut expected = None;
     let mut profile = OffsetRetrieval::Descriptor;
     let mut batch_size = None;
     let mut compare_batches = false;
+    let mut cache_dir = None;
     let mut flags = args[10..].iter();
     while let Some(flag) = flags.next() {
         if flag == "--audit" && expected.is_none() {
@@ -73,6 +75,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .to_string_lossy()
                     .parse::<usize>()?,
             );
+        } else if flag == "--cache-dir" && cache_dir.is_none() {
+            cache_dir = Some(flags.next().ok_or("missing cache directory")?);
         } else if flag == "--compare-batches" && !compare_batches {
             compare_batches = true;
         } else {
@@ -102,7 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || !(1..=32).contains(&limit)
         || !(1..=MAX_NATIVE_FRAMES).contains(&dense)
         || !(1..=MAX_EXTENDED_SPATIAL_BATCH).contains(&batch_size)
-        || (compare_batches && batch_size == MAX_SPATIAL_BATCH)
+        || (compare_batches && (batch_size == MAX_SPATIAL_BATCH || cache_dir.is_some()))
     {
         return Err("invalid discovery arguments".into());
     }
@@ -121,8 +125,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Vec::new()
     };
     let started = Instant::now();
-    let left = load(query, qs, qc, size, batch_size)?;
-    let right = load(target, ts, tc, size, batch_size)?;
+    let (left, right) = if let Some(dir) = cache_dir {
+        let cache = ScheduledSpatialCache::open(Path::new(dir))?;
+        let left = cache.get(query, ScheduledWindow::new(qs, qc, size, batch_size)?)?;
+        let right = cache.get(target, ScheduledWindow::new(ts, tc, size, batch_size)?)?;
+        println!(
+            "scheduled_cache_query_hit={} scheduled_cache_target_hit={} source_bytes_hashed={}",
+            left.hit,
+            right.hit,
+            left.source_bytes_hashed.saturating_add(right.source_bytes_hashed)
+        );
+        (left.frames, right.frames)
+    } else {
+        (
+            load(query, qs, qc, size, batch_size)?,
+            load(target, ts, tc, size, batch_size)?,
+        )
+    };
     println!(
         "scheduled_decode_seconds={:.6}",
         started.elapsed().as_secs_f64()

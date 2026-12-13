@@ -61,3 +61,32 @@ fn generated_spatial_frames_preserve_pixel_aspect_and_bound_features() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires FFmpeg"]
+fn generated_scheduled_cache_matches_direct_decode() {
+    use uncopy_core::spatial_features::{
+        cache::{ScheduledSpatialCache, ScheduledWindow},
+        decode_spatial_extended_batch,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.mp4");
+    fixture(&source, "testsrc2=size=192x108:rate=8");
+    let direct = decode_spatial_extended_batch(&source, 0.0, 8, 64).unwrap();
+    let request = ScheduledWindow::new(0.0, 8, 64, 8).unwrap();
+    let store = ScheduledSpatialCache::open(dir.path()).unwrap();
+    let cold = store.get(&source, request).unwrap();
+    let warm = store.get(&source, request).unwrap();
+    assert!(!cold.hit);
+    assert!(warm.hit);
+    assert_eq!(cold.frames, direct);
+    assert_eq!(warm.frames, direct);
+    let separate = store
+        .get(&source, ScheduledWindow::new(0.0, 8, 64, 4).unwrap())
+        .unwrap();
+    assert!(!separate.hit);
+    let mut expected = decode_spatial_extended_batch(&source, 0.0, 4, 64).unwrap();
+    expected.extend(decode_spatial_extended_batch(&source, 1.0, 4, 64).unwrap());
+    assert_eq!(separate.frames, expected);
+}

@@ -9,6 +9,13 @@ and [the technical reference](docs/README.md) for algorithm history.
 Spatial library integration development cycle. Ordinary matching and existing
 fingerprint caches remain unchanged.
 
+- Add an opt-in, independently versioned scheduled spatial raster cache.
+  Bind complete windows to source content, decoder version, sample origin,
+  count, resolution and batch schedule; validate bounded records and checksums.
+  Reject partial, changed-source and corrupt entries without replacing files.
+  Expose cold/warm status and source hashing cost in the discovery example.
+  Native verification and candidate ranking remain unchanged. Validation pending.
+
 ## 0.6.0-alpha.6 — 2026-12-13
 
 Experimental higher-resolution spatial correspondence and native timestamp

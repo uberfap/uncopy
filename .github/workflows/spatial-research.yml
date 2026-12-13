@@ -24,6 +24,8 @@ jobs:
       - run: python3 tools/check_spatial_matrix.py spatial-matrix.csv
       - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --cascade > spatial-cascade.csv
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::cache::tests
+      - run: cargo +stable test --release --locked -p uncopy-core --test spatial_features -- --ignored --nocapture
       - run: cargo +stable test --release --locked -p uncopy-core --test spatial_temporal -- --ignored --nocapture
       - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --cascade --encoded > spatial-encoded.csv
       - run: python3 tools/check_spatial_cascade.py spatial-cascade.csv
