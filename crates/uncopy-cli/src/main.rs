@@ -54,9 +54,12 @@ enum Command {
         /// Fit fixed non-orthogonal rotations independently (experimental).
         #[arg(long)]
         rotation_search: bool,
-        /// Find translated overlaps and half-size insets (experimental).
+        /// Find translated overlaps and fixed-scale insets (experimental).
         #[arg(long)]
         local_search: bool,
+        /// Preferred local target files per shard (default 16; 0 uses only the sample cap).
+        #[arg(long, requires = "local_search")]
+        local_shard_files: Option<usize>,
         /// Search moderate asymmetric crops (slower, experimental).
         #[arg(long)]
         crop_search: bool,
@@ -323,6 +326,7 @@ fn main() -> ExitCode {
             reverse_search,
             rotation_search,
             local_search,
+            local_shard_files,
             crop_search,
             overlay_search,
             rate_search,
@@ -347,6 +351,7 @@ fn main() -> ExitCode {
                 reverse: reverse_search,
                 rotation: rotation_search,
                 local: local_search,
+                local_shard_files,
             },
         ),
         Command::CompareTimelines {

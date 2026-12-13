@@ -558,7 +558,7 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
     if let Some(r) = &report.local {
         write!(
             out,
-            ",\"local\":{{\"profile\":\"local_regions_v1\",\"sampling_hz\":4,\"skipped_budget\":{},\"suppressed_lookups\":{},\"suppressed_votes\":{},\"suppressed_fits\":{},\"supported_fits\":{},\"screened_fits\":{},\"rejected_anchors\":{},\"verified_fits\":{},\"target_shards\":{},\"sampled_frames\":{},\"max_shard_samples\":{},\"max_shard_files\":{},\"document_partition_relaxed\":{},\"query_frames\":{},\"posting_visits\":{},\"generated_bins\":{},\"rare_admissions\":{},\"common_admissions\":{},\"reserved_rejections\":{},\"bursty_lookups\":{},\"peak_index_keys\":{},\"peak_index_postings\":{},\"elapsed_seconds\":{},\"timings\":{{\"view_seconds\":{},\"feature_seconds\":{},\"retrieval_seconds\":{},\"screening_seconds\":{},\"index_seconds\":{}}},\"matches\":[",
+            ",\"local\":{{\"profile\":\"local_regions_v1\",\"sampling_hz\":4,\"skipped_budget\":{},\"suppressed_lookups\":{},\"suppressed_votes\":{},\"suppressed_fits\":{},\"supported_fits\":{},\"screened_fits\":{},\"rejected_anchors\":{},\"verified_fits\":{},\"target_shards\":{},\"sampled_frames\":{},\"max_shard_samples\":{},\"max_shard_files\":{},\"preferred_shard_files\":{},\"document_partition_relaxed\":{},\"query_frames\":{},\"posting_visits\":{},\"generated_bins\":{},\"rare_admissions\":{},\"common_admissions\":{},\"reserved_rejections\":{},\"bursty_lookups\":{},\"peak_index_keys\":{},\"peak_index_postings\":{},\"elapsed_seconds\":{},\"timings\":{{\"view_seconds\":{},\"feature_seconds\":{},\"retrieval_seconds\":{},\"screening_seconds\":{},\"index_seconds\":{}}},\"matches\":[",
             r.skipped_budget,
             r.suppressed_lookups,
             r.suppressed_votes,
@@ -571,6 +571,7 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
             r.sampled_frames,
             r.max_shard_samples,
             r.max_shard_files,
+            r.preferred_shard_files,
             r.document_partition_relaxed,
             r.query_frames,
             r.posting_visits,

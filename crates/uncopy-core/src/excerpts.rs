@@ -721,6 +721,9 @@ pub struct VisualExperiments {
     pub reverse: bool,
     pub rotation: bool,
     pub local: bool,
+    /// Preferred target documents per local shard. None uses the default;
+    /// zero disables the document cap while retaining the sample cap.
+    pub local_shard_files: Option<usize>,
 }
 
 /// Run ordinary discovery and explicitly selected independent experiments.
@@ -1037,6 +1040,7 @@ pub fn scan_excerpts_with_experiments(
         report.local = Some(local::search(
             &clips,
             decoded_hz,
+            experiments.local_shard_files,
             execution.progress,
             &mut report.metrics,
         ));

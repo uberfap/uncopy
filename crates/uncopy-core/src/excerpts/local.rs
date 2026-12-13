@@ -32,6 +32,7 @@ pub struct LocalReport {
     pub sampled_frames: usize,
     pub max_shard_samples: usize,
     pub max_shard_files: usize,
+    pub preferred_shard_files: usize,
     pub document_partition_relaxed: bool,
     pub query_frames: usize,
     pub posting_visits: usize,
@@ -742,8 +743,15 @@ fn partition_shards(
 // Prefer document isolation even when short clips fit in one sample shard.
 // Fall back to the original sample partition if the additional split would
 // exhaust the shard budget; never omit a file merely to enforce this cap.
-fn target_shards(counts: &[usize], limit: usize) -> Option<Vec<std::ops::Range<usize>>> {
-    partition_shards(counts, limit, PREFERRED_SHARD_FILES)
+fn target_shards(
+    counts: &[usize],
+    limit: usize,
+    preferred_files: usize,
+) -> Option<Vec<std::ops::Range<usize>>> {
+    if preferred_files == 0 {
+        return partition_shards(counts, limit, usize::MAX);
+    }
+    partition_shards(counts, limit, preferred_files)
         .or_else(|| partition_shards(counts, limit, usize::MAX))
 }
 
@@ -874,15 +882,20 @@ fn search_shard(
 pub(super) fn search(
     clips: &[Clip],
     hz: u32,
+    preferred_files: Option<usize>,
     progress: Option<&ProgressObserver<'_>>,
     metrics: &mut ScanMetrics,
 ) -> LocalReport {
     let start = std::time::Instant::now();
-    let mut report = LocalReport::default();
+    let preferred_files = preferred_files.unwrap_or(PREFERRED_SHARD_FILES);
+    let mut report = LocalReport {
+        preferred_shard_files: preferred_files,
+        ..LocalReport::default()
+    };
     let full: Vec<_> = clips.iter().filter(|c| c.region.is_full_frame()).collect();
     let counts: Vec<_> = full.iter().map(|c| sampled_count(c, hz)).collect();
     report.sampled_frames = counts.iter().sum();
-    if let Some(shards) = target_shards(&counts, MAX_SAMPLES) {
+    if let Some(shards) = target_shards(&counts, MAX_SAMPLES, preferred_files) {
         report.target_shards = shards.len();
         let work = shards.iter().map(|range| full.len() - range.start).sum();
         let stage = Stage::new("Local regions 4 Hz", work, progress);
@@ -890,7 +903,8 @@ pub(super) fn search(
             let size = counts[range.clone()].iter().sum();
             report.max_shard_samples = report.max_shard_samples.max(size);
             report.max_shard_files = report.max_shard_files.max(range.len());
-            report.document_partition_relaxed |= range.len() > PREFERRED_SHARD_FILES;
+            report.document_partition_relaxed |=
+                preferred_files != 0 && range.len() > preferred_files;
             search_shard(&full, range, hz, &stage, &mut report);
         }
         report.matches = coalesce(std::mem::take(&mut report.matches));
@@ -1206,7 +1220,7 @@ mod tests {
     #[test]
     fn target_shards_bound_memory_without_losing_cross_shard_pairs() {
         let counts = [3, 5, 2, 7, 1, 4];
-        let shards = target_shards(&counts, 8).unwrap();
+        let shards = target_shards(&counts, 8, PREFERRED_SHARD_FILES).unwrap();
         assert_eq!(shards, vec![0..2, 2..3, 3..5, 5..6]);
         let mut pairs = std::collections::BTreeSet::new();
         for range in shards {
@@ -1218,18 +1232,24 @@ mod tests {
             }
         }
         assert_eq!(pairs.len(), counts.len() * (counts.len() - 1) / 2);
-        assert!(target_shards(&[9, 1], 8).is_none());
-        assert!(target_shards(&[8; MAX_SHARDS + 1], 8).is_none());
-        assert!(target_shards(&[], 8).unwrap().is_empty());
+        assert!(target_shards(&[9, 1], 8, PREFERRED_SHARD_FILES).is_none());
+        assert!(target_shards(&[8; MAX_SHARDS + 1], 8, PREFERRED_SHARD_FILES).is_none());
+        assert!(target_shards(&[], 8, PREFERRED_SHARD_FILES).unwrap().is_empty());
     }
 
     #[test]
     fn short_clip_libraries_prefer_document_isolation() {
         let counts = [32; 50];
-        let shards = target_shards(&counts, MAX_SAMPLES).unwrap();
+        let shards = target_shards(&counts, MAX_SAMPLES, PREFERRED_SHARD_FILES).unwrap();
         assert_eq!(shards, vec![0..16, 16..32, 32..48, 48..50]);
+        let sample_only = target_shards(&counts, MAX_SAMPLES, 0).unwrap();
+        assert_eq!(sample_only.len(), 1);
+        assert_eq!(sample_only[0], 0..50);
+        let smaller = target_shards(&counts, MAX_SAMPLES, 8).unwrap();
+        assert_eq!(smaller.len(), 7);
+        assert!(smaller.iter().all(|range| range.len() <= 8));
         let counts = vec![1; MAX_SHARDS * PREFERRED_SHARD_FILES + 1];
-        let shards = target_shards(&counts, MAX_SAMPLES).unwrap();
+        let shards = target_shards(&counts, MAX_SAMPLES, PREFERRED_SHARD_FILES).unwrap();
         assert_eq!(shards.len(), 1);
         assert_eq!(shards[0], 0..counts.len());
     }
@@ -1281,7 +1301,7 @@ mod tests {
     fn exact_inset_is_recovered_across_target_shards() {
         let (source, inset) = exact_inset_pair(0x1234_5678, "a.mp4", "b.mp4");
         let clips = [&source, &inset];
-        let shards = target_shards(&[20, 20], 20).unwrap();
+        let shards = target_shards(&[20, 20], 20, PREFERRED_SHARD_FILES).unwrap();
         assert_eq!(shards, vec![0..1, 1..2]);
         let stage = Stage::new("local shard regression", 3, None);
         let mut report = LocalReport::default();
@@ -1328,7 +1348,7 @@ mod tests {
             if reverse {
                 clips.reverse();
             }
-            let shards = target_shards(&[20; 8], 40).unwrap();
+            let shards = target_shards(&[20; 8], 40, PREFERRED_SHARD_FILES).unwrap();
             assert_eq!(shards.len(), 4);
             let work = shards.iter().map(|range| clips.len() - range.start).sum();
             let stage = Stage::new("mixed local shard regression", work, None);
