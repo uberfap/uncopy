@@ -180,13 +180,19 @@ pub fn propose_dense(source: &SpatialFrame, target: &SpatialFrame) -> DenseRepor
         }
         let model = pose.model(source, target);
         if value > -1.0 {
-            report.proposals.push(DenseProposal { model, score: value });
+            report.proposals.push(DenseProposal {
+                model,
+                score: value,
+            });
         }
     }
     report.proposals.sort_by(|a, b| b.score.total_cmp(&a.score));
     let mut distinct: Vec<DenseProposal> = Vec::new();
     for proposal in report.proposals.drain(..) {
-        if distinct.iter().all(|old| !near(old.model, proposal.model, source)) {
+        if distinct
+            .iter()
+            .all(|old| !near(old.model, proposal.model, source))
+        {
             distinct.push(proposal);
             if distinct.len() == RETURN {
                 break;
@@ -215,7 +221,9 @@ mod tests {
         let target = SpatialFrame::new(
             64,
             64,
-            (0..4096).map(|i| pixels[(63 - i % 64) * 64 + i / 64]).collect(),
+            (0..4096)
+                .map(|i| pixels[(63 - i % 64) * 64 + i / 64])
+                .collect(),
         )
         .unwrap();
         let report = propose_dense(&source, &target);
