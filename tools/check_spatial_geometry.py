@@ -37,6 +37,13 @@ def read(path, profile):
                 raise ValueError(f"{profile}: accepted control {key}")
             if profile == "dense" and row["case"] == "crop_rotate" and row["expected_native_verified"] != "1":
                 raise ValueError(f"{profile}: lost confirmed crop/rotation recovery {key}")
+            if profile == "dense" and row["case"] == "portrait_in_landscape" and row["expected_native_verified"] != "1":
+                raise ValueError(f"{profile}: lost confirmed portrait recovery {key}")
+            if profile == "sequence_dense" and expected_positive:
+                if row["expected_start_retained"] != "1":
+                    raise ValueError(f"{profile}: lost confirmed retrieval {key}")
+                if row["case"] != "combined_heavy" and row["expected_native_verified"] != "1":
+                    raise ValueError(f"{profile}: lost confirmed verification {key}")
             starts = split(row["candidate_starts"])
             if len(starts) != int(row["candidates"]) or len(set(starts)) != len(starts):
                 raise ValueError(f"{profile}: candidate count mismatch {key}")

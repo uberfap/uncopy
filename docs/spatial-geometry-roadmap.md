@@ -82,3 +82,39 @@ contains all 81 encoded raster rows and both 12-case video profiles.
 Retain the dense fallback as opt-in. The confirmed new raster and native
 crop/rotation recoveries are now regression gates. Additional pooled and
 full-sequence profiles and rectangular fixtures require separate validation.
+
+## Expanded transformed-video checkpoint
+
+[Spatial workflow 49151761402](https://github.com/uberfap/uncopy/actions/runs/49151761402)
+passed for `dd640c8`. Its [artifact](https://github.com/uberfap/uncopy/actions/runs/49151761402/artifacts/16691164862)
+contains four profiles over 14 positive and six negative generated encoded
+excerpts (two seeds). All accepted positive offsets were within the
+fixture's 125 ms tolerance; no negative control was accepted.
+
+| Profile | Retrieved / 14 | Verified / 14 | Accepted negative / 6 | Summed fixture wall (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 11 | 7 | 0 | 9.689 |
+| Pooled descriptors | 11 | 7 | 0 | 11.491 |
+| Dense fallback | 11 | 11 | 0 | 11.785 |
+| Full sequence + dense | 14 | 12 | 0 | 11.748 |
+
+| Positive case | Original verified / 2 | Sequence + dense verified / 2 |
+| --- | ---: | ---: |
+| Identity | 2 | 2 |
+| Rotate and resize | 2 | 2 |
+| Crop and rotate | 0 | 2 |
+| Rotate 180 degrees | 2 | 2 |
+| Portrait in landscape | 0 | 2 |
+| Off-center crop | 1 | 2 |
+| Heavy combined | 0 | 0 |
+
+The full-sequence profile recovers all three previously omitted starts,
+including both heavy combined cases. Those two still fail verification.
+The original and dense profiles share the shortlist; dense recovers both
+crop+rotation and both portrait embeddings without changing acceptance
+gates. The pooled profile demonstrates no additional recovery here.
+These are small, generated, five-second fixtures; timings are summed
+per-trial walls, not a large-library performance estimate. The new
+per-case gates preserve the confirmed retrieval and verification gains.
+Do not enable these research profiles as production defaults on this
+basis alone. Beta should prioritize integrated, tested production behavior.
