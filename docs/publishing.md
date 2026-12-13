@@ -128,3 +128,17 @@ at `76d0887d1bdd643ba255618be88793da906448a5`. Trusted Publishing completed for
 [Fresh Linux and Windows installs](https://github.com/uberfap/uncopy/actions/runs/49131811317)
 downloaded both alpha.6 packages and passed the version, help and exact-scan
 checks. Development continues separately in [PR #39](https://github.com/uberfap/uncopy/pull/39).
+
+## Alpha.7 release checkpoint
+
+The [alpha.7 prerelease](https://github.com/uberfap/uncopy/releases/tag/v0.6.0-alpha.7)
+was published on 2026-12-13 at `f56868dcd6ee779b116243a3f240ce3fddfb6ad3`.
+All nine [release jobs](https://github.com/uberfap/uncopy/actions/runs/49136135884)
+succeeded. Trusted Publishing completed for
+[core](https://github.com/uberfap/uncopy/actions/runs/49137063223) and
+[CLI](https://github.com/uberfap/uncopy/actions/runs/49137078510), in that order.
+The [registry installation matrix](https://github.com/uberfap/uncopy/actions/runs/49137875051)
+downloaded both alpha.7 crates on Linux and Windows and passed the installed
+CLI version, help and exact-duplicate scan checks. The published installation
+examples now use alpha.7. Experimental spatial storage and library retrieval
+remain Rust APIs and repository examples, not production CLI defaults.
