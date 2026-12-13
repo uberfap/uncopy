@@ -5,7 +5,7 @@ use std::{fs::File, io::Read, path::Path};
 
 const MAX_REPORT_BYTES: u64 = 64 * 1024 * 1024;
 
-pub fn load(path: &Path) -> Result<Value, String> {
+pub fn load(path: &Path) -> Result<(Value, String), String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let metadata = file.metadata().map_err(|e| e.to_string())?;
     if !metadata.is_file() || metadata.len() > MAX_REPORT_BYTES {
@@ -25,7 +25,7 @@ pub fn load(path: &Path) -> Result<Value, String> {
     {
         return Err("Unsupported unified pair report format or version.".into());
     }
-    Ok(value)
+    Ok((value, blake3::hash(&bytes).to_hex().to_string()))
 }
 
 /// Only called with a path explicitly chosen by the user. A returned path
@@ -99,7 +99,13 @@ mod tests {
             "right": {"path": "unavailable-right.mp4"},
         });
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-        assert_eq!(load(&path).unwrap(), value);
+        let (loaded, key) = load(&path).unwrap();
+        assert_eq!(loaded, value);
+        let moved = dir.path().join("moved.json");
+        fs::copy(&path, &moved).unwrap();
+        assert_eq!(load(&moved).unwrap().1, key);
+        fs::write(&moved, format!("{} ", value)).unwrap();
+        assert_ne!(load(&moved).unwrap().1, key);
         fs::write(&path, b"{\"schema_version\":2}").unwrap();
         assert!(load(&path).is_err());
     }

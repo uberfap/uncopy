@@ -78,8 +78,22 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
     .map_err(|e| e.to_string())?
 }
 
+#[derive(Serialize)]
+struct OpenedPair {
+    report: Value,
+    key: String,
+    saved: Option<sessions::Stored>,
+}
+
+fn pair_session_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|p| p.join("pair-reviews-v1"))
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
-async fn open_pair_report() -> Result<Option<Value>, String> {
+async fn open_pair_report(app: tauri::AppHandle) -> Result<Option<OpenedPair>, String> {
     let Some(file) = rfd::AsyncFileDialog::new()
         .add_filter("Unified pair evidence", &["json"])
         .pick_file()
@@ -87,7 +101,28 @@ async fn open_pair_report() -> Result<Option<Value>, String> {
     else {
         return Ok(None);
     };
-    tauri::async_runtime::spawn_blocking(move || pair_import::load(file.path()).map(Some))
+    let root = pair_session_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (report, key) = pair_import::load(file.path())?;
+        let saved = sessions::read(&root, &key)?;
+        Ok(Some(OpenedPair { report, key, saved }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn save_pair_review(
+    app: tauri::AppHandle,
+    key: String,
+    revision: u64,
+    data: Value,
+) -> Result<u64, String> {
+    if data["schema"].as_u64() != Some(1) || data["report_hash"].as_str() != Some(key.as_str()) {
+        return Err("Pair review identity mismatch.".into());
+    }
+    let root = pair_session_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || sessions::save(&root, &key, revision, data))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -320,6 +355,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             open_report,
             open_pair_report,
+            save_pair_review,
             locate_pair_source,
             revalidate_pair_source,
             preview,

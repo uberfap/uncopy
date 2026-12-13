@@ -41,3 +41,13 @@ with the desktop TypeScript consumer. This tests schema interoperability
 rather than relying only on hand-built mock objects. Directional coverage
 references must account for each full original record, not merely point
 to a valid index.
+
+Unified pair decisions and notes now save automatically in a separate
+pair-reviews-v1 namespace, bound to the BLAKE3 hash of the exact JSON
+bytes rather than the report path. Original noncontiguous record indices
+are validated on restore. Moving an unchanged report preserves reviews;
+regenerating or reformatting it requires a new review. Revision checks
+prevent concurrent overwrite, failed saves block closing, and no-clobber
+export preserves notes before an explicit discard. Manual annotations do
+not change engine evidence. Portable import/migration across regenerated
+reports remains pending.

@@ -18,7 +18,12 @@
   import Frames from "./Frames.svelte";
   import PairWorkspace from "./PairWorkspace.svelte";
   import { parsePairView, type PairView } from "./pair-report";
+  import { emptyPairReview, validatePairReview, editPairReview, type PairReview, type PairDecision } from "./pair-reviews";
   let pairView = $state.raw<PairView>();
+  let pairReview = $state.raw<PairReview>();
+  let pairRevision = $state(0), pairSaving = $state(false), pairDirty = $state(false);
+  let pairExported = $state(false);
+  type OpenedPair = {report:unknown;key:string;saved:{revision:number;data:unknown}|null};
   import { loadVerification, type Verification } from "./verification";
   import VerificationPanel from "./VerificationPanel.svelte";
   import { nameOf, clock, sessionKey, type Report } from "./report";
@@ -90,7 +95,7 @@
     let dispose: (() => void) | undefined;
     let stopped = false;
     getCurrentWindow().onCloseRequested(event => {
-      if (saving || dirty || loading || discardPending) {
+      if (saving || dirty || loading || discardPending || pairSaving || pairDirty) {
         event.preventDefault();
         error = saving || loading ? "Finish the current operation before closing." : "Unsaved review changes. Retry saving or export them before closing.";
       }
@@ -145,13 +150,67 @@
       saving = false;
     }
   }
+  async function persistPair() {
+    if (pairSaving || !pairReview || !pairDirty) return;
+    pairSaving = true;
+    try {
+      while (pairDirty && pairReview) {
+        const data = pairReview;
+        pairDirty = false;
+        try {
+          pairRevision = await invoke<number>("save_pair_review", {key:data.report_hash,revision:pairRevision,data});
+          error = "";
+        } catch (e) {
+          pairDirty = true;
+          error = "Pair review not saved: "+String(e);
+          break;
+        }
+      }
+    } finally { pairSaving = false; }
+  }
+  function changePair(i: number, patch: PairDecision) {
+    if (!pairView || !pairReview || loading) return;
+    try {
+      pairReview = editPairReview(pairReview,pairView,i,patch);
+      pairDirty = true;
+      pairExported = false;
+      void persistPair();
+    } catch (e) { error = String(e); }
+  }
+  async function exportPair() {
+    if (!pairReview || pairSaving || loading) return;
+    const data = pairReview;
+    loading = true;
+    try {
+      if (await invoke<boolean>("export_reviews",{data}) && data===pairReview) pairExported = true;
+    } catch (e) { error = String(e); }
+    finally { loading = false; }
+  }
+  function closePair() {
+    if (loading || pairSaving || pairDirty) return;
+    pairView = undefined;
+    pairReview = undefined;
+    error = "";
+  }
+  function discardExportedPair() {
+    if (!pairExported || pairSaving || loading) return;
+    pairDirty = false;
+    closePair();
+  }
   async function openPair() {
-    if (loading || saving || dirty || importPending || discardPending) return;
+    if (loading || saving || dirty || importPending || discardPending || pairSaving || pairDirty) return;
     loading = true;
     error = "";
     try {
-      const raw = await invoke<unknown>("open_pair_report");
-      if (raw !== null) pairView = parsePairView(raw);
+      const raw = await invoke<OpenedPair | null>("open_pair_report");
+      if (raw === null) return;
+      const view = parsePairView(raw.report);
+      const review = raw.saved ? validatePairReview(raw.saved.data,raw.key,view) : emptyPairReview(raw.key);
+      pairRevision = raw.saved?.revision ?? 0;
+      pairReview = review;
+      pairView = view;
+      pairDirty = false;
+      pairExported = false;
     } catch (e) {
       error = String(e);
     } finally {
@@ -294,8 +353,8 @@
 </script>
 
 <div class="window" class:dark>
-  {#if pairView}
-    <PairWorkspace view={pairView} {dark} {error} {loading} onopen={openPair} onclose={() => { pairView = undefined; error = ""; }} ontheme={toggleAppearance}/>
+  {#if pairView && pairReview}
+    <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance}/>
   {:else}
   {#if sidebar}
     <aside>

@@ -5,13 +5,18 @@
   import Frames from "./Frames.svelte";
   import { bindPlayback } from "./pair-report";
   import type { PairView, PairCoverage, PairSide, VisualCandidate } from "./pair-report";
+  import type { PairReview, PairDecision, PairVerdict } from "./pair-reviews";
 
-  let { view, dark, error, loading, onopen, onclose, ontheme }: {
+  let { view, review, dark, error, loading, reviewSaving, reviewDirty, reviewExported, onreview, onretry, onexport, ondiscard, onopen, onclose, ontheme }: {
     view: PairView; dark: boolean; error: string; loading: boolean;
+    review:PairReview; reviewSaving:boolean; reviewDirty:boolean; reviewExported:boolean;
+    onreview:(i:number,patch:PairDecision)=>void; onretry:()=>void; onexport:()=>void; ondiscard:()=>void;
     onopen: () => void; onclose: () => void; ontheme: () => void;
   } = $props();
   let located = $state<Partial<Record<PairSide,string>>>({});
   let locating = $state<PairSide | null>(null);
+  let confirmDiscard = $state(false);
+  const verdictLabels: Record<PairVerdict,string> = {confirmed:"Confirm match",uncertain:"Uncertain",false_positive:"False positive"};
   let locateError = $state("");
   let viewerMatch = $state.raw<Match>();
   let checking = $state(false);
@@ -96,14 +101,23 @@
 
 <main class="pair-workspace">
   <header class="pair-toolbar">
-    <button onclick={onclose} disabled={loading || locating !== null || checking}><ArrowLeft size={17}/> Library review</button>
+    <button onclick={onclose} disabled={loading || locating !== null || checking || reviewSaving || reviewDirty}><ArrowLeft size={17}/> Library review</button>
     <div class="spacer"></div>
     <span class="mode"><Layers size={15}/> Pair evidence</span>
     <div class="spacer"></div>
-    <button onclick={onopen} disabled={loading || locating !== null || checking}><FolderOpen size={17}/> {loading ? "Opening…" : "Open pair"}</button>
+    <button onclick={onopen} disabled={loading || locating !== null || checking || reviewSaving || reviewDirty}><FolderOpen size={17}/> {loading ? "Opening…" : "Open pair"}</button>
     <button title="Toggle appearance" onclick={ontheme}>{#if dark}<Sun size={18}/>{:else}<Moon size={18}/>{/if}</button>
   </header>
   {#if error}<p role="alert">{error}</p>{/if}
+  <div class="session-status" role="status">
+    {Object.values(review.decisions).filter(d=>d.verdict).length} reviewed · {reviewSaving ? "Saving…" : reviewDirty ? "Unsaved changes" : "Reviews saved locally"}
+    {#if reviewDirty && !reviewSaving}<button onclick={onretry}>Retry save</button>{/if}
+    <button disabled={reviewSaving || loading} onclick={onexport}>Export review</button>
+    {#if reviewDirty && reviewExported && !reviewSaving}
+      <button onclick={() => confirmDiscard=true}>Discard exported changes</button>
+      {#if confirmDiscard}<button onclick={ondiscard}>Confirm discard &amp; close</button><button onclick={() => confirmDiscard=false}>Cancel</button>{/if}
+    {/if}
+  </div>
   <article class="pair-content">
     <div class="eyebrow">UNCOPY / COMPARISON</div>
     <h1>Shared content</h1>
@@ -168,6 +182,13 @@
           {#if current.swapped}<small>Geometry shown in original report direction (right → left).</small>{/if}
           <button class="primary" disabled={!located.left || !located.right || checking || locating!==null || loading} onclick={startViewer}>{checking ? "Revalidating sources…" : viewerMatch ? "Reload comparison" : "Compare synchronized media"}</button>
           {#if !located.left || !located.right}<small>Locate both sources before opening playback.</small>{/if}
+          <div class="review-actions">
+            {#each (["false_positive","uncertain","confirmed"] as const) as verdict}
+              <button class:active={review.decisions[current.index]?.verdict===verdict} aria-pressed={review.decisions[current.index]?.verdict===verdict} disabled={loading} onclick={() => onreview(current!.index,{verdict:review.decisions[current!.index]?.verdict===verdict ? undefined : verdict})}>{verdictLabels[verdict]}</button>
+            {/each}
+          </div>
+          <textarea aria-label="Alignment review note" placeholder="Add a review note…" maxlength="8192" rows="2" value={review.decisions[current.index]?.note ?? ""} disabled={loading} oninput={e=>onreview(current!.index,{note:e.currentTarget.value})}></textarea>
+          <small class="note">Manual decisions annotate the original evidence; they do not change coverage or authorize deletion.</small>
         </div>
       {/if}
       {#if viewerMatch}
@@ -177,7 +198,7 @@
       <div class="candidate-list">
         {#each visible as c (c.index)}
           <button class="candidate" class:active={selected===c.index} aria-pressed={selected===c.index} disabled={checking} onclick={() => {viewerMatch=undefined;selected=c.index;}}>
-            <span class="index">#{c.index}</span><span>{clock(c.left[0])} – {clock(c.left[1])}</span><span>↔</span><span>{clock(c.right[0])} – {clock(c.right[1])}</span><small>{c.originalTransform}</small>
+            <span class="index">#{c.index}{review.decisions[c.index]?.verdict ? " ✓" : ""}</span><span>{clock(c.left[0])} – {clock(c.left[1])}</span><span>↔</span><span>{clock(c.right[0])} – {clock(c.right[1])}</span><small>{c.originalTransform}</small>
           </button>
         {:else}<div class="no-extent">No alignments in this category.</div>{/each}
       </div>
@@ -253,6 +274,9 @@
   .selection { background:var(--side); padding:14px; border-radius:11px; display:grid; gap:7px; }
   .selection-times { display:flex; flex-wrap:wrap; align-items:center; gap:12px; font-variant-numeric:tabular-nums; }
   .selection-times strong { font-size:18px; }
+  .review-actions { display:flex; flex-wrap:wrap; gap:5px; }
+  .review-actions button { background:var(--bg); border:1px solid var(--line); }
+  .review-actions button.active { background:var(--tint); }
   .viewer-heading { display:flex; align-items:center; justify-content:space-between; gap:10px; }
   .viewer-heading small { white-space:normal; }
   .candidate-list { display:flex; flex-direction:column; gap:3px; }
