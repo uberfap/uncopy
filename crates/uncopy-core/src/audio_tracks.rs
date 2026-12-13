@@ -53,6 +53,72 @@ pub struct Report {
     pub matches: Vec<Match>,
 }
 
+/// Directional findings describe only the tested decoded representation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Finding {
+    EqualSamples(Vec<(u32, Equality)>),
+    /// Every other audio stream was decoded but none had equal sample
+    /// evidence. Not a claim of unique content or actual track loss.
+    NoEqualSamplesReported,
+    /// The other inventory reports no audio stream.
+    NoAudioStreamReported,
+    /// This stream was not decoded, or some potential counterpart was not.
+    Incomplete,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DirectionalFinding {
+    pub index: u32,
+    pub finding: Finding,
+}
+
+impl Report {
+    pub fn left_findings(&self) -> Vec<DirectionalFinding> {
+        findings(&self.left, &self.right)
+    }
+
+    pub fn right_findings(&self) -> Vec<DirectionalFinding> {
+        findings(&self.right, &self.left)
+    }
+}
+
+fn findings(own: &[Track], other: &[Track]) -> Vec<DirectionalFinding> {
+    let complete = other
+        .iter()
+        .all(|track| matches!(track.outcome, Outcome::Decoded(_)));
+    own.iter()
+        .map(|track| {
+            let finding = if let Outcome::Decoded(samples) = &track.outcome {
+                let equal: Vec<_> = other
+                    .iter()
+                    .filter_map(|candidate| {
+                        if let Outcome::Decoded(decoded) = &candidate.outcome {
+                            equality(samples, decoded).map(|kind| (candidate.index, kind))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if !equal.is_empty() {
+                    Finding::EqualSamples(equal)
+                } else if other.is_empty() {
+                    Finding::NoAudioStreamReported
+                } else if complete {
+                    Finding::NoEqualSamplesReported
+                } else {
+                    Finding::Incomplete
+                }
+            } else {
+                Finding::Incomplete
+            };
+            DirectionalFinding {
+                index: track.index,
+                finding,
+            }
+        })
+        .collect()
+}
+
 fn fingerprint(stream: &Stream, inventory: &Inventory) -> Outcome {
     let (Some(sample_rate), Some(channels)) = (stream.sample_rate, stream.channels) else {
         return Outcome::UnsupportedMetadata;
@@ -193,5 +259,43 @@ mod tests {
         assert_eq!(result.len(), 2);
         assert_eq!((result[0].left_index, result[0].right_index), (1, 8));
         assert_eq!((result[1].left_index, result[1].right_index), (3, 8));
+    }
+
+    #[test]
+    fn directional_findings_distinguish_missing_equal_samples_from_incomplete_search() {
+        let own = [Track {
+            index: 1,
+            outcome: Outcome::Decoded(decoded()),
+        }];
+        let mut different = decoded();
+        different.sha256 = "different".into();
+        let other = [Track {
+            index: 8,
+            outcome: Outcome::Decoded(different),
+        }];
+        assert_eq!(
+            findings(&own, &other)[0].finding,
+            Finding::NoEqualSamplesReported
+        );
+        assert_eq!(
+            findings(&own, &[])[0].finding,
+            Finding::NoAudioStreamReported
+        );
+        let skipped = Track {
+            index: 9,
+            outcome: Outcome::BudgetSkipped,
+        };
+        assert_eq!(
+            findings(&own, &[other[0].clone(), skipped.clone()])[0].finding,
+            Finding::Incomplete
+        );
+        let equal = Track {
+            index: 10,
+            outcome: Outcome::Decoded(decoded()),
+        };
+        assert_eq!(
+            findings(&own, &[equal, skipped])[0].finding,
+            Finding::EqualSamples(vec![(10, Equality::SamplesAndReportedLayout)])
+        );
     }
 }
