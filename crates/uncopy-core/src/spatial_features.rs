@@ -6,6 +6,7 @@ pub mod correspondence;
 pub mod discovery;
 pub mod native_refinement;
 mod retrieval;
+pub mod sketches;
 pub mod temporal;
 pub mod timestamps;
 pub mod verification;
