@@ -1,11 +1,11 @@
 //! A bounded two-profile frame-pair cascade. Not a video interval matcher.
 use super::{
-    SpatialFrame,
+    SpatialFeature, SpatialFrame,
     correspondence::{GeometryProposal, correspond, estimate_similarity},
     extract_oriented_spatial_features, extract_spatial_features,
     verification::{PixelCheck, verify_similarity},
 };
-use std::io;
+use std::{cell::OnceCell, io};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameProfile {
@@ -28,25 +28,56 @@ pub struct FrameComparison {
     pub result: Option<FrameMatch>,
 }
 
+// Prepared descriptors remain private to bounded frame and window searches.
+// A rejected upright comparison does not repeatedly extract the same
+// oriented features when a later offset references the same sample.
+pub(super) struct PreparedFrame<'a> {
+    frame: &'a SpatialFrame,
+    upright: OnceCell<Vec<SpatialFeature>>,
+    oriented: OnceCell<Vec<SpatialFeature>>,
+}
+
+impl<'a> PreparedFrame<'a> {
+    pub(super) fn new(frame: &'a SpatialFrame) -> Self {
+        Self {
+            frame,
+            upright: OnceCell::new(),
+            oriented: OnceCell::new(),
+        }
+    }
+
+    fn features(&self, profile: FrameProfile) -> &[SpatialFeature] {
+        match profile {
+            FrameProfile::Upright => self.upright.get_or_init(|| extract_spatial_features(self.frame)),
+            FrameProfile::GradientOriented => self
+                .oriented
+                .get_or_init(|| extract_oriented_spatial_features(self.frame)),
+        }
+    }
+}
+
 /// Test the cheaper upright descriptors first. If geometry is absent or
 /// fails pixel checks, try gradient-oriented extraction once. Stop only
 /// after a passing pixel check. No exhaustive library search is performed.
 pub fn compare_frames(left: &SpatialFrame, right: &SpatialFrame) -> io::Result<FrameComparison> {
+    compare_prepared(&PreparedFrame::new(left), &PreparedFrame::new(right))
+}
+
+pub(super) fn compare_prepared(
+    left: &PreparedFrame<'_>,
+    right: &PreparedFrame<'_>,
+) -> io::Result<FrameComparison> {
     for (index, profile) in [FrameProfile::Upright, FrameProfile::GradientOriented]
         .into_iter()
         .enumerate()
     {
-        let extract = match profile {
-            FrameProfile::Upright => extract_spatial_features,
-            FrameProfile::GradientOriented => extract_oriented_spatial_features,
-        };
-        let a = extract(left);
-        let b = extract(right);
-        let matches = correspond(&a, &b)?;
-        let Some(geometry) = estimate_similarity(&a, &b, &matches)? else {
+        let a = left.features(profile);
+        let b = right.features(profile);
+        let matches = correspond(a, b)?;
+        let Some(geometry) = estimate_similarity(a, b, &matches)? else {
             continue;
         };
-        let pixels = verify_similarity(left, right, geometry.transform)?;
+        let pixels = verify_similarity(left.frame, right.frame, geometry.transform)?;
         if pixels.accepted {
             return Ok(FrameComparison {
                 attempts: index + 1,
