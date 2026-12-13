@@ -321,7 +321,6 @@ pub fn refine_native_identity(
     }))
 }
 
-
 /// Refine a known approximate offset under a caller-supplied fixed spatial
 /// similarity. Unlike exact-raster voting, this allows encoding changes.
 #[derive(Clone, Debug, PartialEq)]
@@ -364,7 +363,9 @@ pub fn refine_native_similarity(
         || !model.tx.is_finite()
         || !model.ty.is_finite()
     {
-        return Err(io::Error::other("invalid native similarity refinement input"));
+        return Err(io::Error::other(
+            "invalid native similarity refinement input",
+        ));
     }
 
     let times: Vec<_> = target.iter().map(TimestampedFrame::seconds).collect();
@@ -378,9 +379,7 @@ pub fn refine_native_similarity(
             let next = times.partition_point(|&time| time < expected);
             let index = if next == 0 {
                 0
-            } else if next == times.len()
-                || expected - times[next - 1] <= times[next] - expected
-            {
+            } else if next == times.len() || expected - times[next - 1] <= times[next] - expected {
                 next - 1
             } else {
                 next

@@ -311,3 +311,30 @@ query span (up to 256 frames); reduce query count if high frame rate
 makes the target window too short. No production matching or caching
 changes. A generated initial-gap fixture tests offset recovery and
 rejection of wrong or ambiguous offsets.
+
+### Fixed-geometry native refinement without exact equality
+
+The exact identity reference recovered all 80 sampled raster pairs in
+four local windows of a natural-media pair, with a consistent normalized
+PTS offset and zero contradictory motion checks. All four passed the
+strict verifier, including a query with an initial video timestamp gap.
+This is one known pair, not a population-wide accuracy estimate.
+
+The separate `refine_native_similarity` experiment accepts a supplied
+left-to-right raster similarity. It sweeps a bounded 1 ms offset grid
+within ±125 ms, pairs by nearest native timestamps with no reuse and
+at most 50 ms residual, deduplicates assignments and caches pixel checks.
+Every aligned frame and strict temporal verification must pass.
+Report the number of distinct, pixel-passing and strict-passing
+assignments; rank accepted assignments by mean pixel correlation and
+timing residual. Multiple passing assignments are not a unique alignment.
+The reported offset is a grid estimate, unlike exact identity voting.
+This does not estimate geometry or arbitrary playback rates and is not
+a global search, automatic fallback or production confidence score.
+
+Append `--similarity A B TX TY` to `spatial_pts_refine`, where the map is
+`x' = A*x - B*y + TX, y' = B*x + A*y + TY` in decoded raster pixels.
+Use `--similarity 1 0 0 0` for unchanged geometry after re-encoding.
+Synthetic translated/brightness-adjusted changing rasters, frozen
+controls, wrong offset and incorrect geometry are covered by regression
+tests. No private media or paths are stored in the repository.

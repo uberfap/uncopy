@@ -46,7 +46,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let report = refine_native_similarity(&left, &right, offset, model)?;
         println!(
             "similarity_refinement: distinct_alignments={} pixel_passing={} strict_passing={}",
-            report.distinct_alignments, report.pixel_passing_alignments, report.strict_passing_alignments
+            report.distinct_alignments,
+            report.pixel_passing_alignments,
+            report.strict_passing_alignments
         );
         let Some(result) = report.best else {
             println!("similarity_refinement_found=false");

@@ -574,9 +574,7 @@ fn refine_native_identity_preserves_initial_gap_and_rejects_wrong_offset() {
 
 #[test]
 fn refine_native_similarity_recovers_translated_nonidentical_rasters() {
-    use uncopy_core::spatial_features::timestamps::{
-        TimestampedFrame, refine_native_similarity,
-    };
+    use uncopy_core::spatial_features::timestamps::{TimestampedFrame, refine_native_similarity};
     let frame = |pts, frame| TimestampedFrame {
         pts,
         time_base_num: 1,
@@ -588,9 +586,15 @@ fn refine_native_similarity_recovers_translated_nonidentical_rasters() {
         .collect();
     let mut target = Vec::new();
     for (i, q) in query.iter().enumerate() {
-        target.push(frame(q.pts + 549_022 - 33, shifted(&texture(9000 + i as u32))));
+        target.push(frame(
+            q.pts + 549_022 - 33,
+            shifted(&texture(9000 + i as u32)),
+        ));
         target.push(frame(q.pts + 549_022, shifted(&q.frame)));
-        target.push(frame(q.pts + 549_022 + 33, shifted(&texture(10000 + i as u32))));
+        target.push(frame(
+            q.pts + 549_022 + 33,
+            shifted(&texture(10000 + i as u32)),
+        ));
     }
     let report = refine_native_similarity(&query, &target, 549.0, MODEL).unwrap();
     let best = report.best.unwrap();
@@ -598,12 +602,31 @@ fn refine_native_similarity_recovers_translated_nonidentical_rasters() {
     assert_eq!(report.strict_passing_alignments, 1);
     assert!((best.offset_seconds - 549.022).abs() < 1e-8);
     assert!(best.max_time_error_seconds < 1e-8);
-    assert_eq!(best.paired_target_indices, vec![1, 4, 7, 10, 13, 16, 19, 22]);
-    assert!(refine_native_similarity(&query, &target, 548.0, MODEL).unwrap().best.is_none());
-    assert!(refine_native_similarity(&query, &target, 549.0, IDENTITY).unwrap().best.is_none());
+    assert_eq!(
+        best.paired_target_indices,
+        vec![1, 4, 7, 10, 13, 16, 19, 22]
+    );
+    assert!(
+        refine_native_similarity(&query, &target, 548.0, MODEL)
+            .unwrap()
+            .best
+            .is_none()
+    );
+    assert!(
+        refine_native_similarity(&query, &target, 549.0, IDENTITY)
+            .unwrap()
+            .best
+            .is_none()
+    );
 
-    let frozen_query: Vec<_> = query.iter().map(|q| frame(q.pts, query[0].frame.clone())).collect();
-    let frozen_target: Vec<_> = target.iter().map(|t| frame(t.pts, shifted(&query[0].frame))).collect();
+    let frozen_query: Vec<_> = query
+        .iter()
+        .map(|q| frame(q.pts, query[0].frame.clone()))
+        .collect();
+    let frozen_target: Vec<_> = target
+        .iter()
+        .map(|t| frame(t.pts, shifted(&query[0].frame)))
+        .collect();
     let negative = refine_native_similarity(&frozen_query, &frozen_target, 549.0, MODEL).unwrap();
     assert!(negative.pixel_passing_alignments > 0);
     assert!(negative.best.is_none());
