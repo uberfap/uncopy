@@ -118,7 +118,11 @@ async fn revalidate_pair_source(
     expected_bytes: u64,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        pair_import::verify_source(PathBuf::from(path).as_path(), &expected_hash, expected_bytes)
+        pair_import::verify_source(
+            PathBuf::from(path).as_path(),
+            &expected_hash,
+            expected_bytes,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
