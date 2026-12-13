@@ -1234,7 +1234,11 @@ mod tests {
         assert_eq!(pairs.len(), counts.len() * (counts.len() - 1) / 2);
         assert!(target_shards(&[9, 1], 8, PREFERRED_SHARD_FILES).is_none());
         assert!(target_shards(&[8; MAX_SHARDS + 1], 8, PREFERRED_SHARD_FILES).is_none());
-        assert!(target_shards(&[], 8, PREFERRED_SHARD_FILES).unwrap().is_empty());
+        assert!(
+            target_shards(&[], 8, PREFERRED_SHARD_FILES)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
