@@ -268,7 +268,7 @@ impl<W: Write> Write for DigestWriter<W> {
 // Schema 1 uses Unicode strings as file identities. A lossy conversion can
 // point a reviewer at a different, real filename, even without a duplicate
 // string in the report. Validate every path before creating the destination.
-fn validate_report_paths(report: &ExcerptReport) -> io::Result<()> {
+pub(super) fn validate_report_paths(report: &ExcerptReport) -> io::Result<()> {
     let paths = report
         .video_durations
         .keys()
@@ -391,7 +391,7 @@ fn independent_matches<'a>(
     Ok(())
 }
 
-fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> {
+pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> {
     writeln!(
         out,
         "{{\"schema_version\":1,\"uncopy_version\":{},\"sampling_hz\":{},\"visual_evidence_only\":true,\"paths_may_be_lossy\":false,",
@@ -687,7 +687,7 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
     )
 }
 
-pub(super) fn export_audio(path: &Path, report: &uncopy_core::AudioSearchReport) -> io::Result<()> {
+fn validate_audio_paths(report: &uncopy_core::AudioSearchReport) -> io::Result<()> {
     for source in report
         .matches
         .iter()
@@ -701,8 +701,20 @@ pub(super) fn export_audio(path: &Path, report: &uncopy_core::AudioSearchReport)
             ));
         }
     }
+    Ok(())
+}
+
+pub(super) fn export_audio(path: &Path, report: &uncopy_core::AudioSearchReport) -> io::Result<()> {
+    validate_audio_paths(report)?;
     let file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    let mut out = BufWriter::new(file);
+    write_audio_report(&mut BufWriter::new(file), report)
+}
+
+pub(super) fn write_audio_report(
+    out: &mut impl Write,
+    report: &uncopy_core::AudioSearchReport,
+) -> io::Result<()> {
+    validate_audio_paths(report)?;
     writeln!(
         out,
         "{{\"schema_version\":1,\"audio_evidence_only\":true,\"time_origin\":\"decoded_pcm\",\"uncopy_version\":{},\"decoded_files\":{},\"fingerprint_frames\":{},\"indexed_landmarks\":{},\"suppressed_lookups\":{},\"suppressed_offsets\":{},\"suppressed_hypotheses\":{},\"matching\":{{\"signal_aware\":{},\"recover_frequent_keys\":{},\"consolidate\":{},\"min_duration_seconds\":{},\"recovered_lookups\":{},\"filtered_short_matches\":{},\"redundant_matches\":{}}},\"performance\":{{\"decode_workers\":{},\"verification_workers\":{},\"cache_setup_ms\":{},\"discovery_ms\":{},\"decode_ms\":{},\"index_ms\":{},\"search_ms\":{},\"verification_ms\":{},\"fingerprint_capacity_bytes\":{},\"index_capacity_bytes\":{},\"lookup_capacity_bytes\":{},\"peak_query_offsets\":{},\"verified_hypotheses\":{}}},\"cache\":{{\"validation\":{},\"inventory_hits\":{},\"inventory_writes\":{},\"hits\":{},\"misses\":{},\"writes\":{},\"warnings\":{},\"decode_attempts\":{},\"source_hashes\":{},\"source_bytes_hashed\":{},\"worker_us\":{},\"inventory_read_us\":{},\"fingerprint_read_us\":{},\"source_hash_us\":{}}},\"matches\":[",

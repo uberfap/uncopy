@@ -54,6 +54,8 @@ pub struct Analysis {
     right: PathBuf,
     left_digest: [u8; 32],
     right_digest: [u8; 32],
+    byte_lengths: (u64, u64),
+    audio_track_limit: Option<usize>,
     exact: Option<ScanReport>,
     visual: Option<ExcerptReport>,
     audio: Option<AudioSearchReport>,
@@ -74,6 +76,14 @@ impl Analysis {
 
     pub fn digests(&self) -> ([u8; 32], [u8; 32]) {
         (self.left_digest, self.right_digest)
+    }
+
+    pub fn byte_lengths(&self) -> (u64, u64) {
+        self.byte_lengths
+    }
+
+    pub fn audio_track_limit(&self) -> Option<usize> {
+        self.audio_track_limit
     }
 
     pub fn exact(&self) -> Option<&ScanReport> {
@@ -186,6 +196,8 @@ pub fn analyze(left: &Path, right: &Path, options: Options<'_>) -> io::Result<An
         right,
         left_digest: before_left.hash_key(),
         right_digest: before_right.hash_key(),
+        byte_lengths: (before_left.byte_len(), before_right.byte_len()),
+        audio_track_limit: options.audio_track_limit,
         exact,
         visual,
         audio,
