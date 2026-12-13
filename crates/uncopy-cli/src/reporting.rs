@@ -306,17 +306,22 @@ pub(super) fn export(path: &Path, report: &ExcerptReport) -> io::Result<String> 
     Ok(out.hash.finalize().to_hex().to_string())
 }
 
+enum Independent<'a> {
+    Reverse(&'a IntervalMatch),
+    Rotation(&'a uncopy_core::RotationMatch),
+    Local(&'a IntervalMatch),
+}
+
 fn independent_matches<'a>(
     out: &mut impl Write,
-    ranked: bool,
-    matches: impl Iterator<
-        Item = (
-            &'a uncopy_core::IntervalMatch,
-            Option<&'a uncopy_core::RotationMatch>,
-        ),
-    >,
+    matches: impl Iterator<Item = Independent<'a>>,
 ) -> io::Result<()> {
-    for (i, (m, rotation)) in matches.enumerate() {
+    for (i, hit) in matches.enumerate() {
+        let m = match hit {
+            Independent::Reverse(m) | Independent::Local(m) => m,
+            Independent::Rotation(r) => &r.alignment,
+        };
+        let ranked = !matches!(hit, Independent::Reverse(_));
         if i > 0 {
             write!(out, ",")?;
         }
@@ -324,7 +329,20 @@ fn independent_matches<'a>(
         if ranked {
             write!(out, "\"ambiguous\":{},", m.ambiguous)?;
         }
-        if let Some(hit) = rotation {
+        if matches!(hit, Independent::Local(_)) {
+            write!(
+                out,
+                "\"motion\":{{\"transitions\":{},\"mean_change\":{},\"relative_error\":{},\"half_second\":{},\"one_second\":{}}},",
+                m.motion.transitions,
+                number(m.motion.mean_change),
+                m.motion
+                    .relative_error
+                    .map_or_else(|| "null".to_owned(), number),
+                scale_json(m.motion.half_second),
+                scale_json(m.motion.one_second)
+            )?;
+        }
+        if let Independent::Rotation(hit) = hit {
             write!(
                 out,
                 "\"clockwise_degrees\":{},\"estimated_aspect\":{},",
@@ -337,7 +355,7 @@ fn independent_matches<'a>(
             "\"left\":{},\"right\":{},\"transform\":{},\"spatial_match\":{},\"sampling_hz\":{},\"rate\":{},\"offset_seconds\":{},\"left_interval\":{},\"right_interval\":{},\"left_region\":{},\"right_region\":{},\"mean_rgb_error\":{},\"review\":{{\"score\":{}{}}},\"aligned_positions\":[",
             json_path(&m.left),
             json_path(&m.right),
-            if rotation.is_some() {
+            if matches!(hit, Independent::Rotation(_)) {
                 quoted("FixedRotation")
             } else {
                 quoted(&format!("{:?}", m.transform))
@@ -523,7 +541,7 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
             reverse.suppressed_hypotheses,
             number(reverse.elapsed.as_secs_f64())
         )?;
-        independent_matches(out, false, reverse.matches.iter().map(|m| (m, None)))?;
+        independent_matches(out, reverse.matches.iter().map(Independent::Reverse))?;
     }
     if let Some(r) = &report.rotation {
         write!(
@@ -535,11 +553,7 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
             r.suppressed_fits,
             number(r.elapsed.as_secs_f64())
         )?;
-        independent_matches(
-            out,
-            true,
-            r.matches.iter().map(|hit| (&hit.alignment, Some(hit))),
-        )?;
+        independent_matches(out, r.matches.iter().map(Independent::Rotation))?;
     }
     if let Some(r) = &report.local {
         write!(
@@ -551,7 +565,7 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
             r.suppressed_fits,
             number(r.elapsed.as_secs_f64())
         )?;
-        independent_matches(out, true, r.matches.iter().map(|m| (m, None)))?;
+        independent_matches(out, r.matches.iter().map(Independent::Local))?;
     }
     writeln!(out, ",\"review_groups\":[")?;
     let mut first_group = true;

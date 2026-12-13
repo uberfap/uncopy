@@ -367,6 +367,26 @@ struct Fit {
     right: Rect,
 }
 
+// Subcell downscaling can introduce a stable RGB bias. Keep the usual
+// per-frame RGB ceiling. Above the stricter regional mean, require strong
+// signed changes at all three time scales, including sustained activity.
+fn corroborated(error: f64, m: MotionEvidence) -> bool {
+    if error <= 10. {
+        return m.mean_change >= 3. && m.relative_error.is_some_and(|e| e <= 0.35);
+    }
+    let strong = |s: MotionScaleEvidence| {
+        s.transitions >= 8 && s.mean_change >= 6. && s.relative_error.is_some_and(|e| e <= 0.15)
+    };
+    error <= 13.
+        && strong(MotionScaleEvidence {
+            transitions: m.transitions,
+            mean_change: m.mean_change,
+            relative_error: m.relative_error,
+        })
+        && strong(m.half_second)
+        && strong(m.one_second)
+}
+
 fn check(
     query: &ClipView<'_>,
     target: &ClipView<'_>,
@@ -395,10 +415,7 @@ fn check(
     let a = ClipView::new(&a, HZ, HZ);
     let b = ClipView::new(&b, HZ, HZ);
     for mut hit in verify(&a, &b, VisualTransform::Identity, offset, HZ) {
-        if hit.mean_rgb_error <= 10.
-            && hit.motion.mean_change >= 3.
-            && hit.motion.relative_error.is_some_and(|e| e <= 0.35)
-        {
+        if corroborated(hit.mean_rgb_error, hit.motion) {
             // Even complete temporal coverage only explains a subregion.
             hit.relationship = VisualRelationship::SharedMaterial;
             report.matches.push(hit);
@@ -638,5 +655,32 @@ mod tests {
                 assert_eq!(inset_frame(&[251; BYTES], large), [251; BYTES]);
             }
         }
+    }
+
+    #[test]
+    fn weaker_color_agreement_needs_all_motion_scales() {
+        let scale = MotionScaleEvidence {
+            transitions: 10,
+            mean_change: 8.,
+            relative_error: Some(0.1),
+        };
+        let mut m = MotionEvidence {
+            transitions: 14,
+            mean_change: 9.,
+            relative_error: Some(0.11),
+            half_second: scale,
+            one_second: scale,
+        };
+        assert!(corroborated(12., m));
+        assert!(!corroborated(14., m));
+        m.one_second.relative_error = None;
+        assert!(!corroborated(12., m));
+        m.one_second = scale;
+        m.half_second.transitions = 1;
+        assert!(!corroborated(12., m));
+        m.half_second = scale;
+        m.mean_change = 1.;
+        assert!(!corroborated(9., m));
+        assert!(!corroborated(12., m));
     }
 }
