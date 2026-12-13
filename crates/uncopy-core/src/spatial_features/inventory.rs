@@ -36,7 +36,10 @@ pub struct SpatialInventory {
 }
 
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "invalid spatial inventory record")
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid spatial inventory record",
+    )
 }
 
 fn ranges(grid: ScheduledWindow, query_count: usize) -> io::Result<Vec<Range<usize>>> {
@@ -187,7 +190,9 @@ impl SpatialInventory {
 
         let data = load()?;
         if data.source != source || data.frames.len() != grid.count {
-            return Err(io::Error::other("spatial inventory source or extent changed"));
+            return Err(io::Error::other(
+                "spatial inventory source or extent changed",
+            ));
         }
         identity.check(path)?;
         let mut pages = Vec::with_capacity(ranges.len());

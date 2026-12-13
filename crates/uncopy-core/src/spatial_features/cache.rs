@@ -151,7 +151,11 @@ impl ScheduledSpatialCache {
         })
     }
 
-    pub(super) fn window_key(&self, request: ScheduledWindow, source: SourceDigest) -> blake3::Hash {
+    pub(super) fn window_key(
+        &self,
+        request: ScheduledWindow,
+        source: SourceDigest,
+    ) -> blake3::Hash {
         request.key(self.decoder, source.0.into())
     }
 
