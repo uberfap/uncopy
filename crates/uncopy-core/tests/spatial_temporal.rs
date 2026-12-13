@@ -2,6 +2,7 @@ use uncopy_core::spatial_features::{
     SpatialFrame,
     comparison::compare_frames,
     correspondence::Similarity,
+    discovery::{TimedFrame, discover_sampled_excerpts},
     temporal::{AlignedPair, verify_aligned_sequence},
 };
 
@@ -166,4 +167,90 @@ fn encoded_changing_frames_preserve_temporal_support() {
     let frozen = vec![right[0].clone(); 5];
     let check = verify_aligned_sequence(&paired(&left, &frozen), MODEL).unwrap();
     assert!(!check.accepted);
+
+    let mut embedded = vec![targets[0].clone(); 3];
+    embedded.extend(targets.iter().cloned());
+    embedded.extend([targets[4].clone(), targets[4].clone()]);
+    let embedded = encode(&embedded, &dir.path().join("embedded"), "5");
+    let search = discover_sampled_excerpts(&timed(&left, 0.0), &timed(&embedded, 0.0)).unwrap();
+    assert_eq!(
+        search.matches.iter().map(|m| m.target_start_index).collect::<Vec<_>>(),
+        vec![3],
+        "{search:?}"
+    );
+}
+
+
+fn timed(frames: &[SpatialFrame], origin: f64) -> Vec<TimedFrame<'_>> {
+    frames
+        .iter()
+        .enumerate()
+        .map(|(i, frame)| TimedFrame {
+            seconds: origin + i as f64 * 0.25,
+            frame,
+        })
+        .collect()
+}
+
+#[test]
+fn discover_five_second_query_twice_and_reject_single_frame_decoy() {
+    let query: Vec<_> = (0..21).map(|i| texture(7000 + i * 99)).collect();
+    let mut target: Vec<_> = (0..82).map(|i| texture(90000 + i * 77)).collect();
+    let transformed: Vec<_> = query.iter().map(shifted).collect();
+    target[7..28].clone_from_slice(&transformed);
+    target[58..79].clone_from_slice(&transformed);
+    // This visually identical middle anchor has no supporting sequence.
+    target[43] = transformed[10].clone();
+    let report = discover_sampled_excerpts(&timed(&query, 0.0), &timed(&target, 100.0)).unwrap();
+    let starts: Vec<_> = report.matches.iter().map(|m| m.target_start_index).collect();
+    assert_eq!(starts, vec![7, 58]);
+    assert_eq!(report.candidate_offsets, 62);
+    assert!(report.anchor_comparisons <= 3 * report.candidate_offsets);
+    assert!(report.frame_proposals >= 3);
+    for hit in &report.matches {
+        assert_eq!(hit.query_last_sample_seconds, 5.0);
+        assert_eq!(hit.target_start_seconds, 100.0 + hit.target_start_index as f64 * 0.25);
+        assert_eq!(hit.target_last_sample_seconds - hit.target_start_seconds, 5.0);
+        assert!(hit.sequence.accepted);
+    }
+    println!(
+        "five-second repeated excerpt: offsets={}, anchors={}, proposals={}, verified={}, hits={}",
+        report.candidate_offsets,
+        report.anchor_comparisons,
+        report.frame_proposals,
+        report.verified_sequences,
+        report.matches.len()
+    );
+}
+
+#[test]
+fn discover_rejects_bad_sample_contract_and_frozen_target() {
+    let frames = vec![texture(2); 5];
+    let left = timed(&frames, 0.0);
+    let mut right = timed(&frames, 10.0);
+    assert!(discover_sampled_excerpts(&left, &right).unwrap().matches.is_empty());
+    assert_eq!(
+        discover_sampled_excerpts(&left, &right[..4]).unwrap().candidate_offsets,
+        0
+    );
+    assert!(discover_sampled_excerpts(&left[..4], &right).is_err());
+    right[2].seconds += 0.01;
+    assert!(discover_sampled_excerpts(&left, &right).is_err());
+    let oversized = vec![left[0]; 257];
+    assert!(discover_sampled_excerpts(&left, &oversized).is_err());
+}
+
+#[test]
+fn discover_accepts_first_and_last_possible_start() {
+    let query: Vec<_> = (0..5).map(|i| texture(4321 + i * 99)).collect();
+    let transformed: Vec<_> = query.iter().map(shifted).collect();
+    let mut target = transformed.clone();
+    target.extend((0..3).map(|i| texture(9000 + i * 57)));
+    target.extend(transformed);
+    let result = discover_sampled_excerpts(&timed(&query, 20.0), &timed(&target, 0.0)).unwrap();
+    assert_eq!(
+        result.matches.iter().map(|m| m.target_start_index).collect::<Vec<_>>(),
+        vec![0, 8]
+    );
+    assert_eq!(result.matches[0].sequence.offset_seconds, -20.0);
 }
