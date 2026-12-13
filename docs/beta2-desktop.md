@@ -113,3 +113,20 @@ without replacement. Compressed imports and exports are limited to 512 MiB
 of expanded JSON. The separate unified pair picker still accepts plain
 JSON up to 64 MiB. The review projection skips the timestamp arrays but
 still retains candidate records in memory.
+
+## Optional overlap presentation
+
+In a direct legacy-library pair, **Group overlapping alignments** offers a
+reversible navigation view alongside the original candidate order. Groups
+require the same original review group, source direction, exact affine
+rate and offset, orientation, spatial mode, crop regions and ambiguity
+state. Each member must overlap every other member by more than 0.25 s
+and at least half the shorter interval on both timelines and within the
+effective mapped left interval. Disjoint repeats and non-transitive chains
+are not collapsed. Group membership is not match confidence or evidence
+consolidation. The selected original index is retained when toggling;
+each member has its own existing decision and verification. Group pages
+contain up to 100 groups; clusters contain at most 64 records, with a
+bounded search of four recent clusters per exact signature. The view may
+therefore leave compatible records separate. It neither edits the report
+nor changes review identity, scope warnings or coverage.

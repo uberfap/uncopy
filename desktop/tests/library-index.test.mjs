@@ -22,3 +22,42 @@ test("review counts retain raw records independently of decisions",()=>{
  const rows=reviewCounts(fixture(),{0:{verdict:"confirmed"},1:{note:"check"},2:{verdict:"false_positive"}},{1:"unrelated"});
  assert.deepEqual(rows,[{total:2,reviewed:1,confirmed:1,unrelated:false},{total:1,reviewed:1,confirmed:0,unrelated:true}]);
 });
+
+import {clusterAlignments} from "../src/alignment-clusters.ts";
+const candidate = (a,b,c=a,d=b,extra={}) => ({
+  ...match("a","b",a,b,c,d), rate:1, offset_seconds:0, transform:"Identity",
+  spatial_match:"WholeFrame", ambiguous:false, ...extra
+});
+const clusterIds = (matches, items=matches.map((_,id)=>({id,group:1}))) =>
+  clusterAlignments(matches,items).map(c=>c.members.map(m=>m.id));
+test("presentation clustering retains containment and original review indices",()=>{
+  const matches=[candidate(0,10),candidate(2,5),candidate(0,10)];
+  assert.deepEqual(clusterIds(matches,[{id:2,group:1},{id:1,group:1},{id:0,group:1}]),[[2,1,0]]);
+});
+test("separate repetitions, offsets, direction, geometry and ambiguity stay separate",()=>{
+  const matches=[
+    candidate(0,6),candidate(10,16),
+    candidate(0,6,10,16,{offset_seconds:10}),
+    candidate(0,6,0,6,{rate:-1,offset_seconds:6}),
+    candidate(0,6,0,6,{transform:"Rotate90"}),
+    candidate(0,6,0,6,{left_region:{x:1,y:0,width:63,height:64}}),
+    candidate(0,6,0,6,{left:"b",right:"a"}),
+    candidate(0,6,0,6,{ambiguous:true}),
+    candidate(0,6,5,11),
+  ];
+  assert.deepEqual(clusterIds(matches),matches.map((_,i)=>[i]));
+});
+test("overlap on both raw timelines is not sufficient without mapped overlap",()=>{
+  const matches=[candidate(0,10,0,5),candidate(0,10,4,10)];
+  assert.deepEqual(clusterIds(matches),[[0],[1]]);
+});
+test("non-transitive chains are not collapsed",()=>{
+  assert.deepEqual(clusterIds([candidate(0,6),candidate(3,9),candidate(6,12)]),[[0,1],[2]]);
+});
+test("original engine groups stay separate and large clusters have bounded size",()=>{
+  assert.deepEqual(clusterIds([candidate(0,6),candidate(0,6)],[{id:0,group:1},{id:1,group:2}]),[[0],[1]]);
+  const matches=Array.from({length:300},()=>candidate(0,6));
+  const groups=clusterIds(matches);
+  assert.ok(groups.every(g=>g.length<=64));
+  assert.deepEqual(groups.flat(),matches.map((_,i)=>i));
+});

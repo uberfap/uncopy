@@ -31,6 +31,7 @@
   import { loadVerification, type Verification } from "./verification";
   import VerificationPanel from "./VerificationPanel.svelte";
   import { nameOf, clock, sessionKey, type Report } from "./report";
+  import { clusterAlignments } from "./alignment-clusters";
   import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, label, pairFor, type Session, type Decision, type Verdict } from "./reviews";
   let warningHidden = $state(false);
   let report = $state.raw<Report>();
@@ -126,11 +127,20 @@
     ),
   );
   const pageSize = 100;
-  let candidates = $derived(
+  let grouped = $state(false);
+  let allCandidates = $derived(
     pair?.groups.flatMap((group, index) =>
       group.members.map((id) => ({ id, group: index + 1 })),
     ) ?? [],
   );
+  let clusters = $derived(grouped && report ? clusterAlignments(report.matches, allCandidates) : []);
+  let clusterIndex = $derived(clusters.findIndex(c => c.members.some(item => item.id === selected)));
+  let clusterStart = $derived(Math.max(0, Math.floor(clusterIndex / pageSize) * pageSize));
+  let candidates = $derived(grouped && clusterIndex >= 0 ? clusters[clusterIndex].members : allCandidates);
+  function chooseCluster(index: number) {
+    const first = clusters[index]?.members[0];
+    if (first) choose(first.id);
+  }
   let page = $derived(
     Math.floor(candidates.findIndex((item) => item.id === selected) / pageSize),
   );
@@ -574,6 +584,32 @@
             {/if}
           </div>
         </div>
+        <div class="row">
+          <button aria-pressed={grouped} onclick={() => grouped = !grouped}
+            title="Group only records with identical geometry and time mapping that overlap on both timelines. All records remain available.">
+            {grouped ? "Show all alignments" : "Group overlapping alignments"}
+          </button>
+          {#if grouped && clusterIndex >= 0}
+            <span>{clusters.length.toLocaleString()} groups · {allCandidates.length.toLocaleString()} records</span>
+            {#if clusters.length > pageSize}
+              <button aria-label="Previous overlap group page" disabled={clusterStart === 0}
+                onclick={() => chooseCluster(clusterStart - pageSize)}><ChevronLeft size={16}/></button>
+            {/if}
+            <select aria-label="Overlap group" value={clusterIndex}
+              onchange={e => chooseCluster(Number(e.currentTarget.value))}>
+              {#each clusters.slice(clusterStart, clusterStart + pageSize) as cluster, i}
+                <option value={clusterStart + i}>Overlap group {clusterStart + i + 1} · {cluster.members.length} records · #{cluster.members[0].id + 1}</option>
+              {/each}
+            </select>
+            {#if clusters.length > pageSize}
+              <button aria-label="Next overlap group page" disabled={clusterStart + pageSize >= clusters.length}
+                onclick={() => chooseCluster(clusterStart + pageSize)}><ChevronRight size={16}/></button>
+            {/if}
+          {/if}
+        </div>
+        {#if grouped}
+          <div class="details">Presentation groups only. Select each original alignment separately; reviews and coverage are unchanged.</div>
+        {/if}
         {#if inspector}<div class="details">
             Left → right · {match.transform} · {match.spatial_match} · {match.sampling_hz}
             Hz · {match.rate.toFixed(4)}× · Offset {match.offset_seconds.toFixed(
