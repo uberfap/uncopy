@@ -1,0 +1,79 @@
+name: Documentation captures
+on:
+  push:
+    branches: [main]
+    paths: ['desktop/tools/capture.mjs', 'desktop/tools/screenshot-entry.ts', 'desktop/screenshot.html', '.github/workflows/documentation-captures.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: rustup toolchain install stable --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Generate original footage and re-encoded excerpt
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/uncopy-capture/media"
+          fixture="$RUNNER_TEMP/uncopy-capture"
+          ffmpeg -nostdin -v error -f lavfi -i "testsrc2=size=960x540:rate=12" -t 12 -c:v mpeg4 -q:v 3 "$fixture/media/studio-original.mp4"
+          ffmpeg -nostdin -v error -ss 3 -i "$fixture/media/studio-original.mp4" -t 6 -vf scale=640:360 -c:v mpeg4 -q:v 4 "$fixture/media/studio-excerpt.mp4"
+          cargo +stable run --release --locked -p uncopy -- find-excerpts --sampling dense --no-progress --summary --json-report "$fixture/evidence.json" "$fixture/media"
+          cargo +stable run --release --locked -p uncopy-review --example export_preview_model -- "$fixture/evidence.json" > "$fixture/model.json"
+      - name: Install frontend and capture browser
+        working-directory: desktop
+        run: |
+          npm ci
+          npm install --no-save --package-lock=false playwright@1.56.1
+          npx playwright install --with-deps chromium
+      - name: Capture the actual Svelte reviewer
+        working-directory: desktop
+        shell: bash
+        run: |
+          set -eu
+          npm run dev -- --host 127.0.0.1 --port 4173 --strictPort > "$RUNNER_TEMP/vite-capture.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:4173/screenshot.html > /dev/null; then break; fi
+            sleep 1
+          done
+          node tools/capture.mjs "$RUNNER_TEMP/uncopy-capture/model.json" "$RUNNER_TEMP/uncopy-capture/images"
+      - name: Upload screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-documentation-captures
+          path: ${{ runner.temp }}/uncopy-capture/images/*.png
+          if-no-files-found: error
+  publish:
+    needs: capture
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-documentation-captures
+          path: docs/assets/screenshots
+      - name: Add reviewed capture assets and documentation links
+        shell: bash
+        run: |
+          set -eu
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          python3 tools/link_documentation_captures.py
+          git add docs/assets/screenshots docs/index.html README.md desktop/README.md
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Add generated desktop reviewer documentation captures"
+          git push origin HEAD:main
