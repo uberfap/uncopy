@@ -141,6 +141,114 @@ pub fn decode_spatial_frame(
     Ok(frame)
 }
 
+/// Maximum frames in one bounded batch decode.
+pub const MAX_SPATIAL_BATCH: usize = 64;
+
+/// Decode a regular 4 Hz raster window in a single FFmpeg process.
+/// Requested seek origin and synthetic 4 Hz schedule are not measured PTS.
+/// FFmpeg's fps filter can duplicate/drop frames. A short decode is an
+/// explicit error, never a silently padded or truncated successful result.
+pub fn decode_spatial_batch(
+    path: &Path,
+    seek_seconds: f64,
+    count: usize,
+    long_edge: usize,
+) -> io::Result<Vec<SpatialFrame>> {
+    if !seek_seconds.is_finite()
+        || seek_seconds < 0.0
+        || !(1..=MAX_SPATIAL_BATCH).contains(&count)
+        || !SPATIAL_FRAME_SIZES.contains(&long_edge)
+    {
+        return Err(io::Error::other("invalid spatial batch request"));
+    }
+    let mut command = Command::new("ffmpeg");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let seek = format!("{seek_seconds:.6}");
+    let count_arg = count.to_string();
+    let filter = format!(
+        "fps=4:start_time=0,scale={long_edge}:{long_edge}:force_original_aspect_ratio=decrease:flags=area,format=gray"
+    );
+    command
+        .args(["-nostdin", "-v", "error", "-protocol_whitelist", "file"])
+        .args(["-ss", &seek, "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-frames:v",
+            &count_arg,
+            "-filter_threads",
+            "1",
+            "-threads",
+            "1",
+            "-vf",
+            &filter,
+            "-c:v",
+            "pgm",
+            "-f",
+            "image2pipe",
+            "pipe:1",
+        ]);
+    let output = media_process::capture(&mut command, count * (long_edge * long_edge + 128))?;
+    if !output.status.success() {
+        return Err(io::Error::other("spatial batch decode failed"));
+    }
+    parse_pgm_batch(&output.stdout, count, long_edge)
+}
+
+// FFmpeg emits a simple P5 header per raster. Delimit by validated raster
+// size, not by scanning for a magic byte pattern inside binary pixels.
+fn parse_pgm_batch(
+    mut bytes: &[u8],
+    count: usize,
+    long_edge: usize,
+) -> io::Result<Vec<SpatialFrame>> {
+    let bad = || io::Error::other("invalid or incomplete spatial PGM batch");
+    let mut frames = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut fields = bytes.splitn(4, |&b| b == b'\n');
+        if fields.next() != Some(&b"P5"[..]) {
+            return Err(bad());
+        }
+        let size = std::str::from_utf8(fields.next().ok_or_else(bad)?).map_err(|_| bad())?;
+        let mut dims = size.split_whitespace();
+        let width = dims
+            .next()
+            .ok_or_else(bad)?
+            .parse::<usize>()
+            .map_err(|_| bad())?;
+        let height = dims
+            .next()
+            .ok_or_else(bad)?
+            .parse::<usize>()
+            .map_err(|_| bad())?;
+        if dims.next().is_some()
+            || width == 0
+            || height == 0
+            || width.max(height) > long_edge
+            || fields.next() != Some(&b"255"[..])
+        {
+            return Err(bad());
+        }
+        let pixels = fields.next().ok_or_else(bad)?;
+        let len = width.checked_mul(height).ok_or_else(bad)?;
+        let raster = pixels.get(..len).ok_or_else(bad)?;
+        frames.push(SpatialFrame::new(width, height, raster.to_vec())?);
+        bytes = &pixels[len..];
+    }
+    if !bytes.is_empty() {
+        return Err(bad());
+    }
+    Ok(frames)
+}
+
 /// A scale-labelled corner and normalized luminance patch descriptor.
 /// Coordinates are pixel centers in the decoded raster, not source pixels.
 /// The descriptor is contrast-normalized, not rotation invariant.
