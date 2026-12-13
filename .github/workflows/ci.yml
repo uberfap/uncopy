@@ -70,6 +70,32 @@ jobs:
           name: visual-profile-matrix
           path: visual-profile-matrix.json
           if-no-files-found: ignore
+      - name: Checkout local retrieval reference
+        if: runner.os == 'Linux' && github.event_name == 'pull_request' && github.head_ref == 'experiment/audio-retrieval'
+        uses: actions/checkout@v4
+        with:
+          ref: 49268e9f31a713303736528a329d1792a44ed57e
+          path: local-reference
+          persist-credentials: false
+      - name: Mixed-library local retrieval measurements
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -eu
+          reference=()
+          if [ -f local-reference/Cargo.toml ]; then
+            cargo +stable build --release --locked -p uncopy --manifest-path local-reference/Cargo.toml --target-dir local-reference/target
+            reference=(--baseline local-reference/target/release/uncopy)
+          fi
+          python3 tools/local_stress.py --uncopy target/release/uncopy "${reference[@]}" --distractors 8 --seed 42 --output local-stress-42.json
+          python3 tools/local_stress.py --uncopy target/release/uncopy "${reference[@]}" --distractors 12 --seed 91 --output local-stress-91.json
+      - name: Upload local retrieval measurements
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-retrieval-stress
+          path: local-stress-*.json
+          if-no-files-found: ignore
       - name: CLI and shared reader report contract
         if: runner.os == 'Linux'
         shell: bash
