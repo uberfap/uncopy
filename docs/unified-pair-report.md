@@ -127,3 +127,19 @@ hardware/scale profiles have separate fingerprint cache identities.
 The outer snapshot remains strictly source-bound. Cache hits avoid fingerprint
 decoding, not all hashing, matching or decoded track comparisons.
 The visual execution object records requested hardware and cache counters.
+
+## Review partition and independent consumer validation
+
+The optional visual `review` object partitions original direct record
+indices into priority (no higher-ranked overlap), competing and unranked.
+Ties, disjoint lower-ranked alignments and all competing records remain
+available. It is a presentation aid, not confidence, unique occurrence
+selection or changed coverage. The CLI shows up to 20 priority-first
+records by default; `--all-alignments` restores the full text listing.
+
+Run `python tools/validate_pair_report.py pair.json` to check the schema,
+source identities, directional evidence references, coverage accounting,
+review partition, native timestamp assignments and stream references.
+This standalone consumer does not read media or establish source freshness,
+match correctness or completeness. It accepts older schema-1 reports
+without the additive review partition and rejects unsupported versions.

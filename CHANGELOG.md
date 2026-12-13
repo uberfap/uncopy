@@ -54,6 +54,11 @@ Prospective integration milestone. Existing matching commands and evidence forma
   analysis, adjustable worker counts and explicit ordinary visual hardware
   decoder profiles. Retain the requested decoder and cache metrics in JSON.
 
+- Add a priority-first review partition without discarding competing visual
+  evidence or changing coverage. Bound default console output to 20 records;
+  use `--all-alignments` for the full listing. Add independent Python
+  validation of unified pair report references and accounting.
+
 ## 0.6.0-alpha.9 — 2026-12-13
 
 Experimental geometric proposal and transformed-excerpt recall research.

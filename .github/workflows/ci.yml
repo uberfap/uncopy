@@ -74,7 +74,7 @@ jobs:
         if: runner.os == 'Linux'
         uses: actions/checkout@v4
         with:
-          # Immutable commit behind v0.6.0-alpha.7.
+          # Immutable commit behind v0.6.0-alpha.9.
           ref: f22ea9ba579471e66f27f65441a1d3b0c4d05590
           path: release-reference
           persist-credentials: false
@@ -131,3 +131,5 @@ jobs:
           cp "$fixture/media/a.mp4" "$fixture/media/b.mp4"
           cargo +stable run --locked -p uncopy -- find-excerpts --no-progress --summary --json-report "$fixture/evidence.json" "$fixture/media"
           cargo +stable run --locked -p uncopy-review --example check_report -- "$fixture/evidence.json"
+          cargo +stable run --locked -p uncopy -- analyze-pair "$fixture/media/a.mp4" "$fixture/media/b.mp4" --visual --tracks --json-report "$fixture/pair.json"
+          python3 tools/validate_pair_report.py "$fixture/pair.json"
