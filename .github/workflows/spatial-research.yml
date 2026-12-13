@@ -1,7 +1,7 @@
 name: Spatial research
 on:
   pull_request:
-    paths: ['crates/uncopy-core/src/spatial_features.rs', 'crates/uncopy-core/src/spatial_features/**', 'crates/uncopy-core/tests/spatial_*.rs', 'crates/uncopy-core/examples/spatial_*.rs', 'tools/check_spatial_matrix.py', 'tools/test_spatial_matrix.py', 'tools/check_spatial_cascade.py', 'tools/test_spatial_cascade.py', '.github/workflows/spatial-research.yml']
+    paths: ['tools/spatial_cache_bench.py', 'crates/uncopy-core/src/spatial_features.rs', 'crates/uncopy-core/src/spatial_features/**', 'crates/uncopy-core/tests/spatial_*.rs', 'crates/uncopy-core/examples/spatial_*.rs', 'tools/check_spatial_matrix.py', 'tools/test_spatial_matrix.py', 'tools/check_spatial_cascade.py', 'tools/test_spatial_cascade.py', '.github/workflows/spatial-research.yml']
   workflow_dispatch:
   workflow_call:
 permissions:
@@ -30,6 +30,11 @@ jobs:
       - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --cascade --encoded > spatial-encoded.csv
       - run: python3 tools/check_spatial_cascade.py spatial-cascade.csv
       - run: python3 tools/check_spatial_cascade.py spatial-encoded.csv --encoded
+      - name: Compare scheduled rasters, hybrid proposals and strict native reports
+        run: |
+          cargo +stable build --release --locked -p uncopy-core --example spatial_cache_bench
+          python3 tools/spatial_cache_bench.py target/release/examples/spatial_cache_bench | tee spatial-cache.csv
+        shell: bash
       - uses: actions/upload-artifact@v4
         if: always()
         with:

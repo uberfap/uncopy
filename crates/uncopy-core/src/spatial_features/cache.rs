@@ -57,7 +57,8 @@ impl ScheduledWindow {
         hash.finalize()
     }
 
-    fn decode(self, path: &Path) -> io::Result<Vec<SpatialFrame>> {
+    /// Decode the exact schedule without consulting any cache.
+    pub fn decode(self, path: &Path) -> io::Result<Vec<SpatialFrame>> {
         let mut frames = Vec::with_capacity(self.count);
         while frames.len() < self.count {
             let offset = frames.len();
