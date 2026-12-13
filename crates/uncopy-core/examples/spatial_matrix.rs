@@ -214,7 +214,82 @@ fn run_cascade(encoded: bool) {
     }
 }
 
+// Diagnostic oracle: the generated ground-truth mapping is never used to
+// accept a real match. It separates descriptor/geometry failures from
+// cases where even exact geometry cannot satisfy the pixel verifier.
+fn run_encoded_diagnostics() {
+    let root = tempfile::tempdir().unwrap();
+    println!(
+        "seed,size,case,quality,profile,left_features,right_features,matches,truth_consistent_matches,fit_inliers,fit_error_px,fit_pixel_accepted,fit_correlation,oracle_pixel_accepted,oracle_correlation"
+    );
+    for seed in [42, 91, 173] {
+        for size in SPATIAL_FRAME_SIZES {
+            let original = texture(size, seed);
+            let source = encode_decode(&original, root.path(), "source", "3");
+            for (name, scale, angle, dx, dy, brightness) in CASES {
+                if !matches!(name, "combined" | "unrelated") {
+                    continue;
+                }
+                let truth = transform(size, scale, angle, dx, dy);
+                let target = if name == "unrelated" {
+                    texture(size, seed + 1000)
+                } else {
+                    warp(&original, truth, brightness)
+                };
+                for quality in ["3", "6", "12"] {
+                    let decoded = encode_decode(&target, root.path(), "target", quality);
+                    let oracle = verify_similarity(&source, &decoded, truth).unwrap();
+                    for (profile, extract) in [
+                        (
+                            "upright",
+                            extract_spatial_features as fn(&SpatialFrame) -> Vec<_>,
+                        ),
+                        ("oriented", extract_oriented_spatial_features),
+                    ] {
+                        let left = extract(&source);
+                        let right = extract(&decoded);
+                        let pairs = correspond_profile(&left, &right, DescriptorProfile::Upright)
+                            .unwrap();
+                        let true_matches = pairs
+                            .iter()
+                            .filter(|pair| {
+                                let (l, r) = (&left[pair.left], &right[pair.right]);
+                                let (x, y) = truth.map(f64::from(l.x), f64::from(l.y));
+                                (x - f64::from(r.x)).hypot(y - f64::from(r.y)) <= 2.5
+                            })
+                            .count();
+                        let fit = estimate_similarity(&left, &right, &pairs).unwrap();
+                        let (inliers, error, accepted, correlation) =
+                            fit.map_or((0, String::new(), false, String::new()), |fit| {
+                                let pixels =
+                                    verify_similarity(&source, &decoded, fit.transform).unwrap();
+                                (
+                                    fit.inliers.len(),
+                                    format!("{:.3}", mapping_error(size, truth, fit.transform)),
+                                    pixels.accepted,
+                                    pixels.correlation.map_or(String::new(), |v| format!("{v:.5}")),
+                                )
+                            });
+                        println!(
+                            "{seed},{size},{name},{quality},{profile},{},{},{},{true_matches},{inliers},{error},{accepted},{correlation},{},{}",
+                            left.len(),
+                            right.len(),
+                            pairs.len(),
+                            oracle.accepted,
+                            oracle.correlation.map_or(String::new(), |v| format!("{v:.5}"))
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn main() {
+    if std::env::args().any(|arg| arg == "--encoded-diagnostics") {
+        run_encoded_diagnostics();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--cascade") {
         run_cascade(std::env::args().any(|arg| arg == "--encoded"));
         return;

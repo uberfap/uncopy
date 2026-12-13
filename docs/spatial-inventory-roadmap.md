@@ -152,3 +152,17 @@ All cached and uncached reports matched, retaining both planted offsets at each 
 ### Incremental retrieval layout
 
 The optional `shortlist_incremental` groups fixed pages by stable file-ID bucket (`id / shard_pages`) before applying the ordinary shard-size limit. Insertion, removal or replacement can change only the partition inside the affected bucket; unchanged shards preserve their content-addressed index keys. The caller must supply persistent IDs in ascending order, retain them across renames and never compact IDs after removal. This is not a persistent path-to-ID database; the existing sequential example does not opt in. Shard-local rarity weights depend on grouping, so equality is checked against uncached retrieval in the same layout, not across layouts. Native acceptance remains independent. No automatic pruning of obsolete shards.
+
+### Combined-transform miss diagnostics
+
+The alpha.8 baseline still has exactly the five tolerated combined-transform
+misses at MPEG-4 quality 6: (seed, size) = (42,64), (42,128), (91,128),
+(173,96), (173,128). No unrelated raster was accepted. The experimental
+`spatial_matrix --encoded-diagnostics` reports both extraction profiles
+at three target codec quality levels (3/6/12, query fixed at 3). It records
+features, mutual correspondences, count within the existing 2.5-pixel
+geometric residual of known truth, fitted model inliers and independent
+pixel checks, including a diagnostic check at the *known* transformation.
+The oracle is available only in the generated fixture and never feeds
+matching. Unrelated controls are included. Results are observational; the
+original cascade acceptance gates are unchanged.

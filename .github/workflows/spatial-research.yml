@@ -36,6 +36,7 @@ jobs:
       - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --cascade --encoded > spatial-encoded.csv
       - run: python3 tools/check_spatial_cascade.py spatial-cascade.csv
       - run: python3 tools/check_spatial_cascade.py spatial-encoded.csv --encoded
+      - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --encoded-diagnostics > spatial-encoded-diagnostics.csv
       - name: Exercise library budgets, shard boundaries and worker parity
         shell: bash
         run: |
