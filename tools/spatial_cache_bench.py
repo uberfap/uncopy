@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import random
+import shutil
 import subprocess
 import tempfile
 
@@ -32,10 +33,15 @@ def check_library(example, root):
                str(root / "control.mkv"), "0", "20"]
     results = []
     for warm in (False, True):
+        if warm:
+            # This directory belongs exclusively to this temporary fixture.
+            # A warm inventory must not need any scheduled raster entries.
+            shutil.rmtree(root / "library-cache" / "spatial-scheduled-v1")
         run = subprocess.run(command, check=True, stdout=subprocess.PIPE,
                              text=True, timeout=120)
         lines = run.stdout.splitlines()
-        expected = "sketch_hits=3 frames_decoded=0" if warm else "sketch_hits=0 frames_decoded=176"
+        expected = ("sketch_hits=3 frames_decoded=0 inventory_hits=3" if warm
+                    else "sketch_hits=0 frames_decoded=176 inventory_hits=0")
         if expected not in lines[0]:
             raise RuntimeError(f"unexpected library cache counters: {lines[0]}")
         verified = [line for line in lines if " Verified " in line]

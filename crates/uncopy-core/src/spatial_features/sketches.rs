@@ -8,7 +8,7 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"UNCPSK01";
-const PROFILE: &[u8] = b"uncopy-sign-sketches-centered-4hz-v1";
+pub(super) const PROFILE: &[u8] = b"uncopy-sign-sketches-centered-4hz-v1";
 const MAX_KEYS: usize = 2 * 192 * 4;
 const MAX_PAGE: usize = 256;
 const MAX_BYTES: usize = 8 + 32 + 8 + 2 + MAX_PAGE * (32 + 2 + MAX_KEYS * 2) + 32;

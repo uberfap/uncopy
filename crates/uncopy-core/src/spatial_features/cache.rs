@@ -23,8 +23,8 @@ const TRAILER: usize = 32;
 /// separate FFmpeg seeks can produce different rasters.
 #[derive(Clone, Copy, Debug)]
 pub struct ScheduledWindow {
-    start: f64,
-    count: usize,
+    pub(super) start: f64,
+    pub(super) count: usize,
     size: usize,
     batch_size: usize,
 }
@@ -98,7 +98,7 @@ pub struct CacheTimings {
 /// Content identity observed by the raster cache. Recheck after a separate
 /// native pass before reporting any evidence for the original source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SourceDigest([u8; 32]);
+pub struct SourceDigest(pub(super) [u8; 32]);
 
 impl SourceDigest {
     pub fn revalidate(self, path: &Path) -> io::Result<()> {
@@ -149,6 +149,18 @@ impl ScheduledSpatialCache {
             dir,
             decoder: signature.finalize(),
         })
+    }
+
+    pub(super) fn window_key(&self, request: ScheduledWindow, source: SourceDigest) -> blake3::Hash {
+        request.key(self.decoder, source.0.into())
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_with_decoder(root: &Path, decoder: blake3::Hash) -> Self {
+        Self {
+            dir: root.join("spatial-scheduled-v1"),
+            decoder,
+        }
     }
 
     pub fn get(&self, path: &Path, request: ScheduledWindow) -> io::Result<CachedSpatialWindow> {

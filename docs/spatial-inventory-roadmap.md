@@ -1,0 +1,47 @@
+# Alpha.8: persistent spatial source inventory
+
+Ordinary evidence baseline: immutable alpha.7 release commit
+`f56868dcd6ee779b116243a3f240ce3fddfb6ad3`.
+
+## First experimental checkpoint
+
+The source inventory maps a full content digest, decoder/schedule identity,
+sketch profile and query length to a complete ordered list of compact
+page keys. The explicit source window is still limited to 8,192 samples.
+Records use a separate magic and namespace, an exact bounded length,
+checksum and immutable no-clobber publication. Paths are not persisted.
+Identical content at another location can reuse a record, provided the
+caller supplies the same decoder, schedule and query length.
+
+On a hit, strictly hash the current file, validate each compact page in
+sequence and check source metadata again before returning the list.
+Scheduled raster files need not be present. A missing record can be built
+from the existing scheduled cache; missing referenced pages, corrupted
+records and conflicting concurrent records fail closed. No record is
+published until all pages are available and the source identity is checked.
+Records and sketches are private cache data; checksums are not authentication.
+
+The first version deliberately keeps full hashing. A cold inventory miss
+adds an identity hash to the existing one or two scheduled-cache hashes.
+A warm inventory hit hashes once during preparation, plus the example's
+independent final source revalidation. There is no metadata-only mode,
+global file enumeration, eviction, automatic corruption repair, disk budget
+or persistent postings index. Query-dependent page boundaries still require
+separate inventories for different query lengths. The full raster window is
+retained on a miss; hit validation loads one compact page at a time.
+
+The library example reports inventory hits, scheduled decodes, sketch hits
+and preparation hash bytes. Generated regression checks require unchanged
+ordered candidates and native reports when scheduled raster entries are
+absent on warm restart. No performance or recall claim is made before
+measured CI results are available.
+
+## Next checkpoints
+
+- Measure preparation and actual RSS with larger independently seeded
+  libraries. Separate hashing, page validation, index build and retrieval.
+- Reduce duplicate cold source reads without weakening source checks.
+- Investigate query-independent page layouts and reusable posting shards.
+- Add safely owned cache accounting and explicit reclamation policy.
+- Broaden transformed and negative controls before changing retrieval
+  admission or strict verification rules.

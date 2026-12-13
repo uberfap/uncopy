@@ -9,6 +9,11 @@ and [the technical reference](docs/README.md) for algorithm history.
 Experimental persistent spatial source inventory and reusable retrieval research.
 Ordinary CLI matching, evidence formats and reviewer behavior remain unchanged.
 
+- Add an experimental content-addressed source-to-sketch inventory for explicit
+  schedules and query lengths. Strictly hash source content on every access;
+  validate compact page records and reuse them without reading scheduled rasters.
+  The library search example reports inventory hits and preparation hashing.
+
 ## 0.6.0-alpha.7 — 2026-12-13
 
 Experimental spatial library storage, sharded candidate retrieval and
