@@ -418,5 +418,4 @@ mod tests {
             .unwrap();
         assert_eq!(warm.pages, a.pages);
     }
-
 }
