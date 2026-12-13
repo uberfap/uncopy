@@ -14,7 +14,7 @@ historically invariant matching counters. Exit 1 means a difference; exit 2
 means invalid input. Paths, timestamps, motion, review scores, ambiguity,
 aligned positions and spatial evidence must agree exactly. Array ordering of
 matches and input records is ignored, but multiplicity is not. Affected issue paths and recovered prefix boundaries must also agree.
-Photometric and reverse matches are checked separately, including pass presence,
+Photometric, rotation and reverse matches are checked separately, including pass presence,
 profile, cadence, skips and suppression counters. Elapsed time and allocated
 thumbnail capacity are ignored.
 Diagnostic strings (which may contain changing FFmpeg process addresses and
@@ -277,7 +277,7 @@ match the same or different file pairs.
 python tools/visual_profiles.py --uncopy target/release/uncopy --output visual-profile-matrix.json
 ```
 
-CI uploads results from four profiles on 18 generated positives and three
+CI uploads results from five profiles on 20 generated positives and four
 negative controls. A hit requires at least 0.5 interval IoU on both timelines
 and signed endpoint time-map residuals within 0.5 s. Combined crop cases
 also check region coordinates. The short cases use five or six seconds of
@@ -285,8 +285,14 @@ source footage, including a three-second accelerated output.
 
 CI requires identity in every profile, the short quarter turn in dense,
 padded and accelerated crops in extended, grayscale and color grading in
-photometric, and reversed footage in reverse. Each profile must reject
-unrelated footage, unrelated padded footage and a frozen frame. Other
-positives remain observational. Both independent passes must preserve
+photometric, and reversed footage in reverse. Three fixed-angle cases
+require the correct source direction and signed angle within three degrees.
+The rotation pass must reject identity and quarter turns. Each profile must
+reject unrelated footage, unrelated padded footage, an unrelated scene
+with a copied central patch and a frozen frame. Other positives remain
+observational. All three independent passes must preserve
 ordinary dense matches exactly. Small photometric fixtures must run at 8 Hz.
 These synthetic checks do not estimate recall or precision on real libraries.
+
+Use `--seed 91 --control-seed 975` for an alternate run. The report records
+both seeds. CI uses the defaults of 42 and 733.

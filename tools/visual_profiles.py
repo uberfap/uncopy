@@ -2,6 +2,7 @@
 """Measure visual transformation coverage on deterministic generated footage."""
 import argparse
 import json
+import math
 from pathlib import Path
 import random
 import subprocess
@@ -33,17 +34,21 @@ VARIANTS = (
 )
 # Trim before transforming. Keep truth in original source coordinates.
 SHORT = {
+    "short_angle": (1.5, 6.5, "rotate=-0.43:fillcolor=black", 1.0, -1.5, 5.0),
+    "short_steep": (1.5, 6.5, "rotate=0.75:fillcolor=black", 1.0, -1.5, 5.0),
     "short_turn": (1.5, 6.5, "transpose=clock", 1.0, -1.5, 5.0),
     "short_reverse": (1.5, 6.5, "reverse", -1.0, 6.5 - 1/FPS, 5.0),
     "short_gray": (1.0, 7.0, "hue=s=0", 1.0, -1.0, 6.0),
     "short_crop_pad": (1.5, 6.5, "crop=72:48:12:8,pad=96:64:12:8:black", 1.0, -1.5, 5.0),
     "short_crop_speed": (1.0, 7.0, "crop=72:48:12:8,setpts=0.5*PTS,fps=8", 0.5, -0.5, 3.0),
 }
-NEGATIVES = {"unrelated", "unrelated_pad", "frozen"}
+ANGLES = {"arbitrary_rotation": 0.18, "short_angle": -0.43, "short_steep": 0.75}
+NEGATIVES = {"shared_center", "unrelated", "unrelated_pad", "frozen"}
 
 PROFILES = {
     "dense": ["--sampling", "dense"],
     "photometric": ["--sampling", "dense", "--photometric-search"],
+    "rotation": ["--sampling", "dense", "--rotation-search"],
     "reverse": ["--sampling", "dense", "--reverse-search"],
     "extended": ["--sampling", "dense", "--crop-search", "--overlay-search", "--rate-search"],
 }
@@ -103,6 +108,13 @@ def check_pair(report, rate, offset, duration, name):
         return (key == tuple(sorted((source, target))) and geometry(item)
                 and compatible(candidate, truth, 0.5, 0.5))
 
+    rotation = report.get("rotation", {})
+    angles = rotation.get("matches", [])
+    rotation_hits = sum(
+        name in ANGLES and item["left"] == source and item["right"] == target
+        and item["transform"] == "FixedRotation"
+        and abs(item["clockwise_degrees"] - math.degrees(ANGLES[name])) <= 3
+        and aligned(item) for item in angles)
     hits = 0
     photo = report.get("photometric", {})
     photo_hits = 0
@@ -117,7 +129,10 @@ def check_pair(report, rate, offset, duration, name):
     for item in report["matches"]:
         if aligned(item):
             hits += 1
-    return {"detected": hits + photo_hits + reverse_hits > 0, "aligned_candidates": hits,
+    return {"detected": hits + photo_hits + reverse_hits + rotation_hits > 0, "aligned_candidates": hits,
+            "rotation_aligned_candidates": rotation_hits,
+            "rotation_candidates": len(angles),
+            "rotation_degrees": [item["clockwise_degrees"] for item in angles],
             "reverse_aligned_candidates": reverse_hits,
             "reverse_candidates": len(reverse.get("matches", [])),
             "photometric_aligned_candidates": photo_hits,
@@ -136,6 +151,9 @@ def regressions(rows):
         for name in sorted(NEGATIVES):
             if by_name[name][profile]["negative_pair_flagged"]:
                 failures.append(name + " / " + profile)
+    for name in ANGLES:
+        if not by_name[name]["rotation"]["rotation_aligned_candidates"]:
+            failures.append(name + " / rotation")
     for name in ("color_grade", "grayscale", "short_gray"):
         if not by_name[name]["photometric"]["photometric_aligned_candidates"]:
             failures.append(name + " / photometric")
@@ -145,6 +163,9 @@ def regressions(rows):
     for name in ("crop_pad", "crop_speed_2x", "short_crop_pad", "short_crop_speed"):
         if not by_name[name]["extended"]["aligned_candidates"]:
             failures.append(name + " / extended")
+    for name in ("identity", "quarter_turn"):
+        if by_name[name]["rotation"]["rotation_candidates"]:
+            failures.append(name + " / spurious non-orthogonal fit")
     if not by_name["short_turn"]["dense"]["aligned_candidates"]:
         failures.append("short_turn / dense")
     return failures
@@ -154,7 +175,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uncopy", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--control-seed", type=int, default=733)
     args = parser.parse_args()
+    if args.seed < 0 or args.control_seed < 0 or args.seed == args.control_seed:
+        parser.error("use distinct nonnegative source and control seeds")
     if args.output.exists():
         parser.error("output already exists")
     exe = args.uncopy.resolve()
@@ -162,19 +187,27 @@ def main():
     with tempfile.TemporaryDirectory(prefix="uncopy-visual-matrix-") as directory:
         root = Path(directory)
         source = root / "a.mp4"
-        encode_source(source, 42)
+        encode_source(source, args.seed)
         short = tuple((name, f"trim=start={a}:end={b},setpts=PTS-STARTPTS,{vf}", rate, offset, length)
                       for name, (a, b, vf, rate, offset, length) in SHORT.items())
         negative = root / "negative.mp4"
-        encode_source(negative, 733)
-        controls = (("unrelated_pad", "crop=72:48:12:8,pad=96:64:12:8:black", 1.0, 0.0, DURATION),
+        encode_source(negative, args.control_seed)
+        controls = (("shared_center", None, 1.0, 0.0, DURATION),
+                    ("unrelated_pad", "crop=72:48:12:8,pad=96:64:12:8:black", 1.0, 0.0, DURATION),
                     ("frozen", "trim=end_frame=1,tpad=stop_mode=clone:stop=63", 1.0, 0.0, DURATION),
                     ("unrelated", None, 1.0, 0.0, DURATION))
         for name, filters, rate, offset, duration in VARIANTS + short + controls:
-            pair = root / name
+            # Exercise both index orders for irreversible clipping.
+            pair = root / ("0-steep" if name == "short_steep" else name)
             pair.mkdir()
             target = pair / "b.mp4"
-            if filters is None:
+            if name == "shared_center":
+                # Identical local cues alone must never validate full-frame rotation.
+                run(["ffmpeg", "-nostdin", "-v", "error", "-filter_complex_threads", "1",
+                     "-i", negative, "-i", source, "-filter_complex",
+                     "[1:v]crop=24:16:36:24[patch];[0:v][patch]overlay=36:24",
+                     "-c:v", "mpeg4", "-q:v", "5", target])
+            elif filters is None:
                 target.write_bytes(negative.read_bytes())
             else:
                 run(["ffmpeg", "-nostdin", "-v", "error", "-filter_threads", "1",
@@ -201,6 +234,15 @@ def main():
                     result["photometric_sampling_hz"] = photo["sampling_hz"]
                     if photo["reduced_cadence"] or photo["sampling_hz"] != 8:
                         raise RuntimeError("unexpected generated photometric cadence reduction")
+                elif profile == "rotation":
+                    if ordinary != report["matches"]:
+                        raise RuntimeError("rotation pass changed ordinary visual evidence")
+                    rotation = report["rotation"]
+                    if rotation["skipped_budget"] or rotation["sampling_hz"] != 4:
+                        raise RuntimeError("unexpected rotation budget skip or cadence")
+                    result["ordinary_evidence_equal"] = True
+                    result["rotation_elapsed_seconds"] = rotation["elapsed_seconds"]
+                    result["rotation_suppressed_fits"] = rotation["suppressed_fits"]
                 elif profile == "reverse":
                     if ordinary != report["matches"]:
                         raise RuntimeError("reverse pass changed ordinary visual evidence")
@@ -213,6 +255,7 @@ def main():
                 if name in NEGATIVES:
                     result["negative_pair_flagged"] = (result["total_candidates"]
                                                        + result["photometric_candidates"]
+                                                       + result["rotation_candidates"]
                                                        + result["reverse_candidates"]) > 0
                     del result["detected"]
                     del result["aligned_candidates"]
@@ -223,6 +266,7 @@ def main():
     for failure in failures:
         print("REGRESSION: " + failure)
     output = {"regressions": failures, "schema_version": 1, "cases": rows,
+              "seed": args.seed, "control_seed": args.control_seed,
               "note": "Designed transformations of synthetic footage. A miss does not prove "
                       "a transformation is universally unsupported; a hit does not establish "
                       "general robustness. No natural footage was evaluated."}
