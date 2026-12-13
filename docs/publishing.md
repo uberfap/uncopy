@@ -18,7 +18,9 @@ python3 tools/check_release_version.py
 ```
 
 The CI workflow checks this consistency; the release workflow additionally
-requires a dated changelog entry. A version bump alone does not publish
+requires a dated changelog entry and production ancestry. Publication waits
+for workspace tests, crate packaging, native GUI and Tauri desktop checks.
+GitHub release notes are extracted from the matching changelog section. A version bump alone does not publish
 anything. Review the exact candidate's Linux/Windows checks, crate
 packaging, desktop compatibility, benchmark results, and known limitations
 before merging. On main, use the existing `Release vX.Y.Z` commit or tag
