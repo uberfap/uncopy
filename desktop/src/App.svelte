@@ -17,6 +17,8 @@
   } from "@lucide/svelte";
   import Frames from "./Frames.svelte";
   import PairWorkspace from "./PairWorkspace.svelte";
+  import LibraryWorkspace from "./LibraryWorkspace.svelte";
+  let libraryMode = $state(true);
   import { parsePairView, type PairView } from "./pair-report";
   import { emptyPairReview, validatePairReview, editPairReview, type PairReview, type PairDecision } from "./pair-reviews";
   let pairView = $state.raw<PairView>();
@@ -253,6 +255,7 @@
         }
       }
       report = next.report;
+      libraryMode = true;
       evidenceHash = next.evidence_hash;
       verification = null;
       try { warningHidden = localStorage.getItem("uncopy:hide-warning:" + next.key) === "1"; } catch { warningHidden = false; }
@@ -356,7 +359,7 @@
   {#if pairView && pairReview}
     <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance}/>
   {:else}
-  {#if sidebar}
+  {#if sidebar && !libraryMode}
     <aside>
       <h2><Film color="var(--blue)" size={27} />Uncopy</h2>
       <div class="row"><b>Review queue</b><span>{pairs.length}</span></div>
@@ -392,13 +395,14 @@
   {/if}
   <main>
     <header>
-      <button title="Toggle queue" onclick={() => (sidebar = !sidebar)}>
+      <button title="Toggle queue" disabled={libraryMode} onclick={() => (sidebar = !sidebar)}>
         <PanelLeft size={18} />
       </button>
       <button disabled={loading || saving || dirty || !!importPending} onclick={open}>
         <FolderOpen size={18} />{loading ? "Opening…" : "Open report"}
       </button>
       <button disabled={loading || saving || dirty || !!importPending || discardPending} onclick={openPair}>Open pair report</button>
+      <button disabled={!report || loading || !!importPending || discardPending} class:active={libraryMode} onclick={() => libraryMode=!libraryMode}>{libraryMode?"Review alignments":"Media library"}</button>
       <button disabled={!report || loading || saving || dirty || !!importPending} onclick={importFile}>Import reviews</button>
       <button disabled={!report || loading || !!importPending} onclick={exportFile}>Export reviews</button>
       <button disabled={!report || loading || !!importPending || discardPending} onclick={importDetail}>Load verification</button>
@@ -438,7 +442,9 @@
         <div class="row"><button onclick={() => { importPending = null; importVersionNotice = ""; }}>Cancel</button><button class="primary" onclick={acceptImport}>Replace and save</button></div>
       </div>
     {/if}
-    {#if report && match && pair}
+    {#if report && libraryMode}
+      <LibraryWorkspace {report} {decisions} {unrelated} disabled={loading || !!importPending || discardPending} onchoose={i=>{libraryMode=false;choose(i);}}/>
+    {:else if report && match && pair}
       <article>
         {#if report.incomplete.length || report.suppressed_lookups || report.suppressed_rate_groups}
           {@const summary = "Incomplete report · " + report.incomplete.length + " affected inputs · " + report.suppressed_lookups.toLocaleString() + " suppressed lookups · " + report.suppressed_rate_groups.toLocaleString() + " suppressed rate groups"}

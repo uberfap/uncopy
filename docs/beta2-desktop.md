@@ -58,3 +58,9 @@ It does not fabricate a full-resolution transform or merge sampled matches
 into ordinary coverage. The directional retention view lists observed,
 ambiguous and unconfirmed evidence and stream findings for the hypothetical
 source not retained. It is not a deletion decision or exact loss estimate.
+
+The library workspace indexes the validated legacy visual report, includes
+unmatched and incomplete inputs, unions overlapping reported intervals,
+and groups connected relationships without inferring transitive matches.
+Search, filters, sorting, bounded pages and direct review navigation are
+available. It does not open files or infer disk savings from duration.
