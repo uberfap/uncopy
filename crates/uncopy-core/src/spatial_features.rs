@@ -230,11 +230,7 @@ pub fn decode_spatial_extended_batch(
 
 // FFmpeg emits a simple P5 header per raster. Delimit by validated raster
 // size, not by scanning for a magic byte pattern inside binary pixels.
-fn parse_pgm_batch(
-    bytes: &[u8],
-    count: usize,
-    long_edge: usize,
-) -> io::Result<Vec<SpatialFrame>> {
+fn parse_pgm_batch(bytes: &[u8], count: usize, long_edge: usize) -> io::Result<Vec<SpatialFrame>> {
     let frames = parse_pgm_window(bytes, count, long_edge)?;
     if frames.len() != count {
         return Err(io::Error::other("incomplete spatial PGM batch"));
