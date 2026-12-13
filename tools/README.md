@@ -361,3 +361,34 @@ and recovered timeline records, match records, review groups and issues.
 Version strings, timing and unrelated experimental diagnostics are excluded.
 A field difference fails the matrix and is included in its JSON artifact.
 This tests generated footage only and does not establish real-library parity.
+
+## Real-video spatial search benchmark (alpha.6 research)
+
+Build from `experiment/spatial-features` with FFmpeg on PATH:
+
+```powershell
+cargo build --release --locked -p uncopy-core --example spatial_search_bench
+$query = Read-Host "Path to a known short excerpt"
+$target = Read-Host "Path to the longer video containing it"
+$targetStart = [int](Read-Host "Start of a 30-second search window (seconds)")
+& .\target\release\examples\spatial_search_bench.exe $query $target 0 20 $targetStart 120 96 16 | Tee-Object -FilePath spatial-real-96-k16.txt
+```
+
+Arguments after the two paths: query start seconds, query sample count,
+target start seconds, target sample count, long-edge pixels (64/96/128),
+and ranked offset limit per page (1–256). At 4 Hz, 20 samples cover a
+4.75-second sampled span; 120 cover 29.75 seconds. Use a query window
+with changing footage, and choose a target window that fully contains the
+known occurrence. Both requested windows must fit the actual footage.
+For short clips or short target windows reduce counts; query must contain
+5–32 samples, target must contain at least as many and at most 8,192.
+
+The benchmark first decodes identical shared inputs for both profiles,
+then runs exhaustive and ranked search. Compare `exact_evidence_equal`,
+`missed_starts`, `added_starts`, hit timestamps, per-mode search seconds
+and candidate counts. No hits in either profile is not a successful recall
+test even if exact parity is true. Record expected offsets separately.
+Repeat at k=32 or k=64 if a ranked hit is missing; try 64/128 resolution
+only after establishing a baseline. No measured PTS, persistent cache or
+library-wide scan is implied. A decode timeout, short read or missed known
+relationship is useful diagnostic evidence, not proof of no shared footage.

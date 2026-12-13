@@ -197,3 +197,34 @@ not a benchmark of decoding or searching a real 20-minute clip. No partial
 query, variable-rate, sub-grid, affine or moving-region discovery is claimed.
 Next: build candidate retrieval and persistent spatial cache contracts,
 then connect measured-timestamp decoding and library-level discovery.
+
+## Page-local approximate retrieval and real-video benchmark
+
+The optional `discover_ranked_excerpts` path indexes frame-level distinct
+12-bit sign sketches across four descriptor bands and two isolated
+profiles. Score eligible time offsets from the three query anchors,
+weighting rarer frame postings more heavily and suppressing keys present
+in over 64 frames per page. Retain the requested top-k eligible offsets
+per page with deterministic ties; process them in increasing time order.
+When the budget covers all eligible offsets, bypass the index and return
+the exhaustive report. The verification thresholds are unchanged.
+This heuristic can miss real offsets: no match after a limited ranked
+search is inconclusive. The repeated-excerpt fixture retains exact evidence
+at 16 of 62 eligible offsets. That does not establish a general recall or
+runtime guarantee. Both profiles' descriptors are prepared to construct
+postings, which can dominate runtime even when fewer offsets are evaluated.
+
+The new `decode_spatial_batch` decodes up to 64 4 Hz samples per bounded
+FFmpeg process. It validates each PGM raster length and requires exactly
+the requested count. The scheduled samples are not measured PTS; the fps
+filter can duplicate/drop input frames and separate seek batches can have
+boundary effects. The generated 4 Hz codec fixture verifies batch versus
+single seek equality, short-read rejection and embedded excerpt recovery.
+
+The `spatial_search_bench` example decodes both selected windows once,
+then measures exhaustive and ranked searches on the same rasters. See
+[tools/README.md](../tools/README.md) for PowerShell instructions. Decode
+and search costs are separate, and the output includes exact evidence
+parity, missed/added starts, observed sample endpoints and geometry. No
+source media is modified; no persistent spatial cache is used. Natural
+media results will guide candidate retrieval and verification research.

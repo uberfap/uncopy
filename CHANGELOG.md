@@ -18,6 +18,8 @@ Research branch for a dedicated higher-resolution spatial feature engine.
 
 - Add bounded automatic normal-rate query containment search on already sampled 4 Hz rasters. Search every eligible offset with up to three anchor comparisons, reuse lazily extracted descriptors, and require full-query geometric and temporal corroboration. Report sampled timestamps and repeated occurrences. Add paged search with overlapping target pages, unique candidate starts, and explicit limits (32 query samples, 256 target samples per page, 8,192 per paged target). Synthetic controls include a five-second excerpt repeated twice, an isolated matching-frame decoy, frozen inputs, and a separately encoded target with an unknown start. This is not a persistent index, measured PTS decoder, or library-wide retrieval engine.
 
+- Add optional page-local descriptor-posting retrieval with explicit per-page candidate budgets and counters. Keep exhaustive search as a reference. A two-occurrence synthetic five-second query retained exact match evidence at 16 of 62 eligible starts; full-budget ranked search equals the exhaustive report. Add batched 4 Hz FFmpeg raster decoding (up to 64 samples per subprocess), with explicit short-output errors, and a real-video `spatial_search_bench` example comparing both search modes on identical rasters. Ranked recall and runtime on natural footage remain unmeasured.
+
 ## 0.6.0-alpha.5 — 2026-12-13
 
 Experimental discovery prerelease. The independent acoustic and transformed-visual passes are opt-in.
