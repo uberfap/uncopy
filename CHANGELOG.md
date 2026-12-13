@@ -4,9 +4,9 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
-## 0.6.0-alpha.5 — Unreleased
+## 0.6.0-alpha.5 — 2026-12-13
 
-Candidate version on the experimental branch. Not a published release.
+Experimental discovery prerelease. The independent acoustic and transformed-visual passes are opt-in.
 
 ### Experimental acoustic matching
 
@@ -29,8 +29,7 @@ Candidate version on the experimental branch. Not a published release.
 - The generated visual transformation matrix covered 24/24 positive cases across its tested profiles and flagged no designed negative case (5 controls). The acoustic matrix's signal-aware profile detected 6/6 challenging excerpts versus 4/6 in the baseline; no designed negative pair was flagged among 35 controls. Cold/warm acoustic evidence and serial/parallel verification evidence were identical in these tests.
 - At the measured intermediate optimization revision, local-stage elapsed time fell by roughly 25–30% across the three small synthetic libraries. Natural-footage accuracy and large-library throughput remain unestablished.
 - Repetitive descriptors, bounded admission, unsupported spatial transformations and incomplete content/track coverage remain limitations. Missing matches are inconclusive; matches do not authorize file deletion.
-- Final release acceptance requires a green exact candidate revision, package verification, review of evidence/schema compatibility, and documented outstanding experimental limitations. Registry publication is a separate verified step.
-
+- The validated candidate passed all four CI workflows, including ordinary evidence parity against published alpha.4 in 41 generated pair/sampling combinations. The publication workflow reruns the release gates on main. Registry publication is a separate verified step.
 - The preferred 16-file target shard cap recovered one previously missed relationship on the 50-file library (11/12), at the cost of roughly twice the posting visits compared with the earlier one-shard optimization. Peak indexed postings fell from 203,252 to 80,449; this is not process memory. Across four stress libraries the measured result is 32/33 intended relationships and zero of 2,104 designed negative pairs flagged. The remaining known miss is recovered in isolation and with an 8- or 4-file shard cap on the same library (12/12). The 8-file option used 1.175 s locally versus 0.734 s for 16 files, with no designed negatives and unchanged ordinary evidence; this is a measured higher-recall alternative, not a general accuracy guarantee. All figures describe synthetic controls at validated checkpoints, not a population-wide accuracy estimate.
 
 ## 0.6.0-alpha.4 — 2026-12-12
