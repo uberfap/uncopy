@@ -52,24 +52,38 @@ struct Patch {
 }
 
 impl Patch {
-    // At equal scales, intersect the two translated canvases. At 2:1 the
-    // smaller projection must fit entirely inside the other canvas.
+    // At equal scales, intersect the two translated canvases. For the
+    // supported unequal scales, the complete inset must fit in the canvas.
     fn regions(self, other: Self) -> Option<(Rect, Rect)> {
         if self.step < other.step {
             return other.regions(self).map(|(a, b)| (b, a));
         }
         if self.step > other.step {
-            let x = other.x.checked_sub(self.x / 2)?;
-            let y = other.y.checked_sub(self.y / 2)?;
-            return (x <= 8 && y <= 8).then_some((
+            let size = match (self.step, other.step) {
+                (2, 1) => 8,
+                (4, 3) => 12,
+                _ => return None,
+            };
+            let x = other.x.checked_sub(self.x * other.step / self.step)?;
+            let y = other.y.checked_sub(self.y * other.step / self.step)?;
+            return (x <= 16 - size && y <= 16 - size).then_some((
                 Rect {
                     x: 0,
                     y: 0,
                     w: 16,
                     h: 16,
                 },
-                Rect { x, y, w: 8, h: 8 },
+                Rect {
+                    x,
+                    y,
+                    w: size,
+                    h: size,
+                },
             ));
+        }
+        // Coarser patches are reserved for the 3:4 scale family.
+        if self.step > 2 {
+            return None;
         }
         let dx = self.x.abs_diff(other.x);
         let dy = self.y.abs_diff(other.y);
@@ -101,11 +115,14 @@ fn cell(frame: &Frame, x: u8, y: u8, step: u8) -> [u8; 3] {
 
 // Keep high-contrast corners at both scales. Brightness layout encodes
 // shape, while mean red and blue distinguish similarly shaped patches.
-fn features(frame: &Frame) -> Vec<(Patch, [u32; 3])> {
+fn features(frame: &Frame) -> Vec<(Patch, [u64; 3])> {
     let mut result = Vec::new();
-    for step in [1u8, 2] {
+    for step in [1u8, 2, 3, 4] {
         let mut candidates = Vec::new();
-        let coords = || (0..=16 - 2 * step).step_by(usize::from(step));
+        // Keep the original descriptor family isolated from the coarser
+        // 3:4 family. Dense origins let coarse patches vote at any position.
+        let stride = if step > 2 { 1 } else { step };
+        let coords = || (0..=16 - 2 * step).step_by(usize::from(stride));
         for y in coords() {
             for x in coords() {
                 let rgb = [(x, y), (x + step, y), (x, y + step), (x + step, y + step)]
@@ -121,9 +138,11 @@ fn features(frame: &Frame) -> Vec<(Patch, [u32; 3])> {
                 // Keep a fine key when the two broader buckets saturate.
                 // Coarse keys tolerate resampling at an inset boundary.
                 let keys = [(0, 56, 0), (1, 56, 28), (2, 24, 12)].map(|(tag, width, bias)| {
-                    l.into_iter()
+                    let key = l
+                        .into_iter()
                         .chain([mean(0), mean(2)])
-                        .fold(tag, |k, v| (k << 5) | ((v + bias) / width))
+                        .fold(tag, |k, v| (k << 5) | ((v + bias) / width));
+                    u64::from(key) | (u64::from(step > 2) << 32)
                 });
                 candidates.push((std::cmp::Reverse(score), Patch { x, y, step }, keys));
             }
@@ -147,10 +166,16 @@ fn shifted(fit: Fit, dx: i16, dy: i16) -> Option<(VisualRegion, VisualRegion)> {
         let inset = if a.width < b.width { &mut a } else { &mut b };
         inset.x = u8::try_from(i16::from(inset.x) + dx).ok()?;
         inset.y = u8::try_from(i16::from(inset.y) + dy).ok()?;
-        if inset.x > 32 || inset.y > 32 {
+        if u16::from(inset.x) + u16::from(inset.width) > 64
+            || u16::from(inset.y) + u16::from(inset.height) > 64
+        {
             return None;
         }
-        let (small, large) = interior(*inset);
+        let (small, large) = if inset.width == 32 {
+            interior(*inset)
+        } else {
+            scaled_interior(*inset)
+        };
         return Some(if a.width < b.width {
             (small, large)
         } else {
@@ -196,6 +221,67 @@ fn interior(mut inset: VisualRegion) -> (VisualRegion, VisualRegion) {
             height: height * 2,
         },
     )
+}
+
+// For a 3:4 mapping, report conservative integer source bounds while
+// excluding every mixed boundary cell in the smaller projection. The
+// coordinate quantization loses less than one reporting unit at each edge.
+fn scaled_interior(inset: VisualRegion) -> (VisualRegion, VisualRegion) {
+    let axis = |p: u8, size: u8| {
+        let first = p.next_multiple_of(4);
+        let last = (p + size) / 4 * 4;
+        let source_first = (u16::from(first - p) * 64).div_ceil(u16::from(size)) as u8;
+        let source_last = (u16::from(last - p) * 64 / u16::from(size)) as u8;
+        (first, last - first, source_first, source_last - source_first)
+    };
+    let (x, w, sx, sw) = axis(inset.x, inset.width);
+    let (y, h, sy, sh) = axis(inset.y, inset.height);
+    (
+        VisualRegion {
+            x,
+            y,
+            width: w,
+            height: h,
+        },
+        VisualRegion {
+            x: sx,
+            y: sy,
+            width: sw,
+            height: sh,
+        },
+    )
+}
+
+// Area-resample each rectangle to an identical 8x8 grid, using integer
+// overlap weights. The 3:4 inset has at least ten unmixed cells per axis;
+// using eight independent cells does not imply detail beyond the thumbnail.
+fn area_frame(frame: &Frame, r: VisualRegion) -> Frame {
+    let mut out = [0; BYTES];
+    let (w, h) = (usize::from(r.width), usize::from(r.height));
+    for y in 0..8 {
+        for x in 0..8 {
+            let u = usize::from(r.x) * 8 + x * w;
+            let v = usize::from(r.y) * 8 + y * h;
+            let mut rgb = [0usize; 3];
+            for j in v / 32..(v + h).div_ceil(32) {
+                let wy = (v + h).min(j * 32 + 32) - v.max(j * 32);
+                for i in u / 32..(u + w).div_ceil(32) {
+                    let wx = (u + w).min(i * 32 + 32) - u.max(i * 32);
+                    for c in 0..3 {
+                        rgb[c] += usize::from(frame[(j * 16 + i) * 3 + c]) * wx * wy;
+                    }
+                }
+            }
+            let pixel = rgb.map(|c| ((c + w * h / 2) / (w * h)) as u8);
+            for j in [0, 1] {
+                for i in [0, 1] {
+                    let k = ((y * 2 + j) * 16 + x * 2 + i) * 3;
+                    out[k..k + 3].copy_from_slice(&pixel);
+                }
+            }
+        }
+    }
+    out
 }
 
 fn inset_frame(frame: &Frame, r: VisualRegion) -> Frame {
@@ -264,6 +350,14 @@ fn render(frame: &Frame, r: VisualRegion, inset: bool) -> Frame {
     out
 }
 
+fn render_fit(frame: &Frame, region: VisualRegion, fit: Fit) -> Frame {
+    if fit.left.w.min(fit.right.w) == 12 && fit.left.w != fit.right.w {
+        area_frame(frame, region)
+    } else {
+        render(frame, region, fit.left.w != fit.right.w)
+    }
+}
+
 fn anchor_error(
     query: &ClipView<'_>,
     target: &ClipView<'_>,
@@ -276,8 +370,8 @@ fn anchor_error(
         .iter()
         .map(|&(i, j)| {
             distance(
-                &render(&query.samples[i].frame, a, fit.left.w != fit.right.w),
-                &render(&target.samples[j].frame, b, fit.left.w != fit.right.w),
+                &render_fit(&query.samples[i].frame, a, fit),
+                &render_fit(&target.samples[j].frame, b, fit),
             )
         })
         .sum()
@@ -319,7 +413,7 @@ fn refine(
 fn project(
     view: &ClipView<'_>,
     region: VisualRegion,
-    inset: bool,
+    fit: Fit,
     offset: f64,
     duration: f64,
 ) -> Clip {
@@ -329,7 +423,7 @@ fn project(
         .filter(|s| (-0.25..=duration + 0.25).contains(&(s.time + offset)))
         .map(|s| Sample {
             time: s.time,
-            frame: render(&s.frame, region, inset),
+            frame: render_fit(&s.frame, region, fit),
         })
         .collect();
     Clip {
@@ -421,20 +515,8 @@ fn check(
     let Some((left, right)) = refine(query, target, fit, votes, initial_error) else {
         return;
     };
-    let a = project(
-        query,
-        left,
-        fit.left.w != fit.right.w,
-        offset,
-        target.duration,
-    );
-    let b = project(
-        target,
-        right,
-        fit.left.w != fit.right.w,
-        -offset,
-        query.duration,
-    );
+    let a = project(query, left, fit, offset, target.duration);
+    let b = project(target, right, fit, -offset, query.duration);
     let a = ClipView::new(&a, HZ, HZ);
     let b = ClipView::new(&b, HZ, HZ);
     for mut hit in verify(&a, &b, VisualTransform::Identity, offset, HZ) {
@@ -504,7 +586,7 @@ fn prioritize(fits: &mut [(Fit, Votes)]) {
 }
 
 fn search_views(views: &[ClipView<'_>], stage: &Stage<'_>, report: &mut LocalReport) {
-    let mut index: HashMap<u32, Bucket> = HashMap::new();
+    let mut index: HashMap<u64, Bucket> = HashMap::new();
     for (current, query) in views.iter().enumerate() {
         stage.start(query.path);
         let mut votes = BTreeMap::<Fit, Votes>::new();
@@ -816,6 +898,48 @@ mod tests {
                 assert_eq!((small.x - x) * 2, large.x);
                 assert_eq!((small.y - y) * 2, large.y);
                 assert_eq!(inset_frame(&[251; BYTES], large), [251; BYTES]);
+            }
+        }
+    }
+
+    #[test]
+    fn three_quarter_inset_proposals_are_reversible() {
+        let a = patch(4, 4, 4);
+        let b = patch(5, 6, 3);
+        let (full, inset) = a.regions(b).unwrap();
+        assert_eq!(full.region(), VisualRegion::FULL);
+        assert_eq!(
+            inset,
+            Rect {
+                x: 2,
+                y: 3,
+                w: 12,
+                h: 12,
+            }
+        );
+        assert_eq!(b.regions(a), Some((inset, full)));
+        assert!(a.regions(patch(0, 0, 3)).is_none());
+        assert!(a.regions(patch(8, 8, 3)).is_none());
+        assert!(a.regions(patch(5, 5, 2)).is_none());
+    }
+
+    #[test]
+    fn scaled_insets_trim_mixed_cells_and_preserve_constant_color() {
+        for x in 0..=16 {
+            for y in 0..=16 {
+                let (small, large) = scaled_interior(VisualRegion {
+                    x,
+                    y,
+                    width: 48,
+                    height: 48,
+                });
+                assert_eq!(small.x % 4, 0);
+                assert_eq!(small.y % 4, 0);
+                assert!(small.x >= x && small.x + small.width <= x + 48);
+                assert!(small.y >= y && small.y + small.height <= y + 48);
+                assert!(large.x + large.width <= 64 && large.y + large.height <= 64);
+                assert_eq!(area_frame(&[251; BYTES], small), [251; BYTES]);
+                assert_eq!(area_frame(&[251; BYTES], large), [251; BYTES]);
             }
         }
     }
