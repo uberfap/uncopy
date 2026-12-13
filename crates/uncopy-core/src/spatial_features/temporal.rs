@@ -150,6 +150,23 @@ pub fn diagnose_motion_lags(
             ));
         }
     }
+    motion_lags_from_strict(pairs, model, strict)
+}
+
+pub(super) fn eligible_for_multilag(strict: &SequenceCheck) -> bool {
+    strict.frames.len() >= 12
+        && strict.frames.iter().all(|f| f.accepted)
+        && strict.agreeing_transitions * 2 >= strict.transitions.len()
+        && strict.contradictory_transitions * 3 <= strict.transitions.len()
+}
+
+// The caller has already checked the regular sample grid and strict
+// verification contract. Reuse the expensive pixel and adjacent checks.
+pub(super) fn motion_lags_from_strict(
+    pairs: &[AlignedPair<'_>],
+    model: Similarity,
+    strict: SequenceCheck,
+) -> io::Result<MultiLagDiagnostic> {
     let mut lags = vec![MotionLag {
         lag_samples: 1,
         checks: strict.transitions.clone(),
@@ -165,10 +182,7 @@ pub fn diagnose_motion_lags(
             checks,
         });
     }
-    let corroborated = pairs.len() >= 12
-        && strict.frames.iter().all(|f| f.accepted)
-        && strict.agreeing_transitions * 2 >= strict.transitions.len()
-        && strict.contradictory_transitions * 3 <= strict.transitions.len()
+    let corroborated = eligible_for_multilag(&strict)
         && lags[1..]
             .iter()
             .all(|lag| lag.agreeing() * 4 >= lag.checks.len() * 3);

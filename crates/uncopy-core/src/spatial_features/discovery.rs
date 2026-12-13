@@ -4,7 +4,10 @@ use super::{
     SpatialFrame,
     comparison::{FrameMatch, PreparedFrame, compare_prepared},
     retrieval::rank_starts,
-    temporal::{AlignedPair, MAX_ALIGNED_PAIRS, SequenceCheck, verify_aligned_sequence},
+    temporal::{
+        AlignedPair, MAX_ALIGNED_PAIRS, MotionLag, SequenceCheck, eligible_for_multilag,
+        motion_lags_from_strict, verify_aligned_sequence,
+    },
 };
 use std::io;
 
@@ -28,7 +31,10 @@ pub struct SampledExcerpt {
     pub target_last_sample_seconds: f64,
     pub anchor_index: usize,
     pub anchor: FrameMatch,
+    /// Unchanged strict verdict, even for an experimental recovery.
     pub sequence: SequenceCheck,
+    /// Present only for an opt-in multi-baseline recovery that failed strict verification.
+    pub experimental_motion_lags: Option<Vec<MotionLag>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -40,6 +46,7 @@ pub struct ExcerptSearch {
     pub anchor_comparisons: usize,
     pub frame_proposals: usize,
     pub verified_sequences: usize,
+    pub multilag_checks: usize,
     pub matches: Vec<SampledExcerpt>,
 }
 
@@ -82,7 +89,7 @@ pub fn discover_sampled_excerpts(
     validate(query)?;
     validate(target)?;
     let left: Vec<_> = query.iter().map(|s| PreparedFrame::new(s.frame)).collect();
-    search_page(query, target, &left, None)
+    search_page(query, target, &left, None, false)
 }
 
 fn search_page(
@@ -90,6 +97,7 @@ fn search_page(
     target: &[TimedFrame<'_>],
     left: &[PreparedFrame<'_>],
     ranked_limit: Option<usize>,
+    multilag: bool,
 ) -> io::Result<ExcerptSearch> {
     let mut report = ExcerptSearch::default();
     if target.len() < query.len() {
@@ -108,6 +116,7 @@ fn search_page(
     };
     report.selected_offsets = starts.len();
     for start in starts {
+        let mut fallback = None;
         for anchor_index in anchors {
             report.anchor_comparisons += 1;
             let comparison = compare_prepared(&left[anchor_index], &right[start + anchor_index])?;
@@ -128,19 +137,42 @@ fn search_page(
                 .collect();
             report.verified_sequences += 1;
             let sequence = verify_aligned_sequence(&aligned, anchor.geometry.transform)?;
-            if sequence.accepted {
-                report.matches.push(SampledExcerpt {
-                    target_start_index: start,
-                    query_start_seconds: query[0].seconds,
-                    query_last_sample_seconds: query[query.len() - 1].seconds,
-                    target_start_seconds: window[0].seconds,
-                    target_last_sample_seconds: window[window.len() - 1].seconds,
-                    anchor_index,
-                    anchor,
-                    sequence,
-                });
+            let strict = sequence.accepted;
+            let (sequence, experimental_motion_lags) = if strict {
+                (sequence, None)
+            } else if multilag && fallback.is_none() && eligible_for_multilag(&sequence) {
+                report.multilag_checks += 1;
+                let diagnostic =
+                    motion_lags_from_strict(&aligned, anchor.geometry.transform, sequence)?;
+                if !diagnostic.corroborated {
+                    continue;
+                }
+                (diagnostic.strict, Some(diagnostic.lags))
+            } else {
+                continue;
+            };
+            let hit = SampledExcerpt {
+                target_start_index: start,
+                query_start_seconds: query[0].seconds,
+                query_last_sample_seconds: query[query.len() - 1].seconds,
+                target_start_seconds: window[0].seconds,
+                target_last_sample_seconds: window[window.len() - 1].seconds,
+                anchor_index,
+                anchor,
+                sequence,
+                experimental_motion_lags,
+            };
+            // A later strict hit takes precedence over an earlier fallback.
+            // Preserve the strict reference's choice and evidence.
+            if strict {
+                report.matches.push(hit);
+                fallback = None;
                 break;
             }
+            fallback = Some(hit);
+        }
+        if let Some(hit) = fallback {
+            report.matches.push(hit);
         }
     }
     Ok(report)
@@ -166,7 +198,7 @@ pub fn discover_paged_excerpts(
     query: &[TimedFrame<'_>],
     target: &[TimedFrame<'_>],
 ) -> io::Result<ExcerptSearch> {
-    discover_paged(query, target, None)
+    discover_paged(query, target, None, false)
 }
 
 /// Approximate retrieval: evaluate at most `limit_per_page` ranked offsets.
@@ -180,7 +212,23 @@ pub fn discover_ranked_excerpts(
     if !(1..=MAX_TARGET_SAMPLES).contains(&limit_per_page) {
         return Err(io::Error::other("invalid ranked offset budget"));
     }
-    discover_paged(query, target, Some(limit_per_page))
+    discover_paged(query, target, Some(limit_per_page), false)
+}
+
+/// Experimental strict-first multi-baseline discovery. A strict hit
+/// always wins over a fallback at the same offset. A fallback retains
+/// the failed strict verdict and its additional lag evidence. This does
+/// not change existing discovery APIs or establish a production verdict.
+/// The optional ranked limit has the same recall caveat as ranked search.
+pub fn discover_multilag_excerpts(
+    query: &[TimedFrame<'_>],
+    target: &[TimedFrame<'_>],
+    limit_per_page: Option<usize>,
+) -> io::Result<ExcerptSearch> {
+    if limit_per_page.is_some_and(|limit| !(1..=MAX_TARGET_SAMPLES).contains(&limit)) {
+        return Err(io::Error::other("invalid ranked offset budget"));
+    }
+    discover_paged(query, target, limit_per_page, true)
 }
 
 fn discover_paged(
@@ -198,7 +246,7 @@ fn discover_paged(
     let left: Vec<_> = query.iter().map(|s| PreparedFrame::new(s.frame)).collect();
     let mut report = ExcerptSearch::default();
     for (start, end) in pages(query.len(), target.len()) {
-        let page = search_page(query, &target[start..end], &left, ranked_limit)?;
+        let page = search_page(query, &target[start..end], &left, ranked_limit, multilag)?;
         report.pages += page.pages;
         report.candidate_offsets += page.candidate_offsets;
         report.selected_offsets += page.selected_offsets;
@@ -206,6 +254,7 @@ fn discover_paged(
         report.anchor_comparisons += page.anchor_comparisons;
         report.frame_proposals += page.frame_proposals;
         report.verified_sequences += page.verified_sequences;
+        report.multilag_checks += page.multilag_checks;
         report
             .matches
             .extend(page.matches.into_iter().map(|mut hit| {

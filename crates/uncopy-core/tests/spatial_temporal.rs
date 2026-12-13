@@ -3,7 +3,8 @@ use uncopy_core::spatial_features::{
     comparison::{compare_frames, diagnose_frames},
     correspondence::Similarity,
     discovery::{
-        TimedFrame, discover_paged_excerpts, discover_ranked_excerpts, discover_sampled_excerpts,
+        TimedFrame, discover_multilag_excerpts, discover_paged_excerpts, discover_ranked_excerpts,
+        discover_sampled_excerpts,
     },
     temporal::{AlignedPair, diagnose_motion_lags, verify_aligned_sequence},
 };
@@ -430,6 +431,29 @@ fn multi_lag_diagnostics_tolerate_isolated_sample_errors_not_unrelated_motion() 
     let diagnostic = diagnose_motion_lags(&paired(&left, &jittered), IDENTITY).unwrap();
     assert!(!diagnostic.strict.accepted);
     assert!(diagnostic.corroborated, "{diagnostic:?}");
+    let query = timed(&left, 0.0);
+    let mut target = vec![texture(444); 7];
+    target.extend(jittered);
+    target.extend(left.iter().cloned());
+    target.extend(vec![texture(555); 7]);
+    let target = timed(&target, 10.0);
+    let strict = discover_paged_excerpts(&query, &target).unwrap();
+    let multi = discover_multilag_excerpts(&query, &target, None).unwrap();
+    assert_eq!(
+        strict.matches.iter().map(|m| m.target_start_index).collect::<Vec<_>>(),
+        vec![27]
+    );
+    assert_eq!(
+        multi.matches.iter().map(|m| m.target_start_index).collect::<Vec<_>>(),
+        vec![7, 27]
+    );
+    assert!(!multi.matches[0].sequence.accepted);
+    assert!(multi.matches[0].experimental_motion_lags.is_some());
+    assert_eq!(multi.matches[1], strict.matches[0]);
+    assert_eq!(
+        discover_multilag_excerpts(&query, &target, Some(256)).unwrap(),
+        multi
+    );
     let other: Vec<_> = (0..20).map(|i| changing(9000 + i * 99)).collect();
     let negative = diagnose_motion_lags(&paired(&left, &other), IDENTITY).unwrap();
     assert!(negative.strict.frames.iter().all(|f| f.accepted));

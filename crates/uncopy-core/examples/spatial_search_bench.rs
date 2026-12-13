@@ -7,7 +7,8 @@ use uncopy_core::spatial_features::{
     correspondence::Similarity,
     decode_spatial_batch,
     discovery::{
-        ExcerptSearch, MAX_PAGED_TARGET_SAMPLES, TimedFrame, discover_paged_excerpts,
+        ExcerptSearch, MAX_PAGED_TARGET_SAMPLES, TimedFrame, discover_multilag_excerpts,
+        discover_paged_excerpts,
         discover_ranked_excerpts,
     },
     temporal::{
@@ -50,7 +51,7 @@ fn timed(frames: &[SpatialFrame], origin: f64) -> Vec<TimedFrame<'_>> {
 
 fn print_report(label: &str, report: &ExcerptSearch, elapsed: f64) {
     println!(
-        "{label}: seconds={elapsed:.6} pages={} eligible={} selected={} anchors={} proposals={} verified={} suppressed_keys={} hits={}",
+        "{label}: seconds={elapsed:.6} pages={} eligible={} selected={} anchors={} proposals={} verified={} suppressed_keys={} hits={} multilag_checks={}",
         report.pages,
         report.candidate_offsets,
         report.selected_offsets,
@@ -58,12 +59,14 @@ fn print_report(label: &str, report: &ExcerptSearch, elapsed: f64) {
         report.frame_proposals,
         report.verified_sequences,
         report.suppressed_posting_keys,
-        report.matches.len()
+        report.matches.len(),
+        report.multilag_checks
     );
     for hit in &report.matches {
         let model = hit.anchor.geometry.transform;
+        let profile = if hit.sequence.accepted { "strict" } else { "experimental_multilag" };
         println!(
-            "{label}_hit: query={:.3}..{:.3} target={:.3}..{:.3} start_index={} scale={:.5} rotation_deg={:.3} offset={:.3} inliers={} motion_agreements={}",
+            "{label}_hit: query={:.3}..{:.3} target={:.3}..{:.3} start_index={} scale={:.5} rotation_deg={:.3} offset={:.3} inliers={} motion_agreements={} verification={profile}",
             hit.query_start_seconds,
             hit.query_last_sample_seconds,
             hit.target_start_seconds,
@@ -75,6 +78,17 @@ fn print_report(label: &str, report: &ExcerptSearch, elapsed: f64) {
             hit.anchor.geometry.inliers.len(),
             hit.sequence.agreeing_transitions
         );
+        if let Some(lags) = &hit.experimental_motion_lags {
+            for lag in lags {
+                println!(
+                    "  hit_lag_ms={} agreeing={}/{} contradictory={}",
+                    lag.lag_samples * 250,
+                    lag.agreeing(),
+                    lag.checks.len(),
+                    lag.contradictory()
+                );
+            }
+        }
     }
 }
 
@@ -352,9 +366,22 @@ fn diagnose(query: &[TimedFrame<'_>], target: &[TimedFrame<'_>]) -> io::Result<(
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let diagnostics = args.len() == 9 && args[8] == "--diagnose";
-    if args.len() != 8 && !diagnostics {
-        return Err("usage: spatial_search_bench QUERY TARGET QUERY_START QUERY_SAMPLES TARGET_START TARGET_SAMPLES SIZE RANKED_LIMIT [--diagnose]".into());
+    let mut diagnostics = false;
+    let mut multilag = false;
+    if args.len() < 8 {
+        return Err("expected eight positional arguments".into());
+    }
+    for flag in &args[8..] {
+        if flag == "--diagnose" && !diagnostics {
+            diagnostics = true;
+        } else if flag == "--multilag" && !multilag {
+            multilag = true;
+        } else {
+            return Err("unknown or duplicate flag; use --diagnose and/or --multilag".into());
+        }
+    }
+    if multilag && args[3].to_string_lossy().parse::<usize>()? < 12 {
+        return Err("--multilag requires at least 12 query samples".into());
     }
     let query_start: f64 = args[2].to_string_lossy().parse()?;
     let query_count: usize = args[3].to_string_lossy().parse()?;
@@ -433,6 +460,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .difference(&reference_starts)
             .collect::<Vec<_>>()
     );
+    if multilag {
+        let start = Instant::now();
+        let multi = discover_multilag_excerpts(&left, &right, None)?;
+        print_report("multilag_exhaustive", &multi, start.elapsed().as_secs_f64());
+        let start = Instant::now();
+        let multi_ranked = discover_multilag_excerpts(&left, &right, Some(limit))?;
+        print_report(
+            "multilag_ranked",
+            &multi_ranked,
+            start.elapsed().as_secs_f64(),
+        );
+        let starts = |report: &ExcerptSearch| {
+            report
+                .matches
+                .iter()
+                .map(|hit| hit.target_start_index)
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let a = starts(&multi);
+        let b = starts(&multi_ranked);
+        println!("multilag_exact_evidence_equal={}", multi.matches == multi_ranked.matches);
+        println!("multilag_missed_starts={:?}", a.difference(&b).collect::<Vec<_>>());
+        println!("multilag_added_starts={:?}", b.difference(&a).collect::<Vec<_>>());
+        println!(
+            "multilag_preserves_strict_evidence={}",
+            reference.matches.iter().all(|hit| multi.matches.contains(hit))
+        );
+        println!("multilag_new_starts={:?}", a.difference(&reference_starts).collect::<Vec<_>>());
+    }
     if diagnostics {
         // Keep this deliberately bounded. Use a smaller search window to
         // investigate a known relationship; do not dump media or features.
