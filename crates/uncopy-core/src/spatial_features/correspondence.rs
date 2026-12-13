@@ -39,8 +39,7 @@ impl Nearest {
         let (second, _) = self.second?;
         // Squared-distance ratio below 0.8^2. Exact ties, including two
         // identical descriptors, are ambiguous rather than arbitrary hits.
-        (distance <= MAX_DISTANCE && 25 * distance < 16 * second)
-            .then_some((distance, index))
+        (distance <= MAX_DISTANCE && 25 * distance < 16 * second).then_some((distance, index))
     }
 }
 
@@ -169,6 +168,9 @@ fn consensus(model: Similarity, points: &[(Point, Point)]) -> (Vec<usize>, f64) 
             (error <= cutoff).then_some((error, i))
         })
         .collect();
+    if residuals.len() < MIN_INLIERS || residuals.len() * 100 < 35 * points.len() {
+        return (Vec::new(), 0.0);
+    }
     residuals.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut indices = Vec::new();
     let mut sum = 0.0;

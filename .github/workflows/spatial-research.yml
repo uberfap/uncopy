@@ -1,0 +1,20 @@
+name: Spatial research
+on:
+  pull_request:
+    paths: ['crates/uncopy-core/src/spatial_features.rs', 'crates/uncopy-core/src/spatial_features/**', 'crates/uncopy-core/tests/spatial_*.rs', 'crates/uncopy-core/examples/spatial_matrix.rs', '.github/workflows/spatial-research.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  raster:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --release --locked -p uncopy-core --test spatial_correspondence
+      - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix > spatial-matrix.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spatial-raster-matrix
+          path: spatial-matrix.csv
+          if-no-files-found: error

@@ -1,6 +1,7 @@
 use uncopy_core::spatial_features::{
-    SpatialFeature, SpatialFrame, extract_spatial_features,
+    SpatialFeature, SpatialFrame,
     correspondence::{Correspondence, correspond, estimate_similarity},
+    extract_spatial_features,
 };
 
 fn feature(x: u16, y: u16, seed: u32) -> SpatialFeature {
@@ -98,9 +99,15 @@ fn continuous_similarity_with_outliers_and_quantized_coordinates() {
 
 #[test]
 fn reject_collinear_and_duplicate_location_support() {
-    let left: Vec<_> = (0..12).map(|i| feature(10 + i * 8, 24, u32::from(i))).collect();
+    let left: Vec<_> = (0..12)
+        .map(|i| feature(10 + i * 8, 24, u32::from(i)))
+        .collect();
     let matches = correspond(&left, &left).unwrap();
-    assert!(estimate_similarity(&left, &left, &matches).unwrap().is_none());
+    assert!(
+        estimate_similarity(&left, &left, &matches)
+            .unwrap()
+            .is_none()
+    );
     let clustered: Vec<_> = (0..12)
         .map(|i| feature(20 + i % 2, 20 + i / 2 % 2, u32::from(i)))
         .collect();
@@ -110,7 +117,14 @@ fn reject_collinear_and_duplicate_location_support() {
             .unwrap()
             .is_none()
     );
-    let invalid = vec![Correspondence { left: 0, right: 0, distance: 0 }; 2];
+    let invalid = vec![
+        Correspondence {
+            left: 0,
+            right: 0,
+            distance: 0
+        };
+        2
+    ];
     assert!(estimate_similarity(&left, &left, &invalid).is_err());
 }
 
@@ -147,5 +161,9 @@ fn extracted_features_recover_brightness_and_translation() {
     assert!((fit.transform.ty - 6.0).abs() < 1.0);
     let negative = extract_spatial_features(&texture(9876));
     let matches = correspond(&left, &negative).unwrap();
-    assert!(estimate_similarity(&left, &negative, &matches).unwrap().is_none());
+    assert!(
+        estimate_similarity(&left, &negative, &matches)
+            .unwrap()
+            .is_none()
+    );
 }

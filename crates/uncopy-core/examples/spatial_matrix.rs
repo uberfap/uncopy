@@ -1,0 +1,161 @@
+//! Observational, reproducible raster-level descriptor and geometry benchmark.
+//! All transforms are known; a fitted model is not counted as a correct hit
+//! unless its mapping agrees with ground truth on an independent point grid.
+use std::time::Instant;
+use uncopy_core::spatial_features::{
+    SPATIAL_FRAME_SIZES, SpatialFrame,
+    correspondence::{Similarity, correspond, estimate_similarity},
+    extract_spatial_features,
+};
+
+fn texture(size: usize, seed: u32) -> SpatialFrame {
+    let mut state = seed;
+    let mut noise = || {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        f64::from(state >> 24)
+    };
+    let grids: Vec<Vec<f64>> = [8, 16, 32]
+        .into_iter()
+        .map(|n| (0..n * n).map(|_| noise()).collect())
+        .collect();
+    let mut pixels = Vec::with_capacity(size * size);
+    for y in 0..size {
+        for x in 0..size {
+            let mut value = 20.0;
+            for (grid, n, weight) in [
+                (&grids[0], 8, 0.30),
+                (&grids[1], 16, 0.30),
+                (&grids[2], 32, 0.25),
+            ] {
+                let u = x as f64 * (n - 1) as f64 / size as f64;
+                let v = y as f64 * (n - 1) as f64 / size as f64;
+                let i = u.floor() as usize;
+                let j = v.floor() as usize;
+                let (fx, fy) = (u - i as f64, v - j as f64);
+                let top = grid[j * n + i] * (1.0 - fx) + grid[j * n + i + 1] * fx;
+                let bottom =
+                    grid[(j + 1) * n + i] * (1.0 - fx) + grid[(j + 1) * n + i + 1] * fx;
+                value += weight * (top * (1.0 - fy) + bottom * fy);
+            }
+            pixels.push((value + noise() * 0.04).round() as u8);
+        }
+    }
+    SpatialFrame::new(size, size, pixels).unwrap()
+}
+
+fn transform(size: usize, scale: f64, angle: f64, dx: f64, dy: f64) -> Similarity {
+    let center = (size - 1) as f64 / 2.0;
+    let (b, a) = angle.to_radians().sin_cos();
+    let (a, b) = (a * scale, b * scale);
+    Similarity {
+        a,
+        b,
+        tx: center - a * center + b * center + dx,
+        ty: center - b * center - a * center + dy,
+    }
+}
+
+fn warp(source: &SpatialFrame, model: Similarity, brightness: f64) -> SpatialFrame {
+    let n = source.width();
+    let determinant = model.a * model.a + model.b * model.b;
+    let mut pixels = Vec::with_capacity(n * n);
+    for y in 0..n {
+        for x in 0..n {
+            let u = x as f64 - model.tx;
+            let v = y as f64 - model.ty;
+            let sx = (model.a * u + model.b * v) / determinant;
+            let sy = (-model.b * u + model.a * v) / determinant;
+            if sx < -1e-8 || sy < -1e-8 || sx > (n - 1) as f64 + 1e-8
+                || sy > (n - 1) as f64 + 1e-8
+            {
+                pixels.push(24);
+                continue;
+            }
+            let sx = sx.clamp(0.0, (n - 1) as f64);
+            let sy = sy.clamp(0.0, (n - 1) as f64);
+            let i = sx.floor() as usize;
+            let j = sy.floor() as usize;
+            let i1 = (i + 1).min(n - 1);
+            let j1 = (j + 1).min(n - 1);
+            let (fx, fy) = (sx - i as f64, sy - j as f64);
+            let p = source.pixels();
+            let top = f64::from(p[j * n + i]) * (1.0 - fx) + f64::from(p[j * n + i1]) * fx;
+            let bottom =
+                f64::from(p[j1 * n + i]) * (1.0 - fx) + f64::from(p[j1 * n + i1]) * fx;
+            pixels.push((top * (1.0 - fy) + bottom * fy + brightness).round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    SpatialFrame::new(n, n, pixels).unwrap()
+}
+
+fn mapping_error(size: usize, expected: Similarity, actual: Similarity) -> f64 {
+    let mut max_error: f64 = 0.0;
+    for x in [0.2, 0.5, 0.8] {
+        for y in [0.2, 0.5, 0.8] {
+            let p = (x * size as f64, y * size as f64);
+            let a = expected.map(p.0, p.1);
+            let b = actual.map(p.0, p.1);
+            max_error = max_error.max((a.0 - b.0).hypot(a.1 - b.1));
+        }
+    }
+    max_error
+}
+
+fn main() {
+    println!("seed,size,case,left_features,right_features,correspondences,inliers,scale,rotation_deg,max_grid_error_px,correct,extract_us,retrieve_us,geometry_us");
+    for seed in [42, 91, 173] {
+        for size in SPATIAL_FRAME_SIZES {
+            let source = texture(size, seed);
+            let start = Instant::now();
+            let left = extract_spatial_features(&source);
+            let left_time = start.elapsed();
+            for (name, scale, angle, dx, dy, brightness) in [
+                ("identity", 1.0, 0.0, 0.0, 0.0, 0.0),
+                ("brightness", 1.0, 0.0, 0.0, 0.0, 25.0),
+                ("translation", 1.0, 0.0, 7.0, -5.0, 0.0),
+                ("scale_075", 0.75, 0.0, 3.0, -2.0, 0.0),
+                ("scale_125_crop", 1.25, 0.0, 0.0, 0.0, 0.0),
+                ("rotation_12", 1.0, 12.0, 0.0, 0.0, 0.0),
+                ("rotation_90", 1.0, 90.0, 0.0, 0.0, 0.0),
+                ("combined", 0.82, 15.0, 4.0, -3.0, 15.0),
+                ("unrelated", 1.0, 0.0, 0.0, 0.0, 0.0),
+            ] {
+                let truth = transform(size, scale, angle, dx, dy);
+                let target = if name == "unrelated" {
+                    texture(size, seed + 1000)
+                } else {
+                    warp(&source, truth, brightness)
+                };
+                let start = Instant::now();
+                let right = extract_spatial_features(&target);
+                let extraction = left_time + start.elapsed();
+                let start = Instant::now();
+                let matches = correspond(&left, &right).unwrap();
+                let retrieve = start.elapsed();
+                let start = Instant::now();
+                let fit = estimate_similarity(&left, &right, &matches).unwrap();
+                let geometry = start.elapsed();
+                let error = fit.as_ref().map(|f| mapping_error(size, truth, f.transform));
+                let correct = if name == "unrelated" {
+                    fit.is_none()
+                } else {
+                    error.is_some_and(|e| e <= 3.0)
+                };
+                let (inliers, scale, angle, error) = fit.map_or(
+                    (0, String::new(), String::new(), String::new()),
+                    |f| (
+                        f.inliers.len(),
+                        format!("{:.5}", f.transform.scale()),
+                        format!("{:.3}", f.transform.rotation_radians().to_degrees()),
+                        format!("{:.3}", error.unwrap()),
+                    ),
+                );
+                println!(
+                    "{seed},{size},{name},{},{},{},{inliers},{scale},{angle},{error},{correct},{},{},{}",
+                    left.len(), right.len(), matches.len(), extraction.as_micros(),
+                    retrieve.as_micros(), geometry.as_micros()
+                );
+            }
+        }
+    }
+}
