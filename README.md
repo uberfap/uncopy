@@ -5,7 +5,7 @@
 [![CLI on crates.io](https://img.shields.io/crates/v/uncopy?label=uncopy)](https://crates.io/crates/uncopy)
 [![Core on crates.io](https://img.shields.io/crates/v/uncopy-core?label=uncopy-core)](https://crates.io/crates/uncopy-core)
 [![Downloads](https://img.shields.io/crates/d/uncopy?label=downloads)](https://crates.io/crates/uncopy)
-[![API documentation](https://docs.rs/uncopy-core/badge.svg)](https://docs.rs/uncopy-core/0.6.0-alpha.3/uncopy_core/)
+[![API documentation](https://docs.rs/uncopy-core/badge.svg)](https://docs.rs/uncopy-core/0.6.0-alpha.5/uncopy_core/)
 [![Release](https://img.shields.io/github/v/release/uberfap/uncopy?include_prereleases&sort=semver&label=release)](https://github.com/uberfap/uncopy/releases)
 [![Rust checks](https://github.com/uberfap/uncopy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/uberfap/uncopy/actions/workflows/ci.yml)
 [![Desktop preview](https://github.com/uberfap/uncopy/actions/workflows/desktop-preview.yml/badge.svg?branch=main)](https://github.com/uberfap/uncopy/actions/workflows/desktop-preview.yml)
@@ -55,7 +55,7 @@ Install current stable [Rust](https://rustup.rs/). Install
 `ffprobe` are on PATH for media analysis. Exact file scanning does not require FFmpeg.
 
 ```sh
-cargo install --locked uncopy --version 0.6.0-alpha.3
+cargo install --locked uncopy --version 0.6.0-alpha.5
 uncopy --help
 ```
 
@@ -103,11 +103,10 @@ high-resolution verification evidence for the top-ranked alignment of each
 direct pair. Reports are create-only: choose new output filenames for new scans.
 See the [technical guide](docs/README.md) for all scan modes and limitations.
 
-### Experimental discovery (alpha.5 candidate)
+### Experimental discovery (alpha.5)
 
-The following commands require the alpha.5 source candidate or a later release
-that includes these options. They are not available in the alpha.3 registry
-installation shown above.
+The following commands are available in the alpha.5 registry release shown
+above. All experimental matching passes are opt-in.
 
 ```sh
 uncopy find-excerpts --sampling dense --photometric-search --reverse-search --rotation-search --local-search --local-shard-files 16 --cache-dir ./uncopy-cache --summary --json-report experimental-visual.json ./Videos
@@ -151,7 +150,7 @@ Add the [core crate](https://crates.io/crates/uncopy-core) from crates.io:
 
 ```toml
 [dependencies]
-uncopy-core = "=0.6.0-alpha.3"
+uncopy-core = "=0.6.0-alpha.5"
 ```
 
 ```rust
@@ -173,7 +172,7 @@ fn main() {
 
 The core also exposes visual interval matching, timeline reconstruction,
 cache configuration, progress observers, audio comparison, quality analysis
-and optional detail verification. See the [API documentation](https://docs.rs/uncopy-core/0.6.0-alpha.3/uncopy_core/),
+and optional detail verification. See the [API documentation](https://docs.rs/uncopy-core/0.6.0-alpha.5/uncopy_core/),
 or generate it locally:
 
 ```sh

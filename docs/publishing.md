@@ -88,3 +88,11 @@ registry installation example and docs.rs link only after publication is verifie
 
 See the [Cargo publishing guide](https://doc.rust-lang.org/cargo/reference/publishing.html)
 and [Trusted Publishing announcement](https://blog.rust-lang.org/2025/07/11/crates-io-development-update-2025-07/).
+
+## Alpha.5 publication (completed)
+
+Both `uncopy-core` and `uncopy` version 0.6.0-alpha.5 were published on
+2026-12-13 using GitHub Actions Trusted Publishing, in dependency order.
+The publication logs confirm registry availability for both packages.
+Run Registry installation with version 0.6.0-alpha.5 to verify a fresh
+installation independently of the packaging and publication checks.
