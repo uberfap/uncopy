@@ -14,6 +14,7 @@ jobs:
       - run: cargo +stable test --release --locked -p uncopy-core --test spatial_correspondence
       - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix > spatial-matrix.csv
       - run: cargo +stable test --release --locked -p uncopy-core --test spatial_verification
+      - run: cargo +stable test --release --locked -p uncopy-core --test spatial_temporal
       - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --oriented > spatial-oriented.csv
       - run: python3 tools/check_spatial_matrix.py spatial-matrix.csv
       - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --cascade > spatial-cascade.csv

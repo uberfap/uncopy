@@ -156,3 +156,113 @@ pub fn verify_similarity(
         accepted,
     })
 }
+
+impl Moments {
+    fn has_change(self) -> bool {
+        if self.n < MIN_TILE_SAMPLES {
+            return false;
+        }
+        let n = self.n as f64;
+        self.xx - self.x * self.x / n >= 16.0 * n
+            || self.yy - self.y * self.y / n >= 16.0 * n
+    }
+}
+
+/// A difference-of-frames check independent of descriptor correspondences.
+/// Informative includes one-sided changes, so freezing one side cannot
+/// masquerade as an uninformative transition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotionCheck {
+    pub overlapping: usize,
+    pub informative_tiles: usize,
+    pub agreeing_tiles: usize,
+    pub correlation: Option<f64>,
+    pub informative: bool,
+    pub accepted: bool,
+}
+
+pub(super) fn verify_motion(
+    l0: &SpatialFrame,
+    l1: &SpatialFrame,
+    r0: &SpatialFrame,
+    r1: &SpatialFrame,
+    model: Similarity,
+) -> io::Result<MotionCheck> {
+    let scale = model.scale();
+    if !(0.25..=4.0).contains(&scale) || !model.tx.is_finite() || !model.ty.is_finite() {
+        return Err(io::Error::other("invalid motion verification transform"));
+    }
+    let (s0, s1, t0, t1, mapping) = if scale < 1.0 {
+        let denom = scale * scale;
+        let (a, b) = (model.a / denom, -model.b / denom);
+        (
+            r0,
+            r1,
+            l0,
+            l1,
+            Similarity {
+                a,
+                b,
+                tx: -a * model.tx + b * model.ty,
+                ty: -b * model.tx - a * model.ty,
+            },
+        )
+    } else {
+        (l0, l1, r0, r1, model)
+    };
+    let mut total = Moments::default();
+    let mut tiles = [Moments::default(); TILES * TILES];
+    let mut sampled = 0;
+    for y in (1..s0.height().saturating_sub(1)).step_by(2) {
+        for x in (1..s0.width().saturating_sub(1)).step_by(2) {
+            sampled += 1;
+            let (u, v) = mapping.map(x as f64, y as f64);
+            if u < 1.0
+                || v < 1.0
+                || u > t0.width() as f64 - 2.0
+                || v > t0.height() as f64 - 2.0
+            {
+                continue;
+            }
+            let (Some(a), Some(b)) = (bilinear(t0, u, v), bilinear(t1, u, v)) else {
+                continue;
+            };
+            let change = f64::from(s1.at(x, y) - s0.at(x, y));
+            let other = b - a;
+            total.add(change, other);
+            let tile = y * TILES / s0.height() * TILES + x * TILES / s0.width();
+            tiles[tile].add(change, other);
+        }
+    }
+    let mut informative_tiles = 0;
+    let mut agreeing_tiles = 0;
+    let mut columns = 0u8;
+    let mut rows = 0u8;
+    for (i, tile) in tiles.into_iter().enumerate() {
+        if tile.has_change() {
+            informative_tiles += 1;
+            if tile.correlation().is_some_and(|c| c >= 0.70) {
+                agreeing_tiles += 1;
+                columns |= 1 << (i % TILES);
+                rows |= 1 << (i / TILES);
+            }
+        }
+    }
+    let correlation = total.correlation();
+    let informative = total.has_change() || informative_tiles > 0;
+    let accepted = total.n >= MIN_SAMPLES
+        && total.n * 4 >= sampled
+        && informative_tiles >= 4
+        && agreeing_tiles * 4 >= informative_tiles * 3
+        && columns.count_ones() >= 2
+        && rows.count_ones() >= 2
+        && correlation.is_some_and(|c| c >= 0.75);
+    Ok(MotionCheck {
+        overlapping: total.n,
+        informative_tiles,
+        agreeing_tiles,
+        correlation,
+        informative,
+        accepted,
+    })
+}

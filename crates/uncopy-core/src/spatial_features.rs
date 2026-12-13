@@ -2,6 +2,7 @@
 //! These are frame-level proposals, not verified shared-footage evidence.
 pub mod comparison;
 pub mod correspondence;
+pub mod temporal;
 pub mod verification;
 
 use crate::media_process;
