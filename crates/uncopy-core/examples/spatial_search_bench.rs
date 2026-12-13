@@ -3,6 +3,7 @@
 use std::{io, path::Path, time::Instant};
 use uncopy_core::spatial_features::{
     MAX_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame, decode_spatial_batch,
+    comparison::{FrameDiagnostic, diagnose_frames},
     discovery::{
         ExcerptSearch, MAX_PAGED_TARGET_SAMPLES, TimedFrame, discover_paged_excerpts,
         discover_ranked_excerpts,
@@ -72,10 +73,73 @@ fn print_report(label: &str, report: &ExcerptSearch, elapsed: f64) {
     }
 }
 
+fn print_diagnostic(label: &str, query_time: f64, target_time: f64, d: &FrameDiagnostic) {
+    println!(
+        "{label}: query={query_time:.3} target={target_time:.3} profile={:?} features={}/{} correspondences={} geometry={} inliers={} pixel={:?} overlap={}/{} tiles={}/{} accepted={}",
+        d.profile,
+        d.left_features,
+        d.right_features,
+        d.correspondences,
+        d.geometry.is_some(),
+        d.geometry.as_ref().map_or(0, |g| g.inliers.len()),
+        d.pixels.as_ref().and_then(|p| p.correlation),
+        d.pixels.as_ref().map_or(0, |p| p.overlapping),
+        d.pixels.as_ref().map_or(0, |p| p.sampled),
+        d.pixels.as_ref().map_or(0, |p| p.agreeing_tiles),
+        d.pixels.as_ref().map_or(0, |p| p.informative_tiles),
+        d.pixels.as_ref().is_some_and(|p| p.accepted)
+    );
+}
+
+fn diagnose(query: &[TimedFrame<'_>], target: &[TimedFrame<'_>]) -> io::Result<()> {
+    for index in [0, query.len() / 2, query.len() - 1] {
+        let anchor = &query[index];
+        for d in diagnose_frames(anchor.frame, anchor.frame)? {
+            print_diagnostic("self_control", anchor.seconds, anchor.seconds, &d);
+        }
+        let mut rows = [Vec::new(), Vec::new()];
+        for sample in target {
+            for (i, d) in diagnose_frames(anchor.frame, sample.frame)?.into_iter().enumerate() {
+                rows[i].push((sample.seconds, d));
+            }
+        }
+        for mut profile in rows {
+            let enough = profile.iter().filter(|(_, d)| d.correspondences >= 6).count();
+            let geometry = profile.iter().filter(|(_, d)| d.geometry.is_some()).count();
+            let accepted = profile
+                .iter()
+                .filter(|(_, d)| d.pixels.as_ref().is_some_and(|p| p.accepted))
+                .count();
+            println!(
+                "diagnostic_summary: query={:.3} profile={:?} tested={} six_correspondences={} geometry={} pixel_accepted={}",
+                anchor.seconds, profile[0].1.profile, profile.len(), enough, geometry, accepted
+            );
+            // Rank by progress through the unchanged cascade, then by
+            // correspondence count. This is diagnostic, not retrieval.
+            profile.sort_by(|a, b| {
+                let score = |d: &FrameDiagnostic| {
+                    (
+                        d.pixels.as_ref().is_some_and(|p| p.accepted),
+                        d.geometry.is_some(),
+                        d.geometry.as_ref().map_or(0, |g| g.inliers.len()),
+                        d.correspondences,
+                    )
+                };
+                score(&b.1).cmp(&score(&a.1)).then(a.0.total_cmp(&b.0))
+            });
+            for (time, d) in profile.iter().take(5) {
+                print_diagnostic("best_anchor", anchor.seconds, *time, d);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.len() != 8 {
-        return Err("usage: spatial_search_bench QUERY TARGET QUERY_START QUERY_SAMPLES TARGET_START TARGET_SAMPLES SIZE RANKED_LIMIT".into());
+    let diagnostics = args.len() == 9 && args[8] == "--diagnose";
+    if args.len() != 8 && !diagnostics {
+        return Err("usage: spatial_search_bench QUERY TARGET QUERY_START QUERY_SAMPLES TARGET_START TARGET_SAMPLES SIZE RANKED_LIMIT [--diagnose]".into());
     }
     let query_start: f64 = args[2].to_string_lossy().parse()?;
     let query_count: usize = args[3].to_string_lossy().parse()?;
@@ -111,6 +175,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|f| f.pixels().len())
             .sum::<usize>()
     );
+    println!(
+        "raster_dimensions: query={}x{} target={}x{}",
+        query[0].width(),
+        query[0].height(),
+        target[0].width(),
+        target[0].height()
+    );
     let left = timed(&query, query_start);
     let right = timed(&target, target_start);
     let start = Instant::now();
@@ -145,5 +216,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .difference(&reference_starts)
             .collect::<Vec<_>>()
     );
+    if diagnostics {
+        // Keep this deliberately bounded. Use a smaller search window to
+        // investigate a known relationship; do not dump media or features.
+        if right.len() > 256 {
+            return Err("diagnostics require at most 256 target samples".into());
+        }
+        diagnose(&left, &right)?;
+    }
     Ok(())
 }

@@ -1,6 +1,6 @@
 use uncopy_core::spatial_features::{
     SpatialFrame,
-    comparison::compare_frames,
+    comparison::{compare_frames, diagnose_frames},
     correspondence::Similarity,
     discovery::{
         TimedFrame, discover_paged_excerpts, discover_ranked_excerpts, discover_sampled_excerpts,
@@ -317,4 +317,25 @@ fn paged_search_recovers_boundary_and_final_window() {
     );
     assert_eq!(report.matches[0].target_start_seconds, 88.5);
     assert_eq!(report.matches[1].target_last_sample_seconds, 94.75);
+}
+
+#[test]
+fn diagnose_distinguishes_empty_features_and_successful_geometry() {
+    let source = texture(1234);
+    let target = shifted(&source);
+    let diagnostics = diagnose_frames(&source, &target).unwrap();
+    assert_eq!(diagnostics.len(), 2);
+    assert!(diagnostics.iter().any(|d| {
+        d.correspondences >= 6
+            && d.geometry.is_some()
+            && d.pixels.as_ref().is_some_and(|p| p.accepted)
+    }));
+    let flat = SpatialFrame::new(96, 96, vec![100; 96 * 96]).unwrap();
+    let diagnostics = diagnose_frames(&source, &flat).unwrap();
+    assert!(diagnostics.iter().all(|d| {
+        d.right_features == 0
+            && d.correspondences == 0
+            && d.geometry.is_none()
+            && d.pixels.is_none()
+    }));
 }

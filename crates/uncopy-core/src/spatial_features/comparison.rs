@@ -96,3 +96,45 @@ pub(super) fn compare_prepared(
         result: None,
     })
 }
+
+/// Independent diagnostic for one extraction profile. A geometry is only
+/// a proposal; a pixel check may reject it. No thresholds are changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameDiagnostic {
+    pub profile: FrameProfile,
+    pub left_features: usize,
+    pub right_features: usize,
+    pub correspondences: usize,
+    pub geometry: Option<GeometryProposal>,
+    pub pixels: Option<PixelCheck>,
+}
+
+/// Examine both profiles even when the first passes. Intended for bounded
+/// failure analysis, not library-wide retrieval or production evidence.
+pub fn diagnose_frames(
+    left: &SpatialFrame,
+    right: &SpatialFrame,
+) -> io::Result<Vec<FrameDiagnostic>> {
+    let left = PreparedFrame::new(left);
+    let right = PreparedFrame::new(right);
+    let mut result = Vec::with_capacity(2);
+    for profile in [FrameProfile::Upright, FrameProfile::GradientOriented] {
+        let a = left.features(profile);
+        let b = right.features(profile);
+        let matches = correspond(a, b)?;
+        let geometry = estimate_similarity(a, b, &matches)?;
+        let pixels = geometry
+            .as_ref()
+            .map(|g| verify_similarity(left.frame, right.frame, g.transform))
+            .transpose()?;
+        result.push(FrameDiagnostic {
+            profile,
+            left_features: a.len(),
+            right_features: b.len(),
+            correspondences: matches.len(),
+            geometry,
+            pixels,
+        });
+    }
+    Ok(result)
+}
