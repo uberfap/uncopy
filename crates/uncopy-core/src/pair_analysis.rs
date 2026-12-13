@@ -248,7 +248,11 @@ pub fn analyze_pair<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DuplicateGroup, ScanIssue};
+    use crate::{
+        DuplicateGroup, ScanIssue, SpatialMatch, TemporalAlignment, VisualInterval, VisualRegion,
+        VisualRelationship, VisualTransform, build_timelines,
+    };
+    use std::collections::BTreeMap;
 
     #[test]
     fn unknown_and_incomplete_scope_do_not_become_negative_evidence() {
@@ -372,5 +376,99 @@ mod tests {
         };
         let result = analyze_pair(a, b, Some(&report), None, None).unwrap();
         assert_eq!(result.bytes, ByteEvidence::Incomplete);
+    }
+
+    fn visual_match(left: (f64, f64), right: (f64, f64), ambiguous: bool) -> IntervalMatch {
+        let interval = |(start, end)| VisualInterval {
+            start_seconds: start,
+            end_seconds: end,
+            coverage: (end - start) / 10.0,
+        };
+        IntervalMatch {
+            left: "z.mp4".into(),
+            right: "a.mp4".into(),
+            transform: VisualTransform::Rotate90Clockwise,
+            relationship: VisualRelationship::SharedMaterial,
+            temporal: TemporalAlignment {
+                rate: 1.0,
+                offset_seconds: right.0 - left.0,
+            },
+            sampling_hz: 8,
+            left_region: VisualRegion::FULL,
+            right_region: VisualRegion::FULL,
+            spatial_match: SpatialMatch::FullFrame,
+            motion: Default::default(),
+            review: Default::default(),
+            mean_rgb_error: 0.0,
+            overlay: None,
+            left_interval: interval(left),
+            right_interval: interval(right),
+            aligned_positions: Vec::new(),
+            ambiguous,
+        }
+    }
+
+    #[test]
+    fn visual_coverage_agrees_with_existing_timeline_and_preserves_direction() {
+        let z = Path::new("z.mp4");
+        let a = Path::new("a.mp4");
+        let report = ExcerptReport {
+            matches: vec![
+                visual_match((1.0, 5.0), (0.0, 4.0), true),
+                visual_match((3.0, 7.0), (6.0, 10.0), true),
+            ],
+            video_durations: BTreeMap::from([(z.into(), 10.0), (a.into(), 10.0)]),
+            ..Default::default()
+        };
+        let existing = build_timelines(&report);
+        let pair = analyze_pair(z, a, None, Some(&report), None).unwrap();
+        assert_eq!(
+            pair.left.visual.observed_seconds(),
+            existing[0].left.matched_seconds()
+        );
+        assert_eq!(
+            pair.right.visual.observed_seconds(),
+            existing[0].right.matched_seconds()
+        );
+        assert_eq!(
+            pair.left.visual.ambiguous_seconds(),
+            existing[0].left.ambiguous_seconds()
+        );
+        assert_eq!(pair.left.visual.unconfirmed_seconds(), Some(4.0));
+        assert_eq!(pair.left.audio_scope, Scope::NotAnalyzed);
+        assert!(std::ptr::eq(
+            pair.visual_evidence[0].record,
+            &report.matches[0]
+        ));
+        let swapped = analyze_pair(a, z, None, Some(&report), None).unwrap();
+        assert_eq!(swapped.right.visual, pair.left.visual);
+        assert_eq!(swapped.left.visual, pair.right.visual);
+        assert!(swapped.visual_evidence.iter().all(|e| e.swapped));
+        // Retain original orientation, not a silently inverted transform.
+        assert_eq!(
+            swapped.visual_evidence[0].record.transform,
+            VisualTransform::Rotate90Clockwise
+        );
+    }
+
+    #[test]
+    fn partial_visual_coverage_and_audio_observation_are_independent() {
+        let z = Path::new("z.mp4");
+        let a = Path::new("a.mp4");
+        let visual = ExcerptReport {
+            matches: vec![visual_match((0.0, 5.0), (0.0, 5.0), false)],
+            video_durations: BTreeMap::from([(z.into(), 5.0), (a.into(), 10.0)]),
+            suppressed_lookups: 1,
+            ..Default::default()
+        };
+        let audio = AudioSearchReport::default();
+        let pair = analyze_pair(z, a, None, Some(&visual), Some(&audio)).unwrap();
+        assert_eq!(pair.left.visual.observed_fraction(), Some(1.0));
+        assert_eq!(pair.right.visual.observed_fraction(), Some(0.5));
+        assert_eq!(pair.left.visual_scope, Scope::Incomplete);
+        assert_eq!(pair.right.visual_scope, Scope::Incomplete);
+        assert_eq!(pair.left.audio_scope, Scope::Unknown);
+        assert_eq!(pair.left.audio.observed_fraction(), None);
+        assert_eq!(pair.bytes, ByteEvidence::NotAnalyzed);
     }
 }
