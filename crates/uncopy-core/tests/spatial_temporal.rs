@@ -698,7 +698,8 @@ fn automatic_native_refinement_recovers_geometry_and_offset() {
 #[test]
 fn scheduled_proposals_feed_native_verification_without_motion_gate() {
     use uncopy_core::spatial_features::{
-        discovery::{audit_sampled_offsets, propose_sampled_offsets}, native_refinement::refine_native_auto,
+        discovery::{audit_sampled_offsets, propose_sampled_offsets},
+        native_refinement::refine_native_auto,
         timestamps::TimestampedFrame,
     };
 

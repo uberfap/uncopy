@@ -347,9 +347,7 @@ fn evaluate_offset(
 ) -> io::Result<Option<OffsetProposal>> {
     let mut best: Option<OffsetProposal> = None;
     for &index in anchors {
-        
-        let Some(anchor) = compare_prepared(&left[index], &right[start + index])?.result
-        else {
+        let Some(anchor) = compare_prepared(&left[index], &right[start + index])?.result else {
             continue;
         };
         let mut passing = 0;
@@ -402,7 +400,9 @@ pub fn audit_sampled_offsets(
         || target.len() > MAX_PAGED_TARGET_SAMPLES
         || !(1..=MAX_TARGET_SAMPLES).contains(&per_page)
         || starts.len() > 9
-        || starts.iter().any(|&i| i >= target.len().saturating_sub(query.len() - 1))
+        || starts
+            .iter()
+            .any(|&i| i >= target.len().saturating_sub(query.len() - 1))
     {
         return Err(io::Error::other("invalid offset audit request"));
     }
@@ -413,7 +413,9 @@ pub fn audit_sampled_offsets(
     let mut result = Vec::new();
     for (begin, end) in pages(query.len(), target.len()) {
         let eligible_end = end - query.len() + 1;
-        let watched: Vec<_> = starts.iter().copied()
+        let watched: Vec<_> = starts
+            .iter()
+            .copied()
             .filter(|&i| i >= begin && i < eligible_end)
             .collect();
         if watched.is_empty() {

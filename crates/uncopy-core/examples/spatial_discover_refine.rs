@@ -2,7 +2,9 @@
 use std::{path::Path, time::Instant};
 use uncopy_core::spatial_features::{
     MAX_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame, decode_spatial_batch,
-    discovery::{MAX_PAGED_TARGET_SAMPLES, TimedFrame, audit_sampled_offsets, propose_sampled_offsets},
+    discovery::{
+        MAX_PAGED_TARGET_SAMPLES, TimedFrame, audit_sampled_offsets, propose_sampled_offsets,
+    },
     native_refinement::refine_native_auto,
     timestamps::{MAX_NATIVE_FRAMES, decode_dense_spatial_batch, decode_timestamped_spatial_batch},
 };
@@ -101,7 +103,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     if audit {
         for item in audit_sampled_offsets(&l, &r, per_page, &watched)? {
-            let rank = proposals.proposals.iter().position(|p| p.target_start_index == item.target_start_index).map(|i| i + 1);
+            let rank = proposals
+                .proposals
+                .iter()
+                .position(|p| p.target_start_index == item.target_start_index)
+                .map(|i| i + 1);
             println!(
                 "audit_start={} scheduled_offset={:.6} index_selected={} spatial_proposal={} global_rank={rank:?} shortlisted={}",
                 item.target_start_index,
@@ -111,7 +117,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 rank.is_some_and(|r| r <= limit)
             );
             if let Some(p) = item.proposal {
-                println!("  audit_frames={}/{} mean_passing_corr={:.9} scale={:.6} rotation_deg={:.6}", p.passing_frames, qc, p.mean_passing_correlation, p.anchor.geometry.transform.scale(), p.anchor.geometry.transform.rotation_radians().to_degrees());
+                println!(
+                    "  audit_frames={}/{} mean_passing_corr={:.9} scale={:.6} rotation_deg={:.6}",
+                    p.passing_frames,
+                    qc,
+                    p.mean_passing_correlation,
+                    p.anchor.geometry.transform.scale(),
+                    p.anchor.geometry.transform.rotation_radians().to_degrees()
+                );
             }
         }
         println!("audit_rank_note=None means not among top 256 selected spatial proposals");
