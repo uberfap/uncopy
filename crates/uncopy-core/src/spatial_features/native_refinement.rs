@@ -3,11 +3,13 @@ use super::{
     comparison::{FrameMatch, diagnose_frames},
     correspondence::Similarity,
     timestamps::{SimilarityRefinement, TimestampedFrame, refine_native_similarity},
+    verification::verify_similarity,
 };
 use std::io;
 
 const ANCHOR_LIMIT: usize = 9;
 const MODEL_LIMIT: usize = 8;
+const POLISH_LIMIT: usize = 4;
 const IDENTITY: Similarity = Similarity {
     a: 1.0,
     b: 0.0,
@@ -33,6 +35,8 @@ pub struct AutoNativeReport {
     pub budget_proposals_skipped: usize,
     pub tested_models: usize,
     pub strict_passing_models: usize,
+    pub consensus_candidates: usize,
+    pub polished_models: usize,
     pub best: Option<AutoNativeMatch>,
 }
 
@@ -78,6 +82,107 @@ fn consider(
     Ok(())
 }
 
+// Proposal-only score: choose the best pixel-passing native frame at each
+// anchor. Independent choices are deliberately NOT used as sequence evidence.
+// Full verification below still requires one common offset and strict motion.
+fn anchor_consensus(
+    query: &[TimestampedFrame],
+    target: &[TimestampedFrame],
+    anchors: &[(usize, Vec<usize>)],
+    model: Similarity,
+) -> io::Result<Option<(f64, Vec<(usize, usize)>)>> {
+    let mut pairs = Vec::new();
+    let mut sum = 0.0;
+    for (i, candidates) in anchors {
+        let mut best: Option<(usize, f64)> = None;
+        for &j in candidates {
+            let pixels = verify_similarity(&query[*i].frame, &target[j].frame, model)?;
+            if pixels.accepted
+                && let Some(correlation) = pixels.correlation
+                && best.is_none_or(|(_, score)| correlation > score)
+            {
+                best = Some((j, correlation));
+            }
+        }
+        let Some((j, correlation)) = best else {
+            return Ok(None);
+        };
+        sum += correlation;
+        pairs.push((*i, j));
+    }
+    Ok(Some((sum / anchors.len() as f64, pairs)))
+}
+
+fn fixed_score(
+    query: &[TimestampedFrame],
+    target: &[TimestampedFrame],
+    pairs: &[(usize, usize)],
+    model: Similarity,
+) -> io::Result<Option<f64>> {
+    if !(0.25..=4.0).contains(&model.scale()) {
+        return Ok(None);
+    }
+    let mut sum = 0.0;
+    for &(i, j) in pairs {
+        let check = verify_similarity(&query[i].frame, &target[j].frame, model)?;
+        if !check.accepted {
+            return Ok(None);
+        }
+        sum += check.correlation.unwrap_or(0.0);
+    }
+    Ok(Some(sum / pairs.len() as f64))
+}
+
+// Coordinate descent in center-relative raster coordinates. Changing scale
+// or angle about the center reduces coupling to translation. Fixed anchor
+// pairs prevent chasing unrelated frames during optimization.
+fn polish_model(
+    query: &[TimestampedFrame],
+    target: &[TimestampedFrame],
+    pairs: &[(usize, usize)],
+    mut model: Similarity,
+    mut score: f64,
+) -> io::Result<Similarity> {
+    let width = query[0].frame.width();
+    let height = query[0].frame.height();
+    let (cx, cy) = ((width - 1) as f64 / 2.0, (height - 1) as f64 / 2.0);
+    let extent = width.max(height) as f64;
+    for step in [1.0, 0.5, 0.25, 0.125] {
+        for _ in 0..2 {
+            for axis in 0..4 {
+                let origin = model;
+                for direction in [-1.0, 1.0] {
+                    let delta = direction * step;
+                    let mut candidate = origin;
+                    match axis {
+                        0 => candidate.tx += delta,
+                        1 => candidate.ty += delta,
+                        2 => {
+                            let da = 2.0 * delta / extent;
+                            candidate.a += da;
+                            candidate.tx -= da * cx;
+                            candidate.ty -= da * cy;
+                        }
+                        _ => {
+                            let db = 2.0 * delta / extent;
+                            candidate.b += db;
+                            candidate.tx += db * cy;
+                            candidate.ty -= db * cx;
+                        }
+                    }
+                    if let Some(value) = fixed_score(query, target, pairs, candidate)?
+                        && value > score
+                    {
+                        model = candidate;
+                        score = value;
+                    }
+                }
+            }
+        }
+    }
+    Ok(model)
+}
+
 /// Try identity and up to eight distinct feature-derived geometries. Use
 /// three query anchors and at most nine native target samples nearest each
 /// approximate anchor time within 125 ms. Both descriptor profiles propose
@@ -85,7 +190,9 @@ fn consider(
 /// inlier count. Models within 0.25 raster pixels at all four corners of an
 /// already tested model are skipped. These are explicit heuristic budgets:
 /// a miss is inconclusive, and multiple passing models/assignments need
-/// not identify a unique alignment. No global offset or rate search.
+/// not identify a unique alignment. If the initial search fails, rank all
+/// proposals by three-anchor pixel consensus and polish up to four models
+/// before another strict temporal check. No global offset or rate search.
 pub fn refine_native_auto(
     query: &[TimestampedFrame],
     target: &[TimestampedFrame],
@@ -103,6 +210,7 @@ pub fn refine_native_auto(
     )?;
 
     let mut proposals = Vec::new();
+    let mut anchor_windows = Vec::new();
     for index in [query.len() / 2, 0, query.len() - 1] {
         let q = &query[index];
         let expected = q.seconds() + approximate_offset;
@@ -116,7 +224,8 @@ pub fn refine_native_auto(
             .collect();
         report.eligible_anchor_pairs += candidates.len();
         candidates.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        for (j, _) in candidates.into_iter().take(ANCHOR_LIMIT) {
+        let selected: Vec<_> = candidates.into_iter().take(ANCHOR_LIMIT).map(|(j, _)| j).collect();
+        for &j in &selected {
             report.compared_anchor_pairs += 1;
             for diagnostic in diagnose_frames(&q.frame, &target[j].frame)? {
                 if let (Some(geometry), Some(pixels)) = (diagnostic.geometry, diagnostic.pixels)
@@ -130,6 +239,7 @@ pub fn refine_native_auto(
                 }
             }
         }
+        anchor_windows.push((index, selected));
     }
     report.pixel_passing_proposals = proposals.len();
     proposals.sort_by(|a, b| {
@@ -140,7 +250,7 @@ pub fn refine_native_auto(
             .then(b.geometry.inliers.len().cmp(&a.geometry.inliers.len()))
     });
     let mut tested = vec![IDENTITY];
-    for anchor in proposals {
+    for anchor in &proposals {
         let model = anchor.geometry.transform;
         if tested
             .iter()
@@ -160,8 +270,46 @@ pub fn refine_native_auto(
             target,
             approximate_offset,
             model,
-            Some(anchor),
+            Some(anchor.clone()),
         )?;
+    }
+    if report.best.is_none() {
+        let mut consensus = Vec::new();
+        for anchor in proposals {
+            let model = anchor.geometry.transform;
+            if let Some((score, pairs)) =
+                anchor_consensus(query, target, &anchor_windows, model)?
+            {
+                consensus.push((score, pairs, anchor));
+            }
+        }
+        report.consensus_candidates = consensus.len();
+        consensus.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut seeds = Vec::new();
+        for (score, pairs, anchor) in consensus {
+            let model = anchor.geometry.transform;
+            if seeds.iter().any(|&old| {
+                similar_model(model, old, query[0].frame.width(), query[0].frame.height())
+            }) {
+                continue;
+            }
+            if seeds.len() == POLISH_LIMIT {
+                break;
+            }
+            seeds.push(model);
+            let polished = polish_model(query, target, &pairs, model, score)?;
+            report.polished_models += 1;
+            // Keep the original anchor proposal as provenance, not as the
+            // final model. Never relax the full sequence's acceptance gates.
+            consider(
+                &mut report,
+                query,
+                target,
+                approximate_offset,
+                polished,
+                Some(anchor),
+            )?;
+        }
     }
     Ok(report)
 }

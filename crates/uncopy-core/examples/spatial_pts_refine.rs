@@ -42,7 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let started = std::time::Instant::now();
         let report = refine_native_auto(&left, &right, offset)?;
         println!(
-            "auto_refinement: seconds={:.6} eligible_anchors={} compared_anchors={} pixel_proposals={} similar_skipped={} budget_skipped={} models_tested={} strict_passing_models={}",
+            "auto_refinement: seconds={:.6} eligible_anchors={} compared_anchors={} pixel_proposals={} similar_skipped={} budget_skipped={} models_tested={} strict_passing_models={} consensus_candidates={} polished_models={}",
             started.elapsed().as_secs_f64(),
             report.eligible_anchor_pairs,
             report.compared_anchor_pairs,
@@ -50,7 +50,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             report.similar_proposals_skipped,
             report.budget_proposals_skipped,
             report.tested_models,
-            report.strict_passing_models
+            report.strict_passing_models,
+            report.consensus_candidates,
+            report.polished_models
         );
         let Some(hit) = report.best else {
             println!("auto_refinement_found=false");
