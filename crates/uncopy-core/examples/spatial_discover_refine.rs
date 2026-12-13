@@ -3,7 +3,8 @@ use std::{path::Path, time::Instant};
 use uncopy_core::spatial_features::{
     MAX_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame, decode_spatial_batch,
     discovery::{
-        MAX_PAGED_TARGET_SAMPLES, OffsetRetrieval, TimedFrame, audit_sampled_offsets_with_profile, propose_sampled_offsets_with_profile,
+        MAX_PAGED_TARGET_SAMPLES, OffsetRetrieval, TimedFrame, audit_sampled_offsets_with_profile,
+        propose_sampled_offsets_with_profile,
     },
     native_refinement::refine_native_auto,
     timestamps::{MAX_NATIVE_FRAMES, decode_dense_spatial_batch, decode_timestamped_spatial_batch},
@@ -46,7 +47,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut flags = args[10..].iter();
     while let Some(flag) = flags.next() {
         if flag == "--audit" && expected.is_none() {
-            expected = Some(flags.next().ok_or("missing audit offset")?.to_string_lossy().parse::<f64>()?);
+            expected = Some(
+                flags
+                    .next()
+                    .ok_or("missing audit offset")?
+                    .to_string_lossy()
+                    .parse::<f64>()?,
+            );
         } else if flag == "--hybrid" && profile == OffsetRetrieval::Descriptor {
             profile = OffsetRetrieval::Hybrid;
         } else {
@@ -101,7 +108,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let l = timed(&left, qs);
     let r = timed(&right, ts);
-    let mut proposals = propose_sampled_offsets_with_profile(&l, &r, per_page, if audit { 256 } else { limit }, profile)?;
+    let mut proposals = propose_sampled_offsets_with_profile(
+        &l,
+        &r,
+        per_page,
+        if audit { 256 } else { limit },
+        profile,
+    )?;
     println!(
         "retrieval_seconds={:.6} pages={} eligible={} selected={} anchors={} suppressed_keys={} eligible_proposals={} retained={} coarse_added={}",
         started.elapsed().as_secs_f64(),

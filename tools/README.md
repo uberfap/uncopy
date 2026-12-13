@@ -606,3 +606,28 @@ An absent global rank means the offset was not among those 256.
 The original native shortlist, thresholds and sampling batches remain
 unchanged. Scheduled progress messages use stdout to avoid Windows
 PowerShell NativeCommandError for ordinary progress.
+
+### Independent centered-containment retrieval
+
+The natural crop audit isolated a descriptor-selection miss: the 579 s
+scheduled start ranked 82nd in a page with a budget of 32, despite
+20/20 passing spatial frames and mean correlation 0.949114173.
+Seven of nine audited starts would pass the proposal gate; none were
+selected. Increasing the descriptor budget to 96 admits the expected
+start, but does not guarantee shortlist admission or native verification.
+
+Use `--hybrid` on spatial_discover_refine to union the existing
+descriptor selections with up to the same number of independently
+ranked coarse starts per page. The second ranker uses 8x8 pooled
+luminance sketches under four centered crop scales (0.5, 0.625, 0.8, 1)
+and four quarter turns. Rank using three anchor appearances plus
+informative differences between adjacent anchors, with one common
+geometry per hypothesis. All scores are proposal cues, never evidence.
+The hybrid may evaluate up to twice the original per-page geometry
+budget; the final native shortlist budget and strict verifier are
+unchanged. Descriptor-only remains the default. Combine with
+`--audit EXPECTED_OFFSET` to see descriptor rank, coarse rank,
+union selection and global proposal rank. These fixed hypotheses
+do not cover arbitrary translations, reflections or affine changes.
+A generated centered-crop/quarter-turn rank test is included.
+Natural-media retrieval recovery remains to be demonstrated.

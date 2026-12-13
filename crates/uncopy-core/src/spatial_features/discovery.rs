@@ -303,7 +303,13 @@ pub fn propose_sampled_offsets(
     per_page: usize,
     limit: usize,
 ) -> io::Result<ProposalSearch> {
-    propose_sampled_offsets_with_profile(query, target, per_page, limit, OffsetRetrieval::Descriptor)
+    propose_sampled_offsets_with_profile(
+        query,
+        target,
+        per_page,
+        limit,
+        OffsetRetrieval::Descriptor,
+    )
 }
 
 /// Separate opt-in retrieval profile. Hybrid preserves the descriptor
@@ -342,9 +348,13 @@ pub fn propose_sampled_offsets_with_profile(
         report.eligible_offsets += page.len() - query.len() + 1;
         report.suppressed_posting_keys += ranked.suppressed_keys;
         let mut starts = ranked.starts;
-        if profile == OffsetRetrieval::Hybrid && per_page < page.len() - query.len() + 1 {
+        if profile == OffsetRetrieval::Hybrid && per_page <= page.len() - query.len() {
             let old = starts.len();
-            starts.extend(rank_coarse_starts(query, page, [0, query.len() / 2, query.len() - 1]).into_iter().take(per_page));
+            starts.extend(
+                rank_coarse_starts(query, page, [0, query.len() / 2, query.len() - 1])
+                    .into_iter()
+                    .take(per_page),
+            );
             starts.sort_unstable();
             starts.dedup();
             report.coarse_added_offsets += starts.len() - old;
@@ -466,19 +476,24 @@ pub fn audit_sampled_offsets_with_profile(
         let page = &target[begin..end];
         let right: Vec<_> = page.iter().map(|s| PreparedFrame::new(s.frame)).collect();
         let ranked = rank_starts(&left, &right, &anchors, per_page);
-        let coarse = if profile == OffsetRetrieval::Hybrid && per_page < page.len() - query.len() + 1 {
-            rank_coarse_starts(query, page, [0, query.len() / 2, query.len() - 1])
-        } else {
-            Vec::new()
-        };
+        let coarse =
+            if profile == OffsetRetrieval::Hybrid && per_page <= page.len() - query.len() {
+                rank_coarse_starts(query, page, [0, query.len() / 2, query.len() - 1])
+            } else {
+                Vec::new()
+            };
         for i in watched {
-            let coarse_rank = coarse.iter().position(|&start| start == i - begin).map(|r| r + 1);
+            let coarse_rank = coarse
+                .iter()
+                .position(|&start| start == i - begin)
+                .map(|r| r + 1);
             let selected_by_index = ranked.starts.contains(&(i - begin));
             result.push(OffsetAudit {
                 target_start_index: i,
                 selected_by_index,
                 coarse_rank,
-                selected_by_profile: selected_by_index || coarse_rank.is_some_and(|rank| rank <= per_page),
+                selected_by_profile: selected_by_index
+                    || coarse_rank.is_some_and(|rank| rank <= per_page),
                 page_rank: ranked.ranks.as_ref().map(|ranks| ranks[i - begin]),
                 proposal: evaluate_offset(query, page, &left, &right, &anchors, i - begin, i)?,
             });
