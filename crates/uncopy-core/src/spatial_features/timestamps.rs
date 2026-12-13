@@ -33,7 +33,7 @@ fn parse_timestamps(stderr: &[u8], frames: Vec<SpatialFrame>) -> io::Result<Vec<
             let (n, d) = rational.split_once('/').ok_or_else(bad)?;
             let n = n.trim().parse::<u32>().map_err(|_| bad())?;
             let d = d.trim().parse::<u32>().map_err(|_| bad())?;
-            if n == 0 || d == 0 || time_base.is_some() {
+            if n == 0 || d == 0 || time_base.is_some_and(|tb| tb != (n, d)) {
                 return Err(bad());
             }
             time_base = Some((n, d));
@@ -60,7 +60,11 @@ fn parse_timestamps(stderr: &[u8], frames: Vec<SpatialFrame>) -> io::Result<Vec<
     }
     let (time_base_num, time_base_den) = time_base.ok_or_else(bad)?;
     if timestamps.len() != frames.len() {
-        return Err(bad());
+        return Err(io::Error::other(format!(
+            "spatial timestamp count {} differs from raster count {}",
+            timestamps.len(),
+            frames.len()
+        )));
     }
     Ok(timestamps
         .into_iter()
@@ -88,9 +92,39 @@ pub fn decode_timestamped_spatial_batch(
     count: usize,
     long_edge: usize,
 ) -> io::Result<Vec<TimestampedFrame>> {
+    decode_native(path, seek_seconds, count, long_edge, true)
+}
+
+/// Limit dense local refinement to 256 native frames per subprocess.
+/// A count that does not fit the remaining media returns an error.
+pub const MAX_NATIVE_FRAMES: usize = 256;
+
+/// Decode consecutive native frames after a seek, with no fps filter.
+/// Intended for small refinement windows, not whole-video extraction.
+pub fn decode_dense_spatial_batch(
+    path: &Path,
+    seek_seconds: f64,
+    count: usize,
+    long_edge: usize,
+) -> io::Result<Vec<TimestampedFrame>> {
+    decode_native(path, seek_seconds, count, long_edge, false)
+}
+
+fn decode_native(
+    path: &Path,
+    seek_seconds: f64,
+    count: usize,
+    long_edge: usize,
+    sparse: bool,
+) -> io::Result<Vec<TimestampedFrame>> {
+    let limit = if sparse {
+        MAX_SPATIAL_BATCH
+    } else {
+        MAX_NATIVE_FRAMES
+    };
     if !seek_seconds.is_finite()
         || seek_seconds < 0.0
-        || !(1..=MAX_SPATIAL_BATCH).contains(&count)
+        || !(1..=limit).contains(&count)
         || !SPATIAL_FRAME_SIZES.contains(&long_edge)
     {
         return Err(io::Error::other(
@@ -105,8 +139,15 @@ pub fn decode_timestamped_spatial_batch(
     }
     let seek = format!("{seek_seconds:.6}");
     let count_arg = count.to_string();
+    let selection = if sparse {
+        "select='isnan(prev_selected_t)+gt(floor(t*4),floor(prev_selected_t*4))',"
+    } else {
+        ""
+    };
+    // Bound the filter graph itself, not just the encoder. Older FFmpeg
+    // versions can run showinfo ahead of the muxer's frame-count limit.
     let filter = format!(
-        "select='isnan(prev_selected_t)+gt(floor(t*4),floor(prev_selected_t*4))',scale={long_edge}:{long_edge}:force_original_aspect_ratio=decrease:flags=area,format=gray,showinfo"
+        "{selection}trim=end_frame={count},scale={long_edge}:{long_edge}:force_original_aspect_ratio=decrease:flags=area,format=gray,showinfo"
     );
     command
         .args([
