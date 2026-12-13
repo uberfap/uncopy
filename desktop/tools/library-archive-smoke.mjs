@@ -20,6 +20,8 @@ const sessions = join(dir,"sessions");
 let browser, server;
 const metrics = [];
 let nextPath = raw, openedKey, openedDigest, mode = "cancel", archiveCalls = 0;
+let releaseCancel;
+const cancelGate = new Promise(resolve=>{releaseCancel=resolve;});
 
 async function backend(args, data) {
   const started = performance.now();
@@ -60,7 +62,11 @@ async function invoke(command,args) {
       archiveCalls++;
       assert.equal(args.source,raw);
       assert.equal(args.expected,openedDigest);
-      return {value:mode==="cancel"?null:await backend(["compress",args.source,archive,args.expected])};
+      if (mode==="cancel") {
+        await cancelGate;
+        return {value:null};
+      }
+      return {value:await backend(["compress",args.source,archive,args.expected])};
     case "plugin:event|listen": return {value:1};
     case "plugin:event|unlisten": return {value:null};
     default: throw Error("Unexpected IPC in unlinked fixture: "+command);
@@ -116,14 +122,29 @@ try {
   const saved = () => page.waitForFunction(()=>document.querySelector(".session-status")?.textContent.includes("Reviews saved locally"));
   await page.getByRole("button",{name:"Review alignments",exact:true}).click();
   assert.equal(await alignment.inputValue(),"0");
-  await page.getByRole("button",{name:"Group overlapping alignments",exact:true}).click();
-  assert.equal(await alignment.inputValue(),"0");
-  assert.equal(await group.inputValue(),"0");
-  await page.getByRole("button",{name:"Next overlap group page",exact:true}).click();
-  assert.equal(await group.inputValue(),"100");
+  // Measure interactive paint separately from opening, bridge response and
+  // revision-bound disk saves. Keep timings observational, not flaky CI gates.
+  const navigation = {};
+  async function measureNavigation(name, button, select, expected) {
+    await button.evaluate(el=>el.addEventListener("click",()=>performance.mark("archive-smoke-nav"),{once:true,capture:true}));
+    await button.click();
+    await page.waitForFunction(({label,expected}) =>
+      document.querySelector('select[aria-label="'+label+'"]')?.value===expected,
+      {label:await select.getAttribute("aria-label"),expected});
+    navigation[name] = await page.evaluate(async()=>{
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return performance.now()-performance.getEntriesByName("archive-smoke-nav").at(-1).startTime;
+    });
+  }
+  await measureNavigation("raw_next_page_ms",page.getByTitle("Next 100",{exact:true}),alignment,"100");
   await saved();
-  await page.getByRole("button",{name:"Previous overlap group page",exact:true}).click();
-  assert.equal(await group.inputValue(),"0");
+  await measureNavigation("raw_previous_page_ms",page.getByTitle("Previous 100",{exact:true}),alignment,"0");
+  await saved();
+  await measureNavigation("group_toggle_ms",page.getByRole("button",{name:"Group overlapping alignments",exact:true}),group,"0");
+  assert.equal(await alignment.inputValue(),"0");
+  await measureNavigation("group_next_page_ms",page.getByRole("button",{name:"Next overlap group page",exact:true}),group,"100");
+  await saved();
+  await measureNavigation("group_previous_page_ms",page.getByRole("button",{name:"Previous overlap group page",exact:true}),group,"0");
   await saved();
   await alignment.selectOption("1");
   await saved();
@@ -137,6 +158,12 @@ try {
   const archiveButton = page.getByRole("button",{name:"Save compressed copy…",exact:true});
   const beforeCancel = await page.evaluate(()=>performance.getEntriesByName("uncopy-test-compress-library-report").length);
   await archiveButton.click();
+  // Hold a simulated native picker response so the busy-state assertions
+  // cannot race an immediate cancellation.
+  await page.getByRole("button",{name:"Compressing…",exact:true}).waitFor();
+  assert.equal(await openButton.isDisabled(),true);
+  assert.equal(await page.getByRole("button",{name:"Open pair report",exact:true}).isDisabled(),true);
+  releaseCancel();
   await page.waitForFunction(n=>performance.getEntriesByName("uncopy-test-compress-library-report").length>n,beforeCancel);
   await archiveButton.waitFor();
   assert.equal(archiveCalls,1);
@@ -158,10 +185,11 @@ try {
   assert.equal(await page.getByRole("button",{name:"Confirm match",exact:true}).getAttribute("aria-pressed"),"true");
   assert.deepEqual(errors,[]);
   console.log(JSON.stringify({fixture:counts,raw_bytes:(await stat(raw)).size,archive_bytes:(await stat(archive)).size,
-    heap_before_bytes:heapBefore,raw_gallery:gallery,gzip_gallery:reopened,backend:metrics,
+    heap_before_bytes:heapBefore,raw_gallery:gallery,gzip_gallery:reopened,navigation,backend:metrics,
     node_max_rss_kib:process.resourceUsage().maxRSS,
     limits:"Synthetic data; browser test bridge, not native Tauri IPC or dialogs; gallery paint, not a decoded video frame."},null,2));
 } finally {
+  releaseCancel();
   await browser?.close();
   server?.kill();
   await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});

@@ -159,3 +159,30 @@ and approximate Chromium JavaScript heap/Node peak RSS. The fixture is
 synthetic, the browser bridge is not native Tauri IPC, and the gallery paint
 does not measure decoded video playback. Native dialog interaction, whole-app
 peak memory and real-library performance still need independent validation.
+
+## Large-library checkpoint (#49)
+
+The [Windows browser regression on 7d6b283](https://github.com/uberfap/uncopy/actions/runs/49177076176)
+passed with 297 synthetic files, 59 pairs, 37,174 records and 3,054,081
+timestamp pairs. The 64,881,064-byte report compressed to 928,011 bytes;
+the fixture repeats timestamps and is deliberately highly compressible.
+Do not extrapolate its compression ratio to real reports.
+
+Measured raw and gzip gallery opening were 15.94 s and 15.19 s. The debug
+Rust loader took 6.06 s and 6.13 s respectively; serialization took 0.88 s
+and 0.87 s. The projected response was about 17.50 MB. Verified compression
+took 5.27 s. Browser JS heap after the two opens was approximately 169 MB
+and 235 MB; the Node test bridge's peak RSS was 744,548 KiB. These are
+observations of the test bridge and debug binary, not native app memory or
+optimized loader performance.
+
+The next batch enforces the same expanded size limit for plain and gzip
+reports, including trailing whitespace. The active compression operation
+blocks opening another report or closing the app. Candidate positions and
+overlap-group membership are indexed by original record ID, and review
+summaries use an immutable-report record-to-pair index and sparse decisions
+rather than traversing every alignment on each edit. No record is removed,
+reordered by the index, or assigned a different verdict. The extended
+browser regression records raw and grouped page navigation latency
+separately and holds the simulated picker open to assert busy-state
+protection. Full native app measurements remain outstanding.
