@@ -16,7 +16,7 @@ Ordinary CLI matching and accepted evidence formats remain unchanged.
   and fallback, requiring distributed spatial support across observations.
 - Add an optional full-sequence compact-sketch shortlist that ranks eligible
   offsets before candidate truncation, independent of posting votes.
-- In a two-seed encoded raster benchmark, the baseline and dense proposals
+- In a three-seed encoded raster benchmark, the baseline and dense proposals
   together recover 70/72 intended geometries (baseline 67/72), with no
   incorrect accepted dense fit. In an expanded generated video suite,
   sequence retrieval plus dense fallback retains 14/14 known excerpt
