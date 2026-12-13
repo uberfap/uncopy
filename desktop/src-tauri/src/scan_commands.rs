@@ -17,7 +17,9 @@ pub struct ScanState(Mutex<Option<ScanController>>);
 impl ScanState {
     pub fn blocks_close(&self) -> bool {
         self.0.try_lock().map_or(true, |controller| {
-            controller.as_ref().is_some_and(ScanController::blocks_close)
+            controller
+                .as_ref()
+                .is_some_and(ScanController::blocks_close)
         })
     }
 
@@ -36,8 +38,7 @@ impl ScanState {
             .app_cache_dir()
             .map_err(|e| e.to_string())?
             .join("scan-fingerprints-v1");
-        let executable =
-            sibling_worker(&std::env::current_exe().map_err(|e| e.to_string())?)?;
+        let executable = sibling_worker(&std::env::current_exe().map_err(|e| e.to_string())?)?;
         let controller = ScanController::new(root, executable, Some(cache))?;
         *guard = Some(controller.clone());
         Ok(controller)
@@ -103,7 +104,10 @@ pub async fn start_scan(
         return Ok(None);
     }
     let inputs = files.iter().map(|file| file.path().to_path_buf()).collect();
-    with_controller(app, move |controller| controller.start(inputs, options).map(Some)).await
+    with_controller(app, move |controller| {
+        controller.start(inputs, options).map(Some)
+    })
+    .await
 }
 
 #[tauri::command]

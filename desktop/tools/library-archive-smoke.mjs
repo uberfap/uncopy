@@ -22,6 +22,27 @@ const metrics = [];
 let nextPath = raw, openedKey, openedDigest, mode = "cancel", archiveCalls = 0;
 let releaseCancel;
 const cancelGate = new Promise(resolve=>{releaseCancel=resolve;});
+// Only this scan lifecycle is simulated. The separate Rust CI controller
+// fixture runs the real contained CLI; report opening below uses real Rust.
+let workerAvailable=false, activeScan=null, cancelRequests=0, pickerCanceled=true;
+const jobs=[];
+const scanProgress={
+  schema:1,kind:"progress",stage:"Load/decode fingerprints",workers:4,
+  completed:1,total:2,elapsed_seconds:3,eta_seconds:4,active_files:1,active_queries:0,
+  video:{planned_seconds:20,resolved_seconds:10,work_fraction:0.5,timestamp_rate:2,
+    sampled_fps:8,complete_files:1,partial_files:0,failed_files:0}
+};
+function finishScan(state) {
+  assert.ok(activeScan);
+  activeScan.state=state;
+  activeScan.message=state==="incomplete"?"Reviewable evidence with incomplete scope.":"Scan canceled; no report admitted.";
+  if(state==="incomplete") {
+    activeScan.report={session_key:openedKey,evidence_hash:openedDigest,files:counts.files,
+      records:counts.records,affected_inputs:0,suppressed_lookups:0,suppressed_rate_groups:0};
+    activeScan.exit_code=1;
+  }
+  activeScan=null;
+}
 
 async function backend(args, data) {
   const started = performance.now();
@@ -67,6 +88,44 @@ async function invoke(command,args) {
         return {value:null};
       }
       return {value:await backend(["compress",args.source,archive,args.expected])};
+    case "scan_status":
+      return {value:{worker_available:workerAvailable,active:activeScan,fault:null}};
+    case "scan_history":
+      return {value:jobs.slice().reverse().map(({inputs,output,...record})=>({...record,input_count:inputs.length}))};
+    case "scan_detail": {
+      const job=jobs.find(j=>j.id===args.id);
+      assert.ok(job);
+      return {value:job};
+    }
+    case "start_scan": {
+      assert.equal(workerAvailable,true);
+      assert.equal(activeScan,null);
+      assert.deepEqual(Object.keys(args).sort(),["kind","options"]);
+      assert.equal(args.kind,"folder");
+      assert.deepEqual(args.options,{sampling:"adaptive",decoder:"software",workers:4,recover_partial:false});
+      if(pickerCanceled) {pickerCanceled=false;return {value:null};}
+      activeScan={id:"job-00000000000"+(jobs.length+1),schema:1,engine_version:"0.6.0-beta.2",
+        created_unix_seconds:1700000000+jobs.length,updated_unix_seconds:1700000000+jobs.length,
+        inputs:["synthetic-folder"],options:args.options,state:"running",report:null,exit_code:null,
+        message:"Scan worker starting.",output:{progress:scanProgress,
+          tail:[{stream:"stderr",text:"Synthetic scan diagnostic",truncated:false}],discarded_lines:0}};
+      jobs.push(activeScan);
+      return {value:activeScan.id};
+    }
+    case "cancel_scan":
+      assert.equal(args.id,activeScan?.id);
+      assert.equal(activeScan.state,"running");
+      cancelRequests++;
+      activeScan.state="cancel_requested";
+      return {value:null};
+    case "open_scan_report": {
+      const job=jobs.find(j=>j.id===args.id);
+      assert.equal(job?.state,"incomplete");
+      const opened=await backend(["open",nextPath,sessions]);
+      assert.equal(opened.key,job.report.session_key);
+      assert.equal(opened.evidence_hash,job.report.evidence_hash);
+      return {value:{...opened,warning:"This scan produced incomplete visual evidence."}};
+    }
     case "plugin:event|listen": return {value:1};
     case "plugin:event|unlisten": return {value:null};
     default: throw Error("Unexpected IPC in unlinked fixture: "+command);
@@ -183,8 +242,43 @@ try {
   await page.getByRole("button",{name:"Review alignments",exact:true}).click();
   assert.equal(await alignment.inputValue(),"1");
   assert.equal(await page.getByRole("button",{name:"Confirm match",exact:true}).getAttribute("aria-pressed"),"true");
+  // Scan-workspace contract: no path IPC, picker cancellation, stage-only
+  // progress, cancellation intent versus terminal state, and direct review.
+  await page.getByRole("button",{name:"Scan library",exact:true}).click();
+  await page.getByText("Scan worker unavailable",{exact:true}).waitFor();
+  const startScan=page.getByRole("button",{name:"Choose folder and scan",exact:true});
+  assert.equal(await startScan.isDisabled(),true);
+  workerAvailable=true;
+  await startScan.click();
+  // First picker is canceled: no durable job is created.
+  await page.waitForFunction(()=>!document.querySelector("button.primary")?.disabled);
+  assert.equal(jobs.length,0);
+  await startScan.click();
+  await page.getByRole("region",{name:"Active scan",exact:true}).waitFor();
+  await page.getByText("50.0% of current stage · not whole-scan completion",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"Back to reviews",exact:true}).isDisabled(),true);
+  await page.getByRole("button",{name:"Cancel scan",exact:true}).click();
+  const requested=page.getByRole("button",{name:"Cancellation requested",exact:true});
+  await requested.waitFor();
+  assert.equal(await requested.isDisabled(),true);
+  assert.equal(cancelRequests,1);
+  finishScan("canceled");
+  await page.waitForFunction(()=>!document.querySelector('[aria-label="Active scan"]'));
+  await page.getByRole("button",{name:/^canceled.*No admitted report$/i}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"Open results",exact:true}).count(),0);
+  await startScan.click();
+  await page.getByRole("region",{name:"Active scan",exact:true}).waitFor();
+  finishScan("incomplete");
+  const openResults=page.getByRole("button",{name:"Open results",exact:true});
+  await openResults.click();
+  await page.getByRole("heading",{name:"Media library",exact:true}).waitFor();
+  await page.getByRole("alert").filter({hasText:"This scan produced incomplete visual evidence."}).waitFor();
+  assert.match(await status.textContent(),/Restored 1 decisions/);
+  await page.getByRole("button",{name:"Review alignments",exact:true}).click();
+  assert.equal(await alignment.inputValue(),"1");
+  assert.equal(await page.getByRole("button",{name:"Confirm match",exact:true}).getAttribute("aria-pressed"),"true");
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({fixture:counts,raw_bytes:(await stat(raw)).size,archive_bytes:(await stat(archive)).size,
+  console.log(JSON.stringify({scan_workspace_contract:"passed (simulated scan IPC; real archive/session reopen)",fixture:counts,raw_bytes:(await stat(raw)).size,archive_bytes:(await stat(archive)).size,
     heap_before_bytes:heapBefore,raw_gallery:gallery,gzip_gallery:reopened,navigation,backend:metrics,
     node_max_rss_kib:process.resourceUsage().maxRSS,
     limits:"Synthetic data; browser test bridge, not native Tauri IPC or dialogs; gallery paint, not a decoded video frame."},null,2));

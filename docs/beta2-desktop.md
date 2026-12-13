@@ -305,3 +305,11 @@ startup protocol checks its exact version before scan authorization.
 FFmpeg/ffprobe remain external engine requirements. Automated sidecar
 packaging and native GUI interaction verification are still pending. No
 Windows integration or UI pass is claimed until exact-candidate CI.
+
+The Windows browser regression also exercises the scan workspace with a
+simulated scan lifecycle and native picker boundary: unavailable worker,
+picker cancellation, stage progress, cancellation intent, a canceled job
+with no admitted report, and reopening an incomplete result with its
+existing review and scope warning. The report/session reopening uses the
+real Rust archive bridge. This complements, not replaces, the real CLI
+controller fixture and native Windows interaction testing.

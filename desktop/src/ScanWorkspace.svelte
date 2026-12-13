@@ -164,7 +164,7 @@
           </div>
         {/if}
         <small>Finish or cancel the scan before closing the application or returning to reviews.</small>
-        <div class="actions"><button disabled={disabled || busy || active.state!=="running"} onclick={cancel}>{active.state==="cancel_requested"?"Cancellation requested":"Cancel scan"}</button><button onclick={()=>select(active.id)}>View diagnostics</button></div>
+        <div class="actions"><button disabled={disabled || busy || active.state!=="running"} onclick={cancel}>{active.state==="cancel_requested"?"Cancellation requested":"Cancel scan"}</button><button onclick={()=>{if(active)void select(active.id);}}>View diagnostics</button></div>
       </section>
     {/if}
     <section class="panel">
