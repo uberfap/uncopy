@@ -60,6 +60,7 @@ pub struct ScanController {
 
 #[derive(Serialize)]
 pub struct Status {
+    pub worker_available: bool,
     pub active: Option<JobRecord>,
     pub fault: Option<String>,
 }
@@ -166,6 +167,7 @@ impl ScanController {
             None => None,
         };
         Ok(Status {
+            worker_available: self.worker_available(),
             active,
             fault: inner.fault.clone(),
         })
@@ -257,7 +259,17 @@ mod tests {
         let (_, identity, _) = ctl.open_evidence(&id).unwrap();
         assert_eq!(identity.session_key, record.report.unwrap().session_key);
         drop(ctl);
-        let reopened = ScanController::new(root, exe, None).unwrap();
+        // A completed record may become visible just before the supervisor
+        // drops its final controller clone and releases the history lease.
+        let reopened = loop {
+            match ScanController::new(root.clone(), exe.clone(), None) {
+                Ok(reopened) => break reopened,
+                Err(error) => {
+                    assert!(began.elapsed() < Duration::from_secs(30), "{error}");
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+        };
         assert_eq!(reopened.history().unwrap().len(), 1);
         assert!(reopened.open_evidence(&id).is_ok());
     }

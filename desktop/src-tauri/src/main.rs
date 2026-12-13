@@ -7,6 +7,7 @@ mod decoder;
 mod gallery;
 mod inspection;
 mod pair_import;
+mod scan_commands;
 mod spatial_replay;
 
 use serde::Serialize;
@@ -431,8 +432,22 @@ async fn spatial_samples(
 
 fn main() {
     tauri::Builder::default()
+        .manage(scan_commands::ScanState::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.state::<scan_commands::ScanState>().blocks_close()
+            {
+                api.prevent_close();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             open_report,
+            scan_commands::scan_status,
+            scan_commands::scan_history,
+            scan_commands::scan_detail,
+            scan_commands::start_scan,
+            scan_commands::cancel_scan,
+            scan_commands::open_scan_report,
             compress_library_report,
             choose_library_media,
             forget_library_media,

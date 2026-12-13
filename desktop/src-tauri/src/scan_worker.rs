@@ -134,6 +134,7 @@ impl ScanPlan {
             return Err("The cache directory must be absolute.".into());
         }
         let mut command = Command::new(executable);
+        command.current_dir(executable.parent().ok_or("Missing worker directory.")?);
         command
             .args([
                 "find-excerpts",
