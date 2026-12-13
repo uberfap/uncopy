@@ -257,7 +257,7 @@ pub struct ExcerptReport {
     /// Lookups omitted because their fingerprint band was too common.
     /// A nonzero value means discovery may have missed candidates.
     pub suppressed_lookups: usize,
-    /// Local rate-vote groups truncated by a bounded candidate budget.
+    /// Local rate-vote groups or crop geometries truncated by a candidate budget.
     pub suppressed_rate_groups: usize,
 }
 
@@ -988,7 +988,15 @@ pub fn scan_excerpts_with_experiments(
                 crop_sources.len(),
                 execution.progress,
             );
-            crops::search(&crop_sources, &clips, hz, decoded_hz, &mut report, &stage);
+            crops::search(
+                &crop_sources,
+                &clips,
+                hz,
+                decoded_hz,
+                options.rate_search,
+                &mut report,
+                &stage,
+            );
             report.metrics.stages.push(stage.finish());
         }
     }
@@ -1021,6 +1029,7 @@ pub fn scan_excerpts_with_experiments(
 
 // The same indexed retrieval and RGB filter is used for full-frame,
 // border-normalized and crop candidates. A hit is never sufficient alone.
+#[cfg(test)]
 fn vote_sample(
     sample: &Sample,
     path: &Path,
@@ -1029,7 +1038,22 @@ fn vote_sample(
     step: f64,
     suppressed_lookups: &mut usize,
 ) -> BTreeSet<Vote> {
-    let mut voted = BTreeSet::new();
+    vote_distances(sample, path, clips, index, step, suppressed_lookups)
+        .into_keys()
+        .collect()
+}
+
+// Keep the closest posting per query timestamp and offset. A repeated
+// target frame cannot contribute several votes to the same bin.
+fn vote_distances(
+    sample: &Sample,
+    path: &Path,
+    clips: &[ClipView<'_>],
+    index: &HashMap<u16, Vec<Posting>>,
+    step: f64,
+    suppressed_lookups: &mut usize,
+) -> BTreeMap<Vote, u32> {
+    let mut voted = BTreeMap::<Vote, u32>::new();
     if !informative(&sample.frame) {
         return voted;
     }
@@ -1050,9 +1074,13 @@ fn vote_sample(
                 continue;
             }
             let target = &clips[other].samples[pos];
-            if distance(&frame, &target.frame) <= MAX_DISTANCE {
+            let error = distance(&frame, &target.frame);
+            if error <= MAX_DISTANCE {
                 let bin = ((target.time - sample.time) / step).round() as i64;
-                voted.insert((other, transform, bin));
+                voted
+                    .entry((other, transform, bin))
+                    .and_modify(|v| *v = (*v).min(error))
+                    .or_insert(error);
             }
         }
     }

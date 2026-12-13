@@ -134,7 +134,13 @@ The crop pass also searches a separate border-normalized target index,
 so a fixed crop can align with footage embedded within stable black padding.
 Both matched rectangles are reported; this is not arbitrary two-sided crop search.
 The border-target pass adds at most 32 measured or nearby rectangles to the
-coarse crop hypotheses, with orthogonal geometry variants. Not every padded
+coarse crop hypotheses, with orthogonal geometry variants. An already detected
+pair of black bars may also receive one extra target view, inset by at most
+two grid cells per edge. Each additional line must have no RGB component
+above 40 and at most one pixel above 24 per frame on average. This tolerates
+sparse codec bleed. The extra view uses its own postings and up to 32 measured
+or nearby geometries. Its fingerprint storage is included in the buffer estimate.
+Full-frame and strict border indexes stay separate. Not every padded
 crop will survive candidate retrieval and verification. The opt-in mode retains the temporary
 64×64 grids for the library until crop search finishes and performs many
 more comparisons. Use it on smaller collections for now.
@@ -189,9 +195,18 @@ observable temporal drift of at least three sample intervals are required;
 small speed changes in short
 clips, low-frame-rate footage and repetitive scenes can be missed.
 The bounded search reports suppressed candidate groups. Constant-rate
-search supports orientation and border-normalized views, but does not
-jointly search arbitrary crops or overlays, reverse playback, variable
-speed ramps or cuts. Results remain visual evidence only.
+search supports orientation and border-normalized views.
+
+With both `--crop-search` and `--rate-search`, strong crop anchors can
+also nominate up to four fixed geometries per source, target index and
+cadence. Anchors must have at most 8 mean RGB error and spread across
+at least 4 or 8 distinct offset bins respectively, with at least six votes
+outside the strongest bin for the same target and orientation. Additional
+qualifying geometries count towards `suppressed_rate_groups`. The ordinary
+rate verifier checks each proposal against the original timestamps.
+This joint pass uses coarse or measured rectangles, without subsequent
+fine crop refinement. It does not jointly search overlays, reverse playback,
+variable speed ramps or cuts. Results remain visual evidence only.
 
 ### Compare edited timelines (experimental)
 

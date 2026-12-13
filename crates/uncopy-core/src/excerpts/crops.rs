@@ -165,6 +165,7 @@ pub(super) fn search(
     clips: &[Clip],
     hz: u32,
     decoded_hz: u32,
+    search_rates: bool,
     report: &mut ExcerptReport,
     stage: &Stage<'_>,
 ) {
@@ -212,7 +213,8 @@ pub(super) fn search(
                 postings,
                 hz,
                 candidates,
-                &mut report.suppressed_lookups,
+                search_rates,
+                report,
             ) {
                 Ok(matches) => report.matches.extend(matches),
                 Err(error) => report.issues.push(ScanIssue {
@@ -301,13 +303,64 @@ fn build_index(views: &[ClipView<'_>]) -> HashMap<u16, Vec<Posting>> {
     index
 }
 
+// A speed change distributes votes across offsets instead of one peak.
+// Rank geometry by support outside the strongest offset for the SAME target
+// and orientation. Votes nominate queries only; they never establish a match.
+const MAX_RATE_REGIONS: usize = 4;
+
+#[derive(Default, Clone, Copy)]
+struct Support {
+    fixed: usize,
+    strong: usize,
+}
+
+fn rate_regions(hz: u32, votes: &[BTreeMap<Vote, Support>], suppressed: &mut usize) -> Vec<usize> {
+    let mut ranked = Vec::new();
+    for (i, map) in votes.iter().enumerate() {
+        let mut best = 0;
+        let mut last = None;
+        let (mut sum, mut peak, mut bins) = (0, 0, 0);
+        for (&(target, transform, _), support) in map {
+            let n = support.strong;
+            if n == 0 {
+                continue;
+            }
+            if last != Some((target, transform)) {
+                last = Some((target, transform));
+                sum = 0;
+                peak = 0;
+                bins = 0;
+            }
+            sum += n;
+            peak = peak.max(n);
+            bins += 1;
+            // A half-second held frame spreads across both sides of one
+            // offset. Require more distinct bins before fitting a rate.
+            if bins >= hz {
+                best = best.max(sum - peak);
+            }
+        }
+        if best >= 6 {
+            ranked.push((std::cmp::Reverse(best), i));
+        }
+    }
+    ranked.sort_unstable();
+    *suppressed += ranked.len().saturating_sub(MAX_RATE_REGIONS);
+    ranked
+        .into_iter()
+        .take(MAX_RATE_REGIONS)
+        .map(|(_, i)| i)
+        .collect()
+}
+
 fn search_source(
     source: &CropSource,
     views: &[ClipView<'_>],
     index: &HashMap<u16, Vec<Posting>>,
     hz: u32,
     regions: &[VisualRegion],
-    suppressed: &mut usize,
+    search_rates: bool,
+    report: &mut ExcerptReport,
 ) -> io::Result<Vec<IntervalMatch>> {
     let mut reader = BufReader::new(File::open(&source.raw)?);
     let indices = selected_indices(&source.times, hz);
@@ -317,7 +370,7 @@ fn search_source(
     let step = 1.0 / f64::from(hz);
     // Keep only offset votes per region, not a complete fingerprint library
     // for every geometric hypothesis. Only surviving regions are reread.
-    let mut votes: Vec<BTreeMap<Vote, usize>> =
+    let mut votes: Vec<BTreeMap<Vote, Support>> =
         (0..regions.len()).map(|_| BTreeMap::new()).collect();
     let mut grid = [0; GRID_BYTES];
     for &i in &indices {
@@ -327,19 +380,38 @@ fn search_source(
                 time: source.times[i],
                 frame: thumbnail(&grid, region),
             };
-            for vote in vote_sample(&sample, &source.path, views, index, step, suppressed) {
-                *votes.entry(vote).or_default() += 1;
+            for (vote, error) in vote_distances(
+                &sample,
+                &source.path,
+                views,
+                index,
+                step,
+                &mut report.suppressed_lookups,
+            ) {
+                let support = votes.entry(vote).or_default();
+                support.fixed += 1;
+                // Combined search has many more possible models. Restrict
+                // proposals to close RGB anchors; verification is unchanged.
+                support.strong += usize::from(error <= MAX_DISTANCE / 2);
             }
         }
     }
     let mut matches = Vec::new();
-    for (region, votes) in regions.iter().copied().zip(votes) {
-        if !votes.values().any(|&n| n >= 6) {
+    let candidates = if search_rates {
+        rate_regions(hz, &votes, &mut report.suppressed_rate_groups)
+    } else {
+        Vec::new()
+    };
+    for (i, (region, votes)) in regions.iter().copied().zip(votes).enumerate() {
+        if !candidates.contains(&i) && !votes.values().any(|s| s.fixed >= 6) {
             continue;
         }
         let clip = region_clip(source, &mut reader, &indices, region)?;
         let view = ClipView::new(&clip, hz, hz);
-        for ((other, transform, bin), _) in votes.into_iter().filter(|(_, n)| *n >= 6) {
+        if candidates.contains(&i) {
+            rates::search_query(&view, views, index, hz, report);
+        }
+        for ((other, transform, bin), _) in votes.into_iter().filter(|(_, s)| s.fixed >= 6) {
             let right = &views[other];
             let coarse = verify(&view, right, transform, bin as f64 * step, hz);
             for m in coarse {
@@ -502,6 +574,50 @@ mod tests {
         let mut dark = Fringe::new();
         dark.observe(&[30; GRID_BYTES]);
         assert_eq!(dark.inset(strict), None);
+    }
+
+    #[test]
+    fn rate_ranking_separates_targets_orientations_and_limits_ties() {
+        let map = |count: i64| {
+            (0..count)
+                .map(|bin| {
+                    (
+                        (0, VisualTransform::Identity, bin),
+                        Support {
+                            fixed: 1,
+                            strong: 1,
+                        },
+                    )
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        let mut mixed = map(4);
+        for bin in 4..8 {
+            for key in [
+                (1, VisualTransform::Identity, bin),
+                (0, VisualTransform::Rotate180, bin),
+            ] {
+                mixed.insert(
+                    key,
+                    Support {
+                        fixed: 8,
+                        strong: 8,
+                    },
+                );
+            }
+            mixed.insert(
+                (0, VisualTransform::Identity, bin),
+                Support {
+                    fixed: 8,
+                    strong: 0,
+                },
+            );
+        }
+        let mut skipped = 0;
+        assert!(rate_regions(8, &[mixed, map(7)], &mut skipped).is_empty());
+        let pool = [map(8), map(8), map(8), map(8), map(10), map(9)];
+        assert_eq!(rate_regions(8, &pool, &mut skipped), [4, 5, 0, 1]);
+        assert_eq!(skipped, 2);
     }
 
     #[test]

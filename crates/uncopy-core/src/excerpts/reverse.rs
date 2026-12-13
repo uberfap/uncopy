@@ -95,14 +95,16 @@ fn search_cadence(
             let query = ClipView::new(&virtual_clip, hz, hz);
             let mut votes = BTreeMap::<Vote, usize>::new();
             for sample in &query.samples {
-                for vote in vote_sample(
+                for vote in vote_distances(
                     sample,
                     clip.path,
                     &views,
                     &index,
                     step,
                     &mut report.suppressed_lookups,
-                ) {
+                )
+                .into_keys()
+                {
                     if votes.len() >= MAX_VOTES && !votes.contains_key(&vote) {
                         report.suppressed_votes += 1;
                         continue;
