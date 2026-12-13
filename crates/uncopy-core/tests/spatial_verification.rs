@@ -39,7 +39,11 @@ fn pixel_check_accepts_translated_brightness_and_rejects_wrong_fit() {
     assert!(check.accepted);
     assert_eq!(check.agreeing_tiles, check.informative_tiles);
     assert!(check.correlation.unwrap() > 0.999);
-    assert!(!verify_similarity(&source, &target, IDENTITY).unwrap().accepted);
+    assert!(
+        !verify_similarity(&source, &target, IDENTITY)
+            .unwrap()
+            .accepted
+    );
     assert!(
         !verify_similarity(&source, &texture(91), model)
             .unwrap()
@@ -62,7 +66,11 @@ fn reject_flat_small_overlap_and_single_copied_tile() {
         pixels[y * 96..y * 96 + 24].copy_from_slice(&source.pixels()[y * 96..y * 96 + 24]);
     }
     let copy = SpatialFrame::new(96, 96, pixels).unwrap();
-    assert!(!verify_similarity(&source, &copy, IDENTITY).unwrap().accepted);
+    assert!(
+        !verify_similarity(&source, &copy, IDENTITY)
+            .unwrap()
+            .accepted
+    );
 }
 
 #[test]
@@ -70,7 +78,10 @@ fn invalid_geometry_is_an_error() {
     let source = texture(42);
     for model in [
         Similarity { a: 0.0, ..IDENTITY },
-        Similarity { tx: f64::NAN, ..IDENTITY },
+        Similarity {
+            tx: f64::NAN,
+            ..IDENTITY
+        },
     ] {
         assert!(verify_similarity(&source, &source, model).is_err());
     }
