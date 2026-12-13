@@ -299,3 +299,27 @@ These synthetic checks do not estimate recall or precision on real libraries.
 
 Use `--seed 91 --control-seed 975` for an alternate run. The report records
 both seeds. CI uses the defaults of 42 and 733.
+
+## Mixed-library local retrieval stress benchmark
+
+```sh
+python tools/local_stress.py --uncopy target/release/uncopy --seed 42 --distractors 8 --output local-stress-42.json
+```
+
+Generates two independent source videos, three five-second insets per
+source (half-size, shifted half-size and three-quarter-size), unrelated
+videos with a shared static logo, and frozen/copied-patch controls.
+Relationships between insets of the same original are related alternatives,
+not negative pairs. The copied central patch is a below-scope control for
+large-region detection, not a claim that no pixel correspondence exists.
+Reports temporal/geometry error, recall by scale, missed relationships,
+flagged negative pairs, retained candidates per file, and available local
+retrieval diagnostics. Negative and recall counts are observational by
+default; pass `--strict` to gate both.
+
+Use `--baseline path/to/reference/uncopy` to compare two binaries against
+the exact same generated files and verify unchanged ordinary evidence.
+CI measures seeds 42 and 91 and, on the research PR, compares against
+the pre-retrieval-change revision. No absolute timing gate is imposed.
+Small synthetic fixtures do not establish natural-media accuracy or
+large-library performance.
