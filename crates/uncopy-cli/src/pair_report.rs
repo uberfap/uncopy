@@ -5,7 +5,7 @@ use crate::reporting;
 mod spatial;
 use serde_json::{Value, json};
 use std::{
-    io::{self, Write},
+    io::{self, BufWriter, Write},
     path::Path,
 };
 use uncopy_core::{
@@ -243,7 +243,6 @@ fn document(report: &Analysis) -> io::Result<Value> {
         None => json!({"status": "not_requested"}),
         Some(r) => {
             reporting::validate_report_paths(r)?;
-            let evidence = legacy_json(|out| reporting::write_report(out, r))?;
             let review = pair.visual_review();
             json!({
                 "status": if pair.left.visual_scope == Scope::Incomplete || pair.right.visual_scope == Scope::Incomplete { "incomplete" } else if pair.left.visual_scope == Scope::Unknown || pair.right.visual_scope == Scope::Unknown { "scope_unknown" } else { "reported_profile" },
@@ -276,7 +275,6 @@ fn document(report: &Analysis) -> io::Result<Value> {
                         "warnings": cache.warnings.len(),
                     })),
                 },
-                "evidence": evidence,
                 "direct_records": pair.visual_evidence.iter().map(|m| json!({
                     "index": m.index, "swapped": m.swapped
                 })).collect::<Vec<_>>(),
@@ -285,15 +283,14 @@ fn document(report: &Analysis) -> io::Result<Value> {
     };
     let acoustic = match report.audio() {
         None => json!({"status": "not_requested"}),
-        Some(r) => json!({
+        Some(_) => json!({
             "status": if pair.left.audio_scope == Scope::Incomplete || pair.right.audio_scope == Scope::Incomplete { "incomplete" } else { "scope_unknown" },
-            "evidence": legacy_json(|out| reporting::write_audio_report(out, r))?,
             "direct_records": pair.audio_evidence.iter().map(|m| json!({
                 "index": m.index, "swapped": m.swapped
             })).collect::<Vec<_>>(),
         }),
     };
-    Ok(json!({
+    let mut document = json!({
         "format": "uncopy.pair-analysis",
         "schema_version": 1,
         "uncopy_version": env!("CARGO_PKG_VERSION"),
@@ -318,7 +315,17 @@ fn document(report: &Analysis) -> io::Result<Value> {
             "Sample equality does not establish timing or metadata retention.",
             "No deletion recommendation."
         ],
-    }))
+    });
+    // Move the potentially large legacy trees directly into the final envelope.
+    // Passing them through nested json! invocations would clone every position.
+    if let Some(visual) = report.visual() {
+        document["visual"]["evidence"] = legacy_json(|out| reporting::write_report(out, visual))?;
+    }
+    if let Some(audio) = report.audio() {
+        document["acoustic"]["evidence"] =
+            legacy_json(|out| reporting::write_audio_report(out, audio))?;
+    }
+    Ok(document)
 }
 
 /// Serialize only after validating the snapshot, then revalidate before
@@ -331,8 +338,13 @@ pub(super) fn export(path: &Path, report: &Analysis) -> io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer_pretty(temp.as_file_mut(), &value).map_err(io::Error::other)?;
-    writeln!(temp.as_file_mut())?;
+    {
+        let mut out = BufWriter::with_capacity(64 * 1024, temp.as_file_mut());
+        serde_json::to_writer(&mut out, &value).map_err(io::Error::other)?;
+        writeln!(out)?;
+        out.flush()?;
+    }
+    drop(value);
     temp.as_file_mut().sync_all()?;
     report.revalidate()?;
     temp.persist_noclobber(path).map_err(|error| error.error)?;
