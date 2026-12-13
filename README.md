@@ -135,6 +135,7 @@ See the [technical guide](docs/README.md) for all scan modes and limitations.
 ### Unified evidence in 0.6.0-beta.1
 
 The verified beta.1 registry release includes `analyze-pair`.
+Exact comparison works without FFmpeg. For visual intervals,
 first-stream acoustic evidence and up to four decoded audio tracks per side, run
 
 ```sh
