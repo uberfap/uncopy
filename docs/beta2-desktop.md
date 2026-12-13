@@ -97,3 +97,19 @@ with explicit confirmation before replacing current annotations. Different
 report hashes remain incompatible; cross-report migration is not automatic.
 The ordinary comparison consumer also preserves negative temporal rates
 for reversed footage and inverts signed mappings when sides are swapped.
+
+## Compressed library reports
+
+Use **Save compressed copy** in the media library to write a new
+`.json.gz` file. This archives the original visual JSON, including every
+timestamp and competing record. It does not include reviews or media.
+Any private information in the original JSON remains in the archive.
+
+**Open report** reads the original JSON or a single gzip member directly
+without extracting files. Review and verification keys use the uncompressed
+bytes, so either representation restores the same session. Export checks
+the open report digest and verifies the completed archive before publishing
+without replacement. Compressed imports and exports are limited to 512 MiB
+of expanded JSON. The separate unified pair picker still accepts plain
+JSON up to 64 MiB. The review projection skips the timestamp arrays but
+still retains candidate records in memory.

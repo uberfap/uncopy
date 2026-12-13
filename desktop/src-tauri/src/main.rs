@@ -5,6 +5,7 @@ use uncopy_review::{frame, model};
 mod decoder;
 mod gallery;
 mod inspection;
+mod library_input;
 mod pair_import;
 mod sessions;
 mod spatial_replay;
@@ -12,7 +13,7 @@ mod strict_json;
 
 use serde::Serialize;
 use serde_json::Value;
-use std::{fs::File, io::BufReader, path::PathBuf};
+use std::path::PathBuf;
 use tauri::Manager;
 
 #[derive(Serialize)]
@@ -36,7 +37,7 @@ fn session_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 #[tauri::command]
 async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
     let Some(file) = rfd::AsyncFileDialog::new()
-        .add_filter("Visual evidence", &["json"])
+        .add_filter("Visual evidence", &["json", "gz"])
         .pick_file()
         .await
     else {
@@ -45,10 +46,7 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
     let root = session_root(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let path = file.path();
-        let file = File::open(path).map_err(|e| e.to_string())?;
-        let mut reader = sessions::HashReader::new(file);
-        let report = model::load_reader(BufReader::new(&mut reader))?;
-        let (key, evidence_hash) = reader.finish();
+        let (report, key, evidence_hash) = library_input::load(path)?;
         let saved = sessions::read(&root, &key)?;
         let mut warning = None;
         let nearby_review = if saved.is_none() {
@@ -205,6 +203,23 @@ async fn import_verification() -> Result<Option<Value>, String> {
     tauri::async_runtime::spawn_blocking(move || sessions::read_json(file.path()).map(Some))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn compress_library_report(source: String, expected: String) -> Result<Option<u64>, String> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_file_name("uncopy-library.json.gz")
+        .add_filter("Compressed visual evidence", &["gz"])
+        .save_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        library_input::compress(std::path::Path::new(&source), file.path(), &expected).map(Some)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -420,6 +435,7 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             open_report,
+            compress_library_report,
             choose_library_media,
             forget_library_media,
             library_playback,

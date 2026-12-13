@@ -86,6 +86,25 @@
     key = $state("");
   type Opened = { report: Report; path: string; key: string; evidence_hash: string; saved: { revision: number; data: unknown } | null; nearby_review: unknown; warning: string | null };
   let evidenceHash = $state("");
+  let archiving = $state(false);
+  async function compressReport() {
+    if (!report || archiving || loading || !source || !evidenceHash) return;
+    const openedKey = key;
+    archiving = true;
+    try {
+      // Source is the report picker result. No paths inside the JSON are used.
+      const bytes = await invoke<number|null>("compress_library_report", {
+        source, expected: evidenceHash
+      });
+      if (key === openedKey && bytes !== null) {
+        status = "Verified compressed copy saved · " + (bytes / (1024 * 1024)).toFixed(2) + " MiB";
+      }
+    } catch (e) {
+      if (key === openedKey) error = String(e);
+    } finally {
+      archiving = false;
+    }
+  }
   let verification = $state.raw<Map<number, Verification> | null>(null);
   let decisions = $state<Record<number, Decision>>({});
   let unrelated = $state<Record<number, string>>({});
@@ -470,6 +489,11 @@
     {#if report}
       <div class="session-status" role="status">
         {saving ? "Saving review…" : dirty ? "Unsaved review" : status}
+        {#if libraryMode && !dirty && !saving && !importPending}
+          <button style="margin-left:auto;padding:3px 7px;color:var(--blue)" onclick={compressReport} disabled={loading || archiving} title="Save a lossless .json.gz copy of this report. Your reviews stay separate.">
+            {archiving ? "Compressing…" : "Save compressed copy…"}
+          </button>
+        {/if}
         {#if dirty && !saving && !discardPending}<button onclick={persist}>Retry save</button>
           {#if exportedUnsaved}<button onclick={() => discardPending = true}>Discard exported unsaved changes</button>{/if}
         {/if}
@@ -622,7 +646,7 @@
       <div class="empty">
         <Film size={48} color="var(--blue)" />
         <h1>{report ? "No visual matches" : "Review matching footage"}</h1>
-        <span>Open a local Uncopy visual evidence report.</span><button
+        <span>Open a local Uncopy visual report (.json or .json.gz).</span><button
           class="primary"
           onclick={open}
           disabled={loading || saving || dirty || !!importPending}
