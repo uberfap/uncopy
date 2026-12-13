@@ -42,12 +42,21 @@ SHORT = {
     "short_crop_pad": (1.5, 6.5, "crop=72:48:12:8,pad=96:64:12:8:black", 1.0, -1.5, 5.0),
     "short_crop_speed": (1.0, 7.0, "crop=72:48:12:8,setpts=0.5*PTS,fps=8", 0.5, -0.5, 3.0),
 }
+# Expected compared regions in source, target order. For shifted insets
+# the outer cells mix foreground with background and must be excluded.
+LOCAL = {
+    "short_inset": ((0, 0, 64, 64), (24, 8, 32, 32)),
+    "shifted_inset": ((2, 4, 56, 56), (24, 12, 28, 28)),
+    "two_crops": ((16, 16, 48, 48), (0, 0, 48, 48)),
+    "shifted_crops": ((14, 13, 50, 51), (0, 0, 50, 51)),
+}
 ANGLES = {"arbitrary_rotation": 0.18, "short_angle": -0.43, "short_steep": 0.75}
-NEGATIVES = {"shared_center", "unrelated", "unrelated_pad", "frozen"}
+NEGATIVES = {"frozen_in_corner", "shared_center", "unrelated", "unrelated_pad", "frozen"}
 
 PROFILES = {
     "dense": ["--sampling", "dense"],
     "photometric": ["--sampling", "dense", "--photometric-search"],
+    "local": ["--sampling", "dense", "--local-search"],
     "rotation": ["--sampling", "dense", "--rotation-search"],
     "reverse": ["--sampling", "dense", "--reverse-search"],
     "extended": ["--sampling", "dense", "--crop-search", "--overlay-search", "--rate-search"],
@@ -86,12 +95,22 @@ def check_pair(report, rate, offset, duration, name):
     paths = {Path(v["path"]).name: v["path"] for v in report["videos"]}
     source, target = paths["a.mp4"], paths["b.mp4"]
     span = SHORT[name][:2] if name in SHORT else (0.0, DURATION)
+    if name.endswith("_inset"):
+        span = (1.5, 6.5)
     turn = "Rotate90Clockwise" if name in ("quarter_turn", "short_turn") else None
     crop = name in ("crop_pad", "crop_speed_2x", "short_crop_pad", "short_crop_speed")
     _, truth = alignment(source, target, span, (0.0, duration), rate, offset,
                          turn or ("Identity" if crop else None), "Crop" if crop else None)
 
     def geometry(item):
+        if name in LOCAL:
+            for side in ("left", "right"):
+                region = item[side + "_region"]
+                expected = LOCAL[name][int(item[side] == target)]
+                if any(abs(region[k] - v) > 2
+                       for k, v in zip(("x", "y", "width", "height"), expected)):
+                    return False
+            return item["spatial_match"] == "Crop" and item["transform"] == "Identity"
         if not crop:
             return True
         for side in ("left", "right"):
@@ -108,6 +127,8 @@ def check_pair(report, rate, offset, duration, name):
         return (key == tuple(sorted((source, target))) and geometry(item)
                 and compatible(candidate, truth, 0.5, 0.5))
 
+    local = report.get("local", {}).get("matches", [])
+    local_hits = sum(aligned(item) for item in local)
     rotation = report.get("rotation", {})
     angles = rotation.get("matches", [])
     rotation_hits = sum(
@@ -129,7 +150,9 @@ def check_pair(report, rate, offset, duration, name):
     for item in report["matches"]:
         if aligned(item):
             hits += 1
-    return {"detected": hits + photo_hits + reverse_hits + rotation_hits > 0, "aligned_candidates": hits,
+    return {"detected": hits + photo_hits + reverse_hits + rotation_hits + local_hits > 0, "aligned_candidates": hits,
+            "local_aligned_candidates": local_hits,
+            "local_candidates": len(local),
             "rotation_aligned_candidates": rotation_hits,
             "rotation_candidates": len(angles),
             "rotation_degrees": [item["clockwise_degrees"] for item in angles],
@@ -151,6 +174,11 @@ def regressions(rows):
         for name in sorted(NEGATIVES):
             if by_name[name][profile]["negative_pair_flagged"]:
                 failures.append(name + " / " + profile)
+    for name in LOCAL:
+        if not by_name[name]["local"]["local_aligned_candidates"]:
+            failures.append(name + " / local")
+    if by_name["identity"]["local"]["local_candidates"]:
+        failures.append("identity / spurious local mapping")
     for name in ANGLES:
         if not by_name[name]["rotation"]["rotation_aligned_candidates"]:
             failures.append(name + " / rotation")
@@ -192,16 +220,37 @@ def main():
                       for name, (a, b, vf, rate, offset, length) in SHORT.items())
         negative = root / "negative.mp4"
         encode_source(negative, args.control_seed)
-        controls = (("shared_center", None, 1.0, 0.0, DURATION),
+        controls = (("frozen_in_corner", None, 1.0, 0.0, DURATION),
+                    ("shared_center", None, 1.0, 0.0, DURATION),
                     ("unrelated_pad", "crop=72:48:12:8,pad=96:64:12:8:black", 1.0, 0.0, DURATION),
                     ("frozen", "trim=end_frame=1,tpad=stop_mode=clone:stop=63", 1.0, 0.0, DURATION),
                     ("unrelated", None, 1.0, 0.0, DURATION))
-        for name, filters, rate, offset, duration in VARIANTS + short + controls:
+        local_cases = tuple((name, None, 1.0, -1.5, 5.0) if name.endswith("_inset")
+                            else (name, None, 1.0, 0.0, DURATION) for name in LOCAL)
+        for name, filters, rate, offset, duration in VARIANTS + short + local_cases + controls:
             # Exercise both index orders for irreversible clipping.
-            pair = root / ("0-steep" if name == "short_steep" else name)
+            pair = root / ("0-" + name if name in ("short_steep", "shifted_inset") else name)
             pair.mkdir()
             target = pair / "b.mp4"
-            if name == "shared_center":
+            pair_source = source
+            if name.endswith("_inset"):
+                position = "36:8" if name == "short_inset" else "34:10"
+                run(["ffmpeg", "-nostdin", "-v", "error", "-filter_complex_threads", "1",
+                     "-i", negative, "-i", source, "-filter_complex",
+                     "[1:v]trim=start=1.5:end=6.5,setpts=PTS-STARTPTS,scale=48:32[in];"
+                     f"[0:v][in]overlay={position}:shortest=1", "-c:v", "mpeg4", "-q:v", "5", target])
+            elif name.endswith("_crops"):
+                pair_source = pair / "a.mp4"
+                position = "18:12" if name == "two_crops" else "16:10"
+                for dest, origin in ((pair_source, "0:0"), (target, position)):
+                    run(["ffmpeg", "-nostdin", "-v", "error", "-i", source, "-vf",
+                         "crop=72:48:" + origin, "-c:v", "mpeg4", "-q:v", "5", dest])
+            elif name == "frozen_in_corner":
+                run(["ffmpeg", "-nostdin", "-v", "error", "-filter_complex_threads", "1",
+                     "-i", negative, "-i", source, "-filter_complex",
+                     "[1:v]trim=end_frame=1,scale=48:32[still];[0:v][still]overlay=48:32",
+                     "-c:v", "mpeg4", "-q:v", "5", target])
+            elif name == "shared_center":
                 # Identical local cues alone must never validate full-frame rotation.
                 run(["ffmpeg", "-nostdin", "-v", "error", "-filter_complex_threads", "1",
                      "-i", negative, "-i", source, "-filter_complex",
@@ -217,7 +266,7 @@ def main():
             for profile, flags in PROFILES.items():
                 dest = pair / f"{profile}.json"
                 run([exe, "find-excerpts", "--no-progress", "--summary", "--json-report",
-                     dest, *flags, source, target])
+                     dest, *flags, pair_source, target])
                 report = json.loads(dest.read_text(encoding="utf-8"))
                 result = check_pair(report, rate, offset, duration, name)
                 if profile == "dense":
@@ -234,6 +283,16 @@ def main():
                     result["photometric_sampling_hz"] = photo["sampling_hz"]
                     if photo["reduced_cadence"] or photo["sampling_hz"] != 8:
                         raise RuntimeError("unexpected generated photometric cadence reduction")
+                elif profile == "local":
+                    if ordinary != report["matches"]:
+                        raise RuntimeError("local pass changed ordinary visual evidence")
+                    local = report["local"]
+                    if local["skipped_budget"] or local["sampling_hz"] != 4:
+                        raise RuntimeError("unexpected local budget skip or cadence")
+                    result["ordinary_evidence_equal"] = True
+                    for key in ("elapsed_seconds", "suppressed_fits", "suppressed_votes",
+                                "suppressed_lookups"):
+                        result["local_" + key] = local[key]
                 elif profile == "rotation":
                     if ordinary != report["matches"]:
                         raise RuntimeError("rotation pass changed ordinary visual evidence")
@@ -255,6 +314,7 @@ def main():
                 if name in NEGATIVES:
                     result["negative_pair_flagged"] = (result["total_candidates"]
                                                        + result["photometric_candidates"]
+                                                       + result["local_candidates"]
                                                        + result["rotation_candidates"]
                                                        + result["reverse_candidates"]) > 0
                     del result["detected"]

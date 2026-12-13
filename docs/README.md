@@ -1003,3 +1003,37 @@ ranked together for a file pair regardless of source direction. An overlap
 exceeding 0.25 seconds on either file marks both candidates `ambiguous`,
 including ties. The `review.higher_scored_overlap` flag distinguishes a
 strictly better-scoring alternative. Rank is a review aid, not proof.
+
+### Local regions (experimental)
+
+Run `uncopy find-excerpts --local-search --json-report regions.json ./Videos`
+to compare independently cropped videos or find a clip inside another
+video. The separate `local.matches` collection compares two rectangles on
+the existing 64-unit coordinate grid. A match explains only those regions
+during the reported intervals. Even if the intervals cover both timelines,
+the surrounding images, tracks and quality may differ. The desktop viewer
+and ordinary review groups do not yet include this evidence.
+
+The pass uses cached full-frame thumbnails at 4 Hz. High-contrast patches
+at two scales vote for a common translation and time offset. At equal scale
+the overlap must span at least half of each axis on both frames. A half-size
+inset must fit inside the canvas. Refinement moves each coordinate by up to
+three grid units. Cells crossing an inset boundary are excluded on both
+sides. Reported coordinates are estimates at thumbnail resolution.
+
+At least five distinct increasing frame pairs and multiple patch positions
+must support a proposal. RGB sequence verification and signed motion checks
+then run on the projected regions. A mean RGB error above 10 and up to 13
+requires at least eight transitions at each of three time scales, mean
+change of at least 6 and relative error at most 0.15 at each scale. Inspect
+`motion`, `review` and `ambiguous` when comparing competing locations.
+
+The pass sets `local.skipped_budget` if more than 32,000 full-frame samples
+were decoded before cadence reduction. Per frame it selects up to 48
+patches with three keys each. Buckets exceeding 128 postings are skipped.
+Each query retains up to 32,768 geometry and offset combinations and tries
+up to 32 fits. The report counts suppressed lookups, votes and fits.
+Repetitive footage can exhaust these limits even in small scans. Missing
+matches are inconclusive. The search assumes constant normal speed, fixed
+placement and matching orientation. It does not fit arbitrary scale,
+perspective, moving windows or joint rotation and inset edits.
