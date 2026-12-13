@@ -1,5 +1,7 @@
 //! Encode the original library fixtures, then verify every retained offset.
-use super::{Limits, PageKey, SketchPage, SpatialFrame, TargetPage, materialize, shortlist, texture};
+use super::{
+    Limits, PageKey, SketchPage, SpatialFrame, TargetPage, materialize, shortlist, texture,
+};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -31,7 +33,9 @@ pub(super) fn round_trip(
     fs::write(&source, pixels)?;
     let target = path(root, file);
     let status = Command::new("ffmpeg")
-        .args(["-nostdin", "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray"])
+        .args([
+            "-nostdin", "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray",
+        ])
         .args(["-video_size", "64x64", "-framerate", "4", "-i"])
         .arg(&source)
         .args(["-threads", "1", "-c:v", "ffv1"])
