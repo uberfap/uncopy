@@ -224,3 +224,46 @@ remain to be implemented. The worker must not be enabled without those
 layers and the exact-candidate tests. Do not select or execute an arbitrary
 binary from a media report. Diagnostics may contain private source paths;
 do not publish them.
+
+### Durable job history
+
+The backend now has an app-owned `scan_jobs::JobStore`, not yet exposed
+as a WebView command. It takes an exclusive OS file lease on its history
+root for the lifetime of the owner; a second instance cannot recover or
+modify an active history. The caller must keep the lease until every
+supervised worker has stopped. A job is staged in a private temporary
+directory, then admitted under a generated ID after its bounded JSON
+record is synced. Interrupted staging directories are not admitted or
+automatically deleted. Each subsequent state update uses a temporary
+file and atomic replacement within the job directory. This is process
+interruption recovery, not a guarantee against storage-device failure
+or malicious edits to the local app-data directory.
+
+Only a new, same-version queued job can start, and the Running state is
+persisted before the caller spawns the worker. Cancellation intent is
+distinct from confirmed termination. On a new lease, unfinished jobs are
+marked Interrupted, never silently restarted. The store permits one active
+scan, caps history at 1024 jobs and individual records at 512 KiB, and
+preserves malformed records rather than silently deleting or repairing them.
+A damaged admitted record currently blocks history opening; a later UI
+must present that error explicitly. Input paths and bounded diagnostic
+tails remain private local data.
+
+After supervisor cleanup, the store admits only a successfully parsed
+same-version visual report from the job-owned location, using the existing
+library loader and exact original-byte SHA-256/BLAKE3 identity. Nonzero
+worker exits with valid reports, incomplete inputs, or suppressed lookups
+and rate groups are classified Incomplete, not Completed. Canceled,
+interrupted, supervisor-failed, missing or invalid reports are not admitted
+for direct review. Completed means the requested visual scan profile
+finished without those known limitations; it does not prove exhaustive
+content or track equivalence. Reopening verifies the recorded digests
+again and returns the original review-session identity. This does not yet
+migrate annotations between different report bytes.
+
+Unit tests exercise exclusive ownership, queued/running cancellation intent,
+restart recovery, no-clobber report admission, incomplete scope and nonzero
+exit classification, changed evidence, failure and corruption. The same
+library modules are now shared by the desktop and archive test bridge.
+Native pickers, job/controller integration, trusted sidecar resolution,
+history presentation and end-to-end UI tests remain separate work.

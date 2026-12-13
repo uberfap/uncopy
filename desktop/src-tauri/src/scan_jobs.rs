@@ -272,16 +272,21 @@ impl JobStore {
             return Err("Scan history is full. Existing jobs are protected.".into());
         }
         let temporary = Builder::new()
-            .prefix("job-")
+            .prefix(".pending-")
             .rand_bytes(12)
             .tempdir_in(&self.root)
             .map_err(|e| e.to_string())?;
-        let id = temporary
+        let suffix = temporary
             .path()
             .file_name()
             .and_then(|n| n.to_str())
-            .ok_or("Could not allocate a scan job ID.")?
-            .to_owned();
+            .and_then(|name| name.strip_prefix(".pending-"))
+            .ok_or("Could not allocate a scan job ID.")?;
+        let id = format!("job-{suffix}");
+        let destination = self.root.join(&id);
+        if destination.try_exists().map_err(|e| e.to_string())? {
+            return Err("Scan job ID collision; existing job protected.".into());
+        }
         let timestamp = now();
         let job = JobRecord {
             schema: SCHEMA,
@@ -298,7 +303,11 @@ impl JobStore {
             output: ScanOutput::default(),
         };
         write_record(temporary.path(), &job, true)?;
-        temporary.keep();
+        // Publish the directory only after its complete record is durable.
+        // An interruption before rename leaves an unadmitted staging directory,
+        // not an apparent corrupt job. The exclusive store lease serializes
+        // destination admission among cooperating instances.
+        fs::rename(temporary.path(), destination).map_err(|e| e.to_string())?;
         Ok(job)
     }
 
@@ -470,7 +479,13 @@ mod tests {
         assert!(store.start(&queued.id, None).is_err());
         assert_eq!(store.request_cancel(&job.id).unwrap().state, JobState::CancelRequested);
         drop(store);
+        // A crash before publishing a job directory must not block recovery
+        // of admitted jobs. Leave the staging directory untouched.
+        let pending = root.join(".pending-orphan");
+        fs::create_dir(&pending).unwrap();
         let store = JobStore::open(root).unwrap();
+        assert_eq!(store.list().unwrap().len(), 2);
+        assert!(pending.is_dir());
         assert_eq!(store.get(&job.id).unwrap().state, JobState::Interrupted);
         assert_eq!(store.get(&queued.id).unwrap().state, JobState::Interrupted);
         assert!(plan.report.is_file());

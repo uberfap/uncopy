@@ -97,6 +97,11 @@ pub(crate) fn validate_inputs(inputs: &[PathBuf], options: &ScanOptions) -> Resu
     {
         return Err("Choose one to 128 existing local files or directories with valid Unicode paths.".into());
     }
+    // Reserve room in the durable job record for bounded diagnostics even
+    // when the user selects many long paths.
+    if serde_json::to_vec(inputs).map_err(|e| e.to_string())?.len() > 128 * 1024 {
+        return Err("Selected input paths exceed the scan history size limit.".into());
+    }
     Ok(())
 }
 
