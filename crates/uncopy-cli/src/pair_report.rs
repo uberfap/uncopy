@@ -110,7 +110,10 @@ fn audio_finding(value: Finding) -> Value {
     }
 }
 
-fn audio_side(tracks: &[audio_tracks::Track], findings: Vec<audio_tracks::DirectionalFinding>) -> Vec<Value> {
+fn audio_side(
+    tracks: &[audio_tracks::Track],
+    findings: Vec<audio_tracks::DirectionalFinding>,
+) -> Vec<Value> {
     tracks
         .iter()
         .zip(findings)
@@ -141,7 +144,10 @@ fn audio_tracks(report: &Analysis) -> Value {
             "error": error.to_string(),
         }),
         Some(Ok(audio)) => {
-            let complete = audio.left.iter().chain(&audio.right)
+            let complete = audio
+                .left
+                .iter()
+                .chain(&audio.right)
                 .all(|track| matches!(track.outcome, Outcome::Decoded(_)));
             json!({
                 "status": if complete { "reported_profile" } else { "incomplete" },
@@ -172,17 +178,22 @@ fn track_findings(report: &Analysis) -> Value {
         Err(error) => json!({"status": "unavailable", "error": error.to_string()}),
         Ok(Some(comparison)) => {
             let side = |findings: Vec<uncopy_core::track_analysis::TrackFinding<'_>>| {
-                findings.into_iter().map(|entry| {
-                    let finding = match entry.finding {
-                        Finding::SameFileContent => json!({"status": "same_file_content"}),
-                        Finding::NoSameKindStreamReported => json!({"status": "no_same_kind_stream_reported"}),
-                        Finding::CounterpartsUnverified(indices) => json!({
-                            "status": "counterparts_unverified", "indices": indices,
-                        }),
-                        Finding::UnknownKind => json!({"status": "unknown_kind"}),
-                    };
-                    json!({"index": entry.stream.index, "finding": finding})
-                }).collect::<Vec<_>>()
+                findings
+                    .into_iter()
+                    .map(|entry| {
+                        let finding = match entry.finding {
+                            Finding::SameFileContent => json!({"status": "same_file_content"}),
+                            Finding::NoSameKindStreamReported => {
+                                json!({"status": "no_same_kind_stream_reported"})
+                            }
+                            Finding::CounterpartsUnverified(indices) => json!({
+                                "status": "counterparts_unverified", "indices": indices,
+                            }),
+                            Finding::UnknownKind => json!({"status": "unknown_kind"}),
+                        };
+                        json!({"index": entry.stream.index, "finding": finding})
+                    })
+                    .collect::<Vec<_>>()
             };
             json!({
                 "status": "reported_profile",
@@ -206,7 +217,11 @@ fn document(report: &Analysis) -> io::Result<Value> {
         ByteEvidence::NotAnalyzed => json!({"status": "not_requested"}),
         ByteEvidence::NoGroupReported => json!({"status": "no_group_reported"}),
         ByteEvidence::Incomplete => json!({"status": "incomplete"}),
-        ByteEvidence::IdenticalGroup { group_index, size_bytes, distinct_files } => json!({
+        ByteEvidence::IdenticalGroup {
+            group_index,
+            size_bytes,
+            distinct_files,
+        } => json!({
             "status": "identical_group", "group_index": group_index,
             "size_bytes": size_bytes, "distinct_files": distinct_files,
         }),
@@ -232,7 +247,7 @@ fn document(report: &Analysis) -> io::Result<Value> {
             reporting::validate_report_paths(r)?;
             let evidence = legacy_json(|out| reporting::write_report(out, r))?;
             json!({
-                "status": if pair.left.visual_scope == Scope::Incomplete || pair.right.visual_scope == Scope::Incomplete { "incomplete" } else { "reported_profile" },
+                "status": if pair.left.visual_scope == Scope::Incomplete || pair.right.visual_scope == Scope::Incomplete { "incomplete" } else if pair.left.visual_scope == Scope::Unknown || pair.right.visual_scope == Scope::Unknown { "scope_unknown" } else { "reported_profile" },
                 "evidence": evidence,
                 "direct_records": pair.visual_evidence.iter().map(|m| json!({
                     "index": m.index, "swapped": m.swapped
@@ -283,7 +298,10 @@ fn document(report: &Analysis) -> io::Result<Value> {
 pub(super) fn export(path: &Path, report: &Analysis) -> io::Result<()> {
     reporting::preflight_outputs([Some(path)])?;
     let value = document(report)?;
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer_pretty(temp.as_file_mut(), &value).map_err(io::Error::other)?;
     writeln!(temp.as_file_mut())?;
@@ -291,4 +309,25 @@ pub(super) fn export(path: &Path, report: &Analysis) -> io::Result<()> {
     report.revalidate()?;
     temp.persist_noclobber(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use uncopy_core::analysis::{Options, analyze};
+
+    #[test]
+    fn stale_snapshot_does_not_create_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.mp4");
+        let b = dir.path().join("b.mp4");
+        let destination = dir.path().join("report.json");
+        fs::write(&a, b"old bytes").unwrap();
+        fs::copy(&a, &b).unwrap();
+        let analysis = analyze(&a, &b, Options::default()).unwrap();
+        fs::write(&a, b"new bytes").unwrap();
+        assert!(export(&destination, &analysis).is_err());
+        assert!(!destination.exists());
+    }
 }
