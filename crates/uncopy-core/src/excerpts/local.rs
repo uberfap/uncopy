@@ -7,6 +7,9 @@ const HZ: u32 = STANDARD_HZ;
 const MAX_SAMPLES: usize = 32_000;
 const MAX_SHARDS: usize = 64;
 const MAX_BINS: usize = 32_768;
+const RARE_BUCKET_POSTS: usize = 16;
+const RARE_BUCKET_DOCUMENTS: usize = 4;
+const MAX_BURST_POSTS_PER_FRAME: usize = 4;
 const MAX_FITS: usize = 32;
 const MAX_BUCKET: usize = 128;
 // Screening a coarse projection is cheaper than refining and verifying it.
@@ -30,6 +33,10 @@ pub struct LocalReport {
     pub query_frames: usize,
     pub posting_visits: usize,
     pub generated_bins: usize,
+    pub rare_admissions: usize,
+    pub common_admissions: usize,
+    pub reserved_rejections: usize,
+    pub bursty_lookups: usize,
     pub peak_index_keys: usize,
     pub peak_index_postings: usize,
     pub elapsed: std::time::Duration,
@@ -142,7 +149,18 @@ impl CellSums {
     }
 }
 
-// Keep high-contrast corners at both scales. Brightness layout encodes
+// Equal-scale coarse patches cannot propose a mapping. Keep steps 3 and
+// 4 in separate posting lists, and retrieve only the opposite step.
+// Fine patches still need equal-scale and half-scale correspondences.
+fn index_key(key: u64, patch: Patch) -> u64 {
+    key | (u64::from(patch.step == 4) << 33)
+}
+
+fn lookup_key(key: u64, patch: Patch) -> u64 {
+    key | (u64::from(patch.step == 3) << 33)
+}
+
+// Keep high-contrast corners at all scales. Brightness layout encodes
 // shape, while mean red and blue distinguish similarly shaped patches.
 fn features(frame: &Frame) -> Vec<(Patch, [u64; 3])> {
     let sums = CellSums::new(frame);
@@ -568,10 +586,16 @@ struct Bucket {
     posts: Vec<(u32, u32, Patch)>,
     documents: usize,
     last_document: Option<u32>,
+    last_frame: Option<(u32, u32)>,
+    frames: usize,
 }
 
 impl Bucket {
     fn insert(&mut self, document: u32, frame: u32, patch: Patch) {
+        if self.last_frame != Some((document, frame)) {
+            self.frames += 1;
+            self.last_frame = Some((document, frame));
+        }
         if self.last_document != Some(document) {
             self.documents += 1;
             self.last_document = Some(document);
@@ -583,11 +607,53 @@ impl Bucket {
         }
     }
 
+    fn bursty(&self) -> bool {
+        self.posts.len() > MAX_BURST_POSTS_PER_FRAME * self.frames
+    }
+
+    fn rare(&self) -> bool {
+        self.posts.len() <= RARE_BUCKET_POSTS
+            && self.documents <= RARE_BUCKET_DOCUMENTS
+            && !self.bursty()
+    }
+
     fn weight(&self) -> u32 {
         // Integer log-frequency weights distinguish repeated patches within
         // one video from descriptors occurring across many videos.
         1 + (MAX_BUCKET / self.posts.len().max(1)).max(1).ilog2()
             + (MAX_BUCKET / self.documents.max(1)).max(1).ilog2()
+    }
+}
+
+// Leave one quarter of the bounded map available for discriminative keys.
+// Existing hypotheses can still receive votes from common or bursty keys.
+fn admit<'a>(
+    votes: &'a mut BTreeMap<Fit, Votes>,
+    fit: Fit,
+    rare: bool,
+    limit: usize,
+    report: &mut LocalReport,
+) -> Option<&'a mut Votes> {
+    let count = votes.len();
+    match votes.entry(fit) {
+        std::collections::btree_map::Entry::Occupied(entry) => Some(entry.into_mut()),
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            if count >= limit {
+                report.suppressed_votes += 1;
+                return None;
+            }
+            if !rare && count >= limit - limit / 4 {
+                report.suppressed_votes += 1;
+                report.reserved_rejections += 1;
+                return None;
+            }
+            if rare {
+                report.rare_admissions += 1;
+            } else {
+                report.common_admissions += 1;
+            }
+            Some(entry.insert(Votes::default()))
+        }
     }
 }
 
@@ -689,9 +755,9 @@ fn search_shard(
             for (p, keys) in features(&s.frame) {
                 for key in keys {
                     if indexed {
-                        pending.push((key, i as u32, p));
+                        pending.push((index_key(key, p), i as u32, p));
                     }
-                    let Some(bucket) = index.get(&key) else {
+                    let Some(bucket) = index.get(&lookup_key(key, p)) else {
                         continue;
                     };
                     if bucket.posts.len() > MAX_BUCKET {
@@ -699,6 +765,8 @@ fn search_shard(
                         continue;
                     }
                     let weight = bucket.weight();
+                    let rare = bucket.rare();
+                    report.bursty_lookups += usize::from(bucket.bursty());
                     report.posting_visits += bucket.posts.len();
                     for &(other, j, q) in &bucket.posts {
                         let Some((left, right)) = p.regions(q) else {
@@ -714,11 +782,9 @@ fn search_shard(
                             left,
                             right,
                         };
-                        if votes.len() >= MAX_BINS && !votes.contains_key(&fit) {
-                            report.suppressed_votes += 1;
-                            continue;
+                        if let Some(support) = admit(&mut votes, fit, rare, MAX_BINS, report) {
+                            support.add(i, j, p, weight);
                         }
-                        votes.entry(fit).or_default().add(i, j, p, weight);
                     }
                 }
             }
@@ -921,6 +987,60 @@ mod tests {
         assert_eq!(repeated.documents, 1);
         assert_eq!(widespread.documents, 16);
         assert!(repeated.weight() > widespread.weight());
+    }
+
+    #[test]
+    fn coarse_postings_only_lookup_compatible_scales() {
+        let key = 1u64 << 32;
+        for step in [3, 4] {
+            let p = patch(0, 0, step);
+            let opposite = patch(0, 0, 7 - step);
+            assert_ne!(index_key(key, p), lookup_key(key, p));
+            assert_eq!(index_key(key, p), lookup_key(key, opposite));
+        }
+        for step in [1, 2] {
+            let p = patch(0, 0, step);
+            assert_eq!(index_key(42, p), lookup_key(42, p));
+        }
+    }
+
+    #[test]
+    fn repetitive_frame_bucket_cannot_use_reserved_admission() {
+        let mut bucket = Bucket::default();
+        for x in 0..8 {
+            bucket.insert(0, 0, patch(x, 0, 1));
+        }
+        assert!(bucket.bursty());
+        assert!(!bucket.rare());
+        for frame in 1..8 {
+            bucket.insert(0, frame, patch(0, 0, 1));
+        }
+        assert!(bucket.rare());
+    }
+
+    #[test]
+    fn common_votes_cannot_fill_reserved_slots_but_can_reinforce() {
+        let (left, right) = patch(4, 4, 1).regions(patch(0, 0, 1)).unwrap();
+        let fit = |bin| Fit {
+            other: 0,
+            bin,
+            left,
+            right,
+        };
+        let mut votes = BTreeMap::new();
+        let mut report = LocalReport::default();
+        for bin in 0..6 {
+            assert!(admit(&mut votes, fit(bin), false, 8, &mut report).is_some());
+        }
+        assert!(admit(&mut votes, fit(6), false, 8, &mut report).is_none());
+        assert!(admit(&mut votes, fit(6), true, 8, &mut report).is_some());
+        assert!(admit(&mut votes, fit(7), true, 8, &mut report).is_some());
+        assert!(admit(&mut votes, fit(8), true, 8, &mut report).is_none());
+        assert!(admit(&mut votes, fit(6), false, 8, &mut report).is_some());
+        assert_eq!(report.common_admissions, 6);
+        assert_eq!(report.rare_admissions, 2);
+        assert_eq!(report.reserved_rejections, 1);
+        assert_eq!(report.suppressed_votes, 2);
     }
 
     #[test]
