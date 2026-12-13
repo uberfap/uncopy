@@ -82,13 +82,14 @@ fn now() -> u64 {
 }
 
 fn valid_id(id: &str) -> bool {
-    id.strip_prefix("job-").is_some_and(|tail| {
-        tail.len() == 12 && tail.bytes().all(|b| b.is_ascii_alphanumeric())
-    })
+    id.strip_prefix("job-")
+        .is_some_and(|tail| tail.len() == 12 && tail.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 fn digest(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn short_message(message: &str) -> String {
@@ -102,12 +103,16 @@ fn validate_record(record: &JobRecord, id: &str) -> Result<(), String> {
         || record.engine_version.is_empty()
         || record.inputs.is_empty()
         || record.inputs.len() > 128
-        || record.inputs.iter().any(|p| !p.is_absolute() || p.to_str().is_none())
+        || record
+            .inputs
+            .iter()
+            .any(|p| !p.is_absolute() || p.to_str().is_none())
         || !(1..=32).contains(&record.options.workers)
         || record.state.reviewable() != record.report.is_some()
-        || record.report.as_ref().is_some_and(|r| {
-            !digest(&r.session_key) || !digest(&r.evidence_hash)
-        })
+        || record
+            .report
+            .as_ref()
+            .is_some_and(|r| !digest(&r.session_key) || !digest(&r.evidence_hash))
     {
         return Err("Invalid or incompatible scan job record.".into());
     }
@@ -213,8 +218,8 @@ impl JobStore {
             if job.state.unfinished() {
                 job.state = JobState::Interrupted;
                 job.updated_unix_seconds = now();
-                job.message = "Previous scan session ended before finalization. Report not admitted."
-                    .into();
+                job.message =
+                    "Previous scan session ended before finalization. Report not admitted.".into();
                 write_record(&store.dir(&job.id)?, &job, false)?;
             }
         }
@@ -262,11 +267,7 @@ impl JobStore {
         Ok(jobs)
     }
 
-    pub fn create(
-        &self,
-        inputs: Vec<PathBuf>,
-        options: ScanOptions,
-    ) -> Result<JobRecord, String> {
+    pub fn create(&self, inputs: Vec<PathBuf>, options: ScanOptions) -> Result<JobRecord, String> {
         validate_inputs(&inputs, &options)?;
         if self.list()?.len() >= MAX_JOBS {
             return Err("Scan history is full. Existing jobs are protected.".into());
@@ -428,7 +429,9 @@ impl JobStore {
         let expected = job.report.ok_or("That scan job has no admitted report.")?;
         let path = self.dir(id)?.join(REPORT);
         let (report, actual) = inspect_report(&path, &job.engine_version)?;
-        if actual.session_key != expected.session_key || actual.evidence_hash != expected.evidence_hash {
+        if actual.session_key != expected.session_key
+            || actual.evidence_hash != expected.evidence_hash
+        {
             return Err("The job report changed after finalization. It cannot be reopened.".into());
         }
         Ok((report, actual, path))
@@ -456,7 +459,9 @@ mod tests {
     }
 
     fn create(store: &JobStore, root: &Path) -> JobRecord {
-        store.create(vec![root.to_path_buf()], ScanOptions::default()).unwrap()
+        store
+            .create(vec![root.to_path_buf()], ScanOptions::default())
+            .unwrap()
     }
 
     fn exited(success: bool) -> Result<WorkerExit, String> {
@@ -477,7 +482,10 @@ mod tests {
         fixture(&plan.report, false, 0);
         let queued = create(&store, dir.path());
         assert!(store.start(&queued.id, None).is_err());
-        assert_eq!(store.request_cancel(&job.id).unwrap().state, JobState::CancelRequested);
+        assert_eq!(
+            store.request_cancel(&job.id).unwrap().state,
+            JobState::CancelRequested
+        );
         drop(store);
         // A crash before publishing a job directory must not block recovery
         // of admitted jobs. Leave the staging directory untouched.
@@ -507,11 +515,16 @@ mod tests {
             let job = create(&store, dir.path());
             let plan = store.start(&job.id, None).unwrap();
             fixture(&plan.report, affected, suppressed);
-            let final_job = store.finish(&job.id, exited(success), ScanOutput::default()).unwrap();
+            let final_job = store
+                .finish(&job.id, exited(success), ScanOutput::default())
+                .unwrap();
             assert_eq!(final_job.state, expected);
             let (_, identity, path) = store.open_evidence(&job.id).unwrap();
             assert_eq!(path, plan.report);
-            assert_eq!(identity.evidence_hash, final_job.report.unwrap().evidence_hash);
+            assert_eq!(
+                identity.evidence_hash,
+                final_job.report.unwrap().evidence_hash
+            );
             let mut file = OpenOptions::new().append(true).open(path).unwrap();
             file.write_all(b"\n").unwrap();
             drop(file);

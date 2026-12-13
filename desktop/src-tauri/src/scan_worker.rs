@@ -95,7 +95,10 @@ pub(crate) fn validate_inputs(inputs: &[PathBuf], options: &ScanOptions) -> Resu
             .iter()
             .any(|p| !p.is_absolute() || p.to_str().is_none() || !(p.is_file() || p.is_dir()))
     {
-        return Err("Choose one to 128 existing local files or directories with valid Unicode paths.".into());
+        return Err(
+            "Choose one to 128 existing local files or directories with valid Unicode paths."
+                .into(),
+        );
     }
     // Reserve room in the durable job record for bounded diagnostics even
     // when the user selects many long paths.
