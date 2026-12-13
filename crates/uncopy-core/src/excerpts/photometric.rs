@@ -17,7 +17,13 @@ pub struct PhotometricMatch {
 pub struct PhotometricReport {
     pub matches: Vec<PhotometricMatch>,
     pub skipped_budget: bool,
+    /// Number of source thumbnail samples before any budget reduction.
+    pub source_samples: usize,
+    /// Number of normalized thumbnails actually copied.
     pub samples: usize,
+    /// Maximum cadence of this independent pass, zero if skipped.
+    pub sampling_hz: u32,
+    pub reduced_cadence: bool,
     pub normalized_bytes: usize,
     pub suppressed_lookups: usize,
     pub elapsed: std::time::Duration,
@@ -44,6 +50,39 @@ fn normalize(frame: &Frame) -> Frame {
     })
 }
 
+// Match the existing ClipView cadence selection without allocating a view.
+fn selected<'a>(clip: &'a Clip, cadence: u32, decoded_hz: u32) -> impl Iterator<Item = &'a Sample> {
+    let mut last_bucket = -1.0;
+    clip.samples.iter().filter(move |s| {
+        if cadence == decoded_hz {
+            return true;
+        }
+        let bucket = (s.time * f64::from(cadence)).floor();
+        if bucket <= last_bucket {
+            return false;
+        }
+        last_bucket = bucket;
+        true
+    })
+}
+
+fn choose_cadence(clips: &[Clip], hz: u32, budget: usize) -> Option<(u32, usize)> {
+    let count: usize = clips.iter().map(|c| c.samples.len()).sum();
+    if count <= budget {
+        return Some((hz, count));
+    }
+    if hz > STANDARD_HZ {
+        let count = clips
+            .iter()
+            .map(|c| selected(c, STANDARD_HZ, hz).count())
+            .sum();
+        if count <= budget {
+            return Some((STANDARD_HZ, count));
+        }
+    }
+    None
+}
+
 pub(super) fn search(
     clips: &[Clip],
     hz: u32,
@@ -53,14 +92,17 @@ pub(super) fn search(
 ) -> PhotometricReport {
     let started = std::time::Instant::now();
     let mut result = PhotometricReport {
-        samples: clips.iter().map(|c| c.samples.len()).sum(),
+        source_samples: clips.iter().map(|c| c.samples.len()).sum(),
         ..Default::default()
     };
-    if result.samples > MAX_SAMPLES {
+    let Some((cadence, count)) = choose_cadence(clips, hz, MAX_SAMPLES) else {
         result.skipped_budget = true;
         result.elapsed = started.elapsed();
         return result;
-    }
+    };
+    result.sampling_hz = cadence;
+    result.samples = count;
+    result.reduced_cadence = cadence < hz;
     let normalized: Vec<_> = clips
         .iter()
         .map(|clip| Clip {
@@ -68,9 +110,7 @@ pub(super) fn search(
             duration: clip.duration,
             region: clip.region,
             is_crop: clip.is_crop,
-            samples: clip
-                .samples
-                .iter()
+            samples: selected(clip, cadence, hz)
                 .map(|s| Sample {
                     time: s.time,
                     frame: normalize(&s.frame),
@@ -84,7 +124,7 @@ pub(super) fn search(
         .sum();
     let mut candidates = ExcerptReport::default();
     for cadence in [STANDARD_HZ, DENSE_HZ] {
-        if cadence > hz {
+        if cadence > result.sampling_hz {
             continue;
         }
         let stage = Stage::new(
@@ -99,7 +139,7 @@ pub(super) fn search(
         matching::search(
             &normalized,
             cadence,
-            hz,
+            result.sampling_hz,
             jobs,
             false,
             &mut candidates,
@@ -186,6 +226,21 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn budget_fallback_keeps_the_existing_four_hz_subset() {
+        let mut clip = fixture("a", 0, true);
+        for (i, sample) in clip.samples.iter_mut().enumerate() {
+            sample.time = i as f64 / 8.0;
+        }
+        let clips = [clip];
+        assert_eq!(choose_cadence(&clips, 8, 16), Some((8, 16)));
+        assert_eq!(choose_cadence(&clips, 8, 8), Some((4, 8)));
+        assert_eq!(choose_cadence(&clips, 8, 7), None);
+        let times: Vec<_> = selected(&clips[0], 4, 8).map(|s| s.time).collect();
+        let view = ClipView::new(&clips[0], 4, 8);
+        assert_eq!(times, view.samples.iter().map(|s| s.time).collect::<Vec<_>>());
     }
 
     #[test]

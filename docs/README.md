@@ -928,7 +928,10 @@ adds an independent search using per-frame standardized luminance. It retains
 the existing spatial and temporal variation requirements and a stricter
 normalized error limit. Low-luminance-contrast frames are excluded. It reuses
 decoded thumbnails and existing caches; at most 250,000 thumbnail samples
-are copied for this experiment, otherwise the pass is explicitly skipped.
+are copied for this experiment. If the dense set exceeds that budget,
+the pass falls back to the existing 4 Hz subset when it fits; otherwise it
+is explicitly skipped. Reduced cadence and both sample counts are exported.
+A reduced pass may miss short matches that the dense pass would detect.
 The additive JSON `photometric` object records normalized error separately
 from original RGB error. Ordinary matches, coverage, timeline reconstruction
 and detail-report indexing are unchanged; current reviewers do not yet

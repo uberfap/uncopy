@@ -294,3 +294,9 @@ silently replace the original RGB results.
 The visual matrix also evaluates fixed-rate reverse playback with signed
 time maps. Reverse evidence is scored independently, ordinary RGB match
 parity is a gate, and the negative gate includes all independent results.
+
+The validated color-grade and grayscale photometric positives are now hard
+regression gates in the generated matrix. Dense-to-photometric and
+dense-to-reverse ordinary evidence parity remain gates. A large photometric
+scan can explicitly reduce to 4 Hz to stay within its existing thumbnail
+budget; generated small fixtures must retain full cadence.

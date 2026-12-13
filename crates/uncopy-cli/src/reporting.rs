@@ -403,8 +403,11 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
     if let Some(photo) = &report.photometric {
         write!(
             out,
-            ",\"photometric\":{{\"profile\":\"normalized_luminance_v1\",\"samples\":{},\"normalized_bytes\":{},\"skipped_budget\":{},\"suppressed_lookups\":{},\"elapsed_seconds\":{},\"matches\":[",
+            ",\"photometric\":{{\"profile\":\"normalized_luminance_v1\",\"source_samples\":{},\"samples\":{},\"sampling_hz\":{},\"reduced_cadence\":{},\"normalized_bytes\":{},\"skipped_budget\":{},\"suppressed_lookups\":{},\"elapsed_seconds\":{},\"matches\":[",
+            photo.source_samples,
             photo.samples,
+            photo.sampling_hz,
+            photo.reduced_cadence,
             photo.normalized_bytes,
             photo.skipped_budget,
             photo.suppressed_lookups,

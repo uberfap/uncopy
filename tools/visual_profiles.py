@@ -139,6 +139,9 @@ def main():
                         raise RuntimeError("unexpected generated photometric budget skip")
                     result["photometric_elapsed_seconds"] = photo["elapsed_seconds"]
                     result["photometric_normalized_bytes"] = photo["normalized_bytes"]
+                    result["photometric_sampling_hz"] = photo["sampling_hz"]
+                    if photo["reduced_cadence"]:
+                        raise RuntimeError("unexpected generated photometric cadence reduction")
                 elif profile == "reverse":
                     if ordinary != report["matches"]:
                         raise RuntimeError("reverse pass changed ordinary visual evidence")
@@ -164,11 +167,17 @@ def main():
     with args.output.open("x", encoding="utf-8") as file:
         json.dump(output, file, indent=2, allow_nan=False)
         file.write("\n")
-    # Only basic identity and the independent negative are gates. All other
-    # transformation results are observational, including current limitations.
+    # Gate basic identity, the independent negative and validated photometric
+    # cases. Other transformations remain observational.
     identity, negative = rows[0], rows[-1]
+    by_name = {row["variant"]: row for row in rows}
+    # These two photometric positives passed the preceding full CI matrix.
+    photometric_regression = any(
+        not by_name[name]["profiles"]["photometric"]["photometric_aligned_candidates"]
+        for name in ("color_grade", "grayscale"))
     return int(any(not row["detected"] for row in identity["profiles"].values())
-               or any(row["negative_pair_flagged"] for row in negative["profiles"].values()))
+               or any(row["negative_pair_flagged"] for row in negative["profiles"].values())
+               or photometric_regression)
 
 
 if __name__ == "__main__":

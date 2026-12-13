@@ -729,9 +729,12 @@ fn find_excerpts(
     }
     if let Some(photo) = &report.photometric {
         println!(
-            "{} independent photometric candidates; {} samples; budget skipped: {}; {} suppressed lookups",
+            "{} independent photometric candidates; {}/{} samples at {} Hz; reduced cadence: {}; budget skipped: {}; {} suppressed lookups",
             photo.matches.len(),
             photo.samples,
+            photo.source_samples,
+            photo.sampling_hz,
+            photo.reduced_cadence,
             photo.skipped_budget,
             photo.suppressed_lookups
         );
