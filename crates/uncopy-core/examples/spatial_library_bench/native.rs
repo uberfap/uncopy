@@ -3,15 +3,16 @@ use super::{
     Limits, PageKey, SketchPage, SpatialFrame, TargetPage, materialize, shortlist, texture,
 };
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
     process::Command,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use uncopy_core::spatial_features::{
     cache::ScheduledWindow,
     library::{Candidate, Shortlist},
-    library_verification::{NativeQuery, Outcome, Verdict, VerificationLimits},
+    library_verification::{NativeQuery, Outcome, Verdict, VerificationLimits, WindowEvidence},
 };
 
 const QUERY: u64 = 32;
@@ -85,21 +86,23 @@ fn search(
     Ok(shortlist(query, pages, limits)?.0)
 }
 
+type Evidence = BTreeMap<(u64, u64), Box<WindowEvidence>>;
+
 fn measure(
     root: &Path,
     seed: u32,
     query: &NativeQuery,
     list: &Shortlist,
-    profile: &str,
-    attempts: usize,
-    expected: usize,
-) -> io::Result<()> {
+    trial: (&str, usize, usize),
+    reorder: Duration,
+) -> io::Result<Evidence> {
+    let (profile, attempts, expected) = trial;
     let limits = VerificationLimits {
         attempts,
         target_frames: 32,
     };
     let mut final_start = false;
-    let mut verified = Vec::new();
+    let mut checked = Evidence::new();
     let started = Instant::now();
     let stats = query.verify(
         list,
@@ -117,7 +120,7 @@ fn measure(
                 positive,
                 "{candidate:?}"
             );
-            if let Some(hit) = window.refinement.best {
+            if let Some(hit) = &window.refinement.best {
                 let t = candidate.target_seconds;
                 assert!((hit.refinement.offset_seconds - t).abs() < 0.001);
                 assert!(hit.refinement.sequence.accepted);
@@ -133,8 +136,9 @@ fn measure(
                     final_start = true;
                     assert_eq!(window.target_times.len(), 20);
                 }
-                verified.push((candidate.file, t));
             }
+            let key = (candidate.file, candidate.target_seconds.to_bits());
+            assert!(checked.insert(key, window).is_none());
         },
     )?;
     let elapsed = started.elapsed();
@@ -143,9 +147,11 @@ fn measure(
     assert_eq!(stats.verified + stats.rejected, attempts);
     assert_eq!(stats.skipped + attempts, list.candidates.len());
     assert_eq!(stats.failed + stats.unaligned, 0);
-    assert!(verified.contains(&(1, 61.25)) && verified.contains(&(26, 3.25)));
+    for key in [(1, 61.25f64.to_bits()), (26, 3.25f64.to_bits())] {
+        assert_eq!(checked[&key].verdict(), Verdict::Verified);
+    }
     println!(
-        "{seed},{profile},{},{attempts},{},{},{},{},{},{},{},{},{},{}",
+        "{seed},{profile},{},{attempts},{},{},{},{},{},{},{},{},{},{},{}",
         list.candidates.len(),
         stats.verified,
         stats.rejected,
@@ -156,14 +162,15 @@ fn measure(
         stats.target_frames,
         stats.target_decode.as_micros(),
         stats.refinement.as_micros(),
-        elapsed.as_micros()
+        elapsed.as_micros(),
+        reorder.as_micros()
     );
-    Ok(())
+    Ok(checked)
 }
 
 pub(super) fn run() -> io::Result<()> {
     println!(
-        "seed,profile,retained,attempts,verified,rejected,unaligned,failed,skipped,short_windows,frames,target_decode_us,refine_us,verify_wall_us"
+        "seed,profile,retained,attempts,verified,rejected,unaligned,failed,skipped,short_windows,frames,target_decode_us,refine_us,verify_wall_us,reorder_us"
     );
     for seed in [42, 173] {
         let dir = tempfile::tempdir()?;
@@ -176,14 +183,19 @@ pub(super) fn run() -> io::Result<()> {
         let native = NativeQuery::decode(&path(root, QUERY), &query, 64)?;
         assert_eq!(native.query_times().len(), 20);
         let baseline = search(root, &keys, &query, 2, 36)?;
-        measure(root, seed, &native, &baseline, "baseline", 36, 5)?;
+        let trial = ("baseline", 36, 5);
+        let first = measure(root, seed, &native, &baseline, trial, Duration::ZERO)?;
         let mut wide = search(root, &keys, &query, 4, 112)?;
-        measure(root, seed, &native, &wide, "wide", 112, 7)?;
+        let trial = ("wide", 112, 7);
+        let all = measure(root, seed, &native, &wide, trial, Duration::ZERO)?;
         let started = Instant::now();
         wide.prioritize(&query, |key| SketchPage::load(root, key))?;
         let reorder = started.elapsed();
-        eprintln!("seed={seed} reorder_us={}", reorder.as_micros());
-        measure(root, seed, &native, &wide, "prioritized", 12, 7)?;
+        let trial = ("prioritized", 12, 7);
+        let limited = measure(root, seed, &native, &wide, trial, reorder)?;
+        for (key, result) in first.into_iter().chain(limited) {
+            assert_eq!(all[&key], result);
+        }
     }
     Ok(())
 }
