@@ -5,12 +5,13 @@ from collections import Counter
 import itertools
 import json
 from pathlib import Path
+import random
 import subprocess
 import tempfile
 import time
 
 from evidence import alignment, compatible, predicted
-from visual_profiles import encode_source, run
+from visual_profiles import DURATION, FPS, HEIGHT, WIDTH, encode_source, run
 
 # Expected source/target geometry in the report's 64-unit coordinates.
 INSETS = (
@@ -20,7 +21,30 @@ INSETS = (
 )
 
 
-def fixtures(root, seed, distractors, families=2):
+def encode_patterned_source(path, seed):
+    """Repeated static checkerboard, independently varying central content."""
+    rng = random.Random(seed)
+    raw = path.with_suffix(".rgb")
+    # Match the thumbnail cell grid so repeated corners survive downsampling.
+    with raw.open("wb") as file:
+        for _ in range(round(DURATION * FPS) // 4):
+            center = [bytes(rng.randrange(16, 240) for _ in range(3)) for _ in range(16)]
+            cells = [
+                center[((y - 4) // 2) * 4 + (x - 4) // 2]
+                if 4 <= x < 12 and 4 <= y < 12
+                else bytes([32 if (x + y) % 2 else 224]) * 3
+                for y in range(16) for x in range(16)
+            ]
+            frame = b"".join(cells[(y * 16 // HEIGHT) * 16 + x * 16 // WIDTH]
+                             for y in range(HEIGHT) for x in range(WIDTH))
+            file.write(frame * 4)
+    run(["ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
+         "-video_size", f"{WIDTH}x{HEIGHT}", "-framerate", FPS, "-i", raw,
+         "-c:v", "mpeg4", "-q:v", "3", path])
+    raw.unlink()
+
+
+def fixtures(root, seed, distractors, families=2, patterned=0):
     media = root / "media"
     media.mkdir()
     required = {}
@@ -43,13 +67,16 @@ def fixtures(root, seed, distractors, families=2):
             required[(source.name, target.name)] = (source_rect, inset_rect)
             ancestry[target.name] = family
     for i in range(distractors):
-        raw = root / f"raw-{i}.mp4"
-        encode_source(raw, seed + 1000 + i)
         dest = media / f"distractor-{i:03}.mp4"
-        # Common static logo plus independently generated motion.
-        run(["ffmpeg", "-nostdin", "-v", "error", "-filter_threads", "1",
-             "-i", raw, "-vf", "drawbox=x=0:y=0:w=24:h=16:color=white:t=fill",
-             "-c:v", "mpeg4", "-q:v", "5", dest])
+        if i < patterned:
+            encode_patterned_source(dest, seed + 1000 + i)
+        else:
+            raw = root / f"raw-{i}.mp4"
+            encode_source(raw, seed + 1000 + i)
+            # Common static logo plus independently generated motion.
+            run(["ffmpeg", "-nostdin", "-v", "error", "-filter_threads", "1",
+                 "-i", raw, "-vf", "drawbox=x=0:y=0:w=24:h=16:color=white:t=fill",
+                 "-c:v", "mpeg4", "-q:v", "5", dest])
         ancestry[dest.name] = None
     for i, mode in enumerate(("frozen", "shared-patch")):
         background = root / f"control-background-{i}.mp4"
@@ -163,6 +190,8 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--distractors", type=int, default=8)
     parser.add_argument("--families", type=int, default=2)
+    parser.add_argument("--patterned-distractors", type=int, default=0,
+                        help="replace this many distractors with repetitive static backgrounds")
     parser.add_argument("--repeat-jobs", type=int,
                         help="rerun with this worker count and require identical local evidence")
     parser.add_argument("--jobs", type=int, default=1)
@@ -170,6 +199,7 @@ def main():
                         help="fail on missing intended relationships or negative alerts")
     args = parser.parse_args()
     if (args.seed < 0 or not 0 <= args.distractors <= 128
+            or not 0 <= args.patterned_distractors <= args.distractors
             or not 1 <= args.families <= 16 or args.jobs < 1
             or (args.repeat_jobs is not None and args.repeat_jobs < 1)):
         parser.error("invalid seed, distractor count, family count or job count")
@@ -177,9 +207,11 @@ def main():
         parser.error("output already exists")
     with tempfile.TemporaryDirectory(prefix="uncopy-local-stress-") as directory:
         root = Path(directory)
-        media, required, ancestry = fixtures(root, args.seed, args.distractors, args.families)
+        media, required, ancestry = fixtures(root, args.seed, args.distractors,
+                                             args.families, args.patterned_distractors)
         output = {"schema_version": 1, "seed": args.seed, "jobs": args.jobs,
                   "distractors": args.distractors, "families": args.families,
+                  "patterned_distractors": args.patterned_distractors,
                   "note": "Synthetic mixed-library retrieval; not natural footage accuracy."}
         output["candidate"], ordinary, local = scan(
             args.uncopy.resolve(), media, root / "candidate.json", required,
