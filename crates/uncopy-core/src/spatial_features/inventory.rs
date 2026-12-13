@@ -91,8 +91,10 @@ fn read_record(path: &Path, key: blake3::Hash, count: usize) -> io::Result<Vec<P
         return Err(invalid());
     }
     Ok(bytes[40..size - 32]
-        .chunks_exact(32)
-        .map(|part| PageKey::from_bytes(part.try_into().unwrap()))
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .map(|&part| PageKey::from_bytes(part))
         .collect())
 }
 
