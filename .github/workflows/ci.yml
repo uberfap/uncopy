@@ -39,6 +39,9 @@ jobs:
       - name: Generated quality controls
         if: runner.os == 'Linux'
         run: cargo +stable test --locked -p uncopy-core --test quality -- --ignored --nocapture
+      - name: Generated multi-stream inventory fixture
+        if: runner.os == 'Linux'
+        run: cargo +stable test --locked -p uncopy-core --test tracks -- --ignored --nocapture
       - name: Generated acoustic retrieval controls
         if: runner.os == 'Linux'
         run: cargo +stable test --locked -p uncopy-core --test audio_search -- --ignored --nocapture

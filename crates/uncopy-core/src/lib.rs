@@ -87,3 +87,6 @@ pub mod coverage;
 
 /// Additive, read-only pair evidence assembled from existing matcher reports.
 pub mod pair_analysis;
+
+/// Read-only, content-bound metadata inventory; not track matching evidence.
+pub mod tracks;
