@@ -275,6 +275,7 @@ pub(super) fn validate_report_paths(report: &ExcerptReport) -> io::Result<()> {
         .map(|p| p.as_path())
         .chain(report.partial_videos.keys().map(|p| p.as_path()))
         .chain(report.timeline_recovered.iter().map(|p| p.as_path()))
+        .chain(report.software_fallbacks.iter().map(|p| p.as_path()))
         .chain(
             report
                 .matches
@@ -391,6 +392,15 @@ fn independent_matches<'a>(
     Ok(())
 }
 
+pub(super) fn show_fallbacks(report: &ExcerptReport) {
+    for path in &report.software_fallbacks {
+        println!(
+            "CUDA surface exhaustion, restarted in software (uncached): {}",
+            display_path(path)
+        );
+    }
+}
+
 pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> {
     writeln!(
         out,
@@ -398,7 +408,23 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
         quoted(env!("CARGO_PKG_VERSION")),
         report.sampling_hz
     )?;
-    write!(out, "\"videos\":[")?;
+    write!(
+        out,
+        "\"decoder\":{{\"hardware_requested\":{},\"scale_first\":{},\"software_fallbacks\":[",
+        quoted(report.metrics.decoder.hardware.profile()),
+        report.metrics.decoder.scale_first
+    )?;
+    for (i, path) in report.software_fallbacks.iter().enumerate() {
+        if i > 0 {
+            write!(out, ",")?;
+        }
+        write!(
+            out,
+            "{{\"path\":{},\"reason\":\"cuda_surface_exhaustion\",\"cached\":false}}",
+            json_path(path)
+        )?;
+    }
+    write!(out, "]}},\"videos\":[")?;
     for (i, (path, duration)) in report.video_durations.iter().enumerate() {
         if i > 0 {
             write!(out, ",")?;

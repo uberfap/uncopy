@@ -11,21 +11,33 @@ pub enum HardwareAcceleration {
     D3d11va,
     Qsv,
     Cuda,
+    /// Ordinary CUDA with a fresh software decode only on NVDEC surface exhaustion.
+    CudaFallback,
     /// Keep decoded surfaces on CUDA and download only 64x64 YUV grids.
     CudaThumbnail,
     Vaapi,
 }
 
 impl HardwareAcceleration {
-    fn argument(self) -> &'static str {
+    /// Requested policy for reports. Only the initial decode profile keys the cache.
+    pub fn profile(self) -> &'static str {
         match self {
-            Self::Software => "none",
+            Self::Software => "software",
             Self::Auto => "auto",
             Self::D3d11va => "d3d11va",
             Self::Qsv => "qsv",
             Self::Cuda => "cuda",
+            Self::CudaFallback => "cuda-fallback",
             Self::CudaThumbnail => "cuda-thumbnail",
             Self::Vaapi => "vaapi",
+        }
+    }
+
+    fn argument(self) -> &'static str {
+        match self {
+            Self::CudaFallback => Self::Cuda.profile(),
+            Self::Software => "none",
+            _ => self.profile(),
         }
     }
 }
@@ -98,9 +110,12 @@ pub(super) struct DecodeContext<'a, 'b> {
     pub stage: &'a Stage<'b>,
 }
 
+pub(super) const SURFACE_ERROR: &str = "No decoder surfaces left";
+
 pub(super) struct TimestampStream {
     pub times: Vec<f64>,
     pub diagnostics: String,
+    pub surface_exhausted: bool,
     pub reinitializations: usize,
 }
 
@@ -115,6 +130,7 @@ pub(super) fn collect_timestamps(
     let mut origin = None;
     let mut reinitializations = 0;
     let mut previous_number = None;
+    let mut surface_exhausted = false;
     let mut tail = std::collections::VecDeque::new();
     let mut last = Instant::now();
     let mut buffer = Vec::new();
@@ -125,6 +141,17 @@ pub(super) fn collect_timestamps(
         }
         let line = String::from_utf8_lossy(&buffer);
         let line = line.trim_end_matches(['\r', '\n']);
+        // The decoder error can scroll out of the bounded tail. Match the
+        // standalone FFmpeg log message, not filenames or metadata values.
+        if line == SURFACE_ERROR
+            || (line.starts_with('[')
+                && line.contains(" @ ")
+                && line
+                    .rsplit_once("] ")
+                    .is_some_and(|(_, message)| message == SURFACE_ERROR))
+        {
+            surface_exhausted = true;
+        }
         if line.contains("showinfo") && line.contains(" n:") {
             // Keep a slot for every sampled frame, including a malformed
             // timestamp. Silently dropping a slot would shift RGB alignment.
@@ -165,6 +192,7 @@ pub(super) fn collect_timestamps(
         progress(time, times.len());
     }
     Ok(TimestampStream {
+        surface_exhausted,
         times,
         diagnostics: tail.into_iter().collect::<Vec<_>>().join("\n"),
         reinitializations,
@@ -247,6 +275,25 @@ pub(super) fn validate_samples(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognize_only_decoder_diagnostics_even_outside_the_tail() {
+        let read = |s: &str| collect_timestamps(s.as_bytes(), false, |_, _| {}).unwrap();
+        let data = format!(
+            "[h264 @ 0x1234] No decoder surfaces left\r\n{}",
+            "warning\n".repeat(48)
+        );
+        let stream = read(&data);
+        assert!(stream.surface_exhausted);
+        assert!(!stream.diagnostics.contains(SURFACE_ERROR));
+        for other in [
+            "title : No decoder surfaces left",
+            "Invalid NAL unit",
+            "No decoder surfaces left.mp4",
+        ] {
+            assert!(!read(other).surface_exhausted);
+        }
+    }
 
     #[test]
     fn cuda_thumbnail_keeps_explicit_profile_and_distinct_cache_identity() {

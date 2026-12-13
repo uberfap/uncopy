@@ -258,6 +258,9 @@ pub struct ExcerptReport {
     pub partial_videos: BTreeMap<PathBuf, PartialDecode>,
     /// Complete inputs decoded using the graph-reinitialization retry (including cache hits).
     pub timeline_recovered: Vec<PathBuf>,
+    /// Inputs whose retained samples all came from a software restart after
+    /// NVDEC surface exhaustion. These fingerprints are never cached.
+    pub software_fallbacks: Vec<PathBuf>,
     /// Present only when a persistent cache was requested.
     pub cache: Option<FingerprintCacheStats>,
     pub issues: Vec<ScanIssue>,
@@ -348,6 +351,7 @@ fn probe_duration(path: &Path) -> io::Result<f64> {
 }
 
 struct Decoded {
+    software_fallback: bool,
     timeline_recovered: bool,
     partial: Option<PartialDecode>,
     clips: Vec<Clip>,
@@ -424,9 +428,7 @@ fn decode_attempt(
         .stdout(Stdio::from(spool.try_clone()?))
         .stderr(Stdio::piped())
         .spawn()?;
-    context
-        .stage
-        .video_attempt(&path, duration, if preserve_timeline { 2 } else { 1 });
+    context.stage.video_attempt(&path, duration);
     let stderr = child.stderr.take().unwrap();
     let (status, stream) = std::thread::scope(|scope| {
         let reader = scope.spawn(|| {
@@ -454,7 +456,35 @@ fn decode_attempt(
     })?;
     // Timeout failures are not eligible for recovery or cache writes.
     let mut times = stream.times;
-    let diagnostics = stream.diagnostics;
+    let mut diagnostics = stream.diagnostics;
+    if stream.surface_exhausted && !status.success() {
+        if context.options.hardware == HardwareAcceleration::CudaFallback {
+            // Discard the whole hardware spool, even when it has a usable
+            // prefix. The fresh software run owns its own timeline retry.
+            drop(spool);
+            drop(named);
+            drop(times);
+            let software = DecodeContext {
+                options: DecodeOptions {
+                    hardware: HardwareAcceleration::Software,
+                    ..context.options
+                },
+                stage: context.stage,
+            };
+            let mut restarted = decode(path, duration, sampling_hz, crop_search, &software)
+                .map_err(|error| {
+                    io::Error::other(format!(
+                        "CUDA: {}; software restart failed: {error}",
+                        decoder::SURFACE_ERROR
+                    ))
+                })?;
+            restarted.software_fallback = true;
+            return Ok(restarted);
+        }
+        if !diagnostics.contains(decoder::SURFACE_ERROR) {
+            diagnostics = format!("{}\n{diagnostics}", decoder::SURFACE_ERROR);
+        }
+    }
     // A restarted showinfo frame counter is evidence of a filter graph
     // restart. Retry on the FFmpeg playback timeline rather than guessing
     // an offset from the old prefix. Drop the first spool before retry.
@@ -537,6 +567,7 @@ fn decode_attempt(
         inset,
     });
     Ok(Decoded {
+        software_fallback: false,
         timeline_recovered: preserve_timeline && partial.is_none(),
         clips,
         crop_source,
@@ -885,6 +916,9 @@ pub fn scan_excerpts_with_experiments(
         }
         match result {
             Ok(decoded) => {
+                if decoded.software_fallback {
+                    report.software_fallbacks.push(path.clone());
+                }
                 if decoded.timeline_recovered {
                     report.timeline_recovered.push(path.clone());
                 }

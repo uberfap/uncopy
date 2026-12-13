@@ -142,6 +142,7 @@ impl Store {
                         self.record(path, identity, duration, stats);
                     }
                     return Ok(Decoded {
+                        software_fallback: false,
                         timeline_recovered,
                         partial: None,
                         clips,
@@ -179,7 +180,9 @@ impl Store {
             ));
         }
         // A partial prefix must never masquerade as a complete fingerprint.
-        if decoded.partial.is_some() {
+        // CUDA and cuda-fallback share only completed CUDA results. Never
+        // write a software restart into either the hardware or inventory cache.
+        if decoded.partial.is_some() || decoded.software_fallback {
             return Ok(decoded);
         }
         let key = if decoded.timeline_recovered {

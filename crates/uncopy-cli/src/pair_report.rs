@@ -255,15 +255,7 @@ fn document(report: &Analysis) -> io::Result<Value> {
                 },
                 "execution": {
                     "workers": r.metrics.jobs,
-                    "hardware_requested": match r.metrics.decoder.hardware {
-                        uncopy_core::HardwareAcceleration::Software => "software",
-                        uncopy_core::HardwareAcceleration::Auto => "auto",
-                        uncopy_core::HardwareAcceleration::D3d11va => "d3d11va",
-                        uncopy_core::HardwareAcceleration::Qsv => "qsv",
-                        uncopy_core::HardwareAcceleration::Cuda => "cuda",
-                        uncopy_core::HardwareAcceleration::CudaThumbnail => "cuda-thumbnail",
-                        uncopy_core::HardwareAcceleration::Vaapi => "vaapi",
-                    },
+                    "hardware_requested": r.metrics.decoder.hardware.profile(),
                     "scale_first": r.metrics.decoder.scale_first,
                     "recover_partial": r.metrics.decoder.recover_partial,
                     "cache": r.cache.as_ref().map(|cache| json!({
