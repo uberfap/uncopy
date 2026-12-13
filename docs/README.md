@@ -129,8 +129,19 @@ The coarse grid considers 0%, 12.5% and 25% insets per edge; refinement
 can move edges at 1/64-frame increments. At least half of each dimension
 must remain. This is not exhaustive arbitrary cropping: a coarse candidate
 must first survive fingerprint retrieval and temporal verification. Two
-independently cropped versions, moving crops, and crop-plus-border
-combinations are not yet searched. The opt-in mode retains the temporary
+independently cropped versions and moving crops are not yet searched.
+The crop pass also searches a separate border-normalized target index,
+so a fixed crop can align with footage embedded within stable black padding.
+Both matched rectangles are reported; this is not arbitrary two-sided crop search.
+The border-target pass adds at most 32 measured or nearby rectangles to the
+coarse crop hypotheses, with orthogonal geometry variants. An already detected
+pair of black bars may also receive one extra target view, inset by at most
+two grid cells per edge. Each additional line must have no RGB component
+above 40 and at most one pixel above 24 per frame on average. This tolerates
+sparse codec bleed. The extra view uses its own postings and up to 32 measured
+or nearby geometries. Its fingerprint storage is included in the buffer estimate.
+Full-frame and strict border indexes stay separate. Not every padded
+crop will survive candidate retrieval and verification. The opt-in mode retains the temporary
 64×64 grids for the library until crop search finishes and performs many
 more comparisons. Use it on smaller collections for now.
 
@@ -184,9 +195,18 @@ observable temporal drift of at least three sample intervals are required;
 small speed changes in short
 clips, low-frame-rate footage and repetitive scenes can be missed.
 The bounded search reports suppressed candidate groups. Constant-rate
-search supports orientation and border-normalized views, but does not
-jointly search arbitrary crops or overlays, reverse playback, variable
-speed ramps or cuts. Results remain visual evidence only.
+search supports orientation and border-normalized views.
+
+With both `--crop-search` and `--rate-search`, strong crop anchors can
+also nominate up to four fixed geometries per source, target index and
+cadence. Anchors must have at most 8 mean RGB error and spread across
+at least 4 or 8 distinct offset bins respectively, with at least six votes
+outside the strongest bin for the same target and orientation. Additional
+qualifying geometries count towards `suppressed_rate_groups`. The ordinary
+rate verifier checks each proposal against the original timestamps.
+This joint pass uses coarse or measured rectangles, without subsequent
+fine crop refinement. It does not jointly search overlays, reverse playback,
+variable speed ramps or cuts. Results remain visual evidence only.
 
 ### Compare edited timelines (experimental)
 
@@ -728,6 +748,55 @@ New detail sidecars include `source_report_blake3`, the digest of the exact emit
 main report bytes. The desktop inspector requires this binding before displaying
 verification evidence; version and match count alone are not sufficient.
 
+## Experimental acoustic interval retrieval
+
+```sh
+uncopy find-audio ./Videos ./Music
+```
+
+This separate pass decodes the first audio stream to 8 kHz mono PCM, streams
+128 ms Hann windows with 64 ms hop through a radix-2 FFT and retains up to three
+dominant local peaks. Two-bin frequency buckets form paired landmark keys at
+128 and 256 ms separations. A sorted inverted index votes for constant offsets;
+distinct anchor windows, not the number of colliding keys, supply votes.
+Keys with more than 128 postings are skipped, at most 250,000 offset hypotheses
+are accumulated per query clip, and the eight best supported offsets per pair
+are verified. Verification requires two distinct agreeing peaks (one bucket
+tolerance), at least 16 matching windows, at least 75% supported windows and
+four distinct peak patterns, splitting runs at gaps over three hops.
+These are preliminary heuristics, not calibrated measures. Offset alternatives
+are retained. The stage is sequential, with at most four million retained
+windows (~71 decoded audio hours); it reports budget exhaustion, missing tracks
+and failed decoding as issues and returns a nonzero exit if any occur. The CLI
+prints suppression counters. No audio cache or combined visual search yet.
+
+Times are relative to the first decoded PCM sample, not the video timeline;
+audio delay, timestamp discontinuities, different track layouts and edit
+lists can make them unsuitable for visual alignment. Shared music or narration
+does not establish shared footage. Pitch shifts, rate changes, reverse audio,
+mixed tracks, silence and repetitive sounds may be missed. Do not use the
+result for deletion decisions.
+
+The first generated control covers a non-grid-aligned excerpt, AAC encoding
+and gain adjustment with unrelated and silent negative controls. Run:
+```sh
+cargo test --locked -p uncopy-core --test audio_search -- --ignored --nocapture
+```
+
+The low-signal experiment reduces the absolute PCM16 RMS gate from 32 to 8;
+all spectral peak, retrieval and verification requirements are unchanged.
+Digital silence remains excluded. Low-amplitude noise may become informative,
+so measure negative controls and held-out natural audio before adoption.
+
+A separate gap-tolerant verification pass permits up to eight missing windows
+(512 ms of hop positions) when no jointly informative window contradicts the
+alignment inside that longer gap. The original 16 matching-window minimum,
+75% support across the entire reported span and spectral diversity gate remain.
+Strict runs survive unless fully covered by a valid longer run at the same
+constant offset. Missing windows never count as matching support. The original
+short-gap policy remains unchanged; this is not evidence that missing audio
+itself matches. Candidate retrieval is unchanged.
+
 ## Media subprocess reliability
 
 Visual interval decoding and normalized audio hashing allow arbitrarily long
@@ -754,3 +823,259 @@ video identities and reject potentially ambiguous U+FFFD paths in older reports
 whose flag is true or absent. A literal U+FFFD in a new lossless report is valid.
 This preserves schema 1 compatibility for ordinary Unicode paths but does not
 introduce a portable encoding for arbitrary native path bytes.
+
+Additional generated controls establish a baseline for short grid-aligned PCM
+excerpts (1.536 and 3.072 seconds), stereo resampling and gain changes, and
+ensure corrupt inputs do not erase evidence from successfully decoded files.
+Core tests separately exercise minimum verification support and observable
+frequent-key suppression. These are deliberately deterministic controls, not
+claims of recall or precision on natural recordings or sub-hop AAC excerpts.
+
+Acoustic reports include a performance object: discovery, decode, index and
+search wall-clock milliseconds (verification is a subset of search), vector
+payload capacity in bytes for retained fingerprints and the sorted index,
+peak offset-map entries per query and verified hypothesis count. Capacity
+measurements exclude allocator overhead, maps, results and child processes;
+they are not peak process RSS. Timings are observational and do not affect
+matching. Older reports without these fields remain benchmark-readable.
+
+Optional acoustic caching is available with `find-audio --cache-dir DIR`.
+Separate `.ucaf` entries are keyed by the full source BLAKE3 hash, acoustic
+fingerprint profile and FFmpeg version output. Every lookup hashes the source;
+fresh decoding is guarded by a second source hash. The reader validates size,
+window budget, key, record layout and checksum before accepting an entry.
+Writes use a temporary file and no-clobber publication. Corrupt entries are
+ignored with warnings and decoded again, but are not overwritten automatically.
+Remove a corrupt cache entry manually to restore reuse. Cache setup failure
+falls back to decoding. Cache metrics distinguish usable fingerprints
+(`decoded_files`, including hits) from actual decode attempts. Source files
+and visual caches are unchanged.
+
+Acoustic decoding and cache loading can run with `find-audio --workers 4`
+(1 to 8, default 1). Results are consumed in discovery order, and the same
+four-million retained-window limit applies. A batch divides the remaining
+budget between workers; a file that exceeds its speculative share can retry
+in order with the remaining budget. Temporary worker vectors and cache I/O
+buffers are not included in retained-capacity metrics. A cache entry may be
+published even if its fingerprint is later excluded by the global budget.
+Concurrent identical inputs may decode more than once, but valid concurrent
+cache publication is not a warning and cannot overwrite existing entries.
+Search and verification remain single-threaded; output evidence is unchanged
+for inputs that fit the budget and do not change during processing.
+
+Opt in to metadata-based acoustic cache reuse with `find-audio --cache-dir DIR
+--fast-cache`. The first fast scan primes a separate path-keyed inventory
+(`audio-inventory-v1`); existing acoustic fingerprints are reusable without
+decoding, after full hashing. Subsequent fast hits check file size, timestamps,
+and additional platform metadata, then validate the fingerprint checksum.
+A missing, invalid or changed inventory/fingerprint falls back to full hashing;
+new fingerprint writes still require the post-decode content hash.
+Fast mode is a heuristic and can miss edits that preserve observed metadata.
+Strict validation remains the default. The report identifies the validation
+mode and counts inventory hits and writes. The acoustic fingerprint format
+and existing strict caches are unchanged.
+
+The acoustic CLI now defaults to `--workers 0` (automatic, up to four
+available logical CPUs); explicit worker counts 1–8 remain supported.
+Existing library wrappers preserve their prior serial/explicit-worker
+behavior. Stage progress is written to stderr; `--no-progress` disables it.
+Decode progress counts finalized files, with two-second heartbeats while
+a batch is running. Search progress counts completed query files. ETA is
+a rough file-count estimate, not a media-duration or whole-scan prediction.
+Discovery, index sorting, single expensive queries and rare serial budget
+retries do not provide continuous granular progress. JSON evidence is unchanged.
+
+The acoustic index now builds a direct posting-range table over the bounded
+landmark key space, replacing repeated binary searches. The offset vote map
+uses hash-based lookup; admission is still in posting order and verification
+uses the same sorted hypotheses. A fixed four-element pattern set replaces
+tree allocations in verification. These changes do not adjust retrieval
+limits or matching thresholds. The report's `lookup_capacity_bytes` is the
+additional range-table vector capacity (less than 2 MiB), separate from
+the sorted posting vector. Offset-map allocations are still excluded.
+
+Acoustic verification supports `--verify-workers 1..8` (default 1). Queries
+with at least 16 selected hypotheses can verify contiguous chunks concurrently;
+ordered joins preserve the original evidence order. Retrieval stays serial.
+Verification timing now measures wall time for the query's verification batch,
+including result construction and coordination, rather than summing individual
+verifier calls. Cache setup time is reported separately within decode time.
+Cache worker, inventory-read, fingerprint-read and source-hash microseconds
+are summed across workers and can exceed wall time. These measurements help
+distinguish decoder signature startup, filesystem access and worker overhead.
+
+Experimental matching switches are independent and disabled by default:
+
+- `--signal-aware`: additionally verifies sparse intervals with at least ten
+  agreeing windows, at least twelve windows of span, five distinct patterns,
+  50% coverage, and 90% agreement among jointly informative windows.
+  The longer-gap bridge still rejects gaps containing informative disagreement.
+  Existing strict runs are retained. The change may increase false positives.
+- `--recover-frequent-keys`: admits otherwise suppressed keys with at most
+  512 global postings, skipping individual file groups exceeding 128.
+  Offset/hypothesis caps still apply; added votes can alter candidate ranking.
+- `--consolidate`: removes weaker, at least 90%-covered candidates on both
+  timelines with offsets within one hop. It never joins intervals or invents
+  coverage. Different offsets and separated intervals remain separate.
+- `--min-duration SECONDS`: filters output only; does not relax detection
+  thresholds or avoid verification work.
+
+The JSON matching object records settings and suppression counters. Cache
+fingerprints are unchanged. These experiments need natural-audio evaluation
+before becoming defaults.
+
+### Independent audiovisual association (experimental)
+
+The offline `tools/audiovisual_evidence.py` tool associates native visual
+and acoustic reports by exact source pair, without changing either report.
+Visual-only and audio-only candidates are kept separate. The tool does not
+assume that first decoded audio and video have the same timestamp origin;
+temporal agreement is checked only when explicit per-file corrections
+are supplied. See the [evaluation tools guide](../tools/README.md).
+
+## Visual matching research roadmap
+
+See [coverage and research roadmap](visual-roadmap.md) for current
+transformation limitations, the generated coverage matrix and priorities
+for photometric, geometric, composite, temporal and multimodal matching.
+
+### Normalized-luminance discovery (experimental)
+
+`uncopy find-excerpts --photometric-search --json-report evidence.json ./Videos`
+adds an independent search using per-frame standardized luminance. It retains
+the existing spatial and temporal variation requirements and a stricter
+normalized error limit. Low-luminance-contrast frames are excluded. It reuses
+decoded thumbnails and existing caches; at most 250,000 thumbnail samples
+are copied for this experiment. If the dense set exceeds that budget,
+the pass falls back to the existing 4 Hz subset when it fits; otherwise it
+is explicitly skipped. Reduced cadence and both sample counts are exported.
+A reduced pass may miss short matches that the dense pass would detect.
+The additive JSON `photometric` object records normalized error separately
+from original RGB error. Ordinary matches, coverage, timeline reconstruction
+and detail-report indexing are unchanged; current reviewers do not yet
+display the independent collection. A match does not establish color,
+contrast or detail equality, and the experiment does not jointly search
+arbitrary crops or speed changes.
+
+### Reverse playback (experimental)
+
+`uncopy find-excerpts --reverse-search --json-report evidence.json ./Videos`
+queries reversed sample order against an index of earlier original clips.
+Only the query is copied, one clip at a time; each cadence caps queries
+at 250,000 samples, 100,000 distinct votes and 4,096 verified hypotheses.
+Suppression and skips are reported separately. Verification uses the usual
+RGB, orientation, contrast and temporal-variation tests. The independent
+`reverse` report contains original decoded timestamps and a signed time
+map (rate -1). It does not enter ordinary timeline reconstruction or
+desktop/detail report indexing. This searches fixed-speed reversal, not
+reversed variable speed, arbitrary geometry or combined photometric edits.
+
+### Fixed-angle rotation (experimental)
+
+Run `uncopy find-excerpts --rotation-search --json-report evidence.json ./Videos`
+to search for fixed rotations about the frame center. The model assumes a
+same-size canvas, black fill and unchanged playback speed. It samples full
+thumbnails at 4 Hz, including on dense scans, and can reuse the ordinary
+fingerprint cache. Two central RGB patches propose time offsets. Three
+anchors per offset estimate direction, angle and aspect ratio in both file
+orders. The model must improve on quarter turns before RGB sequence and
+motion verification.
+
+The independent `rotation.matches` collection labels the transform
+`FixedRotation`. Apply `clockwise_degrees` to the left image to align with
+the right. Negative angles mean counterclockwise. `estimated_aspect` is a
+fitted width/height hypothesis from nine presets between 0.5 and 2.0.
+The model searches five-degree steps and refines to integer degrees.
+Neither estimate is measured camera metadata. RGB error refers to the
+warped thumbnail. Temporal coverage cannot establish that clipped corners
+or other spatial detail survived. Desktop review, timeline reconstruction
+and detail export currently use ordinary matches.
+
+The pass reports `skipped_budget` above 250,000 decoded full-frame samples
+before downsampling. Per query it skips buckets above 1,024 postings,
+keeps up to 32,768 offset bins and tries up to 32 fits. Inspect suppression
+counts before interpreting a missing match. Off-center rotation, moving
+crops, stabilization, different canvas sizes and very short or low-motion
+overlaps can all defeat this search.
+
+Repeated scenes can support multiple offsets. Rotation candidates are
+ranked together for a file pair regardless of source direction. An overlap
+exceeding 0.25 seconds on either file marks both candidates `ambiguous`,
+including ties. The `review.higher_scored_overlap` flag distinguishes a
+strictly better-scoring alternative. Rank is a review aid, not proof.
+
+### Local regions (experimental)
+
+Run `uncopy find-excerpts --local-search --json-report regions.json ./Videos`
+to compare independently cropped videos or find a clip inside another
+video. The separate `local.matches` collection compares two rectangles on
+the existing 64-unit coordinate grid. A match explains only those regions
+during the reported intervals. Even if the intervals cover both timelines,
+the surrounding images, tracks and quality may differ. The desktop viewer
+and ordinary review groups do not yet include this evidence.
+
+The pass uses cached 16×16 full-frame thumbnails at 4 Hz. High-contrast
+patches vote for a common spatial mapping and time offset. At equal scale
+the overlap must span at least half of each axis on both frames. The
+half-size and experimental three-quarter-size inset models require the
+complete inset to fit inside the canvas. The latter uses an isolated
+coarser descriptor family and area-resampled verification. Refinement
+moves each coordinate by up to three grid units. Cells crossing an inset
+boundary are excluded on both sides, with conservative integer source
+bounds for the three-quarter scale. Reported coordinates are estimates at
+thumbnail resolution, not native-pixel precision.
+
+At least five distinct increasing frame pairs and multiple patch positions
+must support a proposal. RGB sequence verification and signed motion checks
+then run on the projected regions. A mean RGB error above 10 and up to 13
+requires at least eight transitions at each of three time scales, mean
+change of at least 6 and relative error at most 0.15 at each scale. Inspect
+`motion`, `review` and `ambiguous` when comparing competing locations.
+
+The target index is split deterministically into shards of at most 32,000
+actual 4 Hz samples, preferably with at most 16 files per shard. If the
+file cap would require more than 64 shards, the pass falls back to the
+sample-only partition. Use `--local-shard-files N` with `--local-search`
+to tune the preferred cap; zero disables the document cap, not the sample
+cap. Smaller caps can improve recall but increase repeated query work.
+The report records the requested cap and any relaxation. A file queries all earlier target shards, so sharding
+does not exclude cross-shard file pairs. The pass is explicitly skipped
+if a single file exceeds the per-shard limit or more than 64 shards are
+required. Index memory is bounded per shard; query work and the total
+number of possible fits can grow with the number of shards. Sharding does
+not guarantee complete retrieval when posting or candidate limits bind.
+
+Each frame supplies up to 66 patches with three keys each. Integral RGB
+sums preserve exact integer cell averages. The coarse 3:4 descriptor
+family indexes the two patch scales separately, retrieving only the
+opposite scale. Buckets over 128 postings are skipped. Within each
+query/shard, document and posting frequency weight distinct temporal
+support; the strongest 16 supported hypotheses retain priority, followed
+by opportunities for other targets.
+
+At most 32,768 distinct geometry/offset combinations accumulate in a
+bounded hash map. The final quarter is reserved for rare keys: at most
+16 postings, four documents, and no average burst above four patches
+per target frame. Common keys may still reinforce an existing hypothesis.
+Reservation reduces capacity available to common-only matches; it is not
+proof that suppressed hypotheses are false. The final shortlist is sorted
+by a total deterministic ordering independently of hash iteration order.
+Up to 128 coarse anchor screens select at most 32 expensive refinement
+fits without changing the original anchor rejection threshold.
+
+The JSON report distinguishes `supported_fits`, `screened_fits`,
+`rejected_anchors`, `verified_fits` (submitted to refinement, not accepted
+matches), and `suppressed_fits` (supported but not screened). It also
+reports target shards, maximum files per shard, whether the preferred
+document partition was relaxed, sampled and repeatedly queried frames, peak index
+keys/postings, posting visits and generated bins. Rare/common admissions
+sum to generated bins; reserved rejections are a subset of suppressed
+votes, counting attempts rather than distinct omitted hypotheses. Bursty
+lookups count keys exceeding the average per-frame patch multiplicity.
+Separate timing telemetry reports view construction, feature extraction,
+retrieval, screening/refinement and index insertion. Timings are not
+evidence parity requirements. Repetitive footage can still exhaust limits;
+missing matches are inconclusive. The search assumes
+constant normal speed, fixed placement and matching orientation. It does
+not fit continuous scale, perspective, moving windows or joint rotation
+and inset edits.

@@ -40,111 +40,7 @@ pub(super) fn search(
     let mut index: HashMap<u16, Vec<Posting>> = HashMap::new();
     for (current, clip) in views.iter().enumerate() {
         stage.start(clip.path);
-        let mut groups: BTreeMap<Group, Anchors> = BTreeMap::new();
-        for (i, sample) in clip.samples.iter().enumerate() {
-            if !informative(&sample.frame) {
-                continue;
-            }
-            let window = (sample.time / STRIDE).floor() as i64;
-            for transform in VisualTransform::ALL {
-                let frame = transform.apply(&sample.frame);
-                let mut postings = BTreeSet::new();
-                for key in keys(&frame) {
-                    if let Some(bucket) = index.get(&key) {
-                        if bucket.len() > MAX_POSTINGS {
-                            report.suppressed_lookups += 1;
-                        } else {
-                            postings.extend(bucket.iter().copied());
-                        }
-                    }
-                }
-                for (other, j) in postings {
-                    if clip.path == views[other].path
-                        || distance(&frame, &views[other].samples[j].frame) > MAX_DISTANCE
-                    {
-                        continue;
-                    }
-                    // Overlapping windows avoid a short excerpt straddling a
-                    // boundary without enough votes on either side.
-                    for w in [window - 1, window] {
-                        groups
-                            .entry((other, transform, w))
-                            .or_default()
-                            .push((i, j));
-                    }
-                }
-            }
-        }
-        let mut models: BTreeMap<(usize, VisualTransform), Vec<TemporalAlignment>> =
-            BTreeMap::new();
-        let step = 1.0 / f64::from(hz);
-        for ((other, transform, window), anchors) in groups {
-            if anchors.overflow {
-                report.suppressed_rate_groups += 1;
-                continue;
-            }
-            let start = window as f64 * STRIDE;
-            let right = &views[other];
-            let (seeds, truncated) = seeds(clip, right, &anchors.pairs, start, step);
-            report.suppressed_rate_groups += usize::from(truncated);
-            for seed in seeds {
-                let (left, right, transform, seed, local) = if seed.rate >= 1.0 {
-                    (clip, right, transform, seed, (start, start + WINDOW))
-                } else {
-                    (
-                        right,
-                        clip,
-                        transform.inverse(),
-                        seed.inverse(),
-                        (seed.right_time(start), seed.right_time(start + WINDOW)),
-                    )
-                };
-                for run in align(left, right, transform, seed, hz, local) {
-                    if run.len() < 6 {
-                        continue;
-                    }
-                    let Some(fitted) = fit(left, right, &run) else {
-                        continue;
-                    };
-                    let model = if left.path == clip.path {
-                        fitted
-                    } else {
-                        fitted.inverse()
-                    };
-                    let bucket = models
-                        .entry((
-                            other,
-                            if left.path == clip.path {
-                                transform
-                            } else {
-                                transform.inverse()
-                            },
-                        ))
-                        .or_default();
-                    // Merge near-identical models only if they agree across
-                    // the entire query timeline, not merely at time zero.
-                    if !bucket
-                        .iter()
-                        .any(|m| close_model(*m, model, 0.0, clip.duration, step))
-                    {
-                        bucket.push(model);
-                    }
-                }
-            }
-        }
-        for ((other, transform), models) in models {
-            let right = &views[other];
-            for model in models {
-                let (left, right, transform, model) = if model.rate >= 1.0 {
-                    (clip, right, transform, model)
-                } else {
-                    (right, clip, transform.inverse(), model.inverse())
-                };
-                report
-                    .matches
-                    .extend(verify_rate(left, right, transform, model, hz));
-            }
-        }
+        search_query(clip, &views, &index, hz, report);
         for (pos, sample) in clip.samples.iter().enumerate() {
             if informative(&sample.frame) {
                 for key in keys(&sample.frame) {
@@ -156,6 +52,121 @@ pub(super) fn search(
             }
         }
         stage.complete(clip.path);
+    }
+}
+
+// Crop queries reuse the same temporal verifier against a separate target
+// index. Never insert queries here: doing so would change prefix retrieval.
+pub(super) fn search_query(
+    clip: &ClipView<'_>,
+    views: &[ClipView<'_>],
+    index: &HashMap<u16, Vec<Posting>>,
+    hz: u32,
+    report: &mut ExcerptReport,
+) {
+    let mut groups: BTreeMap<Group, Anchors> = BTreeMap::new();
+    for (i, sample) in clip.samples.iter().enumerate() {
+        if !informative(&sample.frame) {
+            continue;
+        }
+        let window = (sample.time / STRIDE).floor() as i64;
+        for transform in VisualTransform::ALL {
+            let frame = transform.apply(&sample.frame);
+            let mut postings = BTreeSet::new();
+            for key in keys(&frame) {
+                if let Some(bucket) = index.get(&key) {
+                    if bucket.len() > MAX_POSTINGS {
+                        report.suppressed_lookups += 1;
+                    } else {
+                        postings.extend(bucket.iter().copied());
+                    }
+                }
+            }
+            for (other, j) in postings {
+                if clip.path == views[other].path
+                    || distance(&frame, &views[other].samples[j].frame) > MAX_DISTANCE
+                {
+                    continue;
+                }
+                // Overlapping windows avoid a short excerpt straddling a
+                // boundary without enough votes on either side.
+                for w in [window - 1, window] {
+                    groups
+                        .entry((other, transform, w))
+                        .or_default()
+                        .push((i, j));
+                }
+            }
+        }
+    }
+    let mut models: BTreeMap<(usize, VisualTransform), Vec<TemporalAlignment>> = BTreeMap::new();
+    let step = 1.0 / f64::from(hz);
+    for ((other, transform, window), anchors) in groups {
+        if anchors.overflow {
+            report.suppressed_rate_groups += 1;
+            continue;
+        }
+        let start = window as f64 * STRIDE;
+        let right = &views[other];
+        let (seeds, truncated) = seeds(clip, right, &anchors.pairs, start, step);
+        report.suppressed_rate_groups += usize::from(truncated);
+        for seed in seeds {
+            let (left, right, transform, seed, local) = if seed.rate >= 1.0 {
+                (clip, right, transform, seed, (start, start + WINDOW))
+            } else {
+                (
+                    right,
+                    clip,
+                    transform.inverse(),
+                    seed.inverse(),
+                    (seed.right_time(start), seed.right_time(start + WINDOW)),
+                )
+            };
+            for run in align(left, right, transform, seed, hz, local) {
+                if run.len() < 6 {
+                    continue;
+                }
+                let Some(fitted) = fit(left, right, &run) else {
+                    continue;
+                };
+                let model = if left.path == clip.path {
+                    fitted
+                } else {
+                    fitted.inverse()
+                };
+                let bucket = models
+                    .entry((
+                        other,
+                        if left.path == clip.path {
+                            transform
+                        } else {
+                            transform.inverse()
+                        },
+                    ))
+                    .or_default();
+                // Merge near-identical models only if they agree across
+                // the entire query timeline, not merely at time zero.
+                if !bucket
+                    .iter()
+                    .any(|m| close_model(*m, model, 0.0, clip.duration, step))
+                {
+                    bucket.push(model);
+                }
+            }
+        }
+    }
+    for ((other, transform), models) in models {
+        let right = &views[other];
+        for model in models {
+            let (left, right, transform, model) = if model.rate >= 1.0 {
+                (clip, right, transform, model)
+            } else {
+                (right, clip, transform.inverse(), model.inverse())
+            };
+            report
+                .matches
+                .extend(verify_rate(left, right, transform, model, hz));
+        }
     }
 }
 

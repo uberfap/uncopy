@@ -14,6 +14,9 @@ historically invariant matching counters. Exit 1 means a difference; exit 2
 means invalid input. Paths, timestamps, motion, review scores, ambiguity,
 aligned positions and spatial evidence must agree exactly. Array ordering of
 matches and input records is ignored, but multiplicity is not. Affected issue paths and recovered prefix boundaries must also agree.
+Local, photometric, rotation and reverse matches are checked separately, including pass presence,
+profile, cadence, skips and suppression counters. Elapsed time and allocated
+thumbnail capacity are ignored.
 Diagnostic strings (which may contain changing FFmpeg process addresses and
 elapsed times) are reported separately. Add --require-diagnostics if exact
 diagnostic text is required. A changed input/decoder can cause differences
@@ -162,3 +165,199 @@ The output contains numerical diagnostics and match indices, not file paths.
 This is a timing sensitivity experiment, not evidence that the revised
 alignment is globally correct or that any particular threshold generalizes.
 It does not modify scan evidence, cache or media.
+
+## Local acoustic benchmark
+
+```sh
+python tools/audio_benchmark.py --uncopy target/release/uncopy --sources 12 --output audio-benchmark.json ./Videos
+```
+
+Samples a seeded selection of existing media files, extracts 20 seconds of decoded
+mono audio from each, and creates 1.5, 3 and 6 second excerpts with fractional
+start offsets, AAC encoding and gain adjustment. All generated media and the raw
+native report are temporary. Only generated case IDs, aggregate timings, counts
+and known-alignment recall are exported. No original media path is exported.
+A known case is detected when both interval IoUs are at least 0.5 and the audio
+offset is within 0.15 s. Duplicate predictions do not inflate recall. Decode
+issues count against the prepared cases; skipped preparation is reported separately.
+Other pairs are unlabeled, not assumed unrelated. This is controlled excerpt
+recall on natural sound, not general library precision or audiovisual recall.
+Requires FFmpeg/ffprobe on PATH and an experimental build supporting
+`find-audio --json-report`. Output must not exist. Use `--seed` for another
+source selection; the same seed is reproducible with the same input paths.
+
+Add `--diagnostics` to probe each generated pair at the nearest expected hop
+and its two neighbors. This independently reports raw pair-local landmark votes,
+rank (ignoring library-wide caps), informative and agreeing windows, and runs
+from the unchanged verifier even when retrieval would not select them. PCM
+energy and quiet-window counts help distinguish silence from fingerprinting
+failures. The probe does not alter discovery. Only generated IDs and measurements
+are exported, and probe time is excluded from scan timing.
+
+The diagnostic summary separates exactly zero decoded PCM on both sides from
+non-silent cases and unknown/one-sided silence. Silent cases remain in the original
+all-case strata; the signal strata report non-silent recall separately. Quiet-window
+counts retain the historical RMS 32 definition and add an RMS 8 count for the
+low-signal experiment. No benchmark thresholds depend on these counts.
+
+With diagnostics enabled, the benchmark also summarizes outcomes by duration.
+A missed case with an aligned oracle run meets the same interval IoU and
+offset criteria as a detection, but only in the pair-local probe. Its best
+pair-local rank and maximum vote count are reported; this does not prove which
+global retrieval limit caused the miss. Cases without such a run, cases with
+no jointly informative windows, digital silence, decode issues and unavailable
+diagnostics are counted separately. The probe tests only three adjacent
+offsets; absence of an aligned oracle run is not proof of impossibility.
+
+## Exact acoustic report comparison
+
+```sh
+python tools/audio_compare.py audio-before.json audio-after.json
+```
+
+Checks match records (including duplicates and order), issue records and
+retrieval counters, while separately reporting measured stage timings and
+cache telemetry. Exit status 1 means evidence differed; status 2 means an
+invalid input or output. The printed summary does not contain match or issue
+paths. Optional `--output comparison.json` writes a new file without overwriting.
+This compares two runs on the same inputs; equality is not a precision metric.
+
+## Generated acoustic quality controls
+
+```sh
+python tools/audio_controls.py --uncopy target/release/uncopy --output audio-controls.json
+```
+
+Creates nine short deterministic WAV fixtures: one known reference/excerpt
+pair and seven independent, noisy, repetitive, tonal or silent controls.
+Reports the known positive and 35 designed negative pairs separately,
+including the number of flagged pairs and candidate intervals. Missing
+decodes are excluded from the observable negative denominator and cause
+a nonzero exit; the known positive is also required. Negative rates are
+observational, not a release gate or an estimate of real-world precision.
+No private media or external recordings are needed.
+
+## Acoustic profile matrix
+
+```sh
+python tools/audio_profiles.py --uncopy target/release/uncopy --output audio-profile-matrix.json
+```
+
+Runs six configurations on identical generated controls and six challenging
+excerpts (1.5, 3 and 6 seconds, AAC or interrupted audio). All measured runs
+reuse the same primed cache. Cold/warm and serial/parallel results must be
+exactly equivalent; the baseline control positive and 35 designed negative
+pairs are regression gates. Experimental recall, negative counts and candidate
+counts are recorded without assuming they generalize to natural audio.
+CI uploads the full generated-only JSON matrix as an artifact.
+
+## Independent audiovisual evidence association
+
+```sh
+python tools/audiovisual_evidence.py visual.json audio.json --output audiovisual.json
+```
+
+Associates existing visual and acoustic evidence by exact unordered source
+paths. Output contains indices into both unchanged reports, not copied paths.
+Pair-level co-occurrence is not proof of synchronization. Audio times are
+relative to first decoded PCM, whereas video times are relative to first
+decoded video frame. For time-map checks, optionally supply an `--origins`
+JSON object mapping each exact source path to its first PCM sample's time
+relative to its first video frame (seconds). Missing corrections remain
+unknown; no zero-offset assumption is made. The tool checks common
+reported spans on both sides and endpoint residuals against a configurable
+`--tolerance` (default 0.15 s). This is an offline association, not joint
+retrieval, track equality, a calibrated confidence or deletion advice.
+Generated CI controls verify that the two modalities can independently
+match the same or different file pairs.
+
+## Visual transformation coverage matrix
+
+```sh
+python tools/visual_profiles.py --uncopy target/release/uncopy --output visual-profile-matrix.json
+```
+
+CI uploads results from six profiles on 24 generated positives and five
+negative controls. A hit requires at least 0.5 interval IoU on both timelines
+and signed endpoint time-map residuals within 0.5 s. Combined crop cases
+also check region coordinates. The short cases use five or six seconds of
+source footage, including a three-second accelerated output.
+
+CI requires identity in every profile, the short quarter turn in dense,
+padded and accelerated crops in extended, grayscale and color grading in
+photometric, and reversed footage in reverse. Three fixed-angle cases
+require the correct source direction and signed angle within three degrees.
+The rotation pass must reject identity and quarter turns. Local search must
+recover both compared rectangles within two grid units for two independent
+crop pairs and two five-second insets, including subcell shifts and reversed
+file order. Identity must produce no local mappings. Each profile must
+reject unrelated footage, unrelated padded footage, an unrelated scene
+with a copied central patch, a frozen frame and a still inset on moving footage. Other positives remain
+observational. All four independent passes must preserve
+ordinary dense matches exactly. Small photometric fixtures must run at 8 Hz.
+These synthetic checks do not estimate recall or precision on real libraries.
+
+Use `--seed 91 --control-seed 975` for an alternate run. The report records
+both seeds. CI uses the defaults of 42 and 733.
+
+## Mixed-library local retrieval stress benchmark
+
+```sh
+python tools/local_stress.py --uncopy target/release/uncopy --seed 42 --distractors 8 --output local-stress-42.json
+```
+
+Generates two independent source videos, three five-second insets per
+source (half-size, shifted half-size and three-quarter-size), unrelated
+videos with a shared static logo, and frozen/copied-patch controls.
+Relationships between insets of the same original are related alternatives,
+not negative pairs. The copied central patch is a below-scope control for
+large-region detection, not a claim that no pixel correspondence exists.
+Reports temporal/geometry error, recall by scale, missed relationships,
+flagged negative pairs, retained candidates per file, and available local
+retrieval diagnostics. Negative and recall counts are observational by
+default; pass `--strict` to gate both.
+
+Use `--baseline path/to/reference/uncopy` to compare two binaries against
+the exact same generated files and verify unchanged ordinary evidence.
+The report includes newly missed relationships, newly flagged negatives,
+local evidence equality, and deltas for available retrieval counters.
+CI requires all intended hits and no negative alerts on seeds 42 and 91.
+On the research PR, the pinned reference is the last validated sharded
+revision (`56e6ce2`). An additional 50-file library uses four source
+families and 32 distractors, then checks evidence parity at four workers:
+
+```sh
+python tools/local_stress.py --uncopy target/release/uncopy --families 4 --distractors 32 --seed 173 --repeat-jobs 4 --output local-stress-173.json
+```
+
+An additional seed 211 library includes 12 repetitive static checkerboard
+backgrounds with independently changing centers (`--patterned-distractors
+12`). Use `--diagnose-misses` to rerun each missed required relationship
+in isolation on both candidate and reference. Recovery in isolation
+suggests a library-context retrieval or ranking issue; a second miss
+requires pair-level descriptor/geometry/verification investigation.
+
+CI gates all four libraries against unexpected missed relationships and
+any designed negative alert. Seed 173 explicitly permits only the remaining source-2 shifted-inset
+miss. The recovered source-0 relationship is now a required hit. When a reference
+binary is present, newly missed or newly flagged pairs also fail the run,
+even if aggregate recall is unchanged. The output records permitted
+misses and gate failures. Seed 173 also sweeps caps 0, 8 and 4 on the
+same generated files using the same binary (`--shard-sweep 0 8 4`).
+Caps 8 and 4 recovered all 12 intended seed-173 relationships and must
+retain them (`--require-complete-caps 8 4`). Cap 0 remains observational
+for recall. All alternatives must preserve ordinary evidence and reject
+designed negatives. No absolute timing
+gate is imposed. Small synthetic fixtures do not
+establish natural-media accuracy or large-library performance.
+
+### Previous-release ordinary evidence parity
+
+The visual matrix optionally runs a previous published binary on the identical
+fixtures using `--release-reference`. CI pins the commit behind alpha.4.
+All 29 pairs are compared in dense mode, with an additional six pairs in
+adaptive and micro modes. The gate compares schema, video inventory, partial
+and recovered timeline records, match records, review groups and issues.
+Version strings, timing and unrelated experimental diagnostics are excluded.
+A field difference fails the matrix and is included in its JSON artifact.
+This tests generated footage only and does not establish real-library parity.

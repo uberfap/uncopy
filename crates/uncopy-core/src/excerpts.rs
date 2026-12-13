@@ -17,10 +17,14 @@ mod crops;
 mod decoder;
 mod descriptor;
 mod execution;
+mod local;
 mod matching;
 mod overlays;
+mod photometric;
 mod rates;
+mod reverse;
 mod review;
+mod rotation;
 mod simd;
 pub use cache::{CacheValidation, FingerprintCacheStats};
 use decoder::DecodeContext;
@@ -29,9 +33,13 @@ use descriptor::Blocks;
 pub use descriptor::{MotionEvidence, MotionScaleEvidence};
 pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming};
 use execution::{Stage, parallel_map};
+pub use local::LocalReport;
 pub use matching::MatchingStats;
 pub use overlays::OverlayEvidence;
+pub use photometric::{PhotometricMatch, PhotometricReport};
+pub use reverse::ReverseReport;
 pub use review::AlignmentReview;
+pub use rotation::{RotationMatch, RotationReport};
 use simd::distance;
 
 const SIDE: usize = 16;
@@ -236,6 +244,12 @@ pub struct ExcerptReport {
     pub sampling_hz: u32,
     pub metrics: ScanMetrics,
     pub matches: Vec<IntervalMatch>,
+    /// Independent normalized-luminance evidence, not ordinary RGB matches.
+    pub photometric: Option<PhotometricReport>,
+    /// Independent reverse-playback evidence; not ordinary forward matches.
+    pub reverse: Option<ReverseReport>,
+    pub rotation: Option<RotationReport>,
+    pub local: Option<LocalReport>,
     /// Container durations of complete decodes and explicitly recovered
     /// prefixes, including files with no matching intervals.
     pub video_durations: BTreeMap<PathBuf, f64>,
@@ -249,7 +263,7 @@ pub struct ExcerptReport {
     /// Lookups omitted because their fingerprint band was too common.
     /// A nonzero value means discovery may have missed candidates.
     pub suppressed_lookups: usize,
-    /// Local rate-vote groups truncated by a bounded candidate budget.
+    /// Local rate-vote groups or crop geometries truncated by a candidate budget.
     pub suppressed_rate_groups: usize,
 }
 
@@ -458,11 +472,15 @@ fn decode_attempt(
     let mut reader = BufReader::new(spool);
     reader.seek(SeekFrom::Start(0))?;
     let mut detector = BorderDetector::new();
+    let mut fringe = crop_search.then(crops::Fringe::new);
     let mut grid = [0; GRID_BYTES];
     let mut samples = Vec::with_capacity(times.len());
     for &time in &times {
         reader.read_exact(&mut grid)?;
         detector.observe(&grid);
+        if let Some(fringe) = &mut fringe {
+            fringe.observe(&grid);
+        }
         samples.push(Sample {
             time,
             frame: thumbnail(&grid, VisualRegion::FULL),
@@ -477,11 +495,25 @@ fn decode_attempt(
         is_crop: false,
         samples,
     }];
+    let mut inset = None;
     if let Some(region) = detector.region() {
+        inset = fringe.and_then(|f| f.inset(region)).map(|region| Clip {
+            path: path.clone(),
+            duration,
+            region,
+            is_crop: true,
+            samples: Vec::with_capacity(times.len()),
+        });
         reader.seek(SeekFrom::Start(0))?;
         let mut samples = Vec::with_capacity(times.len());
         for &time in &times {
             reader.read_exact(&mut grid)?;
+            if let Some(c) = &mut inset {
+                c.samples.push(Sample {
+                    time,
+                    frame: thumbnail(&grid, c.region),
+                });
+            }
             samples.push(Sample {
                 time,
                 frame: thumbnail(&grid, region),
@@ -501,6 +533,7 @@ fn decode_attempt(
         duration,
         times,
         raw: file.into_temp_path(),
+        inset,
     });
     Ok(Decoded {
         timeline_recovered: preserve_timeline && partial.is_none(),
@@ -650,6 +683,58 @@ pub fn scan_excerpts_with_decoder(
     validation: CacheValidation,
     execution: ScanExecution<'_>,
     decoder: DecodeOptions,
+) -> ExcerptReport {
+    scan_excerpts_with_photometric(
+        roots, options, cache_dir, validation, execution, decoder, false,
+    )
+}
+
+/// Optionally add an independent, bounded normalized-luminance search.
+/// Existing ordinary evidence and timeline/reviewer semantics are unchanged.
+pub fn scan_excerpts_with_photometric(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    options: ExcerptOptions,
+    cache_dir: Option<&Path>,
+    validation: CacheValidation,
+    execution: ScanExecution<'_>,
+    decoder: DecodeOptions,
+    photometric_search: bool,
+) -> ExcerptReport {
+    scan_excerpts_with_experiments(
+        roots,
+        options,
+        cache_dir,
+        validation,
+        execution,
+        decoder,
+        VisualExperiments {
+            photometric: photometric_search,
+            ..Default::default()
+        },
+    )
+}
+
+/// Independent experimental passes, excluded from ordinary coverage and review.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VisualExperiments {
+    pub photometric: bool,
+    pub reverse: bool,
+    pub rotation: bool,
+    pub local: bool,
+    /// Preferred target documents per local shard. None uses the default;
+    /// zero disables the document cap while retaining the sample cap.
+    pub local_shard_files: Option<usize>,
+}
+
+/// Run ordinary discovery and explicitly selected independent experiments.
+pub fn scan_excerpts_with_experiments(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    options: ExcerptOptions,
+    cache_dir: Option<&Path>,
+    validation: CacheValidation,
+    execution: ScanExecution<'_>,
+    decoder: DecodeOptions,
+    experiments: VisualExperiments,
 ) -> ExcerptReport {
     let started = std::time::Instant::now();
     let jobs = execution.jobs.clamp(1, 32);
@@ -828,9 +913,11 @@ pub fn scan_excerpts_with_decoder(
         report.metrics.decoded_samples,
     ) = fingerprints.decode_work();
     report.metrics.stages.push(fingerprints.finish());
-    report.metrics.fingerprint_samples = clips.iter().map(|clip| clip.samples.len()).sum();
-    report.metrics.fingerprint_bytes = clips
+    let buffers = clips
         .iter()
+        .chain(crop_sources.iter().filter_map(|s| s.inset.as_ref()));
+    report.metrics.fingerprint_samples = buffers.clone().map(|clip| clip.samples.len()).sum();
+    report.metrics.fingerprint_bytes = buffers
         .map(|clip| clip.samples.capacity() * std::mem::size_of::<Sample>())
         .sum();
 
@@ -912,9 +999,51 @@ pub fn scan_excerpts_with_decoder(
                 crop_sources.len(),
                 execution.progress,
             );
-            crops::search(&crop_sources, &clips, hz, decoded_hz, &mut report, &stage);
+            crops::search(
+                &crop_sources,
+                &clips,
+                hz,
+                decoded_hz,
+                options.rate_search,
+                &mut report,
+                &stage,
+            );
             report.metrics.stages.push(stage.finish());
         }
+    }
+    if experiments.photometric {
+        report.photometric = Some(photometric::search(
+            &clips,
+            decoded_hz,
+            jobs,
+            execution.progress,
+            &mut report.metrics,
+        ));
+    }
+    if experiments.reverse {
+        report.reverse = Some(reverse::search(
+            &clips,
+            decoded_hz,
+            execution.progress,
+            &mut report.metrics,
+        ));
+    }
+    if experiments.rotation {
+        report.rotation = Some(rotation::search(
+            &clips,
+            decoded_hz,
+            execution.progress,
+            &mut report.metrics,
+        ));
+    }
+    if experiments.local {
+        report.local = Some(local::search(
+            &clips,
+            decoded_hz,
+            experiments.local_shard_files,
+            execution.progress,
+            &mut report.metrics,
+        ));
     }
     let stage = Stage::new("Consolidate matches", 0, execution.progress);
     report.matches = coalesce(std::mem::take(&mut report.matches));
@@ -928,6 +1057,7 @@ pub fn scan_excerpts_with_decoder(
 
 // The same indexed retrieval and RGB filter is used for full-frame,
 // border-normalized and crop candidates. A hit is never sufficient alone.
+#[cfg(test)]
 fn vote_sample(
     sample: &Sample,
     path: &Path,
@@ -936,7 +1066,22 @@ fn vote_sample(
     step: f64,
     suppressed_lookups: &mut usize,
 ) -> BTreeSet<Vote> {
-    let mut voted = BTreeSet::new();
+    vote_distances(sample, path, clips, index, step, suppressed_lookups)
+        .into_keys()
+        .collect()
+}
+
+// Keep the closest posting per query timestamp and offset. A repeated
+// target frame cannot contribute several votes to the same bin.
+fn vote_distances(
+    sample: &Sample,
+    path: &Path,
+    clips: &[ClipView<'_>],
+    index: &HashMap<u16, Vec<Posting>>,
+    step: f64,
+    suppressed_lookups: &mut usize,
+) -> BTreeMap<Vote, u32> {
+    let mut voted = BTreeMap::<Vote, u32>::new();
     if !informative(&sample.frame) {
         return voted;
     }
@@ -957,9 +1102,13 @@ fn vote_sample(
                 continue;
             }
             let target = &clips[other].samples[pos];
-            if distance(&frame, &target.frame) <= MAX_DISTANCE {
+            let error = distance(&frame, &target.frame);
+            if error <= MAX_DISTANCE {
                 let bin = ((target.time - sample.time) / step).round() as i64;
-                voted.insert((other, transform, bin));
+                voted
+                    .entry((other, transform, bin))
+                    .and_modify(|v| *v = (*v).min(error))
+                    .or_insert(error);
             }
         }
     }

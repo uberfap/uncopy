@@ -306,6 +306,91 @@ pub(super) fn export(path: &Path, report: &ExcerptReport) -> io::Result<String> 
     Ok(out.hash.finalize().to_hex().to_string())
 }
 
+enum Independent<'a> {
+    Reverse(&'a IntervalMatch),
+    Rotation(&'a uncopy_core::RotationMatch),
+    Local(&'a IntervalMatch),
+}
+
+fn independent_matches<'a>(
+    out: &mut impl Write,
+    matches: impl Iterator<Item = Independent<'a>>,
+) -> io::Result<()> {
+    for (i, hit) in matches.enumerate() {
+        let m = match hit {
+            Independent::Reverse(m) | Independent::Local(m) => m,
+            Independent::Rotation(r) => &r.alignment,
+        };
+        let ranked = !matches!(hit, Independent::Reverse(_));
+        if i > 0 {
+            write!(out, ",")?;
+        }
+        write!(out, "{{")?;
+        if ranked {
+            write!(out, "\"ambiguous\":{},", m.ambiguous)?;
+        }
+        if matches!(hit, Independent::Local(_)) {
+            write!(
+                out,
+                "\"motion\":{{\"transitions\":{},\"mean_change\":{},\"relative_error\":{},\"half_second\":{},\"one_second\":{}}},",
+                m.motion.transitions,
+                number(m.motion.mean_change),
+                m.motion
+                    .relative_error
+                    .map_or_else(|| "null".to_owned(), number),
+                scale_json(m.motion.half_second),
+                scale_json(m.motion.one_second)
+            )?;
+        }
+        if let Independent::Rotation(hit) = hit {
+            write!(
+                out,
+                "\"clockwise_degrees\":{},\"estimated_aspect\":{},",
+                hit.clockwise_degrees,
+                number(hit.estimated_aspect)
+            )?;
+        }
+        write!(
+            out,
+            "\"left\":{},\"right\":{},\"transform\":{},\"spatial_match\":{},\"sampling_hz\":{},\"rate\":{},\"offset_seconds\":{},\"left_interval\":{},\"right_interval\":{},\"left_region\":{},\"right_region\":{},\"mean_rgb_error\":{},\"review\":{{\"score\":{}{}}},\"aligned_positions\":[",
+            json_path(&m.left),
+            json_path(&m.right),
+            if matches!(hit, Independent::Rotation(_)) {
+                quoted("FixedRotation")
+            } else {
+                quoted(&format!("{:?}", m.transform))
+            },
+            quoted(&format!("{:?}", m.spatial_match)),
+            m.sampling_hz,
+            number(m.temporal.rate),
+            number(m.temporal.offset_seconds),
+            interval(m.left_interval),
+            interval(m.right_interval),
+            region(m.left_region),
+            region(m.right_region),
+            number(m.mean_rgb_error),
+            number(m.review.score),
+            if ranked {
+                format!(
+                    ",\"pair_rank\":{},\"higher_scored_overlap\":{}",
+                    m.review.pair_rank, m.review.higher_scored_overlap
+                )
+            } else {
+                String::new()
+            }
+        )?;
+        for (j, &(a, b)) in m.aligned_positions.iter().enumerate() {
+            if j > 0 {
+                write!(out, ",")?;
+            }
+            write!(out, "[{},{}]", number(a), number(b))?;
+        }
+        write!(out, "]}}")?;
+    }
+    write!(out, "]}}")?;
+    Ok(())
+}
+
 fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> {
     writeln!(
         out,
@@ -399,7 +484,114 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
         }
         write!(out, "]}}")?;
     }
-    writeln!(out, "],\"review_groups\":[")?;
+    write!(out, "]")?;
+    if let Some(photo) = &report.photometric {
+        write!(
+            out,
+            ",\"photometric\":{{\"profile\":\"normalized_luminance_v1\",\"source_samples\":{},\"samples\":{},\"sampling_hz\":{},\"reduced_cadence\":{},\"normalized_bytes\":{},\"skipped_budget\":{},\"suppressed_lookups\":{},\"elapsed_seconds\":{},\"matches\":[",
+            photo.source_samples,
+            photo.samples,
+            photo.sampling_hz,
+            photo.reduced_cadence,
+            photo.normalized_bytes,
+            photo.skipped_budget,
+            photo.suppressed_lookups,
+            number(photo.elapsed.as_secs_f64())
+        )?;
+        for (i, p) in photo.matches.iter().enumerate() {
+            if i > 0 {
+                write!(out, ",")?;
+            }
+            let m = &p.alignment;
+            write!(
+                out,
+                "{{\"left\":{},\"right\":{},\"transform\":{},\"spatial_match\":{},\"sampling_hz\":{},\"rate\":{},\"offset_seconds\":{},\"left_interval\":{},\"right_interval\":{},\"left_region\":{},\"right_region\":{},\"normalized_mean_error\":{},\"original_mean_rgb_error\":{},\"review\":{{\"score\":{}}},\"aligned_positions\":[",
+                json_path(&m.left),
+                json_path(&m.right),
+                quoted(&format!("{:?}", m.transform)),
+                quoted(&format!("{:?}", m.spatial_match)),
+                m.sampling_hz,
+                number(m.temporal.rate),
+                number(m.temporal.offset_seconds),
+                interval(m.left_interval),
+                interval(m.right_interval),
+                region(m.left_region),
+                region(m.right_region),
+                number(m.mean_rgb_error),
+                number(p.original_mean_rgb_error),
+                number(m.review.score)
+            )?;
+            for (j, &(a, b)) in m.aligned_positions.iter().enumerate() {
+                if j > 0 {
+                    write!(out, ",")?;
+                }
+                write!(out, "[{},{}]", number(a), number(b))?;
+            }
+            write!(out, "]}}")?;
+        }
+        write!(out, "]}}")?;
+    }
+    if let Some(reverse) = &report.reverse {
+        write!(
+            out,
+            ",\"reverse\":{{\"profile\":\"reverse_fixed_v1\",\"skipped_queries\":{},\"suppressed_lookups\":{},\"suppressed_votes\":{},\"suppressed_hypotheses\":{},\"elapsed_seconds\":{},\"matches\":[",
+            reverse.skipped_queries,
+            reverse.suppressed_lookups,
+            reverse.suppressed_votes,
+            reverse.suppressed_hypotheses,
+            number(reverse.elapsed.as_secs_f64())
+        )?;
+        independent_matches(out, reverse.matches.iter().map(Independent::Reverse))?;
+    }
+    if let Some(r) = &report.rotation {
+        write!(
+            out,
+            ",\"rotation\":{{\"profile\":\"center_rotation_v1\",\"sampling_hz\":4,\"skipped_budget\":{},\"suppressed_lookups\":{},\"suppressed_votes\":{},\"suppressed_fits\":{},\"elapsed_seconds\":{},\"matches\":[",
+            r.skipped_budget,
+            r.suppressed_lookups,
+            r.suppressed_votes,
+            r.suppressed_fits,
+            number(r.elapsed.as_secs_f64())
+        )?;
+        independent_matches(out, r.matches.iter().map(Independent::Rotation))?;
+    }
+    if let Some(r) = &report.local {
+        write!(
+            out,
+            ",\"local\":{{\"profile\":\"local_regions_v1\",\"sampling_hz\":4,\"skipped_budget\":{},\"suppressed_lookups\":{},\"suppressed_votes\":{},\"suppressed_fits\":{},\"supported_fits\":{},\"screened_fits\":{},\"rejected_anchors\":{},\"verified_fits\":{},\"target_shards\":{},\"sampled_frames\":{},\"max_shard_samples\":{},\"max_shard_files\":{},\"preferred_shard_files\":{},\"document_partition_relaxed\":{},\"query_frames\":{},\"posting_visits\":{},\"generated_bins\":{},\"rare_admissions\":{},\"common_admissions\":{},\"reserved_rejections\":{},\"bursty_lookups\":{},\"peak_index_keys\":{},\"peak_index_postings\":{},\"elapsed_seconds\":{},\"timings\":{{\"view_seconds\":{},\"feature_seconds\":{},\"retrieval_seconds\":{},\"screening_seconds\":{},\"index_seconds\":{}}},\"matches\":[",
+            r.skipped_budget,
+            r.suppressed_lookups,
+            r.suppressed_votes,
+            r.suppressed_fits,
+            r.supported_fits,
+            r.screened_fits,
+            r.rejected_anchors,
+            r.verified_fits,
+            r.target_shards,
+            r.sampled_frames,
+            r.max_shard_samples,
+            r.max_shard_files,
+            r.preferred_shard_files,
+            r.document_partition_relaxed,
+            r.query_frames,
+            r.posting_visits,
+            r.generated_bins,
+            r.rare_admissions,
+            r.common_admissions,
+            r.reserved_rejections,
+            r.bursty_lookups,
+            r.peak_index_keys,
+            r.peak_index_postings,
+            number(r.elapsed.as_secs_f64()),
+            number(r.view_elapsed.as_secs_f64()),
+            number(r.feature_elapsed.as_secs_f64()),
+            number(r.retrieval_elapsed.as_secs_f64()),
+            number(r.screening_elapsed.as_secs_f64()),
+            number(r.index_elapsed.as_secs_f64())
+        )?;
+        independent_matches(out, r.matches.iter().map(Independent::Local))?;
+    }
+    writeln!(out, ",\"review_groups\":[")?;
     let mut first_group = true;
     for indices in groups::pairs(report).into_values() {
         for group in groups::for_pair(report, &indices) {
@@ -493,6 +685,106 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
         "]}},\"suppressed_lookups\":{},\"suppressed_rate_groups\":{}}}",
         report.suppressed_lookups, report.suppressed_rate_groups
     )
+}
+
+pub(super) fn export_audio(path: &Path, report: &uncopy_core::AudioSearchReport) -> io::Result<()> {
+    for source in report
+        .matches
+        .iter()
+        .flat_map(|m| [m.left.as_path(), m.right.as_path()])
+        .chain(report.issues.iter().map(|issue| issue.path.as_path()))
+    {
+        if source.to_str().is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("schema 1 cannot represent source path losslessly: {source:?}"),
+            ));
+        }
+    }
+    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let mut out = BufWriter::new(file);
+    writeln!(
+        out,
+        "{{\"schema_version\":1,\"audio_evidence_only\":true,\"time_origin\":\"decoded_pcm\",\"uncopy_version\":{},\"decoded_files\":{},\"fingerprint_frames\":{},\"indexed_landmarks\":{},\"suppressed_lookups\":{},\"suppressed_offsets\":{},\"suppressed_hypotheses\":{},\"matching\":{{\"signal_aware\":{},\"recover_frequent_keys\":{},\"consolidate\":{},\"min_duration_seconds\":{},\"recovered_lookups\":{},\"filtered_short_matches\":{},\"redundant_matches\":{}}},\"performance\":{{\"decode_workers\":{},\"verification_workers\":{},\"cache_setup_ms\":{},\"discovery_ms\":{},\"decode_ms\":{},\"index_ms\":{},\"search_ms\":{},\"verification_ms\":{},\"fingerprint_capacity_bytes\":{},\"index_capacity_bytes\":{},\"lookup_capacity_bytes\":{},\"peak_query_offsets\":{},\"verified_hypotheses\":{}}},\"cache\":{{\"validation\":{},\"inventory_hits\":{},\"inventory_writes\":{},\"hits\":{},\"misses\":{},\"writes\":{},\"warnings\":{},\"decode_attempts\":{},\"source_hashes\":{},\"source_bytes_hashed\":{},\"worker_us\":{},\"inventory_read_us\":{},\"fingerprint_read_us\":{},\"source_hash_us\":{}}},\"matches\":[",
+        quoted(env!("CARGO_PKG_VERSION")),
+        report.decoded_files,
+        report.fingerprint_frames,
+        report.indexed_landmarks,
+        report.suppressed_lookups,
+        report.suppressed_offsets,
+        report.suppressed_hypotheses,
+        report.signal_aware,
+        report.recover_frequent_keys,
+        report.consolidate,
+        number(report.min_duration_seconds),
+        report.recovered_lookups,
+        report.filtered_short_matches,
+        report.redundant_matches,
+        report.decode_workers,
+        report.verification_workers,
+        report.cache_setup_ms,
+        report.discovery_ms,
+        report.decode_ms,
+        report.index_ms,
+        report.search_ms,
+        report.verification_ms,
+        report.fingerprint_capacity_bytes,
+        report.index_capacity_bytes,
+        report.lookup_capacity_bytes,
+        report.peak_query_offsets,
+        report.verified_hypotheses,
+        quoted(
+            if report.cache.validation == uncopy_core::CacheValidation::Fast {
+                "fast"
+            } else {
+                "strict"
+            }
+        ),
+        report.cache.inventory_hits,
+        report.cache.inventory_writes,
+        report.cache.hits,
+        report.cache.misses,
+        report.cache.writes,
+        report.cache.warnings,
+        report.cache.decode_attempts,
+        report.cache.source_hashes,
+        report.cache.source_bytes_hashed,
+        report.cache.worker_us,
+        report.cache.inventory_read_us,
+        report.cache.fingerprint_read_us,
+        report.cache.source_hash_us
+    )?;
+    for (i, m) in report.matches.iter().enumerate() {
+        if i > 0 {
+            writeln!(out, ",")?;
+        }
+        write!(
+            out,
+            "{{\"left\":{},\"right\":{},\"left_start_seconds\":{},\"right_start_seconds\":{},\"duration_seconds\":{},\"matching_frames\":{},\"compared_frames\":{},\"landmark_votes\":{}}}",
+            json_path(&m.left),
+            json_path(&m.right),
+            number(m.left_start_seconds),
+            number(m.right_start_seconds),
+            number(m.duration_seconds),
+            m.matching_frames,
+            m.compared_frames,
+            m.landmark_votes
+        )?;
+    }
+    writeln!(out, "],\"issues\":[")?;
+    for (i, issue) in report.issues.iter().enumerate() {
+        if i > 0 {
+            writeln!(out, ",")?;
+        }
+        write!(
+            out,
+            "{{\"path\":{},\"error\":{}}}",
+            json_path(&issue.path),
+            quoted(&issue.error.to_string())
+        )?;
+    }
+    writeln!(out, "]}}")?;
+    out.flush()
 }
 
 #[cfg(test)]

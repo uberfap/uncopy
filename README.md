@@ -31,17 +31,20 @@ scan a library, the desktop reviewer to inspect the evidence, or
 | Visual duplicates | Find resized and re-encoded videos |
 | Excerpt detection | Match short clips inside longer recordings |
 | Orientation | Quarter-turn rotations and horizontal, vertical and diagonal reflections |
-| Spatial changes | Black-border normalization; opt-in fixed crop and localized overlay search |
-| Time changes | Opt-in constant-rate matching and reconstruction of edited timelines |
+| Spatial changes | Black-border normalization; opt-in crop, overlay, fixed-angle rotation and local-region matching |
+| Time changes | Opt-in constant-rate and reverse-playback matching; reconstruction of edited timelines |
+| Acoustic discovery | Experimental independent acoustic interval retrieval |
 | Short clips | Dense sampling and experimental sub-second matching |
 | Verification | High-resolution gradients, timing and spatial refinement, local motion consistency |
 | Review | Synchronized playback, comparison tools, audio audition and persistent annotations |
 | Performance | Parallel decoding and matching, SIMD distance checks and reusable fingerprint caches |
 | Export | Versioned JSON evidence, review sidecars and diagnostic logs |
 
-Crop, overlay, rate and micro-excerpt detection are bounded experimental modes,
-not exhaustive searches over every combination of transformations. Audio
-comparison is supported; audio-assisted candidate retrieval is not yet available.
+Crop, overlay, rate, micro-excerpt, photometric, reverse, rotation and local-region
+detection are bounded experimental modes, not exhaustive searches over every
+combination of transformations. Experimental standalone acoustic retrieval
+reports evidence independently of the visual engine. Shared audio is not visual
+match evidence.
 
 ## Quick start
 
@@ -99,6 +102,24 @@ Add `--detail-report detail.json` to the same invocation to produce optional
 high-resolution verification evidence for the top-ranked alignment of each
 direct pair. Reports are create-only: choose new output filenames for new scans.
 See the [technical guide](docs/README.md) for all scan modes and limitations.
+
+### Experimental discovery (alpha.5 candidate)
+
+The following commands require the alpha.5 source candidate or a later release
+that includes these options. They are not available in the alpha.3 registry
+installation shown above.
+
+```sh
+uncopy find-excerpts --sampling dense --photometric-search --reverse-search --rotation-search --local-search --local-shard-files 16 --cache-dir ./uncopy-cache --summary --json-report experimental-visual.json ./Videos
+uncopy find-audio --signal-aware --consolidate --cache-dir ./audio-cache --json-report experimental-audio.json ./Videos
+```
+
+These modes are opt-in. The independent experimental collections are not yet
+fully supported by the desktop viewer or ordinary timeline reconstruction.
+Inspect their JSON diagnostics for suppressed hypotheses, budget limits and
+incomplete evidence. Signal-aware acoustic verification is experimental and may
+increase false positives outside generated tests. Neither a positive nor a
+missing match establishes whether one file can replace another.
 
 ## Desktop reviewer
 

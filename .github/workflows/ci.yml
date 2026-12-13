@@ -14,6 +14,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Check release version metadata
+        if: runner.os == 'Linux'
+        run: python3 tools/check_release_version.py
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
@@ -33,6 +36,80 @@ jobs:
       - name: Generated quality controls
         if: runner.os == 'Linux'
         run: cargo +stable test --locked -p uncopy-core --test quality -- --ignored --nocapture
+      - name: Generated acoustic retrieval controls
+        if: runner.os == 'Linux'
+        run: cargo +stable test --locked -p uncopy-core --test audio_search -- --ignored --nocapture
+      - name: Acoustic CLI generated positive and negative controls
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -eu
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          cargo +stable build --locked -p uncopy
+          python3 tools/audio_controls.py --uncopy target/debug/uncopy --output "$fixture/controls.json"
+      - name: Acoustic profile matrix with generated fixtures
+        if: runner.os == 'Linux'
+        run: python3 tools/audio_profiles.py --uncopy target/debug/uncopy --output audio-profile-matrix.json
+      - name: Upload acoustic profile measurements
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acoustic-profile-matrix
+          path: audio-profile-matrix.json
+          if-no-files-found: ignore
+      - name: Generated audiovisual independence controls
+        if: runner.os == 'Linux'
+        run: python3 tools/audiovisual_controls.py --uncopy target/debug/uncopy
+      - name: Checkout previous published release
+        if: runner.os == 'Linux'
+        uses: actions/checkout@v4
+        with:
+          # Immutable commit behind v0.6.0-alpha.4.
+          ref: 62afca2a2964b95b11e37ce73ed18cd5f865dae3
+          path: release-reference
+          persist-credentials: false
+      - name: Generated visual transformation coverage matrix
+        if: runner.os == 'Linux'
+        run: |
+          cargo +stable build --release --locked -p uncopy
+          cargo +stable build --release --locked -p uncopy --manifest-path release-reference/Cargo.toml --target-dir release-reference/target
+          python3 tools/visual_profiles.py --uncopy target/release/uncopy --release-reference release-reference/target/release/uncopy --output visual-profile-matrix.json
+      - name: Upload visual coverage measurements
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-profile-matrix
+          path: visual-profile-matrix.json
+          if-no-files-found: ignore
+      - name: Checkout local retrieval reference
+        if: runner.os == 'Linux' && github.event_name == 'pull_request' && github.head_ref == 'experiment/audio-retrieval'
+        uses: actions/checkout@v4
+        with:
+          ref: 56e6ce26482df29ed3e020e43fee1cfa4a7b63eb
+          path: local-reference
+          persist-credentials: false
+      - name: Mixed-library local retrieval measurements
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -eu
+          reference=()
+          if [ -f local-reference/Cargo.toml ]; then
+            cargo +stable build --release --locked -p uncopy --manifest-path local-reference/Cargo.toml --target-dir local-reference/target
+            reference=(--baseline local-reference/target/release/uncopy)
+          fi
+          python3 tools/local_stress.py --uncopy target/release/uncopy "${reference[@]}" --distractors 8 --seed 42 --strict --output local-stress-42.json
+          python3 tools/local_stress.py --uncopy target/release/uncopy "${reference[@]}" --distractors 12 --seed 91 --strict --output local-stress-91.json
+          python3 tools/local_stress.py --uncopy target/release/uncopy "${reference[@]}" --families 4 --distractors 32 --seed 173 --repeat-jobs 4 --diagnose-misses --strict --allow-missed-pair source-2.mp4 inset-2-shifted.mp4 --shard-sweep 0 8 4 --require-complete-caps 8 4 --output local-stress-173.json
+          python3 tools/local_stress.py --uncopy target/release/uncopy "${reference[@]}" --families 3 --distractors 20 --patterned-distractors 12 --seed 211 --diagnose-misses --strict --output local-stress-211.json
+      - name: Upload local retrieval measurements
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-retrieval-stress
+          path: local-stress-*.json
+          if-no-files-found: ignore
       - name: CLI and shared reader report contract
         if: runner.os == 'Linux'
         shell: bash

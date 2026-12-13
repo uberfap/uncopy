@@ -87,3 +87,80 @@ fn closed_stdout_preserves_report_and_log() {
             .contains("JSON evidence written")
     );
 }
+
+#[test]
+fn audio_rejects_existing_report_before_scanning() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("audio.json");
+    fs::write(&report, b"preserve me").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args(["find-audio", "--json-report"])
+        .arg(&report)
+        .arg(dir.path().join("missing-input"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("output already exists"));
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read(report).unwrap(), b"preserve me");
+}
+
+#[test]
+fn audio_closed_stdout_preserves_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("media");
+    fs::create_dir(&input).unwrap();
+    let report = dir.path().join("audio.json");
+    let (reader, writer) = io::pipe().unwrap();
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args(["find-audio", "--json-report"])
+        .arg(&report)
+        .arg(input)
+        .stdout(Stdio::from(writer))
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        fs::read_to_string(report)
+            .unwrap()
+            .contains("\"audio_evidence_only\":true")
+    );
+}
+
+#[test]
+fn audio_progress_can_be_disabled_and_worker_range_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_uncopy"))
+            .arg("find-audio")
+            .args(args)
+            .arg(dir.path())
+            .output()
+            .unwrap()
+    };
+    let normal = run(&["--workers", "0"]);
+    assert!(normal.status.success());
+    assert!(String::from_utf8_lossy(&normal.stderr).contains("audio Discover"));
+    let quiet = run(&["--no-progress", "--workers", "1"]);
+    assert!(quiet.status.success());
+    assert!(quiet.stderr.is_empty());
+    assert!(!run(&["--workers", "9"]).status.success());
+}
+
+#[test]
+fn shard_cap_requires_local_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args(["find-excerpts", "--local-shard-files", "0"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--local-search"));
+}

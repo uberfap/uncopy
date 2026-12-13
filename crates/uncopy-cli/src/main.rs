@@ -45,6 +45,21 @@ enum Command {
         /// Control the target visual sampling rate across the scan.
         #[arg(long, value_enum, default_value = "adaptive")]
         sampling: SamplingArg,
+        /// Independently search normalized luminance (experimental).
+        #[arg(long)]
+        photometric_search: bool,
+        /// Independently search fixed-rate reverse playback (experimental).
+        #[arg(long)]
+        reverse_search: bool,
+        /// Fit fixed non-orthogonal rotations independently (experimental).
+        #[arg(long)]
+        rotation_search: bool,
+        /// Find translated overlaps and fixed-scale insets (experimental).
+        #[arg(long)]
+        local_search: bool,
+        /// Preferred local target files per shard (default 16; 0 uses only the sample cap).
+        #[arg(long, requires = "local_search")]
+        local_shard_files: Option<usize>,
         /// Search moderate asymmetric crops (slower, experimental).
         #[arg(long)]
         crop_search: bool,
@@ -99,6 +114,49 @@ enum Command {
     SimilarVideos {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
+    },
+    /// Find shared acoustic intervals independently of visual evidence (experimental).
+    FindAudio {
+        /// Write independent audio evidence to a new JSON file.
+        #[arg(long, value_name = "FILE")]
+        json_report: Option<PathBuf>,
+        /// Reuse content-addressed acoustic fingerprints in this directory.
+        #[arg(long, value_name = "DIR")]
+        cache_dir: Option<PathBuf>,
+        /// Trust matching file metadata for cached fingerprints; may miss source edits.
+        #[arg(long, requires = "cache_dir")]
+        fast_cache: bool,
+        /// Concurrent audio decode/load workers (0 = automatic, 1 to 8).
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u16).range(0..=8))]
+        workers: u16,
+        /// Concurrent verification workers (1 to 8, default serial).
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..=8))]
+        verify_workers: u16,
+        /// Experimental sparse-signal verification (may add false positives).
+        #[arg(long)]
+        signal_aware: bool,
+        /// Suppress near-duplicate intervals without joining separate matches.
+        #[arg(long)]
+        consolidate: bool,
+        /// Minimum reported interval duration in seconds (not a retrieval threshold).
+        #[arg(long, default_value_t = 0.0)]
+        min_duration: f64,
+        /// Experimental bounded recovery of frequent landmark postings.
+        #[arg(long)]
+        recover_frequent_keys: bool,
+        /// Disable acoustic stage progress on stderr.
+        #[arg(long)]
+        no_progress: bool,
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+    },
+    /// Diagnose a known acoustic offset in two short inputs (experimental).
+    ProbeAudio {
+        left: PathBuf,
+        right: PathBuf,
+        /// Right decoded-audio time minus left time, in seconds.
+        #[arg(long, allow_hyphen_values = true)]
+        offset: f64,
     },
     /// Compare normalized audio in the first audio track of two files (requires ffmpeg).
     CompareAudio { left: PathBuf, right: PathBuf },
@@ -264,6 +322,11 @@ fn main() -> ExitCode {
         Command::FindExcerpts {
             paths,
             sampling,
+            photometric_search,
+            reverse_search,
+            rotation_search,
+            local_search,
+            local_shard_files,
             crop_search,
             overlay_search,
             rate_search,
@@ -283,6 +346,13 @@ fn main() -> ExitCode {
             fast_cache,
             execution,
             output,
+            uncopy_core::VisualExperiments {
+                photometric: photometric_search,
+                reverse: reverse_search,
+                rotation: rotation_search,
+                local: local_search,
+                local_shard_files,
+            },
         ),
         Command::CompareTimelines {
             paths,
@@ -333,6 +403,225 @@ fn main() -> ExitCode {
             }
         }
         Command::Scan { paths, all_files } => scan_paths(paths, all_files),
+        Command::FindAudio {
+            paths,
+            json_report,
+            cache_dir,
+            fast_cache,
+            workers,
+            verify_workers,
+            signal_aware,
+            consolidate,
+            min_duration,
+            recover_frequent_keys,
+            no_progress,
+        } => {
+            if let Err(error) = reporting::preflight_outputs([json_report.as_deref()]) {
+                eprintln!("uncopy: {error}");
+                return ExitCode::FAILURE;
+            }
+            let validation = if fast_cache {
+                CacheValidation::Fast
+            } else {
+                CacheValidation::Strict
+            };
+            if !min_duration.is_finite() || min_duration < 0.0 {
+                eprintln!("uncopy: minimum duration must be finite and nonnegative");
+                return ExitCode::FAILURE;
+            }
+            let mut last_stage = None;
+            let mut last_update = std::time::Instant::now();
+            let report = uncopy_core::scan_audio_intervals_with_progress(
+                paths,
+                uncopy_core::AudioSearchOptions {
+                    cache_dir: cache_dir.as_deref(),
+                    workers: usize::from(workers),
+                    validation,
+                    verification_workers: usize::from(verify_workers),
+                    signal_aware,
+                    consolidate,
+                    min_duration_seconds: min_duration,
+                    recover_frequent_keys,
+                },
+                |event| {
+                    if no_progress {
+                        return;
+                    }
+                    let stage_changed = last_stage != Some(event.stage);
+                    let finished = event.total > 0 && event.completed == event.total;
+                    if stage_changed || finished || last_update.elapsed().as_secs() >= 2 {
+                        last_stage = Some(event.stage);
+                        last_update = std::time::Instant::now();
+                        let eta = if event.completed > 0 && event.completed < event.total {
+                            let seconds = event.elapsed.as_secs_f64()
+                                * (event.total - event.completed) as f64
+                                / event.completed as f64;
+                            format!(" | file-based ETA ~{seconds:.1}s")
+                        } else {
+                            String::new()
+                        };
+                        eprintln!(
+                            "uncopy: audio {:?} {}/{} files | {:.1}s elapsed{}",
+                            event.stage,
+                            event.completed,
+                            event.total,
+                            event.elapsed.as_secs_f64(),
+                            eta
+                        );
+                    }
+                },
+            );
+            println!(
+                "Audio matching: signal-aware {}, recover frequent keys {}, consolidate {}, minimum duration {:.3}s; {} recovered lookups, {} short and {} redundant reports filtered",
+                report.signal_aware,
+                report.recover_frequent_keys,
+                report.consolidate,
+                report.min_duration_seconds,
+                report.recovered_lookups,
+                report.filtered_short_matches,
+                report.redundant_matches
+            );
+            for m in &report.matches {
+                println!("{:?} and {:?}: shared audio candidate", m.left, m.right);
+                println!(
+                    "  Decoded audio: {:.3}s <-> {:.3}s, {:.3}s duration; {}/{} matching windows; {} offset votes",
+                    m.left_start_seconds,
+                    m.right_start_seconds,
+                    m.duration_seconds,
+                    m.matching_frames,
+                    m.compared_frames,
+                    m.landmark_votes
+                );
+            }
+            for issue in &report.issues {
+                eprintln!("uncopy: {:?}: {}", issue.path, issue.error);
+            }
+            println!(
+                "{} audio interval candidates; {} decoded files; {} fingerprint windows; {} indexed landmarks",
+                report.matches.len(),
+                report.decoded_files,
+                report.fingerprint_frames,
+                report.indexed_landmarks
+            );
+            println!(
+                "Suppressed: {} frequent-key lookups, {} excess offset votes, {} offset hypotheses",
+                report.suppressed_lookups, report.suppressed_offsets, report.suppressed_hypotheses
+            );
+            println!(
+                "Audio stages (ms, {} workers): discovery {}, decode {}, index {}, search {} (verification {})",
+                report.decode_workers,
+                report.discovery_ms,
+                report.decode_ms,
+                report.index_ms,
+                report.search_ms,
+                report.verification_ms
+            );
+            println!(
+                "Vector payload capacity: {} fingerprint bytes, {} index bytes, {} lookup bytes; peak query offsets {}; verified hypotheses {}",
+                report.fingerprint_capacity_bytes,
+                report.index_capacity_bytes,
+                report.lookup_capacity_bytes,
+                report.peak_query_offsets,
+                report.verified_hypotheses
+            );
+            println!(
+                "Audio cache: {} hits, {} misses, {} writes, {} warnings, {} decode attempts; {} source hashes ({} bytes)",
+                report.cache.hits,
+                report.cache.misses,
+                report.cache.writes,
+                report.cache.warnings,
+                report.cache.decode_attempts,
+                report.cache.source_hashes,
+                report.cache.source_bytes_hashed
+            );
+            println!(
+                "Audio cache validation: {:?}; {} inventory hits, {} inventory writes",
+                report.cache.validation, report.cache.inventory_hits, report.cache.inventory_writes
+            );
+            println!(
+                "Audio cache setup {}ms; summed worker {}us, inventory {}us, fingerprints {}us, hashing {}us; verification workers {}",
+                report.cache_setup_ms,
+                report.cache.worker_us,
+                report.cache.inventory_read_us,
+                report.cache.fingerprint_read_us,
+                report.cache.source_hash_us,
+                report.verification_workers
+            );
+            if fast_cache {
+                println!(
+                    "Fast cache trusts file metadata; use strict validation to verify source bytes."
+                );
+            }
+            println!(
+                "Audio evidence only; times relative to decoded audio, not video PTS. No deletion recommendation."
+            );
+            if let Some(path) = json_report
+                && let Err(error) = reporting::export_audio(&path, &report)
+            {
+                eprintln!("uncopy: audio report export failed: {error}");
+                return ExitCode::FAILURE;
+            }
+            if report.issues.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Command::ProbeAudio {
+            left,
+            right,
+            offset,
+        } => match uncopy_core::probe_audio_alignment(&left, &right, offset) {
+            Ok(probes) => {
+                use std::fmt::Write as _;
+                let mut json = String::from("[");
+                for (i, p) in probes.iter().enumerate() {
+                    if i != 0 {
+                        json.push(',');
+                    }
+                    let rank = p
+                        .pair_rank
+                        .map_or_else(|| "null".to_owned(), |v| v.to_string());
+                    write!(
+                        json,
+                        "{{\"offset_frames\":{},\"offset_seconds\":{},\"overlapping_frames\":{},\"left_informative\":{},\"right_informative\":{},\"jointly_informative\":{},\"agreeing_frames\":{},\"landmark_votes\":{},\"pair_rank\":{},\"runs\":[",
+                        p.offset_frames,
+                        p.offset_seconds,
+                        p.overlapping_frames,
+                        p.left_informative,
+                        p.right_informative,
+                        p.jointly_informative,
+                        p.agreeing_frames,
+                        p.landmark_votes,
+                        rank
+                    )
+                    .expect("writing to a String cannot fail");
+                    for (j, m) in p.verified_runs.iter().enumerate() {
+                        if j != 0 {
+                            json.push(',');
+                        }
+                        write!(
+                            json,
+                            "{{\"left_start_seconds\":{},\"right_start_seconds\":{},\"duration_seconds\":{},\"matching_frames\":{},\"compared_frames\":{}}}",
+                            m.left_start_seconds,
+                            m.right_start_seconds,
+                            m.duration_seconds,
+                            m.matching_frames,
+                            m.compared_frames
+                        )
+                        .expect("writing to a String cannot fail");
+                    }
+                    json.push_str("]}");
+                }
+                json.push(']');
+                println!("{json}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("uncopy: acoustic probe failed: {error}");
+                ExitCode::FAILURE
+            }
+        },
         Command::CompareAudio { left, right } => match uncopy_core::compare_audio(&left, &right) {
             Ok(true) => {
                 println!("Normalized audio matches.");
@@ -414,6 +703,7 @@ fn find_excerpts(
     fast_cache: bool,
     execution: ExecutionArgs,
     output: OutputArgs,
+    experiments: uncopy_core::VisualExperiments,
 ) -> ExitCode {
     if let Err(error) = reporting::preflight_outputs([
         output.json_report.as_deref(),
@@ -433,13 +723,14 @@ fn find_excerpts(
     };
     let decoder = execution.decoder();
     let report = execution.run(|execution| {
-        uncopy_core::scan_excerpts_with_decoder(
+        uncopy_core::scan_excerpts_with_experiments(
             paths,
             options,
             cache_dir.as_deref(),
             validation,
             execution,
             decoder,
+            experiments,
         )
     });
     println!("Target visual sampling: {} Hz", report.sampling_hz);
@@ -449,7 +740,121 @@ fn find_excerpts(
         print_intervals(&report);
     }
     if report.matches.is_empty() {
-        println!("No visual intervals found.");
+        println!("No ordinary visual intervals found.");
+    }
+    if let Some(photo) = &report.photometric {
+        println!(
+            "{} independent photometric candidates; {}/{} samples at {} Hz; reduced cadence: {}; budget skipped: {}; {} suppressed lookups",
+            photo.matches.len(),
+            photo.samples,
+            photo.source_samples,
+            photo.sampling_hz,
+            photo.reduced_cadence,
+            photo.skipped_budget,
+            photo.suppressed_lookups
+        );
+        for p in &photo.matches {
+            let m = &p.alignment;
+            println!(
+                "  {:?} and {:?}: {:.3}-{:.3}s / {:.3}-{:.3}s; {:?}; normalized error {:.2}, original RGB error {:.2}",
+                m.left,
+                m.right,
+                m.left_interval.start_seconds,
+                m.left_interval.end_seconds,
+                m.right_interval.start_seconds,
+                m.right_interval.end_seconds,
+                m.transform,
+                m.mean_rgb_error,
+                p.original_mean_rgb_error
+            );
+        }
+        println!(
+            "Photometric evidence is separate from ordinary matches, coverage and detail export."
+        );
+    }
+    if let Some(reverse) = &report.reverse {
+        println!(
+            "{} independent reverse-playback candidates; {} skipped queries; {} suppressed lookups; {} suppressed votes; {} suppressed hypotheses",
+            reverse.matches.len(),
+            reverse.skipped_queries,
+            reverse.suppressed_lookups,
+            reverse.suppressed_votes,
+            reverse.suppressed_hypotheses
+        );
+        for m in &reverse.matches {
+            println!(
+                "  {:?} and {:?}: {:.3}-{:.3}s / {:.3}-{:.3}s; {:?}; right = -left {:+.3}s; RGB error {:.2}",
+                m.left,
+                m.right,
+                m.left_interval.start_seconds,
+                m.left_interval.end_seconds,
+                m.right_interval.start_seconds,
+                m.right_interval.end_seconds,
+                m.transform,
+                m.temporal.offset_seconds,
+                m.mean_rgb_error
+            );
+        }
+        println!("Reverse evidence is separate from ordinary matches, coverage and detail export.");
+    }
+    if let Some(r) = &report.rotation {
+        println!(
+            "{} independent rotation candidates, budget skipped {}, suppressed lookups {}, votes {}, fits {}",
+            r.matches.len(),
+            r.skipped_budget,
+            r.suppressed_lookups,
+            r.suppressed_votes,
+            r.suppressed_fits
+        );
+        for hit in &r.matches {
+            let m = &hit.alignment;
+            println!(
+                "  {:?} {:.3}-{:.3}s to {:?} {:.3}-{:.3}s, {} degrees clockwise, estimated aspect {:.3}, warped RGB error {:.2}",
+                m.left,
+                m.left_interval.start_seconds,
+                m.left_interval.end_seconds,
+                m.right,
+                m.right_interval.start_seconds,
+                m.right_interval.end_seconds,
+                hit.clockwise_degrees,
+                hit.estimated_aspect,
+                m.mean_rgb_error
+            );
+            println!(
+                "  {}. Ambiguous: {}",
+                reporting::review_text(m),
+                m.ambiguous
+            );
+        }
+    }
+    if let Some(r) = &report.local {
+        println!(
+            "{} independent local-region candidates, budget skipped {}, suppressed lookups {}, votes {}, fits {}",
+            r.matches.len(),
+            r.skipped_budget,
+            r.suppressed_lookups,
+            r.suppressed_votes,
+            r.suppressed_fits
+        );
+        for m in &r.matches {
+            println!(
+                "  {:?} {:.3}-{:.3}s {:?} to {:?} {:.3}-{:.3}s {:?}, regional RGB error {:.2}",
+                m.left,
+                m.left_interval.start_seconds,
+                m.left_interval.end_seconds,
+                m.left_region,
+                m.right,
+                m.right_interval.start_seconds,
+                m.right_interval.end_seconds,
+                m.right_region,
+                m.mean_rgb_error
+            );
+            println!(
+                "  {}. Ambiguous: {}",
+                reporting::review_text(m),
+                m.ambiguous
+            );
+        }
     }
     let status = report_excerpt_diagnostics(&report);
     let report_digest = if let Some(path) = output.json_report {

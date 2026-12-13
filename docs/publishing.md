@@ -5,6 +5,29 @@ The desktop, legacy GUI and shared `uncopy-review` library are private Cargo
 packages. The directory
 `crates/uncopy-cli` is retained; the executable and all commands are unchanged.
 
+## Development and release checkpoints
+
+Use a distinct prospective prerelease version on the development branch
+when a coherent research batch is ready for validation. Keep the top
+changelog entry marked `Unreleased` until the release candidate is
+accepted. Update the root workspace version, its exact core dependency
+pin, both GUI manifests and all three lockfiles together. Run:
+
+```sh
+python3 tools/check_release_version.py
+```
+
+The CI workflow checks this consistency; the release workflow additionally
+requires a dated changelog entry and production ancestry. Publication waits
+for workspace tests, crate packaging, native GUI and Tauri desktop checks.
+GitHub release notes are extracted from the matching changelog section. A version bump alone does not publish
+anything. Review the exact candidate's Linux/Windows checks, crate
+packaging, desktop compatibility, benchmark results, and known limitations
+before merging. On main, use the existing `Release vX.Y.Z` commit or tag
+mechanism only for the accepted version. Never reuse a published version.
+Verify the GitHub prerelease, then publish the registry packages in
+dependency order and confirm installation before changing install examples.
+
 ## Initial publication (completed)
 
 Both packages were first published at 0.6.0-alpha.3 on 2026-12-12:
