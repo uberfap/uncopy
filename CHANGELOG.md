@@ -4,6 +4,11 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.0-alpha.9 — Unreleased
+
+Experimental geometric proposal and transformed-excerpt recall research.
+Ordinary CLI matching and accepted evidence formats remain unchanged.
+
 ## 0.6.0-alpha.8 — 2026-12-13
 
 Experimental persistent spatial source inventory and reusable retrieval research.
