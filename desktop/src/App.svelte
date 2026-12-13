@@ -31,8 +31,9 @@
   import { loadVerification, type Verification } from "./verification";
   import VerificationPanel from "./VerificationPanel.svelte";
   import { nameOf, clock, sessionKey, type Report } from "./report";
-  import { clusterAlignments } from "./alignment-clusters";
-  import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, label, pairFor, type Session, type Decision, type Verdict } from "./reviews";
+  import { clusterAlignments, alignmentPositions, clusterPositions } from "./alignment-clusters";
+  import { pairForRecord, reviewCounts } from "./library-index";
+  import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, label, type Session, type Decision, type Verdict } from "./reviews";
   let warningHidden = $state(false);
   let report = $state.raw<Report>();
   let bindings = $state.raw<Bindings>(new Map());
@@ -115,17 +116,14 @@
   let exportedUnsaved = $state(false), discardPending = $state(false);
   let editGeneration = 0;
   let match = $derived(report?.matches[selected]);
-  let currentPair = $derived(report && match ? pairFor(report, match) : -1);
+  let currentPair = $derived(report ? pairForRecord(report, selected) : -1);
   let pairs = $derived(
-    report?.pairs.filter((p) =>
+    report?.pairs.map((p, index) => ({ p, index })).filter(({p}) =>
       p.search.toLowerCase().includes(query.trim().toLowerCase()),
     ) ?? [],
   );
-  let pair = $derived(
-    report?.pairs.find(
-      (p) => p.left === match?.left && p.right === match?.right,
-    ),
-  );
+  let pair = $derived(report?.pairs[currentPair]);
+  let pairCounts = $derived(report && !libraryMode ? reviewCounts(report, decisions, unrelated) : []);
   const pageSize = 100;
   let grouped = $state(false);
   let allCandidates = $derived(
@@ -133,16 +131,18 @@
       group.members.map((id) => ({ id, group: index + 1 })),
     ) ?? [],
   );
-  let clusters = $derived(grouped && report ? clusterAlignments(report.matches, allCandidates) : []);
-  let clusterIndex = $derived(clusters.findIndex(c => c.members.some(item => item.id === selected)));
+  let clusters = $derived(grouped && !libraryMode && report ? clusterAlignments(report.matches, allCandidates) : []);
+  let clusterByRecord = $derived(clusterPositions(clusters));
+  let clusterIndex = $derived(clusterByRecord.get(selected) ?? -1);
   let clusterStart = $derived(Math.max(0, Math.floor(clusterIndex / pageSize) * pageSize));
   let candidates = $derived(grouped && clusterIndex >= 0 ? clusters[clusterIndex].members : allCandidates);
   function chooseCluster(index: number) {
     const first = clusters[index]?.members[0];
     if (first) choose(first.id);
   }
+  let positionByRecord = $derived(alignmentPositions(candidates));
   let page = $derived(
-    Math.floor(candidates.findIndex((item) => item.id === selected) / pageSize),
+    Math.floor((positionByRecord.get(selected) ?? 0) / pageSize),
   );
   let start = $derived(page * pageSize);
   let reviewed = $derived(
@@ -446,7 +446,7 @@
         />
       </label>
       <nav>
-        {#each pairs as p}
+        {#each pairs as {p, index} (index)}
           {@const id = p.groups[0].representative}
           <button
             class:active={p === pair}
@@ -456,8 +456,8 @@
             <Film size={19} /><span>
               <strong>{nameOf(p.left)}</strong><small>{nameOf(p.right)}</small>
             </span>
-            {#if report && report.pairs.indexOf(p) in unrelated}<small class="pair-negative">Unrelated</small>
-            {:else if p.groups.some(g => g.members.some(i => decisions[i]?.verdict))}<Check size={16}/>{/if}
+            {#if index in unrelated}<small class="pair-negative">Unrelated</small>
+            {:else if pairCounts[index]?.reviewed}<Check size={16}/>{/if}
           </button>
         {:else}<small>
             {report ? "No matching pairs" : "Open a report to get started"}
@@ -566,7 +566,7 @@
               value={selected}
               onchange={(e) => choose(Number(e.currentTarget.value))}
             >
-              {#each candidates.slice(start, start + pageSize) as item}
+              {#each candidates.slice(start, start + pageSize) as item (item.id)}
                 <option value={item.id}>
                   {decisions[item.id]?.verdict ? label(decisions[item.id]?.verdict) + " · " : ""}Group {item.group} · Rank {report.matches[item.id].review
                     .pair_rank} · #{item.id + 1}

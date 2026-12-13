@@ -60,9 +60,46 @@ export function buildLibrary(report:Report):LibraryIndex {
   })).sort((a,b)=>a.path.localeCompare(b.path));
   return {assets,components,duration:assets.reduce((n,a)=>n+(a.duration??0),0),observed:assets.reduce((n,a)=>n+a.observed,0),unknownDuration:assets.filter(a=>a.duration===null).length,incomplete:assets.filter(a=>a.incomplete).length};
 }
-export function reviewCounts(report:Report,decisions:Record<number,Decision>,unrelated:Record<number,string>){
-  return report.pairs.map((pair,i)=>{
-    const records=pair.groups.flatMap(g=>g.members);
-    return {total:records.length,reviewed:records.filter(id=>!!decisions[id]?.verdict).length,confirmed:records.filter(id=>decisions[id]?.verdict==="confirmed").length,unrelated:Object.prototype.hasOwnProperty.call(unrelated,i)};
+// Rust validates the projection and reconstructs pair groups. Cache the
+// record-to-pair mapping by immutable report identity. Every original record
+// belongs to exactly one direct pair; never merge or renumber records.
+type ReviewIndex = { pairByRecord: Int32Array; totals: number[] };
+const reviewIndices = new WeakMap<Report, ReviewIndex>();
+function reviewIndex(report: Report): ReviewIndex {
+  let index = reviewIndices.get(report);
+  if (index) return index;
+  const pairByRecord = new Int32Array(report.matches.length).fill(-1);
+  const totals = report.pairs.map((pair, i) => {
+    let count = 0;
+    for (const group of pair.groups) {
+      for (const id of group.members) {
+        pairByRecord[id] = i;
+        count++;
+      }
+    }
+    return count;
   });
+  index = { pairByRecord, totals };
+  reviewIndices.set(report, index);
+  return index;
+}
+
+export function pairForRecord(report: Report, id: number): number {
+  return reviewIndex(report).pairByRecord[id] ?? -1;
+}
+
+export function reviewCounts(report:Report,decisions:Record<number,Decision>,unrelated:Record<number,string>){
+  const {pairByRecord, totals} = reviewIndex(report);
+  const counts = totals.map((total, i) => ({
+    total, reviewed: 0, confirmed: 0,
+    unrelated: Object.prototype.hasOwnProperty.call(unrelated, i),
+  }));
+  for (const [id, decision] of Object.entries(decisions)) {
+    if (!decision.verdict) continue;
+    const pair = counts[pairByRecord[Number(id)]];
+    if (!pair) continue;
+    pair.reviewed++;
+    if (decision.verdict === "confirmed") pair.confirmed++;
+  }
+  return counts;
 }

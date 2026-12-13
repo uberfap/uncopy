@@ -68,3 +68,17 @@ export function clusterAlignments(matches: Match[], items: AlignmentItem[]): Ali
   }
   return clusters;
 }
+
+// Build these indices once per immutable pair/presentation order, not once
+// for every selection. IDs always refer to the original report record.
+export function alignmentPositions(items: readonly AlignmentItem[]): Map<number, number> {
+  return new Map(items.map((item, position) => [item.id, position]));
+}
+
+export function clusterPositions(clusters: readonly AlignmentCluster[]): Map<number, number> {
+  const positions = new Map<number, number>();
+  clusters.forEach((cluster, position) => {
+    for (const item of cluster.members) positions.set(item.id, position);
+  });
+  return positions;
+}

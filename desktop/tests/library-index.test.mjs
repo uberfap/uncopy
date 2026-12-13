@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {buildLibrary,reviewCounts} from "../src/library-index.ts";
+import {buildLibrary,reviewCounts,pairForRecord} from "../src/library-index.ts";
 const interval=(start,end)=>({start_seconds:start,end_seconds:end,coverage:.1});
 const match=(left,right,a,b,c,d)=>({left,right,left_interval:interval(a,b),right_interval:interval(c,d)});
 function fixture(){return {videos:{"a":10,"b":20,"c":15,"solo":4},incomplete:["missing","b"],matches:[match("a","b",0,4,0,4),match("a","b",2,6,5,9),match("b","c",3,7,0,4)],pairs:[{left:"a",right:"b",groups:[{members:[0,1],representative:0}]},{left:"b",right:"c",groups:[{members:[2],representative:2}]}]};}
@@ -23,7 +23,7 @@ test("review counts retain raw records independently of decisions",()=>{
  assert.deepEqual(rows,[{total:2,reviewed:1,confirmed:1,unrelated:false},{total:1,reviewed:1,confirmed:0,unrelated:true}]);
 });
 
-import {clusterAlignments} from "../src/alignment-clusters.ts";
+import {clusterAlignments,alignmentPositions,clusterPositions} from "../src/alignment-clusters.ts";
 const candidate = (a,b,c=a,d=b,extra={}) => ({
   ...match("a","b",a,b,c,d), rate:1, offset_seconds:0, transform:"Identity",
   spatial_match:"WholeFrame", ambiguous:false, ...extra
@@ -65,4 +65,34 @@ test("original engine groups stay separate and large clusters have bounded size"
 test("identical reverse mappings can group, with contained intervals",()=>{
   const geometry={rate:-1,offset_seconds:10};
   assert.deepEqual(clusterIds([candidate(0,6,4,10,geometry),candidate(2,4,6,8,geometry)]),[[0,1]]);
+});
+
+test("sparse review summaries use original pair membership across reports",()=>{
+ const a=fixture(), b=fixture();
+ b.pairs.reverse();
+ assert.equal(pairForRecord(a,0),0);
+ assert.equal(pairForRecord(a,2),1);
+ assert.equal(pairForRecord(a,300),-1);
+ assert.equal(pairForRecord(b,0),1);
+ assert.equal(pairForRecord(b,2),0);
+ assert.deepEqual(reviewCounts(a,{1:{note:"only"},2:{verdict:"confirmed"}},{}),
+   [{total:2,reviewed:0,confirmed:0,unrelated:false},{total:1,reviewed:1,confirmed:1,unrelated:false}]);
+ assert.deepEqual(reviewCounts(a,{0:{verdict:"uncertain"},1:{verdict:"false_positive"}},{1:"x"}),
+   [{total:2,reviewed:2,confirmed:0,unrelated:false},{total:1,reviewed:0,confirmed:0,unrelated:true}]);
+});
+test("indexed navigation preserves arbitrary noncontiguous original indices and order",()=>{
+ const items=Array.from({length:12000},(_,i)=>({id:23998-i*2,group:1}));
+ const positions=alignmentPositions(items);
+ assert.equal(positions.size,12000);
+ assert.equal(positions.get(23998),0);
+ assert.equal(positions.get(23798),100);
+ assert.equal(positions.get(0),11999);
+ assert.equal(positions.get(1),undefined);
+ const clusters=Array.from({length:Math.ceil(items.length/64)},(_,i)=>({members:items.slice(i*64,(i+1)*64)}));
+ const membership=clusterPositions(clusters);
+ assert.equal(membership.size,12000);
+ for (const [position,item] of items.entries()) {
+   assert.equal(positions.get(item.id),position);
+   assert.equal(membership.get(item.id),Math.floor(position/64));
+ }
 });
