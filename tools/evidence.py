@@ -72,11 +72,36 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False)
 
 
+def independent_pass(report, key):
+    # A missing pass is distinct from a completed search with zero hits.
+    if key not in report:
+        return None, []
+    data = report[key]
+    require(isinstance(data, dict), f"invalid {key} pass")
+    matches = data.get("matches")
+    require(isinstance(matches, list) and all(isinstance(m, dict) for m in matches),
+            f"invalid {key} matches")
+    metadata = {k: v for k, v in data.items()
+                if k not in ("matches", "elapsed_seconds", "normalized_bytes")}
+    return metadata, matches
+
+
 def compare(old, new):
     """Compare evidence as multisets; never compare changed pruning counters as invariants."""
     old, new = map(report_schema, (old, new))
     changes = {}
     diagnostic_changes = {}
+
+    def compare_records(key, left, right):
+        a, b = Counter(map(canonical, left)), Counter(map(canonical, right))
+        removed, added = a - b, b - a
+        if removed or added:
+            changes[key] = {
+                "removed": sum(removed.values()), "added": sum(added.values()),
+                "removed_examples": [json.loads(k) for k in sorted(removed)[:3]],
+                "added_examples": [json.loads(k) for k in sorted(added)[:3]],
+            }
+
     for key in ("videos", "partial_videos", "timeline_recovered", "matches", "issues"):
         def evidence(record):
             if key == "partial_videos":
@@ -89,15 +114,14 @@ def compare(old, new):
             if raw_a != raw_b:
                 diagnostic_changes[key] = {"removed": sum((raw_a - raw_b).values()),
                                            "added": sum((raw_b - raw_a).values())}
-        a = Counter(canonical(evidence(x)) for x in old[key])
-        b = Counter(canonical(evidence(x)) for x in new[key])
-        removed, added = a - b, b - a
-        if removed or added:
-            changes[key] = {
-                "removed": sum(removed.values()), "added": sum(added.values()),
-                "removed_examples": [json.loads(k) for k in sorted(removed)[:3]],
-                "added_examples": [json.loads(k) for k in sorted(added)[:3]],
-            }
+        compare_records(key, map(evidence, old[key]), map(evidence, new[key]))
+
+    for key in ("photometric", "reverse"):
+        before, after = independent_pass(old, key), independent_pass(new, key)
+        if before[0] != after[0]:
+            changes[key] = {"before": before[0], "after": after[0]}
+        compare_records(key + ".matches", before[1], after[1])
+
     for key in ("sampling_hz", "suppressed_lookups", "suppressed_rate_groups"):
         if old[key] != new[key]:
             changes[key] = {"before": old[key], "after": new[key]}

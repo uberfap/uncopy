@@ -108,6 +108,36 @@ class EvaluationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             evaluate(r, truth, [0])
 
+    def test_independent_pass_parity(self):
+        for key in ("photometric", "reverse"):
+            with self.subTest(key=key):
+                a = report([])
+                a[key] = {"matches": [{"rate": -1}, {"rate": 1}], "suppressed_lookups": 0}
+                b = copy.deepcopy(a)
+                b[key]["matches"].reverse()
+                b[key].update(elapsed_seconds=2, normalized_bytes=100)
+                self.assertTrue(compare(a, b)["evidence_equal"])
+                b[key]["matches"].append({"rate": -1})
+                diff = compare(a, b)["evidence_changes"]
+                self.assertEqual(diff[key + ".matches"]["added"], 1)
+                b[key]["matches"].pop()
+                b[key]["suppressed_lookups"] = 1
+                self.assertIn(key, compare(a, b)["evidence_changes"])
+                b[key]["suppressed_lookups"] = 0
+                b[key]["matches"][0]["rate"] = -1
+                self.assertFalse(compare(a, b)["evidence_equal"])
+
+    def test_missing_skipped_and_malformed_passes(self):
+        a, b = report([]), report([])
+        b["photometric"] = {"matches": [], "skipped_budget": True}
+        self.assertFalse(compare(a, b)["evidence_equal"])
+        a["photometric"] = {"matches": [], "skipped_budget": False}
+        self.assertFalse(compare(a, b)["evidence_equal"])
+        for invalid in (None, {}, {"matches": {}}, {"matches": [42]}):
+            b["reverse"] = invalid
+            with self.assertRaises(ValueError):
+                compare(a, b)
+
     def test_parity_distinguishes_diagnostics_from_evidence(self):
         a = report([candidate()])
         a["partial_videos"] = [{"path": "b", "samples": 48, "reason": "first decoder address"}]

@@ -14,6 +14,9 @@ historically invariant matching counters. Exit 1 means a difference; exit 2
 means invalid input. Paths, timestamps, motion, review scores, ambiguity,
 aligned positions and spatial evidence must agree exactly. Array ordering of
 matches and input records is ignored, but multiplicity is not. Affected issue paths and recovered prefix boundaries must also agree.
+Photometric and reverse matches are checked separately, including pass presence,
+profile, cadence, skips and suppression counters. Elapsed time and allocated
+thumbnail capacity are ignored.
 Diagnostic strings (which may contain changing FFmpeg process addresses and
 elapsed times) are reported separately. Add --require-diagnostics if exact
 diagnostic text is required. A changed input/decoder can cause differences
