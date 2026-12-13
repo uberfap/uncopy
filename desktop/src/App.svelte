@@ -15,7 +15,8 @@
     Moon,
     StickyNote,
   } from "@lucide/svelte";
-  import Frames from "./Frames.svelte";
+  import LibraryPlayback from "./LibraryPlayback.svelte";
+  import { linkMedia, type Bindings, type Choice } from "./gallery";
   import PairWorkspace from "./PairWorkspace.svelte";
   import LibraryWorkspace from "./LibraryWorkspace.svelte";
   let libraryMode = $state(true);
@@ -33,6 +34,32 @@
   import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, label, pairFor, type Session, type Decision, type Verdict } from "./reviews";
   let warningHidden = $state(false);
   let report = $state.raw<Report>();
+  let bindings = $state.raw<Bindings>(new Map());
+  let linkedMessage = $state("");
+  function forget(ids: number[]) {
+    if (ids.length) void invoke("forget_library_media",{ids}).catch(() => {});
+  }
+  function clearMedia() {
+    forget([...bindings.values()].map(item => item.id));
+    bindings = new Map();
+    linkedMessage = "";
+  }
+  async function chooseMedia(path?: string) {
+    if (!report || loading || importPending || discardPending) return;
+    loading = true;
+    try {
+      const choices = await invoke<Choice[]>("choose_library_media",{single:path !== undefined});
+      if (!choices.length) return;
+      const paths = new Set([...Object.keys(report.videos),...report.incomplete]);
+      const result = linkMedia(paths,bindings,choices,path);
+      bindings = result.bindings;
+      forget(result.unused);
+      const skipped = choices.length - result.matched;
+      linkedMessage = skipped ? skipped+" selections had no exact path match. Select a recording to link it manually." : "";
+      error = "";
+    } catch(e) { error = String(e); }
+    finally { loading = false; }
+  }
   let selected = $state(0),
     query = $state("");
   let sidebar = $state(true),
@@ -272,6 +299,7 @@
           }
         }
       }
+      clearMedia();
       report = next.report;
       libraryMode = true;
       evidenceHash = next.evidence_hash;
@@ -420,7 +448,7 @@
         <FolderOpen size={18} />{loading ? "Opening…" : "Open report"}
       </button>
       <button disabled={loading || saving || dirty || !!importPending || discardPending} onclick={openPair}>Open pair report</button>
-      <button disabled={!report || loading || !!importPending || discardPending} class:active={libraryMode} onclick={() => libraryMode=!libraryMode}>{libraryMode?"Review alignments":"Media library"}</button>
+      <button disabled={!report?.matches.length || loading || !!importPending || discardPending} class:active={!libraryMode} onclick={() => libraryMode=!libraryMode}>{libraryMode?"Review alignments":"Media library"}</button>
       <button disabled={!report || loading || saving || dirty || !!importPending} onclick={importFile}>Import reviews</button>
       <button disabled={!report || loading || !!importPending} onclick={exportFile}>Export reviews</button>
       <button disabled={!report || loading || !!importPending || discardPending} onclick={importDetail}>Load verification</button>
@@ -431,7 +459,7 @@
       {#if appearance !== "system"}<button title="Follow system appearance" onclick={followSystem}>Auto</button>{/if}
       <button
         title="Inspect alignment"
-        disabled={!match}
+        disabled={!match || libraryMode}
         class:active={inspector}
         onclick={() => (inspector = !inspector)}
       >
@@ -450,7 +478,7 @@
     {#if discardPending}
       <div class="details import-confirm">
         Close this review without saving its exported changes to local session storage? The export remains intact.
-        <div class="row"><button onclick={() => discardPending = false}>Cancel</button><button onclick={() => { discardPending = false; dirty = false; report = undefined; verification = null; evidenceHash = ""; decisions = {}; unrelated = {}; key = ""; status = ""; error = ""; }}>Discard and close report</button></div>
+        <div class="row"><button onclick={() => discardPending = false}>Cancel</button><button onclick={() => { discardPending = false; dirty = false; clearMedia(); report = undefined; verification = null; evidenceHash = ""; decisions = {}; unrelated = {}; key = ""; status = ""; error = ""; }}>Discard and close report</button></div>
       </div>
     {/if}
     {#if importPending}
@@ -461,7 +489,7 @@
       </div>
     {/if}
     {#if report && libraryMode}
-      <LibraryWorkspace {report} {decisions} {unrelated} disabled={loading || !!importPending || discardPending} onchoose={i=>{libraryMode=false;choose(i);}}/>
+      <LibraryWorkspace {report} {bindings} {linkedMessage} onlink={chooseMedia} onclear={clearMedia} {decisions} {unrelated} disabled={loading || !!importPending || discardPending} onchoose={i=>{libraryMode=false;choose(i);}}/>
     {:else if report && match && pair}
       <article>
         {#if report.incomplete.length || report.suppressed_lookups || report.suppressed_rate_groups}
@@ -529,7 +557,9 @@
             )} s · RGB error {match.mean_rgb_error.toFixed(2)} / 255 · Review score
             {match.review.score.toFixed(3)}
           </div>{#if verification}<VerificationPanel value={verification.get(selected)} />{/if}{/if}
-        {#key selected + key}<Frames {match} />{/key}
+        {#key match}
+          <LibraryPlayback {match} {bindings} onlink={chooseMedia} disabled={loading || !!importPending || discardPending}/>
+        {/key}
         <div class="tracks">
           {#each [match.left, match.right] as path, i}
             {@const interval = i ? match.right_interval : match.left_interval}

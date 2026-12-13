@@ -1,0 +1,116 @@
+<script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
+  import { FolderOpen, Play } from "@lucide/svelte";
+  import Frames from "./Frames.svelte";
+  import { nameOf, type Match } from "./report";
+  import type { Bindings } from "./gallery";
+
+  let {
+    match,
+    bindings,
+    onlink,
+    disabled,
+  }: {
+    match: Match;
+    bindings: Bindings;
+    onlink: (path: string) => void;
+    disabled: boolean;
+  } = $props();
+  let active = $state.raw<Match>();
+  let error = $state(""),
+    checking = $state(false);
+  async function compare() {
+    const a = bindings.get(match.left),
+      b = bindings.get(match.right);
+    if (!a || !b || checking || disabled) return;
+    checking = true;
+    error = "";
+    try {
+      const [left, right] = await invoke<[string, string]>("library_playback", {
+        ids: [a.id, b.id],
+      });
+      active = { ...match, left, right };
+    } catch (e) {
+      error = String(e);
+    } finally {
+      checking = false;
+    }
+  }
+</script>
+
+{#if active}
+  <div class="row">
+    <small>Playing selected local files · original bytes unknown</small><button
+      onclick={() => (active = undefined)}
+    >
+      Change files
+    </button>
+  </div>
+  <Frames match={active} />
+{:else}
+  <section>
+    <h3>Compare local media</h3>
+    <div>
+      Legacy reports have no media digests. Check that the selected files
+      correspond to these recordings.
+    </div>
+    {#each [match.left, match.right] as path, i}
+      {@const linked = bindings.get(path)}
+      <div class="source-row">
+        <div>
+          <strong title={path}>{i ? "B" : "A"} · {nameOf(path)}</strong><small
+            title={linked?.path ?? path}
+          >
+            {linked?.path ?? "No local file selected"}
+          </small>
+        </div>
+        <button disabled={disabled || checking} onclick={() => onlink(path)}>
+          <FolderOpen size={16} />{linked ? "Change" : "Choose file"}
+        </button>
+      </div>
+    {/each}
+    {#if error}<p role="alert">{error}</p>{/if}
+    <button
+      class="primary"
+      disabled={disabled ||
+        checking ||
+        !bindings.has(match.left) ||
+        !bindings.has(match.right)}
+      onclick={compare}
+    >
+      <Play size={16} />{checking
+        ? "Checking selected files…"
+        : "Open comparison"}
+    </button>
+  </section>
+{/if}
+
+<style>
+  section {
+    padding: 24px;
+    display: grid;
+    gap: 14px;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: var(--side);
+    color: var(--muted);
+  }
+  h3 {
+    margin: 0;
+    color: var(--text);
+    font-size: 20px;
+    letter-spacing: -0.4px;
+  }
+  .source-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    color: var(--text);
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--bg);
+  }
+  .primary {
+    justify-self: start;
+  }
+</style>

@@ -4,28 +4,15 @@ Beta.1 remains the engine release gate. This branch is stacked on the
 beta.1 evidence branch and must not be merged into it. No version bump or
 release until the beta.1 release is closed.
 
-The first desktop-only slice is a typed read-only pair view adapter with
-stable original evidence indices, directional timeline mapping, priority
-and competing groups, and explicit unknown or incomplete coverage.
-Original asymmetric transforms remain in their reported direction.
+## Unified pair workspace
 
-Next slices: integrate bounded import in the Tauri backend, bind source
-identities before opening media, build a distinct pair workspace,
-synchronize high-quality playback and transforms, then add track and
-retention inspection and durable review decisions. Existing legacy
-library report sessions must continue to work. A pair view is not proof
-of match correctness or permission to delete either source.
-
-The initial adapter is not yet wired to the UI or a complete schema
-validator. Rust/Python contract checks remain authoritative for beta.1.
-
-The initial pair workspace now has an explicit local JSON picker (64 MiB
-bound), separate visual and PCM timelines, original-index candidate
-pagination, and directional stream inventory/decoded audio findings. It
-leaves the legacy review session intact. Import does not open source paths.
-Explicit source location now checks byte length and BLAKE3 before accepting
-a relocated file. Verification is point-in-time; playback and revalidation
-at use remain pending. No review or deletion action is exposed for unified reports yet.
+The local picker accepts schema-1 pair JSON up to 64 MiB. The desktop
+keeps stable original record indices, separate visual and PCM timelines,
+priority and competing groups, and explicit unknown or incomplete coverage.
+Duplicate JSON keys are rejected, including inside imported and saved
+annotations. The consumer checks stream roles and reconstructs equality
+from the declared sample hashes, rates, channel counts and reported layouts.
+A valid report still cannot establish that its producer measured real media.
 
 Unified visual candidates open the existing synchronized viewer after
 explicit source location and a fresh full digest check at opening.
@@ -34,7 +21,7 @@ swapped requested sides, with the existing side-by-side, wipe, overlay,
 blink, difference, linked zoom and high-resolution still controls. The
 viewer is torn down when changing candidate or sources. This is a
 point-in-time check, not continuous source integrity or a verified spatial
-similarity-model playback pipeline. Backend/UI execution remains a CI gate.
+similarity-model playback pipeline.
 
 The Linux CLI contract workflow also checks the actual generated pair JSON
 with the desktop TypeScript consumer. This tests schema interoperability
@@ -49,8 +36,8 @@ are validated on restore. Moving an unchanged report preserves reviews;
 regenerating or reformatting it requires a new review. Revision checks
 prevent concurrent overwrite, failed saves block closing, and no-clobber
 export preserves notes before an explicit discard. Manual annotations do
-not change engine evidence. Portable import/migration across regenerated
-reports remains pending.
+not change engine evidence. Portable exports publish atomically without
+replacing existing files and respect the review import size limit.
 
 The spatial inspector presents verified native timestamp assignments and
 similarity parameters in the original decoded raster coordinate system.
@@ -59,11 +46,41 @@ into ordinary coverage. The directional retention view lists observed,
 ambiguous and unconfirmed evidence and stream findings for the hypothetical
 source not retained. It is not a deletion decision or exact loss estimate.
 
+## Media library
+
 The library workspace indexes the validated legacy visual report, includes
 unmatched and incomplete inputs, unions overlapping reported intervals,
 and groups connected relationships without inferring transitive matches.
 Search, filters, sorting, bounded pages and direct review navigation are
-available. It does not open files or infer disk savings from duration.
+available. Importing the report opens no listed media and never infers
+disk savings from duration.
+
+**Choose media** selects one or more local files in the native picker.
+Automatic linking requires an exact path match (allowing the Windows
+extended-length disk prefix). No directory traversal, filename guessing or
+access to unmatched report paths occurs. For a moved file, select its card
+and use **Locate this recording**. Explicit manual links are user choices.
+Legacy reports have no media digests, so check that the recording is the
+one you intended. Links are session-only. **Unlink all** releases them.
+Playback checks the selected files again before loading the first frame pair.
+
+Grid and list modes request visible images only. The queue prioritizes
+the selected recording and cancels work when tiles leave view. The Rust
+backend also limits running gallery requests to two. FFmpeg selects from
+the first twelve frames after scaling to fit 512 × 288. Missing, changed
+or unreadable files show a placeholder. Selection captures file metadata.
+The first read establishes a BLAKE3 identity and subsequent reads verify
+it. This costs a full source read on cache hits and two on fresh decodes.
+
+The app cache directory contains a private `gallery-v1` folder. Entries
+use a content digest and rendering profile, plus a checksum. The store
+stops accepting new entries at 512 files of up to 512 KiB each plus
+checksums. Corrupt entries are ignored. It never evicts or overwrites
+existing files. Thumbnails can reveal private imagery and persist after
+unlinking. To clear them, close Uncopy and remove only its `gallery-v1`
+cache directory. No source media is stored or modified there.
+
+## Portable reviews
 
 Portable pair review export/import is supported for byte-identical reports,
 with explicit confirmation before replacing current annotations. Different
