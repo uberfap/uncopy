@@ -262,6 +262,7 @@ fn document(report: &Analysis) -> io::Result<Value> {
                         uncopy_core::HardwareAcceleration::D3d11va => "d3d11va",
                         uncopy_core::HardwareAcceleration::Qsv => "qsv",
                         uncopy_core::HardwareAcceleration::Cuda => "cuda",
+                        uncopy_core::HardwareAcceleration::CudaThumbnail => "cuda-thumbnail",
                         uncopy_core::HardwareAcceleration::Vaapi => "vaapi",
                     },
                     "scale_first": r.metrics.decoder.scale_first,

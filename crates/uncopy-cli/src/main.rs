@@ -216,6 +216,8 @@ enum HardwareArg {
     D3d11va,
     Qsv,
     Cuda,
+    /// Experimental CUDA scaling and small-frame transfer.
+    CudaThumbnail,
     Vaapi,
 }
 
@@ -227,6 +229,7 @@ impl From<HardwareArg> for HardwareAcceleration {
             HardwareArg::D3d11va => Self::D3d11va,
             HardwareArg::Qsv => Self::Qsv,
             HardwareArg::Cuda => Self::Cuda,
+            HardwareArg::CudaThumbnail => Self::CudaThumbnail,
             HardwareArg::Vaapi => Self::Vaapi,
         }
     }
