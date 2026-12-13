@@ -8,11 +8,35 @@ fn inventory_multistream_fixture_and_source_mutation() {
     let path = dir.path().join("multiple.mkv");
     let status = Command::new("ffmpeg")
         .args([
-            "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=32x32:rate=4",
-            "-f", "lavfi", "-i", "sine=frequency=440",
-            "-f", "lavfi", "-i", "sine=frequency=880",
-            "-map", "0:v", "-map", "1:a", "-map", "2:a",
-            "-t", "1", "-threads", "1", "-c:v", "ffv1", "-c:a", "pcm_s16le",
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=32x32:rate=4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-t",
+            "1",
+            "-threads",
+            "1",
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "pcm_s16le",
         ])
         .arg(&path)
         .status()
@@ -20,7 +44,11 @@ fn inventory_multistream_fixture_and_source_mutation() {
     assert!(status.success());
     let inventory = inspect(&path).unwrap();
     assert_eq!(
-        inventory.streams().iter().map(|s| s.kind).collect::<Vec<_>>(),
+        inventory
+            .streams()
+            .iter()
+            .map(|s| s.kind)
+            .collect::<Vec<_>>(),
         vec![Kind::Video, Kind::Audio, Kind::Audio]
     );
     assert_eq!(inventory.byte_len(), fs::metadata(&path).unwrap().len());

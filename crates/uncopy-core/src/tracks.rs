@@ -2,10 +2,7 @@
 //! Use only a bounded local ffprobe invocation and hash the source before
 //! and after the probe. No arbitrary metadata strings are requested.
 
-use crate::{
-    excerpts::content_identity,
-    media_process,
-};
+use crate::{excerpts::content_identity, media_process};
 use std::{
     collections::BTreeMap,
     io,
@@ -73,7 +70,10 @@ impl Inventory {
 }
 
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "invalid ffprobe stream inventory")
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid ffprobe stream inventory",
+    )
 }
 
 fn parse_stream(fields: &BTreeMap<&str, &str>) -> io::Result<Stream> {
@@ -227,9 +227,11 @@ mod tests {
     fn attachment_and_subtitle_are_not_visual_or_audio_matches() {
         let input = format!(
             "{VIDEO}{}{}",
-            AUDIO.replace("index=2", "index=3")
+            AUDIO
+                .replace("index=2", "index=3")
                 .replace("codec_type=audio", "codec_type=subtitle"),
-            VIDEO.replace("index=0", "index=4")
+            VIDEO
+                .replace("index=0", "index=4")
                 .replace("DISPOSITION:attached_pic=0", "DISPOSITION:attached_pic=1")
         );
         let streams = parse(input.as_bytes()).unwrap();

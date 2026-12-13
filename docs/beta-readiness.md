@@ -79,3 +79,11 @@ represented conservatively rather than treated as independent coverage.
 The first APIs do not include experimental visual reports, track-loss
 conclusions, or a persistent schema. Do not mark the integration gate
 complete until those contracts and their end-to-end adapters are validated.
+
+The `tracks` API adds read-only stream enumeration with strict pre/post
+source hashing, bounded local ffprobe output and timeout. Stream index,
+kind, codec, reported duration (when present) and attached-picture status
+remain metadata only. It does not yet bind legacy matching records to
+specific streams. A generated multi-audio fixture and source-mutation
+check are included in Linux media regression CI. Probe failure must
+remain unknown, never an empty inventory asserting absence of tracks.

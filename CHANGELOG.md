@@ -14,6 +14,9 @@ Prospective integration milestone. Existing matching commands and evidence forma
 - Add a read-only pair analysis API joining existing exact, ordinary visual
   and audio reports while preserving original records and direction.
   No CLI change or new serialized evidence contract yet.
+- Add bounded, content-bound ffprobe stream inventory with original stream
+  indices, codec, optional reported duration and attached-picture metadata.
+  Enumeration is not per-track comparison or proof of retention.
 
 ## 0.6.0-alpha.9 — 2026-12-13
 
