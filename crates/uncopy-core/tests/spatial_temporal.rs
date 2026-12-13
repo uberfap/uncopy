@@ -369,15 +369,21 @@ const IDENTITY: Similarity = Similarity {
 fn matching_local_motion_is_neutral_not_contradictory() {
     let mut frames: Vec<_> = (0..4).map(|i| portrait(500 + i * 99)).collect();
     let last = frames[3].clone();
-    frames.extend([local_change(&last, 40), last.clone(), local_change(&last, 40)]);
+    frames.extend([
+        local_change(&last, 40),
+        last.clone(),
+        local_change(&last, 40),
+    ]);
     let check = verify_aligned_sequence(&paired(&frames, &frames), IDENTITY).unwrap();
     assert!(check.frames.iter().all(|f| f.accepted));
     assert_eq!(check.agreeing_transitions, 3);
     assert_eq!(check.contradictory_transitions, 0);
     assert!(check.accepted, "{check:?}");
-    assert!(check.transitions[3..].iter().all(|t| {
-        t.informative && !t.accepted && !t.contradictory
-    }));
+    assert!(
+        check.transitions[3..]
+            .iter()
+            .all(|t| { t.informative && !t.accepted && !t.contradictory })
+    );
     // Local agreement cannot by itself satisfy broad-motion requirements.
     let local = vec![
         last.clone(),

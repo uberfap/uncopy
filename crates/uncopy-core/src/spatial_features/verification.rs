@@ -261,9 +261,7 @@ pub(super) fn verify_motion(
     // cannot satisfy either condition. Keep all positive gates unchanged.
     let consistent = (correlation.is_some_and(|c| c >= 0.75)
         && agreeing_tiles * 4 >= informative_tiles * 3)
-        || (correlation.is_none()
-            && informative_tiles > 0
-            && agreeing_tiles == informative_tiles);
+        || (correlation.is_none() && informative_tiles > 0 && agreeing_tiles == informative_tiles);
     let contradictory = informative && !accepted && !consistent;
     Ok(MotionCheck {
         overlapping: total.n,

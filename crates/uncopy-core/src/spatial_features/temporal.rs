@@ -82,10 +82,7 @@ pub fn verify_aligned_sequence(
         .map(|w| verify_motion(w[0].left, w[1].left, w[0].right, w[1].right, model))
         .collect::<io::Result<Vec<_>>>()?;
     let agreeing = transitions.iter().filter(|t| t.accepted).count();
-    let contradictory = transitions
-        .iter()
-        .filter(|t| t.contradictory)
-        .count();
+    let contradictory = transitions.iter().filter(|t| t.contradictory).count();
     let accepted = frames.iter().all(|f| f.accepted)
         && agreeing >= 2
         && agreeing * 2 >= transitions.len()

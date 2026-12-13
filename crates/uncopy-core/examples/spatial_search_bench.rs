@@ -198,7 +198,10 @@ fn diagnose(query: &[TimedFrame<'_>], target: &[TimedFrame<'_>]) -> io::Result<(
         tx: 0.0,
         ty: 0.0,
     };
-    print_sequence("sequence_self_control", &sequence_check(query, query, identity)?);
+    print_sequence(
+        "sequence_self_control",
+        &sequence_check(query, query, identity)?,
+    );
     let mut candidates: Vec<SequenceCandidate> = Vec::new();
     let mut checked = 0;
     let mut all_frames_pass = 0;
@@ -220,11 +223,7 @@ fn diagnose(query: &[TimedFrame<'_>], target: &[TimedFrame<'_>]) -> io::Result<(
                     && let Some(geometry) = &d.geometry
                 {
                     let model = geometry.transform;
-                    let check = sequence_check(
-                        query,
-                        &target[start..start + query.len()],
-                        model,
-                    )?;
+                    let check = sequence_check(query, &target[start..start + query.len()], model)?;
                     checked += 1;
                     all_frames_pass += usize::from(check.frames.iter().all(|f| f.accepted));
                     accepted_sequences += usize::from(check.accepted);
