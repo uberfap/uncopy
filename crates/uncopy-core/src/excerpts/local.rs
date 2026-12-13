@@ -1229,10 +1229,9 @@ mod tests {
         let shards = target_shards(&counts, MAX_SAMPLES).unwrap();
         assert_eq!(shards, vec![0..16, 16..32, 32..48, 48..50]);
         let counts = vec![1; MAX_SHARDS * PREFERRED_SHARD_FILES + 1];
-        assert_eq!(
-            target_shards(&counts, MAX_SAMPLES).unwrap(),
-            vec![0..counts.len()]
-        );
+        let shards = target_shards(&counts, MAX_SAMPLES).unwrap();
+        assert_eq!(shards.len(), 1);
+        assert_eq!(shards[0], 0..counts.len());
     }
 
     fn exact_inset_pair(seed: u32, source_path: &str, inset_path: &str) -> (Clip, Clip) {

@@ -31,6 +31,8 @@ Candidate version on the experimental branch. Not a published release.
 - Repetitive descriptors, bounded admission, unsupported spatial transformations and incomplete content/track coverage remain limitations. Missing matches are inconclusive; matches do not authorize file deletion.
 - Final release acceptance requires a green exact candidate revision, package verification, review of evidence/schema compatibility, and documented outstanding experimental limitations. Registry publication is a separate verified step.
 
+- Prefer document-isolated local target shards (16 files per shard where possible) to reduce candidate competition; validate the recall and runtime tradeoff before release.
+
 ## 0.6.0-alpha.4 — 2026-12-12
 
 - Validate evidence, detail and log destinations before visual scans; preserve create-new protection at export.

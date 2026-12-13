@@ -1033,7 +1033,9 @@ change of at least 6 and relative error at most 0.15 at each scale. Inspect
 `motion`, `review` and `ambiguous` when comparing competing locations.
 
 The target index is split deterministically into shards of at most 32,000
-actual 4 Hz samples. A file queries all earlier target shards, so sharding
+actual 4 Hz samples, preferably with at most 16 files per shard. If the
+file cap would require more than 64 shards, the pass falls back to the
+sample-only partition. A file queries all earlier target shards, so sharding
 does not exclude cross-shard file pairs. The pass is explicitly skipped
 if a single file exceeds the per-shard limit or more than 64 shards are
 required. Index memory is bounded per shard; query work and the total
@@ -1061,7 +1063,8 @@ fits without changing the original anchor rejection threshold.
 The JSON report distinguishes `supported_fits`, `screened_fits`,
 `rejected_anchors`, `verified_fits` (submitted to refinement, not accepted
 matches), and `suppressed_fits` (supported but not screened). It also
-reports target shards, sampled and repeatedly queried frames, peak index
+reports target shards, maximum files per shard, whether the preferred
+document partition was relaxed, sampled and repeatedly queried frames, peak index
 keys/postings, posting visits and generated bins. Rare/common admissions
 sum to generated bins; reserved rejections are a subset of suppressed
 votes, counting attempts rather than distinct omitted hypotheses. Bursty
