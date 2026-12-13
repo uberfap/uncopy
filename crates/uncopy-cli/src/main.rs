@@ -195,6 +195,9 @@ struct ExecutionArgs {
     /// Disable live progress on stderr; retain final performance statistics.
     #[arg(long)]
     no_progress: bool,
+    /// Also emit versioned machine-readable progress records on stderr.
+    #[arg(long, conflicts_with = "no_progress")]
+    progress_json: bool,
     /// Mirror progress, results and diagnostics to a new UTF-8 text log.
     #[arg(long, value_name = "FILE")]
     log_file: Option<PathBuf>,
@@ -273,7 +276,7 @@ impl ExecutionArgs {
                 progress: None,
             });
         }
-        progress::run(self.jobs(), scan)
+        progress::run(self.jobs(), self.progress_json, scan)
     }
 }
 
