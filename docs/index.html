@@ -3,14 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0b121a">
+<meta name="theme-color" content="#ffffff">
 <meta name="description" content="Uncopy is an open-source, read-only media discovery toolkit. Find exact duplicates, shared video excerpts and acoustic intervals, then inspect the evidence locally.">
 <meta property="og:title" content="Uncopy — Find the footage, not just the file">
 <meta property="og:description" content="Local, evidence-first media deduplication and shared-content discovery in Rust.">
 <meta property="og:type" content="website">
+<meta property="og:image" content="https://uberfap.github.io/uncopy/assets/social-preview-dark.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
 <meta property="og:url" content="https://uberfap.github.io/uncopy/">
 <link rel="canonical" href="https://uberfap.github.io/uncopy/">
 <link rel="icon" href="assets/uncopy.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/theme.css">
 <link rel="stylesheet" href="assets/site.css">
 <script src="assets/site.js" defer></script>
 <title>Uncopy — Find the footage, not just the file.</title>
@@ -20,6 +25,7 @@
 <header class="wrap nav">
 <a class="brand" href="./"><img src="assets/uncopy.svg" width="38" height="38" alt=""><span>uncopy<span class="brand-dot">.</span></span></a>
 <nav aria-label="Main navigation"><a href="#capabilities">Capabilities</a><a href="#install">Install</a><a href="https://github.com/uberfap/uncopy/blob/main/docs/README.md">Docs</a></nav>
+<label class="theme-control"><span>Appearance</span><select id="theme-select" aria-label="Appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
 <a class="button secondary nav-github" href="https://github.com/uberfap/uncopy"><span aria-hidden="true">☆</span> Star on GitHub</a>
 </header>
 <main id="main">
@@ -32,7 +38,7 @@
 <div class="demo" aria-label="Illustration of shared footage inside a longer video">
 <div class="demo-header"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>SHARED CONTENT / CONCEPT</span></div>
 <div class="scene">
-<svg viewBox="0 0 480 300" role="img" aria-labelledby="scene-title" class="scene-art"><title id="scene-title">A short portrait crop and its corresponding region in a larger landscape frame</title><defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#a2cfc0"/><stop offset="1" stop-color="#587e89"/></linearGradient><clipPath id="wide"><rect x="98" y="19" width="364" height="222" rx="12"/></clipPath><clipPath id="small"><rect x="20" y="113" width="126" height="158" rx="8"/></clipPath></defs><g clip-path="url(#wide)"><rect x="98" y="19" width="364" height="222" fill="url(#sky)"/><circle cx="384" cy="69" r="28" fill="#f0ddae"/><path d="M98 180 179 56 270 173 347 104 462 191V241H98Z" fill="#4a6878"/><path d="M98 199 218 124 345 198 462 151V241H98Z" fill="#25545a"/><path d="M98 220 Q197 188 284 219T462 204V241H98Z" fill="#18363f"/></g><rect x="163" y="85" width="126" height="158" rx="4" fill="none" stroke="#82f1c9" stroke-width="2" stroke-dasharray="6 4"/><path d="M146 113 163 85M146 271 163 243" stroke="#82f1c9" stroke-width="1.5" stroke-dasharray="4 5"/><rect x="12" y="105" width="142" height="174" rx="13" fill="#0c1721" stroke="#82f1c9"/><g clip-path="url(#small)" transform="translate(0 0)"><g transform="translate(-143 28)"><rect x="98" y="19" width="364" height="222" fill="url(#sky)"/><circle cx="384" cy="69" r="28" fill="#f0ddae"/><path d="M98 180 179 56 270 173 347 104 462 191V241H98Z" fill="#4a6878"/><path d="M98 199 218 124 345 198 462 151V241H98Z" fill="#25545a"/><path d="M98 220 Q197 188 284 219T462 204V241H98Z" fill="#18363f"/></g></g><rect x="163" y="85" width="126" height="158" rx="4" fill="none" stroke="#82f1c9" stroke-width="2" stroke-dasharray="6 4"/><text x="462" y="258" text-anchor="end" font-family="system-ui,sans-serif" font-size="11" fill="#9db1c1">SOURCE FRAME</text><text x="83" y="294" text-anchor="middle" font-family="system-ui,sans-serif" font-size="11" fill="#82f1c9">SHORT EXCERPT</text></svg>
+<svg viewBox="0 0 480 300" role="img" aria-labelledby="scene-title" class="scene-art"><title id="scene-title">A short portrait crop and its corresponding region in a larger landscape frame</title><defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#b9cff1"/><stop offset="1" stop-color="#667d9e"/></linearGradient><clipPath id="wide"><rect x="98" y="19" width="364" height="222" rx="12"/></clipPath><clipPath id="small"><rect x="20" y="113" width="126" height="158" rx="8"/></clipPath></defs><g clip-path="url(#wide)"><rect x="98" y="19" width="364" height="222" fill="url(#sky)"/><circle cx="384" cy="69" r="28" fill="#f0ddae"/><path d="M98 180 179 56 270 173 347 104 462 191V241H98Z" fill="#596e91"/><path d="M98 199 218 124 345 198 462 151V241H98Z" fill="#3e5071"/><path d="M98 220 Q197 188 284 219T462 204V241H98Z" fill="#273751"/></g><rect x="163" y="85" width="126" height="158" rx="4" fill="none" class="region-highlight" stroke="#0066ee" stroke-width="2" stroke-dasharray="6 4"/><path d="M146 113 163 85M146 271 163 243" class="region-highlight" stroke="#0066ee" stroke-width="1.5" stroke-dasharray="4 5"/><rect x="12" y="105" width="142" height="174" rx="13" fill="#18191c" class="region-highlight" stroke="#0066ee"/><g clip-path="url(#small)" transform="translate(0 0)"><g transform="translate(-143 28)"><rect x="98" y="19" width="364" height="222" fill="url(#sky)"/><circle cx="384" cy="69" r="28" fill="#f0ddae"/><path d="M98 180 179 56 270 173 347 104 462 191V241H98Z" fill="#596e91"/><path d="M98 199 218 124 345 198 462 151V241H98Z" fill="#3e5071"/><path d="M98 220 Q197 188 284 219T462 204V241H98Z" fill="#273751"/></g></g><rect x="163" y="85" width="126" height="158" rx="4" fill="none" class="region-highlight" stroke="#0066ee" stroke-width="2" stroke-dasharray="6 4"/><text x="462" y="258" text-anchor="end" font-family="system-ui,sans-serif" font-size="11" class="scene-label" fill="#656674">SOURCE FRAME</text><text x="83" y="294" text-anchor="middle" font-family="system-ui,sans-serif" font-size="11" class="region-label" fill="#0066ee">SHORT EXCERPT</text></svg>
 </div>
 <div class="timeline"><div class="timeline-row"><span>Long video</span><div class="track"><i class="segment"></i></div></div><div class="timeline-row"><span>Excerpt</span><div class="track short"><i></i></div></div><div class="demo-caption"><span><span class="status-dot"></span> Shared interval</span><span>Illustration, not a scan result</span></div></div></div>
 </section>

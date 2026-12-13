@@ -1,10 +1,14 @@
 <div align="center">
 
-<img src="docs/assets/banner.svg" alt="Uncopy — Find the footage, not just the file. Local media discovery and duplicate analysis." width="100%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.svg">
+  <img src="docs/assets/banner.svg" alt="Uncopy — Find the footage, not just the file. Local media discovery and duplicate analysis." width="100%">
+</picture>
 
 [![GitHub stars](https://img.shields.io/github/stars/uberfap/uncopy?style=flat-square&logo=github&label=Stars)](https://github.com/uberfap/uncopy)
 [![Latest release](https://img.shields.io/github/v/release/uberfap/uncopy?include_prereleases&sort=semver&style=flat-square&logo=github&label=Release)](https://github.com/uberfap/uncopy/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-73e8c1?style=flat-square)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-0066ee?style=flat-square)](LICENSE)
 [![Rust checks](https://img.shields.io/github/actions/workflow/status/uberfap/uncopy/ci.yml?branch=main&style=flat-square&label=Rust%20checks)](https://github.com/uberfap/uncopy/actions/workflows/ci.yml)
 [![Desktop checks](https://img.shields.io/github/actions/workflow/status/uberfap/uncopy/desktop-preview.yml?branch=main&style=flat-square&label=Desktop)](https://github.com/uberfap/uncopy/actions/workflows/desktop-preview.yml)
 
