@@ -1,16 +1,16 @@
 //! Compare native selected frame timestamps at a known candidate alignment.
 use std::path::Path;
 use uncopy_core::spatial_features::{
-    correspondence::Similarity,
-    decode_spatial_batch,
-    timestamps::decode_timestamped_spatial_batch,
+    correspondence::Similarity, decode_spatial_batch, timestamps::decode_timestamped_spatial_batch,
     verification::verify_similarity,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() != 6 {
-        return Err("usage: spatial_pts_probe QUERY TARGET QUERY_START TARGET_START COUNT SIZE".into());
+        return Err(
+            "usage: spatial_pts_probe QUERY TARGET QUERY_START TARGET_START COUNT SIZE".into(),
+        );
     }
     let query_start: f64 = args[2].to_string_lossy().parse()?;
     let target_start: f64 = args[3].to_string_lossy().parse()?;
@@ -49,10 +49,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         exact_scheduled += usize::from(same_scheduled);
         println!(
             "sample={i} query_pts={}*{}/{} target_pts={}*{}/{} query_time={:.9} target_time={:.9} observed_offset={:.9} native_corr={:?} scheduled_corr={:?} exact_native={same} exact_scheduled={same_scheduled}",
-            l.pts, l.time_base_num, l.time_base_den,
-            r.pts, r.time_base_num, r.time_base_den,
-            l.seconds(), r.seconds(), r.seconds() - l.seconds(),
-            native.correlation, scheduled.correlation
+            l.pts,
+            l.time_base_num,
+            l.time_base_den,
+            r.pts,
+            r.time_base_num,
+            r.time_base_den,
+            l.seconds(),
+            r.seconds(),
+            r.seconds() - l.seconds(),
+            native.correlation,
+            scheduled.correlation
         );
     }
     println!(

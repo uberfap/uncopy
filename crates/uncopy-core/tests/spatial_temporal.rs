@@ -506,7 +506,11 @@ fn native_pts_probe_preserves_fractional_seek_and_sparse_frames() {
         let frames = decode_timestamped_spatial_batch(&path, seek, 5, 96).unwrap();
         assert_eq!(frames.len(), 5);
         assert!(frames.windows(2).all(|w| w[0].seconds() < w[1].seconds()));
-        assert!(frames.iter().all(|f| f.frame.width() == 96 && f.frame.height() == 72));
+        assert!(
+            frames
+                .iter()
+                .all(|f| f.frame.width() == 96 && f.frame.height() == 72)
+        );
         if rate == 30 {
             assert!((frames[0].seconds() - 34.0 / 30.0).abs() < 1e-6);
             assert!((frames[1].seconds() - 38.0 / 30.0).abs() < 1e-6);

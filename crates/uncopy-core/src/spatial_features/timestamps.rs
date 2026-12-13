@@ -19,10 +19,7 @@ impl TimestampedFrame {
     }
 }
 
-fn parse_timestamps(
-    stderr: &[u8],
-    frames: Vec<SpatialFrame>,
-) -> io::Result<Vec<TimestampedFrame>> {
+fn parse_timestamps(stderr: &[u8], frames: Vec<SpatialFrame>) -> io::Result<Vec<TimestampedFrame>> {
     let bad = || io::Error::other("invalid or incomplete spatial timestamp metadata");
     let log = String::from_utf8_lossy(stderr);
     let mut time_base = None;
@@ -96,7 +93,9 @@ pub fn decode_timestamped_spatial_batch(
         || !(1..=MAX_SPATIAL_BATCH).contains(&count)
         || !SPATIAL_FRAME_SIZES.contains(&long_edge)
     {
-        return Err(io::Error::other("invalid timestamped spatial batch request"));
+        return Err(io::Error::other(
+            "invalid timestamped spatial batch request",
+        ));
     }
     let mut command = Command::new("ffmpeg");
     #[cfg(windows)]
