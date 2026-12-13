@@ -4,6 +4,11 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.0-alpha.6 — Unreleased
+
+Research branch for a dedicated higher-resolution spatial feature engine.
+No new spatial matching capability is claimed by this version checkpoint.
+
 ## 0.6.0-alpha.5 — 2026-12-13
 
 Experimental discovery prerelease. The independent acoustic and transformed-visual passes are opt-in.
