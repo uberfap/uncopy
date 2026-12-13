@@ -1,15 +1,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use uncopy_desktop::{library_input, sessions, strict_json};
 use uncopy_review::{frame, model};
 
 mod decoder;
 mod gallery;
 mod inspection;
-mod library_input;
 mod pair_import;
-mod sessions;
 mod spatial_replay;
-mod strict_json;
 
 use serde::Serialize;
 use serde_json::Value;

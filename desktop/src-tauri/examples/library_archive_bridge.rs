@@ -1,13 +1,5 @@
 //! Test-only bridge for the browser archive smoke test. Reuses the real
 //! archive and session modules; no native dialog or media access is mocked here.
-#[path = "../src/library_input.rs"]
-mod library_input;
-#[allow(dead_code)]
-#[path = "../src/sessions.rs"]
-mod sessions;
-#[path = "../src/strict_json.rs"]
-mod strict_json;
-
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -15,6 +7,7 @@ use std::{
     path::Path,
     time::Instant,
 };
+use uncopy_desktop::{library_input, sessions, strict_json};
 
 #[derive(Serialize)]
 struct Opened {

@@ -85,6 +85,21 @@ impl Default for ScanOptions {
     }
 }
 
+pub(crate) fn validate_inputs(inputs: &[PathBuf], options: &ScanOptions) -> Result<(), String> {
+    if !(1..=32).contains(&options.workers) {
+        return Err("Worker count must be between 1 and 32.".into());
+    }
+    if inputs.is_empty()
+        || inputs.len() > MAX_INPUTS
+        || inputs
+            .iter()
+            .any(|p| !p.is_absolute() || p.to_str().is_none() || !(p.is_file() || p.is_dir()))
+    {
+        return Err("Choose one to 128 existing local files or directories with valid Unicode paths.".into());
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct ScanPlan {
     pub inputs: Vec<PathBuf>,
@@ -100,18 +115,7 @@ impl ScanPlan {
         if !executable.is_absolute() || !executable.is_file() {
             return Err("The trusted scan worker executable is unavailable.".into());
         }
-        if !(1..=32).contains(&self.options.workers) {
-            return Err("Worker count must be between 1 and 32.".into());
-        }
-        if self.inputs.is_empty()
-            || self.inputs.len() > MAX_INPUTS
-            || self
-                .inputs
-                .iter()
-                .any(|p| !p.is_absolute() || !(p.is_file() || p.is_dir()))
-        {
-            return Err("Choose one to 128 existing local files or directories.".into());
-        }
+        validate_inputs(&self.inputs, &self.options)?;
         if !self.report.is_absolute()
             || !self.report.parent().is_some_and(Path::is_dir)
             || self.report.try_exists().map_err(|e| e.to_string())?
@@ -222,14 +226,14 @@ impl Progress {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stream {
     Stdout,
     Stderr,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct LogLine {
     pub stream: Stream,
     pub text: String,
@@ -238,7 +242,7 @@ pub struct LogLine {
 
 /// Private, bounded diagnostics. Only the latest structured stage snapshot
 /// is kept in memory; no unbounded list of progress events is accumulated.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ScanOutput {
     pub progress: Option<Progress>,
     pub tail: VecDeque<LogLine>,
