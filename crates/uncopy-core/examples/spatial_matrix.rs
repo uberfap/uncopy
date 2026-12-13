@@ -248,8 +248,8 @@ fn run_encoded_diagnostics() {
                     ] {
                         let left = extract(&source);
                         let right = extract(&decoded);
-                        let pairs = correspond_profile(&left, &right, DescriptorProfile::Upright)
-                            .unwrap();
+                        let pairs =
+                            correspond_profile(&left, &right, DescriptorProfile::Upright).unwrap();
                         let true_matches = pairs
                             .iter()
                             .filter(|pair| {
@@ -267,7 +267,9 @@ fn run_encoded_diagnostics() {
                                     fit.inliers.len(),
                                     format!("{:.3}", mapping_error(size, truth, fit.transform)),
                                     pixels.accepted,
-                                    pixels.correlation.map_or(String::new(), |v| format!("{v:.5}")),
+                                    pixels
+                                        .correlation
+                                        .map_or(String::new(), |v| format!("{v:.5}")),
                                 )
                             });
                         println!(
@@ -276,7 +278,9 @@ fn run_encoded_diagnostics() {
                             right.len(),
                             pairs.len(),
                             oracle.accepted,
-                            oracle.correlation.map_or(String::new(), |v| format!("{v:.5}"))
+                            oracle
+                                .correlation
+                                .map_or(String::new(), |v| format!("{v:.5}"))
                         );
                     }
                 }
