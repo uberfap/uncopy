@@ -19,6 +19,9 @@
   import { linkMedia, type Bindings, type Choice } from "./gallery";
   import PairWorkspace from "./PairWorkspace.svelte";
   import LibraryWorkspace from "./LibraryWorkspace.svelte";
+  import ScanWorkspace from "./ScanWorkspace.svelte";
+  let scanMode = $state(false);
+  let jobScopeWarning = $state("");
   let libraryMode = $state(true);
   import { parsePairView, type PairView } from "./pair-report";
   import { emptyPairReview, validatePairReview, editPairReview, type PairReview, type PairDecision } from "./pair-reviews";
@@ -293,19 +296,21 @@
       loading = false;
     }
   }
-  async function open() {
+  async function open(jobId?: string) {
     if (loading || archiving || saving || dirty || importPending || discardPending) return;
     loading = true;
     error = "";
     try {
-      const next = await invoke<Opened | null>("open_report");
+      const next = jobId === undefined
+        ? await invoke<Opened | null>("open_report")
+        : await invoke<Opened>("open_scan_report", {id: jobId});
       if (!next) return;
       let s = emptySession(next.report.pairs[0]?.groups[0]?.representative ?? 0);
       let migrate = false;
       let warning = next.warning ?? "";
       if (next.saved) {
         s = validateSession(next.saved.data, next.report);
-      } else {
+      } else if (jobId === undefined) {
         try {
           const oldKey = await sessionKey(next.report);
           const old = localStorage.getItem(oldKey);
@@ -331,6 +336,8 @@
       clearMedia();
       report = next.report;
       libraryMode = true;
+      scanMode = false;
+      jobScopeWarning = jobId === undefined ? "" : next.warning ?? "";
       evidenceHash = next.evidence_hash;
       verification = null;
       try { warningHidden = localStorage.getItem("uncopy:hide-warning:" + next.key) === "1"; } catch { warningHidden = false; }
@@ -340,7 +347,7 @@
       query = "";
       apply(s);
       status = next.saved || migrate ? `Restored ${Object.values(s.decisions).filter(d => d.verdict).length} decisions and ${Object.keys(s.unrelated).length} pair labels` : "Reviews save automatically";
-      error = warning;
+      error = jobId === undefined ? warning : "";
       if (migrate) changed();
     } catch (e) {
       error = String(e);
@@ -433,6 +440,9 @@
 <div class="window" class:dark>
   {#if pairView && pairReview}
     <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} importPending={pairImportPending} onimport={importPair} onacceptimport={acceptPairImport} oncancelimport={()=>pairImportPending=undefined} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance}/>
+  {:else if scanMode}
+    <ScanWorkspace disabled={loading} openError={error} onopen={id=>open(id)}
+      onback={()=>{scanMode=false;error="";}} ontheme={toggleAppearance}/>
   {:else}
   {#if sidebar && !libraryMode}
     <aside>
@@ -473,10 +483,11 @@
       <button title="Toggle queue" disabled={libraryMode} onclick={() => (sidebar = !sidebar)}>
         <PanelLeft size={18} />
       </button>
-      <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={open}>
+      <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={() => open()}>
         <FolderOpen size={18} />{loading ? "Opening…" : "Open report"}
       </button>
       <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={openPair}>Open pair report</button>
+      <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={()=>{scanMode=true;error="";}}>Scan library</button>
       <button disabled={!report?.matches.length || loading || !!importPending || discardPending} class:active={!libraryMode} onclick={() => libraryMode=!libraryMode}>{libraryMode?"Review alignments":"Media library"}</button>
       <button disabled={!report || loading || saving || dirty || !!importPending} onclick={importFile}>Import reviews</button>
       <button disabled={!report || loading || !!importPending} onclick={exportFile}>Export reviews</button>
@@ -496,6 +507,7 @@
       </button>
     </header>
     {#if error}<p role="alert">{error}</p>{/if}
+    {#if report && jobScopeWarning}<p role="alert">{jobScopeWarning}</p>{/if}
     {#if report}
       <div class="session-status" role="status">
         {saving ? "Saving review…" : dirty ? "Unsaved review" : status}
@@ -684,11 +696,12 @@
         <h1>{report ? "No visual matches" : "Review matching footage"}</h1>
         <span>Open a local Uncopy visual report (.json or .json.gz).</span><button
           class="primary"
-          onclick={open}
+          onclick={() => open()}
           disabled={loading || saving || dirty || !!importPending}
         >
           Choose JSON report
         </button>
+        <button disabled={loading || saving || dirty || !!importPending} onclick={()=>{scanMode=true;error="";}}>Start a library scan</button>
       </div>
     {/if}
   </main>

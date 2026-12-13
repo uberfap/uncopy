@@ -267,3 +267,41 @@ exit classification, changed evidence, failure and corruption. The same
 library modules are now shared by the desktop and archive test bridge.
 Native pickers, job/controller integration, trusted sidecar resolution,
 history presentation and end-to-end UI tests remain separate work.
+
+### Managed scan workspace (Windows)
+
+The new controller retains the exclusive job-store lease for the whole
+supervised worker lifetime and durably finalizes results after cleanup.
+Cancellation is recorded before signaling the worker; a failed history
+write is surfaced and blocks additional jobs until recovery. The native
+window refuses to close while the worker is active or finalizing.
+
+**Scan library** opens a workspace with typed options, a native folder or
+multi-file picker, stage-local progress/ETA and decoding throughput,
+cancellation, a paged job history and bounded diagnostic details. Native
+input selection and Start are one explicit action; the renderer never
+passes arbitrary filesystem paths or command text to the worker. Use
+**Open results** only for admitted reports; original byte identity is
+revalidated and the usual review session is restored. Incomplete results
+retain a separate warning even when the report has no affected input or
+suppression counters. Newly generated reports do not automatically
+migrate unrelated legacy WebView or nearby annotations.
+
+For a source-tree Windows developer build, first build the CLI at the
+same revision and profile as the desktop. Copy that trusted executable
+beside the actual desktop executable (usually
+`desktop/src-tauri/target/debug/uncopy.exe` for dev builds):
+
+```powershell
+cargo build --locked -p uncopy
+New-Item -ItemType Directory -Force desktop/src-tauri/target/debug | Out-Null
+Copy-Item target/debug/uncopy.exe desktop/src-tauri/target/debug/uncopy.exe
+```
+
+The backend does not search PATH for Uncopy, invoke a binary selected by
+the renderer, or infer a worker location from a report. As with other
+installed executables, the app directory must be trusted. The worker's
+startup protocol checks its exact version before scan authorization.
+FFmpeg/ffprobe remain external engine requirements. Automated sidecar
+packaging and native GUI interaction verification are still pending. No
+Windows integration or UI pass is claimed until exact-candidate CI.

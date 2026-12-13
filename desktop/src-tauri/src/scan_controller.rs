@@ -112,8 +112,7 @@ impl ScanController {
         let spawned = thread::Builder::new()
             .name("uncopy-scan".into())
             .spawn(move || {
-                let result =
-                    scan_worker::run(&owner.executable, &plan, &task.cancel, &task.output);
+                let result = scan_worker::run(&owner.executable, &plan, &task.cancel, &task.output);
                 let output = task
                     .output
                     .lock()
@@ -130,7 +129,9 @@ impl ScanController {
         if let Err(error) = spawned {
             let failure = format!("Could not start scan supervisor: {error}");
             if let Err(error) =
-                inner.store.finish(&active.id, Err(failure.clone()), ScanOutput::default())
+                inner
+                    .store
+                    .finish(&active.id, Err(failure.clone()), ScanOutput::default())
             {
                 inner.fault = Some(format!("Could not finalize scan history: {error}"));
             }
