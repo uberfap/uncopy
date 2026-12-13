@@ -690,3 +690,26 @@ the restored target, then checks the shortlisted outcomes with fresh native
 decodes. Peak postings include overflow markers and exclude allocation
 overhead. See [the spatial library notes](../docs/spatial-library-roadmap.md)
 for coverage and known limitations.
+
+### Streaming library stress test
+
+```sh
+cargo run --release --locked -p uncopy-core --example spatial_library_bench
+```
+
+For each of two seeds, write 33 temporary compact pages for 32 generated
+targets. Search 2,848 eligible offsets using two or eight pages per shard
+and one or three workers. Require both occurrences in a longer file
+(including one across the page boundary and the final eligible start),
+an isolated occurrence in a second file and two of four repeated occurrences
+in another target. The two-offset file cap necessarily omits two known
+starts. The 36-offset global cap must also bind. The remainder of the
+shortlist includes distractors. These are unverified candidates.
+
+CI records the complete process peak resident set in KiB with GNU time.
+This includes fixture generation, page I/O, allocation and all searches.
+It cannot isolate the index alone. Search wall time includes page loads.
+Preparation is measured once per seed. The two shard sizes need not
+rank offsets identically. Worker counts must give identical results and
+diagnostics for the same shard size. This test uses generated rasters
+and exercises neither codecs nor native verification.

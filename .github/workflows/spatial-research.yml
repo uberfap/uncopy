@@ -32,6 +32,11 @@ jobs:
       - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --cascade --encoded > spatial-encoded.csv
       - run: python3 tools/check_spatial_cascade.py spatial-cascade.csv
       - run: python3 tools/check_spatial_cascade.py spatial-encoded.csv --encoded
+      - name: Exercise library budgets, shard boundaries and worker parity
+        shell: bash
+        run: |
+          cargo +stable build --release --locked -p uncopy-core --example spatial_library_bench
+          /usr/bin/time -f 'peak_rss_kib,wall_s\n%M,%e' -o spatial-library-process.csv target/release/examples/spatial_library_bench | tee spatial-library.csv
       - name: Compare scheduled rasters, hybrid proposals and strict native reports
         run: |
           cargo +stable build --release --locked -p uncopy-core --example spatial_cache_bench
