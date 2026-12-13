@@ -2,7 +2,7 @@
 
 [![Crates.io](https://img.shields.io/crates/v/uncopy-core?style=flat-square&logo=rust)](https://crates.io/crates/uncopy-core) [![Downloads](https://img.shields.io/crates/d/uncopy-core?style=flat-square)](https://crates.io/crates/uncopy-core) [![GitHub stars](https://img.shields.io/github/stars/uberfap/uncopy?style=flat-square&logo=github)](https://github.com/uberfap/uncopy)
 
-[Project website](https://uberfap.github.io/uncopy/) · [GitHub](https://github.com/uberfap/uncopy) · [Rust API](https://docs.rs/uncopy-core/0.6.0-alpha.8/uncopy_core/)
+[Project website](https://uberfap.github.io/uncopy/) · [GitHub](https://github.com/uberfap/uncopy) · [Rust API](https://docs.rs/uncopy-core/0.6.0-alpha.9/uncopy_core/)
 
 Reusable Rust engine for read-only media deduplication. Detect exact file duplicates,
 visually similar videos, shared excerpts, orthogonal rotations and reflections,
@@ -11,7 +11,7 @@ provide review evidence rather than deletion recommendations.
 
 ```toml
 [dependencies]
-uncopy-core = "=0.6.0-alpha.8"
+uncopy-core = "=0.6.0-alpha.9"
 ```
 
 ```rust
@@ -30,7 +30,7 @@ Exact scans require no external decoder. Media analysis requires FFmpeg and, for
 video scanning, ffprobe on PATH. The API and evidence formats are experimental.
 Sources are not modified; visual similarity alone does not establish full equality.
 
-Alpha.8 contains independent experimental `spatial_features` APIs for
+Alpha.9 contains independent experimental `spatial_features` APIs for
 higher-resolution correspondence, scheduled raster storage, compact retrieval
 pages, sharded library shortlisting and strict native timestamp verification.
 See the [spatial research roadmap](https://github.com/uberfap/uncopy/blob/main/docs/spatial-features-roadmap.md)
