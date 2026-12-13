@@ -49,8 +49,11 @@ jobs:
   desktop:
     needs: version
     uses: ./.github/workflows/desktop-preview.yml
+  spatial:
+    needs: version
+    uses: ./.github/workflows/spatial-research.yml
   publish:
-    needs: [version, checks, packaging, native-gui, desktop]
+    needs: [version, checks, packaging, native-gui, desktop, spatial]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -83,7 +86,7 @@ jobs:
           assert notes
           Path("release-notes.md").write_text(
               notes + "\n\nRelease gates: Linux and Windows workspace and native GUI checks, "
-              "crate packaging and Windows Tauri desktop checks. macOS compatibility is not verified.\n",
+              "crate packaging, Windows Tauri desktop checks, and spatial raster and encoded-media regression gates. macOS compatibility is not verified.\n",
               encoding="utf-8")
           PY
       - name: Publish GitHub release

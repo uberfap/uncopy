@@ -30,6 +30,13 @@ Exact scans require no external decoder. Media analysis requires FFmpeg and, for
 video scanning, ffprobe on PATH. The API and evidence formats are experimental.
 Sources are not modified; visual similarity alone does not establish full equality.
 
+The alpha.6 development milestone also contains an independent experimental
+`spatial_features` API for bounded higher-resolution correspondence,
+normal-rate native timestamp refinement and hybrid candidate retrieval.
+See the [spatial research roadmap](https://github.com/uberfap/uncopy/blob/main/docs/spatial-features-roadmap.md)
+for scope and limitations. Research examples are run from a source checkout;
+this does not add a production CLI or library-wide spatial index.
+
 [Project documentation](https://github.com/uberfap/uncopy) ·
 [Technical guide](https://github.com/uberfap/uncopy/blob/main/docs/README.md) ·
 [MIT license](https://github.com/uberfap/uncopy/blob/main/LICENSE)

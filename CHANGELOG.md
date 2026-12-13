@@ -6,19 +6,76 @@ and [the technical reference](docs/README.md) for algorithm history.
 
 ## 0.6.0-alpha.6 — Unreleased
 
-Research branch for a dedicated higher-resolution spatial feature engine.
-- Add a separate bounded grayscale frame probe at 64/96/128 pixels and deterministic multiscale corner/normalized patch descriptors. These are frame-level proposals only; no spatial interval matching, persistent feature cache or verified presentation timestamps yet.
+Experimental higher-resolution spatial correspondence and native timestamp
+refinement. The new research APIs and repository examples are independent of
+the existing production CLI discovery and reviewer.
 
-- Add bounded mutual nearest-neighbor spatial descriptor retrieval with ambiguity rejection, optional orthogonal descriptor comparison, and deterministic two-point similarity consensus with outlier rejection and least-squares refinement. Require spatially distributed support in both rasters; reject duplicate-position support. No temporal matching or verified shared-footage verdict is emitted.
-- Add a dedicated generated raster benchmark measuring estimated geometry against known scale, rotation and translation at 64/96/128 pixels. The initial upright profile recovered 57/72 intended transformations and produced no fit for nine unrelated controls. The quarter-turn profile recovered 63/72 (all nine 90-degree cases, but lost three upright combined-transform cases); either profile covered 66/72, with no unrelated proposals in either profile. These results are synthetic frame-level measurements, not library recall.
+### Spatial matching
 
-- Add gradient-oriented patch extraction and distributed pixel-domain geometry verification, plus an automatic upright-first, gradient-oriented fallback. Generated raster cascade: 72/72 correct positive fits; MPEG-4 constant-frame codec experiment: 67/72; no incorrect accepted fits or unrelated proposals among nine negative controls per experiment. The five codec misses are combined transforms. No temporal or library-wide matching is implemented.
+- Add bounded 64/96/128-pixel grayscale rasters, multiscale normalized
+  patch descriptors and rotation-aware feature extraction.
+- Estimate continuous similarity geometry (uniform scale, rotation and
+  translation) from mutual descriptor correspondences with ambiguity
+  rejection, distributed support and outlier refinement. Independently
+  verify textured pixel overlap and motion across aligned frames.
+- Add exhaustive and ranked paged excerpt search, optional multi-baseline
+  motion corroboration, and a hybrid descriptor/coarse-temporal retrieval
+  profile. Coarse retrieval tests centered crop scales and quarter turns;
+  approximate proposals are not accepted evidence.
+- Preserve normalized native FFmpeg presentation timestamps with rational
+  time bases; refine local normal-rate offsets with exact-raster voting
+  or a bounded similarity-based timestamp sweep.
+- Estimate local geometry automatically, polish multiple anchor proposals
+  after strict failures, and optionally try lower raster resolutions.
+  Report rejected models, ambiguity, timing residuals and tile-level
+  contradictions without relaxing strict verification.
+- Connect bounded unknown-offset candidate retrieval to independent native
+  verification. Repository research examples expose selection audits,
+  decode timings, and optional 256-frame scheduled batches with reference
+  raster and proposal parity diagnostics.
 
-- Add fixed-geometry verification across caller-aligned sequences, requiring distributed spatially consistent frame changes and rejecting frozen or contradictory transitions. This is a bounded normal-rate sample corroboration API, not automatic interval discovery. Add generated moving-raster and encoded-sequence controls.
+### Measured validation
 
-- Add bounded automatic normal-rate query containment search on already sampled 4 Hz rasters. Search every eligible offset with up to three anchor comparisons, reuse lazily extracted descriptors, and require full-query geometric and temporal corroboration. Report sampled timestamps and repeated occurrences. Add paged search with overlapping target pages, unique candidate starts, and explicit limits (32 query samples, 256 target samples per page, 8,192 per paged target). Synthetic controls include a five-second excerpt repeated twice, an isolated matching-frame decoy, frozen inputs, and a separately encoded target with an unknown start. This is not a persistent index, measured PTS decoder, or library-wide retrieval engine.
+- Generated raster cascade: 72/72 intended transformations; encoded
+  constant-frame cascade: 67/72, with no accepted unrelated control among
+  nine per matrix. Generated temporal fixtures exercise frozen sequences,
+  wrong offsets, repeated occurrences, initial PTS gaps, crop/rotation
+  retrieval and batch seams.
+- On one natural-video pair, exact native refinement recovered all 80
+  sampled raster pairs in four windows with a consistent normalized
+  timestamp offset and no contradictory transitions. This is not
+  full-resolution byte equality.
+- Seven transformed variants of one natural excerpt passed local
+  automatic verification across the tested resolutions. Two presumed
+  wrong-time controls rejected at all three adaptive resolutions.
+- End-to-end hybrid retrieval recovered both the crop and combined
+  crop/quarter-turn/resize occurrences across 5,000 scheduled target
+  samples. Correct global proposal ranks were fourth and first,
+  respectively; each passed 19/19 motion checks, rejected the other
+  15 shortlisted hypotheses, and had no decode errors. The combined
+  result retained five strict-passing temporal assignments under its
+  winning model, so exact temporal alignment remains ambiguous.
+- A same-run scheduled batch comparison decoded 5,020 identical rasters
+  with 64- and 256-frame batches, with identical proposals and the
+  same recovered crop occurrence. Decode time was 61.341 versus 53.728 s
+  (12.4% less). This single comparison does not establish a general
+  throughput or parity guarantee; the 64-frame default remains.
 
-- Add optional page-local descriptor-posting retrieval with explicit per-page candidate budgets and counters. Keep exhaustive search as a reference. A two-occurrence synthetic five-second query retained exact match evidence at 16 of 62 eligible starts; full-budget ranked search equals the exhaustive report. Add batched 4 Hz FFmpeg raster decoding (up to 64 samples per subprocess), with explicit short-output errors, and a real-video `spatial_search_bench` example comparing both search modes on identical rasters. Ranked recall and runtime on natural footage remain unmeasured.
+### Scope and release safeguards
+
+- New spatial research is opt-in and separate from ordinary CLI evidence,
+  caches, timeline reconstruction and desktop review. No persistent spatial
+  index, library-wide integration, arbitrary affine/reflection support,
+  variable-speed native refinement or automated deletion is introduced.
+- Bounded retrieval can miss occurrences; a missed match is inconclusive.
+  Higher-resolution crop motion verification remains unresolved, and
+  adaptive matching tests additional hypotheses. The natural results
+  above reuse one source excerpt and are not independent population-wide
+  recall or false-positive estimates.
+- Release gates include the spatial raster and encoded-media suite,
+  existing Linux/Windows checks, packaging and GUI checks, and ordinary
+  visual evidence parity against published alpha.5. Registry publication
+  remains a separate verified step.
 
 ## 0.6.0-alpha.5 — 2026-12-13
 

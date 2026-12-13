@@ -19,7 +19,8 @@ python3 tools/check_release_version.py
 
 The CI workflow checks this consistency; the release workflow additionally
 requires a dated changelog entry and production ancestry. Publication waits
-for workspace tests, crate packaging, native GUI and Tauri desktop checks.
+for workspace tests, crate packaging, native GUI and Tauri desktop checks,
+and the dedicated spatial raster/encoded-media regression suite.
 GitHub release notes are extracted from the matching changelog section. A version bump alone does not publish
 anything. Review the exact candidate's Linux/Windows checks, crate
 packaging, desktop compatibility, benchmark results, and known limitations
@@ -96,3 +97,28 @@ Both `uncopy-core` and `uncopy` version 0.6.0-alpha.5 were published on
 The publication logs confirm registry availability for both packages.
 Run Registry installation with version 0.6.0-alpha.5 to verify a fresh
 installation independently of the packaging and publication checks.
+
+## Alpha.6 release checkpoint
+
+The experimental spatial research APIs and examples form the alpha.6
+milestone. Persistent spatial storage and production library integration
+are subsequent milestones rather than prerequisites for this research
+prerelease. The existing CLI remains unchanged.
+
+- [x] Prospective workspace, exact dependency pin, GUI versions and locks
+      use 0.6.0-alpha.6.
+- [x] Summarize the validated natural and generated experiments in the
+      unreleased changelog, including misses and ambiguity.
+- [x] Require the spatial research suite in the publication workflow.
+- [ ] Verify the exact candidate's full CI, including ordinary evidence
+      parity against the immutable alpha.5 release commit.
+- [ ] Accept scope, date the changelog, and merge the reviewed candidate.
+- [ ] Verify the GitHub prerelease and tag from the release workflow.
+- [ ] Dispatch Trusted Publishing for core, then CLI; verify both versions
+      and run the registry installation workflow.
+- [ ] Update published installation instructions after registry verification.
+- [ ] Start alpha.7 with synchronized prospective versions and an Unreleased
+      changelog entry; preserve the alpha.6 tag.
+
+Do not date or publish alpha.6 merely because its version appears in the
+development manifests. The current changelog intentionally remains Unreleased.
