@@ -242,3 +242,21 @@ The regression fixture uses 44×96 portrait rasters with broad changes,
 followed by changes confined to one tile, and a one-sided frozen control.
 This correction does not solve incorrect sampling phase or timestamp
 origins, or establish that a natural-video candidate has been recovered.
+
+### Multi-baseline motion research
+
+Four natural-video windows independently identified the same approximate
+sample offset with identity geometry and every aligned frame passing,
+while individual transition contradictions vetoed every strict match.
+The diagnostic now compares 250, 500 and 1000 ms frame differences at
+each valid start for the eight strongest reported alignments and the
+identity self-control. A separate experimental corroboration flag
+requires 12 or more sampled frames, all pixel checks passing, at least
+half of adjacent transitions agreeing, at most one third contradictory,
+and at least 75% of differences at both longer baselines agreeing.
+Overlapping motion differences are not independent observations. This
+flag is not used by discovery, is not a calibrated confidence or a
+verified match, and must be tested on natural positive/negative data
+before any promotion. Generated controls cover an isolated repeated
+sample, independent motion on a shared background, wrong offset and
+freezing. Scheduled sample origins remain distinct from measured PTS.

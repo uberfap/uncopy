@@ -97,3 +97,79 @@ pub fn verify_aligned_sequence(
         accepted,
     })
 }
+
+/// Diagnostic motion support at multiple baselines on a regular 4 Hz grid.
+/// Longer frame differences can be less sensitive to sampling-phase errors
+/// than consecutive differences. Overlapping differences are not independent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotionLag {
+    pub lag_samples: usize,
+    pub checks: Vec<MotionCheck>,
+}
+
+impl MotionLag {
+    pub fn agreeing(&self) -> usize {
+        self.checks.iter().filter(|check| check.accepted).count()
+    }
+
+    pub fn contradictory(&self) -> usize {
+        self.checks.iter().filter(|check| check.contradictory).count()
+    }
+}
+
+/// A separately reported research hypothesis, not a discovery verdict.
+/// Retain the strict sequence check and require stronger corroboration at
+/// both longer baselines before considering limited adjacent disagreement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MultiLagDiagnostic {
+    pub strict: SequenceCheck,
+    pub lags: Vec<MotionLag>,
+    pub corroborated: bool,
+}
+
+/// Compare all available 250, 500 and 1000 ms endpoint differences.
+/// The experimental flag requires at least 12 samples, every frame passing
+/// spatial verification, half of adjacent transitions agreeing, at most
+/// one third contradicting, and at least three quarters agreement at each
+/// longer baseline. These uncalibrated gates must not replace the strict
+/// discovery verdict until natural-video positive and negative validation.
+pub fn diagnose_motion_lags(
+    pairs: &[AlignedPair<'_>],
+    model: Similarity,
+) -> io::Result<MultiLagDiagnostic> {
+    let strict = verify_aligned_sequence(pairs, model)?;
+    for adjacent in pairs.windows(2) {
+        let dl = adjacent[1].left_seconds - adjacent[0].left_seconds;
+        let dr = adjacent[1].right_seconds - adjacent[0].right_seconds;
+        if (dl - 0.25).abs() > 0.001 || (dr - 0.25).abs() > 0.001 {
+            return Err(io::Error::other("motion lag diagnostics require a 4 Hz grid"));
+        }
+    }
+    let mut lags = vec![MotionLag {
+        lag_samples: 1,
+        checks: strict.transitions.clone(),
+    }];
+    for lag in [2, 4] {
+        let checks = pairs
+            .iter()
+            .zip(pairs.iter().skip(lag))
+            .map(|(a, b)| verify_motion(a.left, b.left, a.right, b.right, model))
+            .collect::<io::Result<Vec<_>>>()?;
+        lags.push(MotionLag {
+            lag_samples: lag,
+            checks,
+        });
+    }
+    let corroborated = pairs.len() >= 12
+        && strict.frames.iter().all(|f| f.accepted)
+        && strict.agreeing_transitions * 2 >= strict.transitions.len()
+        && strict.contradictory_transitions * 3 <= strict.transitions.len()
+        && lags[1..]
+            .iter()
+            .all(|lag| lag.agreeing() * 4 >= lag.checks.len() * 3);
+    Ok(MultiLagDiagnostic {
+        strict,
+        lags,
+        corroborated,
+    })
+}

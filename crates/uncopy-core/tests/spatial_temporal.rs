@@ -5,7 +5,7 @@ use uncopy_core::spatial_features::{
     discovery::{
         TimedFrame, discover_paged_excerpts, discover_ranked_excerpts, discover_sampled_excerpts,
     },
-    temporal::{AlignedPair, verify_aligned_sequence},
+    temporal::{AlignedPair, diagnose_motion_lags, verify_aligned_sequence},
 };
 
 fn texture(seed: u32) -> SpatialFrame {
@@ -402,4 +402,49 @@ fn matching_local_motion_is_neutral_not_contradictory() {
     assert_eq!(check.agreeing_transitions, 3);
     assert_eq!(check.contradictory_transitions, 3);
     assert!(!check.accepted);
+}
+
+#[test]
+fn multi_lag_diagnostics_tolerate_isolated_sample_errors_not_unrelated_motion() {
+    let base = texture(100);
+    let changing = |seed| {
+        let noise = texture(seed);
+        let pixels = base
+            .pixels()
+            .iter()
+            .zip(noise.pixels())
+            .map(|(&a, &b)| (i32::from(a) + (i32::from(b) - 103) / 4) as u8)
+            .collect();
+        SpatialFrame::new(96, 96, pixels).unwrap()
+    };
+    let left: Vec<_> = (0..20).map(|i| changing(1000 + i * 99)).collect();
+    let exact = diagnose_motion_lags(&paired(&left, &left), IDENTITY).unwrap();
+    assert!(exact.strict.accepted);
+    assert!(exact.corroborated);
+    assert_eq!(
+        exact.lags.iter().map(|l| l.agreeing()).collect::<Vec<_>>(),
+        vec![19, 18, 16]
+    );
+    let mut jittered = left.clone();
+    jittered[8] = left[7].clone();
+    let diagnostic = diagnose_motion_lags(&paired(&left, &jittered), IDENTITY).unwrap();
+    assert!(!diagnostic.strict.accepted);
+    assert!(diagnostic.corroborated, "{diagnostic:?}");
+    let other: Vec<_> = (0..20).map(|i| changing(9000 + i * 99)).collect();
+    let negative = diagnose_motion_lags(&paired(&left, &other), IDENTITY).unwrap();
+    assert!(negative.strict.frames.iter().all(|f| f.accepted));
+    assert!(!negative.corroborated);
+    let frozen = vec![left[0].clone(); 20];
+    assert!(
+        !diagnose_motion_lags(&paired(&left, &frozen), IDENTITY)
+            .unwrap()
+            .corroborated
+    );
+    let mut wrong = left.clone();
+    wrong.rotate_left(1);
+    assert!(
+        !diagnose_motion_lags(&paired(&left, &wrong), IDENTITY)
+            .unwrap()
+            .corroborated
+    );
 }

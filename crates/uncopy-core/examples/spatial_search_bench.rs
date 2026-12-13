@@ -10,7 +10,9 @@ use uncopy_core::spatial_features::{
         ExcerptSearch, MAX_PAGED_TARGET_SAMPLES, TimedFrame, discover_paged_excerpts,
         discover_ranked_excerpts,
     },
-    temporal::{AlignedPair, MAX_ALIGNED_PAIRS, SequenceCheck, verify_aligned_sequence},
+    temporal::{
+        AlignedPair, MAX_ALIGNED_PAIRS, SequenceCheck, diagnose_motion_lags, verify_aligned_sequence,
+    },
 };
 
 fn load(path: &Path, start: f64, count: usize, size: usize) -> io::Result<Vec<SpatialFrame>> {
@@ -111,6 +113,43 @@ fn sequence_check(
     verify_aligned_sequence(&aligned, model)
 }
 
+fn print_motion_lags(
+    query: &[TimedFrame<'_>],
+    target: &[TimedFrame<'_>],
+    model: Similarity,
+) -> io::Result<()> {
+    let pairs: Vec<_> = query
+        .iter()
+        .zip(target)
+        .map(|(l, r)| AlignedPair {
+            left_seconds: l.seconds,
+            right_seconds: r.seconds,
+            left: l.frame,
+            right: r.frame,
+        })
+        .collect();
+    let result = diagnose_motion_lags(&pairs, model)?;
+    println!(
+        "  multi_lag_research_candidate={} strict_accepted={}",
+        result.corroborated, result.strict.accepted
+    );
+    for lag in &result.lags {
+        let correlations: Vec<_> = lag
+            .checks
+            .iter()
+            .map(|t| t.correlation.map(|c| (c * 1000.0).round() as i32))
+            .collect();
+        println!(
+            "  lag_ms={} agreeing={}/{} contradictory={} corr_x1000={correlations:?}",
+            lag.lag_samples * 250,
+            lag.agreeing(),
+            lag.checks.len(),
+            lag.contradictory()
+        );
+    }
+    Ok(())
+}
+
 fn print_sequence(label: &str, check: &SequenceCheck) {
     let frames = check.frames.iter().filter(|f| f.accepted).count();
     let informative = check.transitions.iter().filter(|t| t.informative).count();
@@ -202,6 +241,7 @@ fn diagnose(query: &[TimedFrame<'_>], target: &[TimedFrame<'_>]) -> io::Result<(
         "sequence_self_control",
         &sequence_check(query, query, identity)?,
     );
+    print_motion_lags(query, query, identity)?;
     let mut candidates: Vec<SequenceCandidate> = Vec::new();
     let mut checked = 0;
     let mut all_frames_pass = 0;
@@ -300,6 +340,11 @@ fn diagnose(query: &[TimedFrame<'_>], target: &[TimedFrame<'_>]) -> io::Result<(
             candidate.model.ty
         );
         print_sequence("sequence_check", &candidate.check);
+        print_motion_lags(
+            query,
+            &target[candidate.start..candidate.start + query.len()],
+            candidate.model,
+        )?;
     }
     Ok(())
 }
