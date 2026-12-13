@@ -1,7 +1,8 @@
 //! Persistent bounded posting shards. Not candidate or verification evidence.
+use super::super::storage::{directory, redirected};
 use super::{Index, KEY_COUNT, MAX_POSTINGS, SearchTimings, Shortlist, TargetPage, build};
 use std::{
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
@@ -13,6 +14,7 @@ const MAX_BYTES: usize = 8 + 32 + KEY_COUNT * (1 + 2 * (MAX_POSTINGS + 1)) + 32;
 /// Missing shards are built; corrupt shards are errors.
 pub struct PostingCache {
     dir: PathBuf,
+    max_bytes: Option<u64>,
 }
 
 fn invalid() -> io::Error {
@@ -106,10 +108,70 @@ fn write(path: &Path, key: blake3::Hash, pages: &[TargetPage], index: &Index) ->
     }
 }
 
+// Count all direct regular files, including unrecognized and damaged files.
+// A bounded writer refuses other entry types rather than claiming a quota
+// over storage it cannot account for.
+fn occupied(dir: &Path) -> io::Result<u64> {
+    let mut total = 0u64;
+    for entry in fs::read_dir(dir)? {
+        let metadata = fs::symlink_metadata(entry?.path())?;
+        if !metadata.is_file() || redirected(&metadata) {
+            return Err(io::Error::other("nonregular spatial posting cache entry"));
+        }
+        total = total.saturating_add(metadata.len());
+    }
+    Ok(total)
+}
+
+fn writer_lock(dir: &Path) -> io::Result<File> {
+    fs::create_dir_all(dir)?;
+    directory(dir)?;
+    let path = dir.join(".admission.lock");
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.is_file() || redirected(&meta) => {
+            return Err(io::Error::other("invalid posting admission lock"));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn account_hit(index: &Index, report: &mut Shortlist, timings: &mut SearchTimings) {
+    let stored = index.iter().map(Vec::len).sum();
+    report.peak_stored_postings = report.peak_stored_postings.max(stored);
+    report.suppressed_buckets += index
+        .iter()
+        .filter(|bucket| bucket.len() > MAX_POSTINGS)
+        .count();
+    timings.posting_cache_hits += 1;
+}
+
 impl PostingCache {
     pub fn open(root: &Path) -> Self {
         Self {
             dir: root.join("spatial-postings-v1"),
+            max_bytes: None,
+        }
+    }
+
+    /// Limit logical bytes of direct regular files in the posting namespace.
+    /// A miss that would exceed this cap is built in memory but not stored.
+    /// Existing entries remain readable; no files are evicted. Cooperating
+    /// writers use the same lock, but older clients and external changes
+    /// are outside the guarantee. All writers must use the same cap.
+    pub fn bounded(root: &Path, max_bytes: u64) -> Self {
+        Self {
+            max_bytes: Some(max_bytes),
+            ..Self::open(root)
         }
     }
 
@@ -121,24 +183,37 @@ impl PostingCache {
     ) -> io::Result<Index> {
         let key = key(pages);
         let path = self.dir.join(format!("{}.ucpi", key.to_hex()));
+        directory(&self.dir)?;
         match read(&path, key, pages) {
             Ok(index) => {
-                let stored = index.iter().map(Vec::len).sum();
-                report.peak_stored_postings = report.peak_stored_postings.max(stored);
-                report.suppressed_buckets += index
-                    .iter()
-                    .filter(|bucket| bucket.len() > MAX_POSTINGS)
-                    .count();
-                timings.posting_cache_hits += 1;
-                Ok(index)
+                account_hit(&index, report, timings);
+                return Ok(index);
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let index = build(pages, report);
-                write(&path, key, pages, &index)?;
-                timings.posting_cache_misses += 1;
-                Ok(index)
-            }
-            Err(error) => Err(error),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
+        // Serialize publication (including unbounded writers). Recheck
+        // after acquiring the lock: another process may have published it.
+        let _lock = writer_lock(&self.dir)?;
+        match read(&path, key, pages) {
+            Ok(index) => {
+                account_hit(&index, report, timings);
+                return Ok(index);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let index = build(pages, report);
+        timings.posting_cache_misses += 1;
+        let size = (8 + 32 + KEY_COUNT + 32 + 2 * index.iter().map(Vec::len).sum::<usize>()) as u64;
+        if let Some(cap) = self.max_bytes
+            && occupied(&self.dir)?.saturating_add(size) > cap
+        {
+            timings.posting_cache_skipped += 1;
+            return Ok(index);
+        }
+        write(&path, key, pages, &index)?;
+        timings.posting_cache_writes += 1;
+        Ok(index)
     }
 }

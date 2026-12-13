@@ -33,7 +33,7 @@ pub struct Usage {
     pub other_entries: u64,
 }
 
-fn redirected(metadata: &Metadata) -> bool {
+pub(super) fn redirected(metadata: &Metadata) -> bool {
     if metadata.file_type().is_symlink() {
         return true;
     }
@@ -48,7 +48,7 @@ fn redirected(metadata: &Metadata) -> bool {
     false
 }
 
-fn directory(path: &Path) -> io::Result<bool> {
+pub(super) fn directory(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() && !redirected(&meta) => Ok(true),
         Ok(_) => Err(io::Error::other("expected real spatial cache directory")),

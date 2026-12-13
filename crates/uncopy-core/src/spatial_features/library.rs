@@ -68,6 +68,8 @@ pub struct SearchTimings {
     pub retrieval: Duration,
     pub posting_cache_hits: usize,
     pub posting_cache_misses: usize,
+    pub posting_cache_writes: usize,
+    pub posting_cache_skipped: usize,
 }
 
 fn rotate(bits: u64) -> u64 {

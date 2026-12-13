@@ -133,3 +133,18 @@ latest-head validation are still required. Storage accounting now reads
 headers outside measured search intervals and may affect later OS file-cache
 warmth. Retrieval loads at most one shard plus one lookahead page; index
 reuse does not eliminate compact page reads.
+
+## Capacity admission and measured scaling
+
+The [1,024-file benchmark checkpoint](https://github.com/uberfap/uncopy/actions/runs/49139821010/artifacts/16686757550) passed on `c8cb29d`, along with all six CI workflows. The following 20-sample query runs compare uncached builds to warm posting loads:
+
+| Files | Uncached search | Warm search | Sketch bytes | Posting bytes | Peak process KiB |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 6.455 ms | 5.902 ms | 407878 | 566874 | 5456 |
+| 128 | 27.489 ms | 24.467 ms | 1632038 | 2268284 | 5548 |
+| 512 | 126.899 ms | 116.940 ms | 6529132 | 9073960 | 5460 |
+| 1024 | 310.402 ms | 288.501 ms | 13062304 | 18152006 | 5856 |
+
+All cached and uncached reports matched, retaining both planted offsets at each size and query length. The 1024-file first cached pass (5-sample query) took 681.447 ms versus 315.278 ms uncached. The speed/space tradeoff does not justify unconditional persistence. These are small synthetic sketch pages, not full media-library memory or throughput measurements.
+
+`PostingCache::bounded(root, max_bytes)` admits new shards only when their exact serialized length plus all direct regular file lengths in the posting namespace fits the caller's cap. On a capacity miss it builds the same index in memory, reports a skipped publication and continues matching. Hits remain readable above the cap. No eviction, source writes or cache repair occur. All new writers coordinate with a persistent zero-length advisory lock file, rechecking after acquiring it. This is a cooperative logical-byte limit for posting files only, not a filesystem-wide quota: older/uncooperative writers, external mutations and distinct cap configurations are excluded. Capacity scans are linear in namespace entries per missing shard, a deliberate conservative tradeoff. Unrecognized regular files count toward the cap; nonregular entries cause an error rather than traversal.
