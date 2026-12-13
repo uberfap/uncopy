@@ -4,6 +4,33 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.0-alpha.5 — Unreleased
+
+Candidate version on the experimental branch. Not a published release.
+
+### Experimental acoustic matching
+
+- Add opt-in spectral-landmark acoustic interval retrieval, bounded candidate voting and offset verification, with independent acoustic evidence and persistent cache support.
+- Measure short, noisy, interrupted and re-encoded audio against generated positive and negative controls. Shared audio alone is not evidence of shared footage or track equality.
+- Associate independent audio and video reports using explicit stream origins where available.
+
+### Experimental visual matching
+
+- Add independent photometric, reverse-playback, fixed-angle center rotation and local-region search passes.
+- Extend cropped and padded footage discovery, including joint crop/playback-rate experiments.
+- Discover translated overlaps and fixed half-size and three-quarter-size insets, with RGB and temporal motion corroboration.
+- Bound local target indexes in shards while retaining eligibility for cross-shard comparisons. Prioritize rare descriptors and target diversity, isolate incompatible patch scales, and screen weak candidates before expensive geometric refinement.
+- Add integral RGB sums, deterministic hash-based hypothesis accumulation and detailed local retrieval workload/timing diagnostics.
+- Keep the new visual passes opt-in and separate from ordinary evidence, timeline reconstruction and desktop review.
+
+### Validation and known limitations
+
+- Generated transformation matrices, multi-shard tests, mixed-library stress fixtures and worker-count parity checks cover the new passes.
+- The 18- and 22-file mixed-library controls retained all 12 intended relationships. The 50-file run retained 10 of 12, with two shifted-inset misses also present in the prior experimental baseline. Ordinary evidence was unchanged in these comparisons.
+- At the measured intermediate optimization revision, local-stage elapsed time fell by roughly 25–30% across the three small synthetic libraries. Natural-footage accuracy and large-library throughput remain unestablished.
+- Repetitive descriptors, bounded admission, unsupported spatial transformations and incomplete content/track coverage remain limitations. Missing matches are inconclusive; matches do not authorize file deletion.
+- Final release acceptance requires a green exact candidate revision, package verification, review of evidence/schema compatibility, and documented outstanding experimental limitations. Registry publication is a separate verified step.
+
 ## 0.6.0-alpha.4 — 2026-12-12
 
 - Validate evidence, detail and log destinations before visual scans; preserve create-new protection at export.

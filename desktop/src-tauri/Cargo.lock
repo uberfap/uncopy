@@ -3972,7 +3972,7 @@ dependencies = [
 
 [[package]]
 name = "uncopy-core"
-version = "0.6.0-alpha.4"
+version = "0.6.0-alpha.5"
 dependencies = [
  "blake3",
  "tempfile",
@@ -3981,7 +3981,7 @@ dependencies = [
 
 [[package]]
 name = "uncopy-desktop"
-version = "0.6.0-alpha.4"
+version = "0.6.0-alpha.5"
 dependencies = [
  "blake3",
  "rfd",
@@ -3997,7 +3997,7 @@ dependencies = [
 
 [[package]]
 name = "uncopy-review"
-version = "0.6.0-alpha.4"
+version = "0.6.0-alpha.5"
 dependencies = [
  "serde",
  "serde_json",
