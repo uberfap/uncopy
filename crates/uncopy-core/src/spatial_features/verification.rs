@@ -163,8 +163,7 @@ impl Moments {
             return false;
         }
         let n = self.n as f64;
-        self.xx - self.x * self.x / n >= 16.0 * n
-            || self.yy - self.y * self.y / n >= 16.0 * n
+        self.xx - self.x * self.x / n >= 16.0 * n || self.yy - self.y * self.y / n >= 16.0 * n
     }
 }
 
@@ -217,11 +216,7 @@ pub(super) fn verify_motion(
         for x in (1..s0.width().saturating_sub(1)).step_by(2) {
             sampled += 1;
             let (u, v) = mapping.map(x as f64, y as f64);
-            if u < 1.0
-                || v < 1.0
-                || u > t0.width() as f64 - 2.0
-                || v > t0.height() as f64 - 2.0
-            {
+            if u < 1.0 || v < 1.0 || u > t0.width() as f64 - 2.0 || v > t0.height() as f64 - 2.0 {
                 continue;
             }
             let (Some(a), Some(b)) = (bilinear(t0, u, v), bilinear(t1, u, v)) else {

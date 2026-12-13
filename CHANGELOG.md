@@ -14,6 +14,8 @@ Research branch for a dedicated higher-resolution spatial feature engine.
 
 - Add gradient-oriented patch extraction and distributed pixel-domain geometry verification, plus an automatic upright-first, gradient-oriented fallback. Generated raster cascade: 72/72 correct positive fits; MPEG-4 constant-frame codec experiment: 67/72; no incorrect accepted fits or unrelated proposals among nine negative controls per experiment. The five codec misses are combined transforms. No temporal or library-wide matching is implemented.
 
+- Add fixed-geometry verification across caller-aligned sequences, requiring distributed spatially consistent frame changes and rejecting frozen or contradictory transitions. This is a bounded normal-rate sample corroboration API, not automatic interval discovery. Add generated moving-raster and encoded-sequence controls.
+
 ## 0.6.0-alpha.5 — 2026-12-13
 
 Experimental discovery prerelease. The independent acoustic and transformed-visual passes are opt-in.

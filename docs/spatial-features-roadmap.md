@@ -145,3 +145,23 @@ The new CSV gate requires all raster and all previously recovered codec
 cases, rejecting incorrect accepted fits and new misses; the five known
 codec misses remain explicit exceptions. Natural-media validation,
 independent timestamps, temporal aggregation, and indexing remain open.
+
+## Aligned-sequence corroboration checkpoint
+
+`verify_aligned_sequence` takes 5–32 caller-aligned frame pairs and one
+fixed similarity proposal. Times must be monotonic, nonnegative, finite,
+with at most one second between samples, at least one second sampled span,
+and left-to-right offset drift no more than 125 ms. Dimensions must stay
+constant on each side. Each sampled pair must pass pixel verification.
+For adjacent pairs, compare luminance changes at the same mapped grid
+positions. Require distributed informative agreement on at least two
+transitions and half of all transitions, without contradictory informative
+changes. One-sided motion counts as informative, not as missing evidence.
+Frozen sequences cannot establish temporal support. These are conservative
+experimental criteria; localized or slow motion may be rejected.
+
+This API does not find the matching time offset, decode measured PTS,
+interpolate missing observations or establish contiguous interval coverage.
+The encoded control uses independently encoded changing synthetic frames,
+known geometry, and scheduled seek positions; it does not prove PTS accuracy.
+No ordinary matching or existing cache behavior changes.
