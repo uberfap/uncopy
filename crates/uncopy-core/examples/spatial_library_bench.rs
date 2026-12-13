@@ -1,4 +1,7 @@
-//! Generated page-stream stress test. Scheduled candidates only.
+//! Generated page-stream stress test. Pass --native for encoded verification.
+#[path = "spatial_library_bench/native.rs"]
+mod native;
+
 use std::{io, path::Path, time::Instant};
 use uncopy_core::spatial_features::{
     SpatialFrame,
@@ -16,7 +19,12 @@ fn texture(mut seed: u32) -> SpatialFrame {
     SpatialFrame::new(64, 64, pixels).unwrap()
 }
 
-fn materialize(root: &Path, query: &[SpatialFrame], seed: u32) -> io::Result<Vec<(u64, PageKey)>> {
+fn materialize(
+    root: &Path,
+    query: &[SpatialFrame],
+    seed: u32,
+    encoded: bool,
+) -> io::Result<Vec<(u64, PageKey)>> {
     let mut keys = Vec::new();
     for file in 0..32u32 {
         let count = if file == 1 { 480 } else { 96 };
@@ -42,6 +50,9 @@ fn materialize(root: &Path, query: &[SpatialFrame], seed: u32) -> io::Result<Vec
             }
             _ => {}
         }
+        if encoded {
+            frames = native::round_trip(root, u64::from(file), &frames)?;
+        }
         let mut start = 0;
         while start + query.len() <= frames.len() {
             let end = frames.len().min(start + 256);
@@ -55,6 +66,9 @@ fn materialize(root: &Path, query: &[SpatialFrame], seed: u32) -> io::Result<Vec
 }
 
 fn main() -> io::Result<()> {
+    if std::env::args_os().nth(1).is_some_and(|s| s == "--native") {
+        return native::run();
+    }
     println!(
         "seed,files,pages,shard_pages,workers,shards,eligible,supported,per_file_omitted,global_omitted,suppressed_buckets,peak_postings,retained,known_retained,prepare_us,index_us,vote_us,search_wall_us"
     );
@@ -64,7 +78,7 @@ fn main() -> io::Result<()> {
         let frames: Vec<_> = (0..20).map(|i| texture(seed + i)).collect();
         let query = SketchPage::extract(0.0, &frames)?;
         let started = Instant::now();
-        let keys = materialize(root, &frames, seed)?;
+        let keys = materialize(root, &frames, seed, false)?;
         let prepare = started.elapsed();
         for shard_pages in [2, 8] {
             let mut reference = None;
