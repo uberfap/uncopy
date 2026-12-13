@@ -143,3 +143,24 @@ review partition, native timestamp assignments and stream references.
 This standalone consumer does not read media or establish source freshness,
 match correctness or completeness. It accepts older schema-1 reports
 without the additive review partition and rejects unsupported versions.
+
+## Experimental CUDA thumbnail profile
+
+`--hwaccel cuda-thumbnail` requests CUDA hardware surfaces, Lanczos
+`scale_cuda` to 64×64 NV12, then `hwdownload` before the existing timestamp
+selection and RGB conversion. It transfers all decoded frames at thumbnail
+size, not full resolution. The software and ordinary `cuda` profiles are
+unchanged. This is a separate cache identity and resampling profile, not
+bitwise evidence parity. Requires a compatible NVIDIA driver, codec and
+FFmpeg build with `scale_cuda`. Unsupported hardware, pixel formats or
+rotation/filter chains may fail; there is no silent substitution of a
+software fingerprint into this namespace. Inspect issues and partial inputs.
+`--scale-first` has no effect on its filters; omit it when benchmarking.
+The profile does not accelerate spatial native verification or audio.
+
+Use `python tools/decoder_benchmark.py --uncopy EXE --output-dir RESULTS
+--jobs 4 --warm a.mp4 b.mp4` after other scans stop. Each combination uses a
+fresh cache and records timings, issues, original reports and exact evidence
+comparisons. Provide a small labeled positive/negative subset, not an entire
+library. A different evidence result needs review; do not promote this profile
+on speed alone. GPU execution cannot be validated on the standard CI runners.

@@ -59,6 +59,10 @@ Prospective integration milestone. Existing matching commands and evidence forma
   use `--all-alignments` for the full listing. Add independent Python
   validation of unified pair report references and accounting.
 
+- Add isolated experimental CUDA thumbnail decoding (`--hwaccel cuda-thumbnail`)
+  and a local decoder-profile benchmark harness. GPU resampling parity and
+  throughput require real hardware measurements before promotion.
+
 ## 0.6.0-alpha.9 — 2026-12-13
 
 Experimental geometric proposal and transformed-excerpt recall research.
