@@ -631,3 +631,30 @@ union selection and global proposal rank. These fixed hypotheses
 do not cover arbitrary translations, reflections or affine changes.
 A generated centered-crop/quarter-turn rank test is included.
 Natural-media retrieval recovery remains to be demonstrated.
+
+### Natural hybrid discovery success and scheduled batch experiment
+
+The natural centered-crop search over 5000 scheduled samples recovered
+the expected occurrence at 579.005 s under the hybrid profile. The
+scheduled 579 s offset was 82nd in descriptor ranking and 8th in coarse
+ranking, 4th globally among spatial proposals; strict native verification
+passed 19/19 motion checks with zero contradictions. All other 15
+shortlisted proposals were rejected. Retrieval time was 4.252 s, versus
+4.149 s descriptor-only; selected offsets increased from 676 to 1264.
+This is one natural positive case, not calibrated recall or specificity.
+Decode took 65.605 s and refinement 10.631 s.
+
+Append `--batch-size 256 --compare-batches` to spatial_discover_refine
+to test longer scheduled FFmpeg batches against the default 64-frame
+batches on the same files and search domain. Report separate decode
+times, raster equality and differing sample indices, plus retained
+proposal equality and starts if rasters differ. Continue the audited
+search and native refinement using the requested batch size. The
+reference path is decoded in the same process, not reused from disk.
+A 5000-frame target needs 20 rather than 79 scheduled subprocesses;
+this does not guarantee a corresponding speedup. FFmpeg sampling can
+differ across seek boundaries, and a longer subprocess can exceed the
+existing 30-second timeout. Strict verification, default batch limit,
+native decoder and production caches remain unchanged. The generated
+4 Hz fixture tests exact seam parity and rejection of over-budget or
+incomplete batches. No assumption of natural-media parity is made.

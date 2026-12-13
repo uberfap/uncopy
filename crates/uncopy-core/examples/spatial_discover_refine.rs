@@ -131,30 +131,60 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let started = Instant::now();
         let reference_left = load(query, qs, qc, size, MAX_SPATIAL_BATCH)?;
         let reference_right = load(target, ts, tc, size, MAX_SPATIAL_BATCH)?;
-        println!("reference_decode_seconds={:.6}", started.elapsed().as_secs_f64());
+        println!(
+            "reference_decode_seconds={:.6}",
+            started.elapsed().as_secs_f64()
+        );
         let different = |a: &[SpatialFrame], b: &[SpatialFrame]| {
-            a.iter().zip(b).enumerate().filter_map(|(i, (x, y))| {
-                (x.width() != y.width() || x.height() != y.height() || x.pixels() != y.pixels()).then_some(i)
-            }).collect::<Vec<_>>()
+            a.iter()
+                .zip(b)
+                .enumerate()
+                .filter_map(|(i, (x, y))| {
+                    (x.width() != y.width() || x.height() != y.height() || x.pixels() != y.pixels())
+                        .then_some(i)
+                })
+                .collect::<Vec<_>>()
         };
         let q_diff = different(&left, &reference_left);
         let t_diff = different(&right, &reference_right);
-        println!("batch_raster_parity={} query_different={} target_different={} first_target_differences={:?}",
-            q_diff.is_empty() && t_diff.is_empty(), q_diff.len(), t_diff.len(), &t_diff[..t_diff.len().min(20)]);
+        println!(
+            "batch_raster_parity={} query_different={} target_different={} first_target_differences={:?}",
+            q_diff.is_empty() && t_diff.is_empty(),
+            q_diff.len(),
+            t_diff.len(),
+            &t_diff[..t_diff.len().min(20)]
+        );
         if !q_diff.is_empty() || !t_diff.is_empty() {
             let started = Instant::now();
             let reference = propose_sampled_offsets_with_profile(
                 &timed(&reference_left, qs),
                 &timed(&reference_right, ts),
-                per_page, limit, profile,
+                per_page,
+                limit,
+                profile,
             )?;
             let candidate = propose_sampled_offsets_with_profile(
-                &timed(&left, qs), &timed(&right, ts), per_page, limit, profile,
+                &timed(&left, qs),
+                &timed(&right, ts),
+                per_page,
+                limit,
+                profile,
             )?;
-            println!("batch_proposal_comparison_seconds={:.6} batch_proposal_parity={} reference_starts={:?} candidate_starts={:?}",
-                started.elapsed().as_secs_f64(), reference.proposals == candidate.proposals,
-                reference.proposals.iter().map(|p| p.target_start_index).collect::<Vec<_>>(),
-                candidate.proposals.iter().map(|p| p.target_start_index).collect::<Vec<_>>());
+            println!(
+                "batch_proposal_comparison_seconds={:.6} batch_proposal_parity={} reference_starts={:?} candidate_starts={:?}",
+                started.elapsed().as_secs_f64(),
+                reference.proposals == candidate.proposals,
+                reference
+                    .proposals
+                    .iter()
+                    .map(|p| p.target_start_index)
+                    .collect::<Vec<_>>(),
+                candidate
+                    .proposals
+                    .iter()
+                    .map(|p| p.target_start_index)
+                    .collect::<Vec<_>>()
+            );
         } else {
             println!("batch_proposal_parity=true (identical raster inputs)");
         }
