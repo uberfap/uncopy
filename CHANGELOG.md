@@ -4,6 +4,30 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.0-alpha.9 — Unreleased
+
+Experimental geometric proposal and transformed-excerpt recall research.
+Ordinary CLI matching and accepted evidence formats remain unchanged.
+
+- Add an experimental bounded dense raster registration proposal search,
+  with optional native fallback after descriptor-based refinement fails.
+  The existing strict native alignment, pixel and motion checks remain.
+- Add a separate experimental multi-anchor descriptor geometry estimator
+  and fallback, requiring distributed spatial support across observations.
+- Add an optional full-sequence compact-sketch shortlist that ranks eligible
+  offsets before candidate truncation, independent of posting votes.
+- In a three-seed encoded raster benchmark, the baseline and dense proposals
+  together recover 70/72 intended geometries (baseline 67/72), with no
+  incorrect accepted dense fit. In an expanded generated video suite,
+  sequence retrieval plus dense fallback retains 14/14 known excerpt
+  starts and strictly verifies 12/14 (baseline 11/14 and 7/14). All six
+  negative controls reject. Heavy combined transforms still fail strict
+  verification; pooled descriptors add no recovery on these fixtures.
+  See [measured limitations](docs/spatial-geometry-roadmap.md).
+- This is the final alpha; subsequent development targets the
+  [beta milestones](docs/beta-readiness.md) without promoting experimental
+  matchers to production defaults prematurely.
+
 ## 0.6.0-alpha.8 — 2026-12-13
 
 Experimental persistent spatial source inventory and reusable retrieval research.

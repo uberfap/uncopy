@@ -7,7 +7,7 @@ use std::{
 use uncopy_core::spatial_features::{
     cache::ScheduledWindow,
     inventory::SpatialInventory,
-    library::{Candidate, Limits, PostingCache, TargetPage, shortlist_fixed},
+    library::{Candidate, Limits, PostingCache, TargetPage, shortlist_fixed, shortlist_sequence},
     library_verification::{NativeQuery, Outcome, VerificationLimits},
     sketches::SketchPage,
 };
@@ -37,10 +37,14 @@ fn describe(candidate: &Candidate, result: Outcome) -> String {
     let verdict = window.verdict();
     let report = window.refinement;
     let summary = format!(
-        "{prefix} {verdict:?} decoded={} tested_models={} passing_models={}",
+        "{prefix} {verdict:?} decoded={} tested_models={} passing_models={} dense_anchor_pairs={} dense_models={} pooled_proposals={} pooled_models={}",
         window.target_times.len(),
         report.tested_models,
-        report.strict_passing_models
+        report.strict_passing_models,
+        report.dense_anchor_pairs,
+        report.dense_tested_models,
+        report.pooled_proposals,
+        report.pooled_tested_models
     );
     let Some(hit) = report.best else {
         return summary;
@@ -134,8 +138,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(env::VarError::NotPresent) => PostingCache::open(root),
         Err(error) => return Err(error.into()),
     };
-    let (mut list, times) = shortlist_fixed(&query, pages, limits, Some(&cache))?;
-    list.prioritize(&query, |key| SketchPage::load(root, key))?;
+    let sequence = env::var_os("UNCOPY_SPATIAL_SEQUENCE").is_some_and(|v| v == "1");
+    let (mut list, times) = if sequence {
+        shortlist_sequence(&query, pages, limits)?
+    } else {
+        shortlist_fixed(&query, pages, limits, Some(&cache))?
+    };
+    if !sequence {
+        list.prioritize(&query, |key| SketchPage::load(root, key))?;
+    }
     let retrieval = started.elapsed();
     let native = NativeQuery::decode(&q.path, &query, size)?;
     let mut lines = Vec::new();
@@ -143,12 +154,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         attempts,
         target_frames: 256,
     };
-    let stats = native.verify(
-        &list,
-        budget,
-        |file| Ok(inputs[file as usize].path.clone()),
-        |c, outcome| lines.push(describe(c, outcome)),
-    )?;
+    let dense = env::var_os("UNCOPY_SPATIAL_DENSE").is_some_and(|v| v == "1");
+    let pool = env::var_os("UNCOPY_SPATIAL_POOL").is_some_and(|v| v == "1");
+    if dense && pool {
+        return Err("select only one experimental geometry fallback".into());
+    }
+    let stats = if dense {
+        native.verify_with_dense(
+            &list,
+            budget,
+            |file| Ok(inputs[file as usize].path.clone()),
+            |c, outcome| lines.push(describe(c, outcome)),
+        )?
+    } else if pool {
+        native.verify_with_pool(
+            &list,
+            budget,
+            |file| Ok(inputs[file as usize].path.clone()),
+            |c, outcome| lines.push(describe(c, outcome)),
+        )?
+    } else {
+        native.verify(
+            &list,
+            budget,
+            |file| Ok(inputs[file as usize].path.clone()),
+            |c, outcome| lines.push(describe(c, outcome)),
+        )?
+    };
     // Do not emit positive evidence if the input inventory changed.
     for (input, digest) in inputs.iter().zip(digests) {
         digest.revalidate(&input.path)?;

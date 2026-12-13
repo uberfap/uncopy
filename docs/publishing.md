@@ -156,3 +156,13 @@ CLI version, help and exact-duplicate scan checks. Public installation
 examples now use alpha.8. Persistent spatial inventory, compact-only
 preparation and bounded index reuse remain experimental Rust APIs and
 repository research examples, not production CLI defaults.
+
+## Final alpha and beta transition
+
+The project owner has designated 0.6.0-alpha.9 as the final alpha. Do not
+create alpha.10 or further alpha releases. After alpha.9 is published and
+its fresh registry installation is confirmed, continue work on development
+branches targeting 0.6.0-beta.1 (prospective version only). Publish beta
+only after the readiness gates in [beta-readiness.md](beta-readiness.md)
+are satisfied. Continue frequent focused commits and CI; a development
+checkpoint does not require a published crate version.

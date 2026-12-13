@@ -3,6 +3,7 @@
 pub mod cache;
 pub mod comparison;
 pub mod correspondence;
+pub mod dense_geometry;
 pub mod discovery;
 pub mod inventory;
 pub mod library;

@@ -161,6 +161,7 @@ fn rank(a: &Candidate, b: &Candidate) -> Ordering {
     let score = |c: &Candidate| c.descriptor_score.max(48 * c.coarse_score);
     a.file_rank
         .cmp(&b.file_rank)
+        .then_with(|| b.consistency_score.cmp(&a.consistency_score))
         .then_with(|| score(b).cmp(&score(a)))
         .then_with(|| a.file.cmp(&b.file))
         .then_with(|| a.target_seconds.total_cmp(&b.target_seconds))
@@ -179,13 +180,17 @@ fn admit(file: &mut Vec<Candidate>, report: &mut Shortlist, limit: usize) {
 fn search_shard(
     query: &SketchPage,
     pages: &[TargetPage],
-    layout: (&[usize], Option<&PostingCache>),
+    layout: (&[usize], Option<&PostingCache>, bool),
     limits: Limits,
     file: &mut Vec<Candidate>,
     report: &mut Shortlist,
     timings: &mut SearchTimings,
 ) -> io::Result<()> {
-    let (owned_starts, cache) = layout;
+    let (owned_starts, cache, sequence) = layout;
+    if sequence {
+        search_sequence_shard(query, pages, owned_starts, limits, file, report, timings);
+        return Ok(());
+    }
     let started = Instant::now();
     let index = match cache {
         Some(cache) => cache.get(pages, report, timings)?,
@@ -295,11 +300,25 @@ pub fn shortlist_incremental(
     shortlist_inner(query, targets, limits, Layout::Stable, cache)
 }
 
+/// Independent full-sequence retrieval profile over existing fixed compact
+/// pages. Compare every owned start, with consistent quarter turns and
+/// centered crop scales on either side. No posting index or anchor vote
+/// is required. Cost is linear in eligible starts and query length; use
+/// explicitly on bounded research libraries. Scores are not evidence.
+pub fn shortlist_sequence(
+    query: &SketchPage,
+    targets: impl IntoIterator<Item = io::Result<TargetPage>>,
+    limits: Limits,
+) -> io::Result<(Shortlist, SearchTimings)> {
+    shortlist_inner(query, targets, limits, Layout::Sequence, None)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Layout {
     Legacy,
     Fixed,
     Stable,
+    Sequence,
 }
 
 fn shortlist_inner(
@@ -376,7 +395,7 @@ fn shortlist_inner(
             search_shard(
                 query,
                 &pages,
-                (&owned, cache),
+                (&owned, cache, layout == Layout::Sequence),
                 limits,
                 &mut file,
                 &mut report,
@@ -391,7 +410,7 @@ fn shortlist_inner(
             search_shard(
                 query,
                 &pages,
-                (&owned, cache),
+                (&owned, cache, layout == Layout::Sequence),
                 limits,
                 &mut file,
                 &mut report,
@@ -405,7 +424,7 @@ fn shortlist_inner(
         search_shard(
             query,
             &pages,
-            (&owned, cache),
+            (&owned, cache, layout == Layout::Sequence),
             limits,
             &mut file,
             &mut report,
@@ -445,6 +464,72 @@ fn consistency(query: &[[u64; 4]], target: &[Sample]) -> i32 {
         }
     }
     best
+}
+
+// Score the complete query before truncating per-file candidates. Four
+// query crop scales reuse the same immutable sketches; no new cache format.
+fn search_sequence_shard(
+    query: &SketchPage,
+    pages: &[TargetPage],
+    owned: &[usize],
+    limits: Limits,
+    file: &mut Vec<Candidate>,
+    report: &mut Shortlist,
+    timings: &mut SearchTimings,
+) {
+    let started = Instant::now();
+    let rotations: Vec<Vec<[u64; 4]>> = (0..4)
+        .map(|scale| {
+            query
+                .samples
+                .iter()
+                .map(|s| {
+                    let a = s.coarse[scale];
+                    let b = rotate(a);
+                    let c = rotate(b);
+                    [a, b, c, rotate(c)]
+                })
+                .collect()
+        })
+        .collect();
+    let n = query.sample_count();
+    for (p, target) in pages.iter().enumerate() {
+        if file.first().is_some_and(|c| c.file != target.file) {
+            admit(file, report, limits.global);
+        }
+        report.eligible_starts += owned[p];
+        for start in 0..owned[p] {
+            let samples = &target.page.samples[start..start + n];
+            let score = rotations
+                .iter()
+                .map(|turns| consistency(turns, samples))
+                .max()
+                .unwrap_or(0);
+            // Positive agreement above chance is a retrieval cue only.
+            if score <= 0 {
+                continue;
+            }
+            report.supported_starts += 1;
+            let target_seconds = target.page.origin_seconds() + start as f64 * 0.25;
+            file.push(Candidate {
+                file: target.file,
+                page_key: target.page.key(),
+                page_start_index: start,
+                consistency_score: Some(score),
+                target_seconds,
+                approximate_offset_seconds: target_seconds - query.origin_seconds(),
+                descriptor_score: 0,
+                coarse_score: 0,
+                file_rank: 0,
+            });
+        }
+        file.sort_unstable_by(rank);
+        report.omitted_per_file += file.len().saturating_sub(limits.per_file);
+        file.truncate(limits.per_file);
+    }
+    report.shards += 1;
+    report.pages += pages.len();
+    timings.retrieval += started.elapsed();
 }
 
 impl Shortlist {
@@ -784,5 +869,40 @@ mod tests {
             (times.posting_cache_hits, times.posting_cache_misses),
             (3, 0)
         );
+    }
+
+    #[test]
+    fn sequence_ranking_recovers_planted_start_before_candidate_truncation() {
+        let frames: Vec<_> = (0..20).map(frame).collect();
+        let query = SketchPage::extract(0.0, &frames).unwrap();
+        let mut footage: Vec<_> = (100..164).map(frame).collect();
+        footage[32..52].clone_from_slice(&frames);
+        for i in [0, 10, 19] {
+            footage[i] = frames[i].clone();
+        }
+        let limits = Limits {
+            shard_pages: 1,
+            per_file: 1,
+            global: 1,
+            workers: 1,
+        };
+        let (report, times) = shortlist_sequence(&query, [target(1, 0, &footage)], limits).unwrap();
+        assert_eq!(report.eligible_starts, 45);
+        assert_eq!(report.candidates.len(), 1);
+        assert_eq!(report.candidates[0].target_seconds, 8.0);
+        assert!(report.candidates[0].consistency_score.unwrap() > 0);
+        assert_eq!(report.candidates[0].descriptor_score, 0);
+        assert_eq!(times.posting_cache_hits + times.posting_cache_misses, 0);
+        assert_eq!(report.peak_stored_postings, 0);
+        let (again, _) = shortlist_sequence(
+            &query,
+            [target(1, 0, &footage)],
+            Limits {
+                workers: 3,
+                ..limits
+            },
+        )
+        .unwrap();
+        assert_eq!(report, again);
     }
 }

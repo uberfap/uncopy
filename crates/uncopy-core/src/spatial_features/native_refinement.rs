@@ -1,7 +1,8 @@
 //! Bounded automatic geometry proposals for local native PTS refinement.
 use super::{
-    comparison::{FrameMatch, diagnose_frames},
+    comparison::{FrameMatch, diagnose_frames, propose_shared_frames},
     correspondence::Similarity,
+    dense_geometry::propose_dense,
     timestamps::{
         SimilarityRefinement, SimilarityRefinementReport, TimestampedFrame,
         refine_native_similarity,
@@ -24,7 +25,7 @@ const IDENTITY: Similarity = Similarity {
 pub struct AutoNativeMatch {
     pub model: Similarity,
     /// Original feature proposal, not necessarily the polished model.
-    /// None denotes the independent identity hypothesis.
+    /// None denotes identity or a fallback without a single feature anchor.
     pub anchor: Option<FrameMatch>,
     pub strict_passing_alignments: usize,
     pub refinement: SimilarityRefinement,
@@ -47,6 +48,12 @@ pub struct AutoNativeReport {
     pub strict_passing_models: usize,
     pub consensus_candidates: usize,
     pub polished_models: usize,
+    pub dense_anchor_pairs: usize,
+    pub dense_coarse_evaluations: usize,
+    pub dense_refinement_evaluations: usize,
+    pub dense_tested_models: usize,
+    pub pooled_proposals: usize,
+    pub pooled_tested_models: usize,
     pub models: Vec<ModelDiagnostic>,
     pub best: Option<AutoNativeMatch>,
 }
@@ -334,6 +341,144 @@ pub fn refine_native_auto(
     Ok(report)
 }
 
+/// Opt-in fallback after the original automatic refinement fails. Search
+/// at most one nearest native frame per query anchor, retain proposals
+/// corroborated by all three anchors, then run the unchanged strict native
+/// alignment and temporal checks. No independent direct-registration score
+/// can accept a video match. The original successful result is untouched.
+pub fn refine_native_auto_with_dense(
+    query: &[TimestampedFrame],
+    target: &[TimestampedFrame],
+    approximate_offset: f64,
+) -> io::Result<AutoNativeReport> {
+    let mut report = refine_native_auto(query, target, approximate_offset)?;
+    if report.best.is_some() {
+        return Ok(report);
+    }
+    let anchors = fallback_anchors(query, target, approximate_offset);
+    if anchors.is_empty() {
+        return Ok(report);
+    }
+    let mut models = Vec::new();
+    for (i, candidates) in &anchors {
+        let proposals = propose_dense(&query[*i].frame, &target[candidates[0]].frame);
+        report.dense_anchor_pairs += 1;
+        report.dense_coarse_evaluations += proposals.coarse_evaluations;
+        report.dense_refinement_evaluations += proposals.refinement_evaluations;
+        for proposal in proposals.proposals {
+            if let Some((score, pairs)) = anchor_consensus(query, target, &anchors, proposal.model)?
+            {
+                models.push((proposal.model, score, pairs));
+            }
+        }
+    }
+    models.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut tested = Vec::new();
+    let (width, height) = (query[0].frame.width(), query[0].frame.height());
+    for (model, score, pairs) in models {
+        if tested.len() >= POLISH_LIMIT {
+            break;
+        }
+        if tested
+            .iter()
+            .any(|&old| similar_model(old, model, width, height))
+        {
+            continue;
+        }
+        tested.push(model);
+        let model = polish_model(query, target, &pairs, model, score)?;
+        report.dense_tested_models += 1;
+        consider(&mut report, query, target, approximate_offset, model, None)?;
+    }
+    Ok(report)
+}
+
+fn fallback_anchors(
+    query: &[TimestampedFrame],
+    target: &[TimestampedFrame],
+    approximate_offset: f64,
+) -> Vec<(usize, Vec<usize>)> {
+    let mut anchors = Vec::new();
+    for index in [query.len() / 2, 0, query.len() - 1] {
+        let expected = query[index].seconds() + approximate_offset;
+        let mut candidates: Vec<_> = target
+            .iter()
+            .enumerate()
+            .filter_map(|(j, frame)| {
+                let error = (frame.seconds() - expected).abs();
+                (error <= 0.125).then_some((j, error))
+            })
+            .collect();
+        candidates.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        let selected: Vec<_> = candidates
+            .into_iter()
+            .take(ANCHOR_LIMIT)
+            .map(|(j, _)| j)
+            .collect();
+        if selected.is_empty() {
+            return Vec::new();
+        }
+        anchors.push((index, selected));
+    }
+    anchors
+}
+
+/// An independent alternative fallback that pools weak mutual descriptor
+/// matches at the three nearest anchor pairs. It requires a shared model
+/// and unchanged strict sequence verification. No dense registration search
+/// is performed, so its recovery and cost can be measured independently.
+pub fn refine_native_auto_with_pool(
+    query: &[TimestampedFrame],
+    target: &[TimestampedFrame],
+    approximate_offset: f64,
+) -> io::Result<AutoNativeReport> {
+    let mut report = refine_native_auto(query, target, approximate_offset)?;
+    if report.best.is_some() {
+        return Ok(report);
+    }
+    let anchors = fallback_anchors(query, target, approximate_offset);
+    if anchors.is_empty() {
+        return Ok(report);
+    }
+    let pairs: Vec<_> = anchors
+        .iter()
+        .map(|(i, candidates)| (&query[*i].frame, &target[candidates[0]].frame))
+        .collect();
+    if pairs.iter().any(|(left, right)| {
+        left.width() != pairs[0].0.width()
+            || left.height() != pairs[0].0.height()
+            || right.width() != pairs[0].1.width()
+            || right.height() != pairs[0].1.height()
+    }) {
+        return Ok(report);
+    }
+    let proposals = propose_shared_frames(&pairs)?;
+    report.pooled_proposals = proposals.len();
+    let mut models = Vec::new();
+    for (_, proposal) in proposals {
+        if let Some((score, pairs)) = anchor_consensus(query, target, &anchors, proposal.transform)?
+        {
+            models.push((proposal.transform, score, pairs));
+        }
+    }
+    models.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut tested = Vec::new();
+    let (width, height) = (query[0].frame.width(), query[0].frame.height());
+    for (model, score, pairs) in models {
+        if tested
+            .iter()
+            .any(|&old| similar_model(old, model, width, height))
+        {
+            continue;
+        }
+        tested.push(model);
+        let model = polish_model(query, target, &pairs, model, score)?;
+        report.pooled_tested_models += 1;
+        consider(&mut report, query, target, approximate_offset, model, None)?;
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,5 +560,43 @@ mod tests {
         assert!(result.best.is_some(), "{result:?}");
         let wrong = refine_native_similarity(&query, &target, 9.0, model).unwrap();
         assert!(wrong.best.is_none());
+    }
+
+    #[test]
+    fn fallback_preserves_successful_baseline_and_rejects_reversed_motion() {
+        let query: Vec<_> = (0..5)
+            .map(|i| timestamped(i * 250, smooth_texture(900 + i as u32 * 71)))
+            .collect();
+        let target: Vec<_> = query
+            .iter()
+            .map(|frame| timestamped(frame.pts + 2000, frame.frame.clone()))
+            .collect();
+        let baseline = refine_native_auto(&query, &target, 2.0).unwrap();
+        assert!(baseline.best.is_some());
+        assert_eq!(
+            baseline,
+            refine_native_auto_with_dense(&query, &target, 2.0).unwrap()
+        );
+        assert_eq!(
+            baseline,
+            refine_native_auto_with_pool(&query, &target, 2.0).unwrap()
+        );
+        let reversed: Vec<_> = target
+            .iter()
+            .zip(target.iter().rev())
+            .map(|(time, frame)| timestamped(time.pts, frame.frame.clone()))
+            .collect();
+        assert!(
+            refine_native_auto_with_dense(&query, &reversed, 2.0)
+                .unwrap()
+                .best
+                .is_none()
+        );
+        assert!(
+            refine_native_auto_with_pool(&query, &reversed, 2.0)
+                .unwrap()
+                .best
+                .is_none()
+        );
     }
 }
