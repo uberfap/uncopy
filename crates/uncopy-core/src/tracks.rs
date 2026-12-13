@@ -32,6 +32,9 @@ pub struct Stream {
     /// Reported stream duration, not container duration or decoded extent.
     pub duration_seconds: Option<f64>,
     pub attached_picture: bool,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u32>,
+    pub channel_layout: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -116,12 +119,29 @@ fn parse_stream(fields: &BTreeMap<&str, &str>) -> io::Result<Stream> {
         "1" => true,
         _ => return Err(invalid()),
     };
+    let optional_positive = |key| -> io::Result<Option<u32>> {
+        match fields.get(key).copied() {
+            None | Some("N/A" | "0") => Ok(None),
+            Some(value) => {
+                let n = value.parse::<u32>().map_err(|_| invalid())?;
+                Ok((n != 0).then_some(n))
+            }
+        }
+    };
+    let channel_layout = match fields.get("channel_layout").copied() {
+        None | Some("N/A" | "unknown") => None,
+        Some(value) if !value.is_empty() && value.len() <= 256 => Some(value.to_owned()),
+        _ => return Err(invalid()),
+    };
     Ok(Stream {
         index,
         kind,
         codec,
         duration_seconds,
         attached_picture,
+        sample_rate: optional_positive("sample_rate")?,
+        channels: optional_positive("channels")?,
+        channel_layout,
     })
 }
 
@@ -147,6 +167,7 @@ fn parse(bytes: &[u8]) -> io::Result<Vec<Stream>> {
                 if !matches!(
                     key,
                     "index" | "codec_type" | "codec_name" | "duration" | "DISPOSITION:attached_pic"
+                        | "sample_rate" | "channels" | "channel_layout"
                 ) || fields.insert(key, value).is_some()
                 {
                     return Err(invalid());
@@ -184,7 +205,7 @@ pub fn inspect(path: &Path) -> io::Result<Inventory> {
             "-protocol_whitelist",
             "file",
             "-show_entries",
-            "stream=index,codec_type,codec_name,duration:stream_disposition=attached_pic",
+            "stream=index,codec_type,codec_name,duration,sample_rate,channels,channel_layout:stream_disposition=attached_pic",
             "-of",
             "default",
         ])

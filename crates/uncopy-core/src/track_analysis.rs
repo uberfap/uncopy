@@ -87,6 +87,9 @@ mod tests {
             codec: None,
             duration_seconds: None,
             attached_picture,
+            sample_rate: None,
+            channels: None,
+            channel_layout: None,
         }
     }
 
