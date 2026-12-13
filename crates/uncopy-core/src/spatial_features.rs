@@ -5,6 +5,7 @@ pub mod comparison;
 pub mod correspondence;
 pub mod discovery;
 pub mod library;
+pub mod library_verification;
 pub mod native_refinement;
 mod retrieval;
 pub mod sketches;
@@ -230,13 +231,25 @@ pub fn decode_spatial_extended_batch(
 // FFmpeg emits a simple P5 header per raster. Delimit by validated raster
 // size, not by scanning for a magic byte pattern inside binary pixels.
 fn parse_pgm_batch(
+    bytes: &[u8],
+    count: usize,
+    long_edge: usize,
+) -> io::Result<Vec<SpatialFrame>> {
+    let frames = parse_pgm_window(bytes, count, long_edge)?;
+    if frames.len() != count {
+        return Err(io::Error::other("incomplete spatial PGM batch"));
+    }
+    Ok(frames)
+}
+
+fn parse_pgm_window(
     mut bytes: &[u8],
     count: usize,
     long_edge: usize,
 ) -> io::Result<Vec<SpatialFrame>> {
     let bad = || io::Error::other("invalid or incomplete spatial PGM batch");
     let mut frames = Vec::with_capacity(count);
-    for _ in 0..count {
+    while !bytes.is_empty() && frames.len() < count {
         let mut fields = bytes.splitn(4, |&b| b == b'\n');
         if fields.next() != Some(&b"P5"[..]) {
             return Err(bad());
@@ -267,7 +280,7 @@ fn parse_pgm_batch(
         frames.push(SpatialFrame::new(width, height, raster.to_vec())?);
         bytes = &pixels[len..];
     }
-    if !bytes.is_empty() {
+    if frames.is_empty() || !bytes.is_empty() {
         return Err(bad());
     }
     Ok(frames)

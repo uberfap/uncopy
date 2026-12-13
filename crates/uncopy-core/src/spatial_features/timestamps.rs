@@ -98,7 +98,7 @@ pub fn decode_timestamped_spatial_batch(
     count: usize,
     long_edge: usize,
 ) -> io::Result<Vec<TimestampedFrame>> {
-    decode_native(path, seek_seconds, count, long_edge, true)
+    decode_native(path, seek_seconds, count, long_edge, Sampling::Sparse)
 }
 
 /// Limit dense local refinement to 256 native frames per subprocess.
@@ -113,7 +113,24 @@ pub fn decode_dense_spatial_batch(
     count: usize,
     long_edge: usize,
 ) -> io::Result<Vec<TimestampedFrame>> {
-    decode_native(path, seek_seconds, count, long_edge, false)
+    decode_native(path, seek_seconds, count, long_edge, Sampling::Dense)
+}
+
+// Only the shortlist verifier accepts a shorter, fully framed target window.
+// Existing fixed-count native APIs still reject every short decode.
+pub(super) fn decode_target_window(
+    path: &Path,
+    seek: f64,
+    limit: usize,
+    size: usize,
+) -> io::Result<Vec<TimestampedFrame>> {
+    decode_native(path, seek, limit, size, Sampling::Window)
+}
+
+enum Sampling {
+    Sparse,
+    Dense,
+    Window,
 }
 
 fn decode_native(
@@ -121,8 +138,10 @@ fn decode_native(
     seek_seconds: f64,
     count: usize,
     long_edge: usize,
-    sparse: bool,
+    sampling: Sampling,
 ) -> io::Result<Vec<TimestampedFrame>> {
+    let sparse = matches!(sampling, Sampling::Sparse);
+    let window = matches!(sampling, Sampling::Window);
     let limit = if sparse {
         MAX_SPATIAL_BATCH
     } else {
@@ -142,6 +161,9 @@ fn decode_native(
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
+    }
+    if window {
+        command.arg("-xerror");
     }
     let seek = format!("{seek_seconds:.6}");
     let count_arg = count.to_string();
@@ -202,7 +224,11 @@ fn decode_native(
             tail.into_iter().rev().collect::<Vec<_>>().join("\n")
         )));
     }
-    let frames = parse_pgm_batch(&output.stdout, count, long_edge)?;
+    let frames = if window {
+        super::parse_pgm_window(&output.stdout, count, long_edge)?
+    } else {
+        parse_pgm_batch(&output.stdout, count, long_edge)?
+    };
     parse_timestamps(&output.stderr, frames)
 }
 

@@ -1,5 +1,5 @@
 //! Streaming shortlist of scheduled offsets. These cues cannot accept a match.
-use super::sketches::{Sample, SketchPage};
+use super::sketches::{PageKey, Sample, SketchPage};
 use std::{
     cmp::Ordering,
     collections::BTreeSet,
@@ -43,6 +43,7 @@ pub struct Candidate {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Shortlist {
+    pub query_key: Option<PageKey>,
     pub candidates: Vec<Candidate>,
     pub shards: usize,
     pub pages: usize,
@@ -255,7 +256,10 @@ pub fn shortlist(
     {
         return Err(io::Error::other("invalid spatial shortlist limits"));
     }
-    let mut report = Shortlist::default();
+    let mut report = Shortlist {
+        query_key: Some(query.key()),
+        ..Default::default()
+    };
     let mut timings = SearchTimings::default();
     let mut file = Vec::new();
     let mut pages = Vec::new();
