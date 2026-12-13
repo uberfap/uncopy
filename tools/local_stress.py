@@ -169,17 +169,36 @@ def evaluate(report, required, ancestry):
 
 
 def scan(exe, media, dest, required, ancestry, jobs):
+    roots = [media] if isinstance(media, Path) else media
     start = time.monotonic()
     result = subprocess.run(
         [str(exe), "find-excerpts", "--sampling", "dense", "--local-search",
          "--no-progress", "--summary", "--jobs", str(jobs), "--json-report",
-         str(dest), str(media)], capture_output=True, timeout=600)
+         str(dest), *map(str, roots)], capture_output=True, timeout=600)
     if result.returncode:
         raise RuntimeError(result.stderr.decode(errors="replace")[-4000:])
     report = json.loads(dest.read_text(encoding="utf-8"))
     row = evaluate(report, required, ancestry)
     row["wall_seconds"] = time.monotonic() - start
     return row, report["matches"], report["local"]["matches"]
+
+
+def diagnose_misses(exe, media, root, required, ancestry, row, jobs, label):
+    results = []
+    for i, pair in enumerate(row["missed_pairs"]):
+        source, target = pair
+        single = {tuple(pair): required[tuple(pair)]}
+        pair_ancestry = {name: ancestry[name] for name in pair}
+        isolated, _, _ = scan(
+            exe, [media / source, media / target],
+            root / f"isolated-{label}-{i}.json", single, pair_ancestry, jobs)
+        results.append({
+            "pair": pair,
+            "recovered_in_isolation": isolated["aligned_pairs"] == 1,
+            "isolated_candidates": isolated["candidate_details"],
+            "isolated_diagnostics": isolated["local_diagnostics"],
+        })
+    return results
 
 
 def main():
@@ -195,6 +214,8 @@ def main():
     parser.add_argument("--repeat-jobs", type=int,
                         help="rerun with this worker count and require identical local evidence")
     parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--diagnose-misses", action="store_true",
+                        help="rerun missed relationships as isolated file pairs")
     parser.add_argument("--strict", action="store_true",
                         help="fail on missing intended relationships or negative alerts")
     args = parser.parse_args()
@@ -236,6 +257,14 @@ def main():
                 k: new["local_diagnostics"][k] - old["local_diagnostics"][k]
                 for k in counters if k in new["local_diagnostics"] and k in old["local_diagnostics"]
             }
+        if args.diagnose_misses:
+            output["isolated_misses"] = diagnose_misses(
+                args.uncopy.resolve(), media, root, required, ancestry,
+                output["candidate"], args.jobs, "candidate")
+            if args.baseline is not None:
+                output["baseline_isolated_misses"] = diagnose_misses(
+                    args.baseline.resolve(), media, root, required, ancestry,
+                    output["baseline"], args.jobs, "baseline")
         if args.repeat_jobs is not None:
             output["repeat"], repeat_ordinary, repeat_local = scan(
                 args.uncopy.resolve(), media, root / "repeat.json", required,
