@@ -2,7 +2,7 @@ use uncopy_core::spatial_features::{
     SpatialFrame,
     comparison::compare_frames,
     correspondence::Similarity,
-    discovery::{TimedFrame, discover_sampled_excerpts},
+    discovery::{TimedFrame, discover_paged_excerpts, discover_sampled_excerpts},
     temporal::{AlignedPair, verify_aligned_sequence},
 };
 
@@ -277,4 +277,27 @@ fn discover_accepts_first_and_last_possible_start() {
         vec![0, 8]
     );
     assert_eq!(result.matches[0].sequence.offset_seconds, -20.0);
+}
+
+#[test]
+fn paged_search_recovers_boundary_and_final_window() {
+    let query: Vec<_> = (0..5).map(|i| texture(7000 + i * 99)).collect();
+    let transformed: Vec<_> = query.iter().map(shifted).collect();
+    let flat = SpatialFrame::new(96, 96, vec![100; 96 * 96]).unwrap();
+    let mut target = vec![flat; 280];
+    target[254..259].clone_from_slice(&transformed);
+    target[275..280].clone_from_slice(&transformed);
+    let report = discover_paged_excerpts(&timed(&query, 0.0), &timed(&target, 25.0)).unwrap();
+    assert_eq!(report.pages, 2);
+    assert_eq!(report.candidate_offsets, 276);
+    assert_eq!(
+        report
+            .matches
+            .iter()
+            .map(|m| m.target_start_index)
+            .collect::<Vec<_>>(),
+        vec![254, 275]
+    );
+    assert_eq!(report.matches[0].target_start_seconds, 88.5);
+    assert_eq!(report.matches[1].target_last_sample_seconds, 94.75);
 }

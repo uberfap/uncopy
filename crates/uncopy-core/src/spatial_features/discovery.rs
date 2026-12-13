@@ -8,6 +8,8 @@ use super::{
 use std::io;
 
 pub const MAX_TARGET_SAMPLES: usize = 256;
+/// Explicit upper bound for the paged, still-linear research search.
+pub const MAX_PAGED_TARGET_SAMPLES: usize = 8192;
 pub const SAMPLE_PERIOD_SECONDS: f64 = 0.25;
 
 #[derive(Clone, Copy, Debug)]
@@ -30,6 +32,7 @@ pub struct SampledExcerpt {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExcerptSearch {
+    pub pages: usize,
     pub candidate_offsets: usize,
     pub anchor_comparisons: usize,
     pub frame_proposals: usize,
@@ -75,11 +78,20 @@ pub fn discover_sampled_excerpts(
     }
     validate(query)?;
     validate(target)?;
+    let left: Vec<_> = query.iter().map(|s| PreparedFrame::new(s.frame)).collect();
+    search_page(query, target, &left)
+}
+
+fn search_page(
+    query: &[TimedFrame<'_>],
+    target: &[TimedFrame<'_>],
+    left: &[PreparedFrame<'_>],
+) -> io::Result<ExcerptSearch> {
     let mut report = ExcerptSearch::default();
     if target.len() < query.len() {
         return Ok(report);
     }
-    let left: Vec<_> = query.iter().map(|s| PreparedFrame::new(s.frame)).collect();
+    report.pages = 1;
     let right: Vec<_> = target.iter().map(|s| PreparedFrame::new(s.frame)).collect();
     let anchors = [query.len() / 2, 0, query.len() - 1];
     for start in 0..=target.len() - query.len() {
@@ -120,4 +132,67 @@ pub fn discover_sampled_excerpts(
         }
     }
     Ok(report)
+}
+
+/// Partition eligible starts into disjoint ranges. Adjacent pages share
+/// exactly query_len - 1 target samples, but no eligible start is repeated.
+fn pages(query_len: usize, target_len: usize) -> impl Iterator<Item = (usize, usize)> {
+    let starts = target_len.saturating_sub(query_len - 1);
+    let stride = MAX_TARGET_SAMPLES - query_len + 1;
+    (0..starts)
+        .step_by(stride)
+        .map(move |start| (start, (start + MAX_TARGET_SAMPLES).min(target_len)))
+}
+
+/// Search a longer, already sampled target in overlapping bounded pages.
+/// Descriptor storage is limited to the query and one 256-sample page;
+/// the caller still owns all raster samples. The query descriptors are
+/// reused across pages. Search work remains linear in eligible offsets.
+/// The 8192-sample limit is about 34 minutes at 4 Hz. Larger targets need
+/// caller-managed partitioning or future indexed retrieval.
+pub fn discover_paged_excerpts(
+    query: &[TimedFrame<'_>],
+    target: &[TimedFrame<'_>],
+) -> io::Result<ExcerptSearch> {
+    if !(5..=MAX_ALIGNED_PAIRS).contains(&query.len()) || target.len() > MAX_PAGED_TARGET_SAMPLES {
+        return Err(io::Error::other("paged excerpt search budget exceeded or query too short"));
+    }
+    validate(query)?;
+    validate(target)?;
+    let left: Vec<_> = query.iter().map(|s| PreparedFrame::new(s.frame)).collect();
+    let mut report = ExcerptSearch::default();
+    for (start, end) in pages(query.len(), target.len()) {
+        let page = search_page(query, &target[start..end], &left)?;
+        report.pages += page.pages;
+        report.candidate_offsets += page.candidate_offsets;
+        report.anchor_comparisons += page.anchor_comparisons;
+        report.frame_proposals += page.frame_proposals;
+        report.verified_sequences += page.verified_sequences;
+        report.matches.extend(page.matches.into_iter().map(|mut hit| {
+            hit.target_start_index += start;
+            hit
+        }));
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partition_covers_every_eligible_start_once() {
+        for query_len in [5, 21, 32] {
+            for target_len in [0, 4, 5, 21, 32, 255, 256, 257, 4801, 8192] {
+                let actual: Vec<_> = pages(query_len, target_len)
+                    .flat_map(|(start, end)| {
+                        assert!(end - start <= MAX_TARGET_SAMPLES);
+                        start..end - query_len + 1
+                    })
+                    .collect();
+                let expected: Vec<_> = (0..target_len.saturating_sub(query_len - 1)).collect();
+                assert_eq!(actual, expected);
+            }
+        }
+    }
 }
