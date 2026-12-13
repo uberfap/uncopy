@@ -51,6 +51,9 @@ enum Command {
         /// Independently search fixed-rate reverse playback (experimental).
         #[arg(long)]
         reverse_search: bool,
+        /// Fit fixed non-orthogonal rotations independently (experimental).
+        #[arg(long)]
+        rotation_search: bool,
         /// Search moderate asymmetric crops (slower, experimental).
         #[arg(long)]
         crop_search: bool,
@@ -315,6 +318,7 @@ fn main() -> ExitCode {
             sampling,
             photometric_search,
             reverse_search,
+            rotation_search,
             crop_search,
             overlay_search,
             rate_search,
@@ -337,6 +341,7 @@ fn main() -> ExitCode {
             uncopy_core::VisualExperiments {
                 photometric: photometric_search,
                 reverse: reverse_search,
+                rotation: rotation_search,
             },
         ),
         Command::CompareTimelines {
@@ -781,6 +786,31 @@ fn find_excerpts(
             );
         }
         println!("Reverse evidence is separate from ordinary matches, coverage and detail export.");
+    }
+    if let Some(r) = &report.rotation {
+        println!(
+            "{} independent rotation candidates, budget skipped {}, suppressed lookups {}, votes {}, fits {}",
+            r.matches.len(),
+            r.skipped_budget,
+            r.suppressed_lookups,
+            r.suppressed_votes,
+            r.suppressed_fits
+        );
+        for hit in &r.matches {
+            let m = &hit.alignment;
+            println!(
+                "  {:?} {:.3}-{:.3}s to {:?} {:.3}-{:.3}s, {} degrees clockwise, estimated aspect {:.3}, warped RGB error {:.2}",
+                m.left,
+                m.left_interval.start_seconds,
+                m.left_interval.end_seconds,
+                m.right,
+                m.right_interval.start_seconds,
+                m.right_interval.end_seconds,
+                hit.clockwise_degrees,
+                hit.estimated_aspect,
+                m.mean_rgb_error
+            );
+        }
     }
     let status = report_excerpt_diagnostics(&report);
     let report_digest = if let Some(path) = output.json_report {

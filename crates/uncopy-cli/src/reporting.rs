@@ -306,6 +306,61 @@ pub(super) fn export(path: &Path, report: &ExcerptReport) -> io::Result<String> 
     Ok(out.hash.finalize().to_hex().to_string())
 }
 
+fn independent_matches<'a>(
+    out: &mut impl Write,
+    matches: impl Iterator<
+        Item = (
+            &'a uncopy_core::IntervalMatch,
+            Option<&'a uncopy_core::RotationMatch>,
+        ),
+    >,
+) -> io::Result<()> {
+    for (i, (m, rotation)) in matches.enumerate() {
+        if i > 0 {
+            write!(out, ",")?;
+        }
+        write!(out, "{{")?;
+        if let Some(hit) = rotation {
+            write!(
+                out,
+                "\"clockwise_degrees\":{},\"estimated_aspect\":{},",
+                hit.clockwise_degrees,
+                number(hit.estimated_aspect)
+            )?;
+        }
+        write!(
+            out,
+            "\"left\":{},\"right\":{},\"transform\":{},\"spatial_match\":{},\"sampling_hz\":{},\"rate\":{},\"offset_seconds\":{},\"left_interval\":{},\"right_interval\":{},\"left_region\":{},\"right_region\":{},\"mean_rgb_error\":{},\"review\":{{\"score\":{}}},\"aligned_positions\":[",
+            json_path(&m.left),
+            json_path(&m.right),
+            if rotation.is_some() {
+                quoted("FixedRotation")
+            } else {
+                quoted(&format!("{:?}", m.transform))
+            },
+            quoted(&format!("{:?}", m.spatial_match)),
+            m.sampling_hz,
+            number(m.temporal.rate),
+            number(m.temporal.offset_seconds),
+            interval(m.left_interval),
+            interval(m.right_interval),
+            region(m.left_region),
+            region(m.right_region),
+            number(m.mean_rgb_error),
+            number(m.review.score)
+        )?;
+        for (j, &(a, b)) in m.aligned_positions.iter().enumerate() {
+            if j > 0 {
+                write!(out, ",")?;
+            }
+            write!(out, "[{},{}]", number(a), number(b))?;
+        }
+        write!(out, "]}}")?;
+    }
+    write!(out, "]}}")?;
+    Ok(())
+}
+
 fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> {
     writeln!(
         out,
@@ -456,36 +511,19 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
             reverse.suppressed_hypotheses,
             number(reverse.elapsed.as_secs_f64())
         )?;
-        for (i, m) in reverse.matches.iter().enumerate() {
-            if i > 0 {
-                write!(out, ",")?;
-            }
-            write!(
-                out,
-                "{{\"left\":{},\"right\":{},\"transform\":{},\"spatial_match\":{},\"sampling_hz\":{},\"rate\":{},\"offset_seconds\":{},\"left_interval\":{},\"right_interval\":{},\"left_region\":{},\"right_region\":{},\"mean_rgb_error\":{},\"review\":{{\"score\":{}}},\"aligned_positions\":[",
-                json_path(&m.left),
-                json_path(&m.right),
-                quoted(&format!("{:?}", m.transform)),
-                quoted(&format!("{:?}", m.spatial_match)),
-                m.sampling_hz,
-                number(m.temporal.rate),
-                number(m.temporal.offset_seconds),
-                interval(m.left_interval),
-                interval(m.right_interval),
-                region(m.left_region),
-                region(m.right_region),
-                number(m.mean_rgb_error),
-                number(m.review.score)
-            )?;
-            for (j, &(a, b)) in m.aligned_positions.iter().enumerate() {
-                if j > 0 {
-                    write!(out, ",")?;
-                }
-                write!(out, "[{},{}]", number(a), number(b))?;
-            }
-            write!(out, "]}}")?;
-        }
-        write!(out, "]}}")?;
+        independent_matches(out, reverse.matches.iter().map(|m| (m, None)))?;
+    }
+    if let Some(r) = &report.rotation {
+        write!(
+            out,
+            ",\"rotation\":{{\"profile\":\"center_rotation_v1\",\"sampling_hz\":4,\"skipped_budget\":{},\"suppressed_lookups\":{},\"suppressed_votes\":{},\"suppressed_fits\":{},\"elapsed_seconds\":{},\"matches\":[",
+            r.skipped_budget,
+            r.suppressed_lookups,
+            r.suppressed_votes,
+            r.suppressed_fits,
+            number(r.elapsed.as_secs_f64())
+        )?;
+        independent_matches(out, r.matches.iter().map(|hit| (&hit.alignment, Some(hit))))?;
     }
     writeln!(out, ",\"review_groups\":[")?;
     let mut first_group = true;

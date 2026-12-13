@@ -969,3 +969,31 @@ RGB, orientation, contrast and temporal-variation tests. The independent
 map (rate -1). It does not enter ordinary timeline reconstruction or
 desktop/detail report indexing. This searches fixed-speed reversal, not
 reversed variable speed, arbitrary geometry or combined photometric edits.
+
+### Fixed-angle rotation (experimental)
+
+Run `uncopy find-excerpts --rotation-search --json-report evidence.json ./Videos`
+to search for fixed rotations about the frame center. The model assumes a
+same-size canvas, black fill and unchanged playback speed. It samples full
+thumbnails at 4 Hz, including on dense scans, and can reuse the ordinary
+fingerprint cache. Two central RGB patches propose time offsets. Three
+anchors per offset estimate direction, angle and aspect ratio in both file
+orders. The model must improve on quarter turns before RGB sequence and
+motion verification.
+
+The independent `rotation.matches` collection labels the transform
+`FixedRotation`. Apply `clockwise_degrees` to the left image to align with
+the right. Negative angles mean counterclockwise. `estimated_aspect` is a
+fitted width/height hypothesis from nine presets between 0.5 and 2.0.
+The model searches five-degree steps and refines to integer degrees.
+Neither estimate is measured camera metadata. RGB error refers to the
+warped thumbnail. Temporal coverage cannot establish that clipped corners
+or other spatial detail survived. Desktop review, timeline reconstruction
+and detail export currently use ordinary matches.
+
+The pass reports `skipped_budget` above 250,000 decoded full-frame samples
+before downsampling. Per query it skips buckets above 1,024 postings,
+keeps up to 32,768 offset bins and tries up to 32 fits. Inspect suppression
+counts before interpreting a missing match. Off-center rotation, moving
+crops, stabilization, different canvas sizes and very short or low-motion
+overlaps can all defeat this search.
