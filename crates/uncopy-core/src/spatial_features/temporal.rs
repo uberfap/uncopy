@@ -35,7 +35,8 @@ pub struct SequenceCheck {
 /// The same supplied geometry must pass every frame's pixel check.
 /// At least two informative transitions and half of all transitions
 /// must show consistent spatially distributed luminance changes, with
-/// no contradictory informative transitions. Frozen sequences are not
+/// no contradictory informative transitions. Consistent but spatially limited
+/// changes are neutral and do not count as positive support. Frozen sequences are not
 /// accepted. Rejection means insufficient support, not proof of difference.
 pub fn verify_aligned_sequence(
     pairs: &[AlignedPair<'_>],
@@ -83,7 +84,7 @@ pub fn verify_aligned_sequence(
     let agreeing = transitions.iter().filter(|t| t.accepted).count();
     let contradictory = transitions
         .iter()
-        .filter(|t| t.informative && !t.accepted)
+        .filter(|t| t.contradictory)
         .count();
     let accepted = frames.iter().all(|f| f.accepted)
         && agreeing >= 2

@@ -228,3 +228,17 @@ and search costs are separate, and the output includes exact evidence
 parity, missed/added starts, observed sample endpoints and geometry. No
 source media is modified; no persistent spatial cache is used. Natural
 media results will guide candidate retrieval and verification research.
+
+### Localized-motion correction
+
+Real-video identity self-controls exposed a false contradiction: perfect
+motion correlation could fail the minimum tile-spread gate. Spatially
+limited consistent changes are now neutral, not contradictory. The
+positive gates (distributed support on at least two transitions and half
+of all transitions, every frame passing, no contradictory transitions)
+remain unchanged. One-sided or discordant motion is still a veto. A
+sequence consisting solely of localized motion remains insufficient.
+The regression fixture uses 44×96 portrait rasters with broad changes,
+followed by changes confined to one tile, and a one-sided frozen control.
+This correction does not solve incorrect sampling phase or timestamp
+origins, or establish that a natural-video candidate has been recovered.

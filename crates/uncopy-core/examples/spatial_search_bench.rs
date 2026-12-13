@@ -150,8 +150,22 @@ fn print_sequence(label: &str, check: &SequenceCheck) {
         .transitions
         .iter()
         .enumerate()
-        .filter_map(|(i, t)| (t.informative && !t.accepted).then_some(i))
+        .filter_map(|(i, t)| t.contradictory.then_some(i))
         .collect();
+    let neutral_motion: Vec<_> = check
+        .transitions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| (t.informative && !t.accepted && !t.contradictory).then_some(i))
+        .collect();
+    let motion_tiles: Vec<_> = check
+        .transitions
+        .iter()
+        .map(|t| (t.agreeing_tiles, t.informative_tiles))
+        .collect();
+    println!(
+        "  motion_tiles_agreeing_informative={motion_tiles:?} neutral_motion={neutral_motion:?}"
+    );
     println!(
         "  frame_corr_x1000={frame_pixels:?} motion_corr_x1000={motion_pixels:?} failed_frames={failed_frames:?} contradictory_transitions={failed_motion:?}"
     );

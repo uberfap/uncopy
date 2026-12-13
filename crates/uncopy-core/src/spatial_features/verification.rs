@@ -177,6 +177,8 @@ pub struct MotionCheck {
     pub agreeing_tiles: usize,
     pub correlation: Option<f64>,
     pub informative: bool,
+    /// Inconsistent observed changes, rather than merely insufficient spread.
+    pub contradictory: bool,
     pub accepted: bool,
 }
 
@@ -252,12 +254,24 @@ pub(super) fn verify_motion(
         && columns.count_ones() >= 2
         && rows.count_ones() >= 2
         && correlation.is_some_and(|c| c >= 0.75);
+    // A perfectly correlated local change can lack the spatial spread
+    // required to count as positive temporal support. Do not treat it as
+    // contradictory. If global variance is too small to compute correlation,
+    // require agreement in every informative tile instead. One-sided motion
+    // cannot satisfy either condition. Keep all positive gates unchanged.
+    let consistent = (correlation.is_some_and(|c| c >= 0.75)
+        && agreeing_tiles * 4 >= informative_tiles * 3)
+        || (correlation.is_none()
+            && informative_tiles > 0
+            && agreeing_tiles == informative_tiles);
+    let contradictory = informative && !accepted && !consistent;
     Ok(MotionCheck {
         overlapping: total.n,
         informative_tiles,
         agreeing_tiles,
         correlation,
         informative,
+        contradictory,
         accepted,
     })
 }

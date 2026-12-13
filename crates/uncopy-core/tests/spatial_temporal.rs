@@ -339,3 +339,61 @@ fn diagnose_distinguishes_empty_features_and_successful_geometry() {
             && d.pixels.is_none()
     }));
 }
+
+fn portrait(seed: u32) -> SpatialFrame {
+    let source = texture(seed);
+    SpatialFrame::new(44, 96, source.pixels()[..44 * 96].to_vec()).unwrap()
+}
+
+fn local_change(frame: &SpatialFrame, amplitude: i32) -> SpatialFrame {
+    let mut pixels = frame.pixels().to_vec();
+    // Confine contrast changes to one tile on a narrow portrait raster.
+    for y in 2..20 {
+        for x in 2..11 {
+            let sign = if (x / 2 + y / 2) % 2 == 0 { 1 } else { -1 };
+            let p = &mut pixels[y * 44 + x];
+            *p = (i32::from(*p) + sign * amplitude).clamp(0, 255) as u8;
+        }
+    }
+    SpatialFrame::new(44, 96, pixels).unwrap()
+}
+
+const IDENTITY: Similarity = Similarity {
+    a: 1.0,
+    b: 0.0,
+    tx: 0.0,
+    ty: 0.0,
+};
+
+#[test]
+fn matching_local_motion_is_neutral_not_contradictory() {
+    let mut frames: Vec<_> = (0..4).map(|i| portrait(500 + i * 99)).collect();
+    let last = frames[3].clone();
+    frames.extend([local_change(&last, 40), last.clone(), local_change(&last, 40)]);
+    let check = verify_aligned_sequence(&paired(&frames, &frames), IDENTITY).unwrap();
+    assert!(check.frames.iter().all(|f| f.accepted));
+    assert_eq!(check.agreeing_transitions, 3);
+    assert_eq!(check.contradictory_transitions, 0);
+    assert!(check.accepted, "{check:?}");
+    assert!(check.transitions[3..].iter().all(|t| {
+        t.informative && !t.accepted && !t.contradictory
+    }));
+    // Local agreement cannot by itself satisfy broad-motion requirements.
+    let local = vec![
+        last.clone(),
+        local_change(&last, 40),
+        last.clone(),
+        local_change(&last, 40),
+        last.clone(),
+    ];
+    let check = verify_aligned_sequence(&paired(&local, &local), IDENTITY).unwrap();
+    assert_eq!(check.contradictory_transitions, 0);
+    assert!(!check.accepted);
+    // One-sided motion after agreeing broad changes must still veto.
+    let mut frozen = frames.clone();
+    frozen[4..].fill(last);
+    let check = verify_aligned_sequence(&paired(&frames, &frozen), IDENTITY).unwrap();
+    assert_eq!(check.agreeing_transitions, 3);
+    assert_eq!(check.contradictory_transitions, 3);
+    assert!(!check.accepted);
+}
