@@ -508,8 +508,7 @@ mod tests {
             video_durations: BTreeMap::from([(z.into(), 10.0), (a.into(), 10.0)]),
             ..Default::default()
         };
-        for (index, rank, overlap) in [(0, 3, true), (1, 1, false), (2, 1, false), (3, 4, false)]
-        {
+        for (index, rank, overlap) in [(0, 3, true), (1, 1, false), (2, 1, false), (3, 4, false)] {
             report.matches[index].review = crate::AlignmentReview {
                 score: 1.0 / rank as f64,
                 pair_rank: rank,
