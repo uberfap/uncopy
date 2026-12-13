@@ -40,7 +40,7 @@ jobs:
         shell: pwsh
         run: |
           $env:UNCOPY_SCAN_TEST_CLI = (Resolve-Path target/debug/uncopy.exe).Path
-          cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib -- --ignored scan_worker::tests::real_cli_worker
+          cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib -- --ignored scan_worker::tests::real_cli_worker scan_controller::tests::real_cli_controller
       - name: Build the archive browser test bridge
         run: cargo +stable build --locked --manifest-path desktop/src-tauri/Cargo.toml --example library_archive_bridge
       - name: Install the pinned browser test runner
