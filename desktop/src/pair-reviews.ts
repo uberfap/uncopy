@@ -30,6 +30,7 @@ export function validatePairReview(raw: unknown, hash: string, view: PairView): 
 }
 
 export function editPairReview(review: PairReview, view: PairView, i: number, patch: PairDecision): PairReview {
+  if (!view.visual.some(c=>c.index===i)) throw Error("Unknown alignment index");
   const decisions = {...review.decisions};
   const next = {...decisions[i],...patch};
   if (next.verdict || next.note) decisions[i] = next;

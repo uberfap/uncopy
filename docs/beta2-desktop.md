@@ -64,3 +64,9 @@ unmatched and incomplete inputs, unions overlapping reported intervals,
 and groups connected relationships without inferring transitive matches.
 Search, filters, sorting, bounded pages and direct review navigation are
 available. It does not open files or infer disk savings from duration.
+
+Portable pair review export/import is supported for byte-identical reports,
+with explicit confirmation before replacing current annotations. Different
+report hashes remain incompatible; cross-report migration is not automatic.
+The ordinary comparison consumer also preserves negative temporal rates
+for reversed footage and inverts signed mappings when sides are swapped.

@@ -9,9 +9,10 @@
   import type { PairView, PairCoverage, PairSide, VisualCandidate } from "./pair-report";
   import type { PairReview, PairDecision, PairVerdict } from "./pair-reviews";
 
-  let { view, review, dark, error, loading, reviewSaving, reviewDirty, reviewExported, onreview, onretry, onexport, ondiscard, onopen, onclose, ontheme }: {
+  let { view, review, dark, error, loading, reviewSaving, reviewDirty, reviewExported, importPending, onimport, onacceptimport, oncancelimport, onreview, onretry, onexport, ondiscard, onopen, onclose, ontheme }: {
     view: PairView; dark: boolean; error: string; loading: boolean;
     review:PairReview; reviewSaving:boolean; reviewDirty:boolean; reviewExported:boolean;
+    importPending:PairReview|undefined; onimport:()=>void; onacceptimport:()=>void; oncancelimport:()=>void;
     onreview:(i:number,patch:PairDecision)=>void; onretry:()=>void; onexport:()=>void; ondiscard:()=>void;
     onopen: () => void; onclose: () => void; ontheme: () => void;
   } = $props();
@@ -105,23 +106,30 @@
 
 <main class="pair-workspace">
   <header class="pair-toolbar">
-    <button onclick={onclose} disabled={loading || locating !== null || checking || reviewSaving || reviewDirty}><ArrowLeft size={17}/> Library review</button>
+    <button onclick={onclose} disabled={loading || locating !== null || checking || reviewSaving || reviewDirty || !!importPending}><ArrowLeft size={17}/> Library review</button>
     <div class="spacer"></div>
     <span class="mode"><Layers size={15}/> Pair evidence</span>
     <div class="spacer"></div>
-    <button onclick={onopen} disabled={loading || locating !== null || checking || reviewSaving || reviewDirty}><FolderOpen size={17}/> {loading ? "Opening…" : "Open pair"}</button>
+    <button onclick={onopen} disabled={loading || locating !== null || checking || reviewSaving || reviewDirty || !!importPending}><FolderOpen size={17}/> {loading ? "Opening…" : "Open pair"}</button>
     <button title="Toggle appearance" onclick={ontheme}>{#if dark}<Sun size={18}/>{:else}<Moon size={18}/>{/if}</button>
   </header>
   {#if error}<p role="alert">{error}</p>{/if}
   <div class="session-status" role="status">
     {Object.values(review.decisions).filter(d=>d.verdict).length} reviewed · {reviewSaving ? "Saving…" : reviewDirty ? "Unsaved changes" : "Reviews saved locally"}
     {#if reviewDirty && !reviewSaving}<button onclick={onretry}>Retry save</button>{/if}
-    <button disabled={reviewSaving || loading} onclick={onexport}>Export review</button>
+    <button disabled={reviewSaving || loading || !!importPending} onclick={onexport}>Export review</button>
+    <button disabled={reviewSaving || reviewDirty || loading || !!importPending || checking || locating!==null} onclick={onimport}>Import review</button>
     {#if reviewDirty && reviewExported && !reviewSaving}
       <button onclick={() => confirmDiscard=true}>Discard exported changes</button>
       {#if confirmDiscard}<button onclick={ondiscard}>Confirm discard &amp; close</button><button onclick={() => confirmDiscard=false}>Cancel</button>{/if}
     {/if}
   </div>
+  {#if importPending}
+    <div class="details import-confirm">
+      Replace the current review with {Object.keys(importPending.decisions).length} imported annotations? The report hash and all record indices match exactly.
+      <div class="row"><button onclick={oncancelimport}>Cancel</button><button class="primary" onclick={onacceptimport}>Replace and save</button></div>
+    </div>
+  {/if}
   <article class="pair-content">
     <div class="eyebrow">UNCOPY / COMPARISON</div>
     <h1>Shared content</h1>
@@ -188,10 +196,10 @@
           {#if !located.left || !located.right}<small>Locate both sources before opening playback.</small>{/if}
           <div class="review-actions">
             {#each (["false_positive","uncertain","confirmed"] as const) as verdict}
-              <button class:active={review.decisions[current.index]?.verdict===verdict} aria-pressed={review.decisions[current.index]?.verdict===verdict} disabled={loading} onclick={() => onreview(current!.index,{verdict:review.decisions[current!.index]?.verdict===verdict ? undefined : verdict})}>{verdictLabels[verdict]}</button>
+              <button class:active={review.decisions[current.index]?.verdict===verdict} aria-pressed={review.decisions[current.index]?.verdict===verdict} disabled={loading || !!importPending} onclick={() => onreview(current!.index,{verdict:review.decisions[current!.index]?.verdict===verdict ? undefined : verdict})}>{verdictLabels[verdict]}</button>
             {/each}
           </div>
-          <textarea aria-label="Alignment review note" placeholder="Add a review note…" maxlength="8192" rows="2" value={review.decisions[current.index]?.note ?? ""} disabled={loading} oninput={e=>onreview(current!.index,{note:e.currentTarget.value})}></textarea>
+          <textarea aria-label="Alignment review note" placeholder="Add a review note…" maxlength="8192" rows="2" value={review.decisions[current.index]?.note ?? ""} disabled={loading || !!importPending} oninput={e=>onreview(current!.index,{note:e.currentTarget.value})}></textarea>
           <small class="note">Manual decisions annotate the original evidence; they do not change coverage or authorize deletion.</small>
         </div>
       {/if}

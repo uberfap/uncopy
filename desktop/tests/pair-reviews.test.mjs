@@ -22,3 +22,8 @@ test("rejects changed evidence, invalid references, and invalid decision types",
   assert.throws(()=>editPairReview(s,view,3,{note:"x".repeat(8193)}));
   assert.throws(()=>validatePairReview({...s,decisions:JSON.parse('{"__proto__":{}}')},hash,view));
 });
+
+test("unknown record cannot be edited or cleared",()=>{
+  const s=emptyPairReview(hash);
+  assert.throws(()=>editPairReview(s,view,99,{note:""}),/Unknown alignment index/);
+});

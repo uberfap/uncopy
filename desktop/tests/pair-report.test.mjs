@@ -75,3 +75,12 @@ test("playback binds located paths and preserves original crop and orientation",
   f.visual.evidence.matches[0].left_region.width=65;
   assert.throws(()=>parsePairView(f), /Invalid pair report/);
 });
+
+test("reverse temporal alignments retain signed rate and invert when swapped",()=>{
+  const f=fixture(),r=f.visual.evidence.matches[0];
+  r.rate=-2;r.offset_seconds=15;
+  const candidate=parsePairView(f).visual[0];
+  assert.equal(candidate.rate,-.5);assert.equal(candidate.offset,7.5);
+  assert.equal(bindPlayback(candidate,{left:"a",right:"b"}).rate,-2);
+  r.rate=0;assert.throws(()=>parsePairView(f),/Invalid pair report/);
+});

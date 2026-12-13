@@ -296,7 +296,7 @@ function playbackRecord(record: Obj): VisualCandidate["playback"] {
   const rate = number(record.rate, "rate");
   const sampling_hz = index(record.sampling_hz, "sampling hz");
   const error = number(record.mean_rgb_error, "RGB error");
-  if (rate <= 0 || sampling_hz === 0 || error < 0 || error > 255) fail("playback parameters");
+  if (rate === 0 || !Number.isFinite(1/rate) || sampling_hz === 0 || error < 0 || error > 255) fail("playback parameters");
   return {
     left_interval: playbackInterval(record.left_interval),
     right_interval: playbackInterval(record.right_interval),
@@ -344,7 +344,7 @@ export function parsePairView(value: unknown): PairView {
     const {record, swapped} = visuals.get(i)!;
     const originalLeft = interval(record.left_interval), originalRight = interval(record.right_interval);
     const rate = number(record.rate, "rate"), offset = number(record.offset_seconds, "offset");
-    if (rate <= 0) fail("rate");
+    if (rate === 0 || !Number.isFinite(1/rate) || !Number.isFinite(offset/rate)) fail("rate");
     return {
       index:i, swapped, priority,
       left:swapped ? originalRight : originalLeft,

@@ -25,6 +25,7 @@
   let pairReview = $state.raw<PairReview>();
   let pairRevision = $state(0), pairSaving = $state(false), pairDirty = $state(false);
   let pairExported = $state(false);
+  let pairImportPending = $state.raw<PairReview>();
   type OpenedPair = {report:unknown;key:string;saved:{revision:number;data:unknown}|null};
   import { loadVerification, type Verification } from "./verification";
   import VerificationPanel from "./VerificationPanel.svelte";
@@ -171,7 +172,7 @@
     } finally { pairSaving = false; }
   }
   function changePair(i: number, patch: PairDecision) {
-    if (!pairView || !pairReview || loading) return;
+    if (!pairView || !pairReview || loading || pairImportPending) return;
     try {
       pairReview = editPairReview(pairReview,pairView,i,patch);
       pairDirty = true;
@@ -188,8 +189,25 @@
     } catch (e) { error = String(e); }
     finally { loading = false; }
   }
+  async function importPair() {
+    if (!pairView || !pairReview || pairSaving || pairDirty || loading || pairImportPending) return;
+    loading = true;
+    try {
+      const raw = await invoke<unknown>("import_reviews");
+      if (raw !== null) pairImportPending = validatePairReview(raw,pairReview.report_hash,pairView);
+    } catch (e) { error = String(e); }
+    finally { loading = false; }
+  }
+  function acceptPairImport() {
+    if (!pairImportPending || pairSaving || pairDirty || loading) return;
+    pairReview = pairImportPending;
+    pairImportPending = undefined;
+    pairDirty = true;
+    pairExported = false;
+    void persistPair();
+  }
   function closePair() {
-    if (loading || pairSaving || pairDirty) return;
+    if (loading || pairSaving || pairDirty || pairImportPending) return;
     pairView = undefined;
     pairReview = undefined;
     error = "";
@@ -200,7 +218,7 @@
     closePair();
   }
   async function openPair() {
-    if (loading || saving || dirty || importPending || discardPending || pairSaving || pairDirty) return;
+    if (loading || saving || dirty || importPending || discardPending || pairSaving || pairDirty || pairImportPending) return;
     loading = true;
     error = "";
     try {
@@ -357,7 +375,7 @@
 
 <div class="window" class:dark>
   {#if pairView && pairReview}
-    <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance}/>
+    <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} importPending={pairImportPending} onimport={importPair} onacceptimport={acceptPairImport} oncancelimport={()=>pairImportPending=undefined} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance}/>
   {:else}
   {#if sidebar && !libraryMode}
     <aside>
