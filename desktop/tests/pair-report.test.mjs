@@ -48,12 +48,35 @@ test("rejects unsupported versions, wrong direction and dangling review or cover
   }
 });
 
-test("stream inventory and decoded audio findings remain separate", () => {
+function withAudio() {
   const f=fixture();
   const stream=(index,kind) => ({index,kind,codec:"aac",duration_seconds:null,attached_picture:false,sample_rate:48000,channels:2,channel_layout:"stereo"});
   f.track_inventory={left:{status:"reported_profile",streams:[stream(1,"audio"),stream(3,"subtitle")]},right:{status:"reported_profile",streams:[stream(4,"audio")]}};
-  f.track_findings={status:"reported_profile",left:[{index:1,finding:{status:"counterparts_unverified",indices:[4]}},{index:3,finding:{status:"no_same_kind_stream_reported"}}],right:[{index:4,finding:{status:"counterparts_unverified",indices:[1]}}]};
-  f.decoded_audio_tracks={status:"reported_profile",left:[{index:1,decode:{status:"decoded"},finding:{status:"equal_samples",counterparts:[{index:4,equality:"samples_and_reported_layout"}]}}],right:[{index:4,decode:{status:"decoded"},finding:{status:"equal_samples",counterparts:[{index:1,equality:"samples_and_reported_layout"}]}}]};
+  f.track_findings={status:"reported_profile",same_file_content:false,left:[{index:1,finding:{status:"counterparts_unverified",indices:[4]}},{index:3,finding:{status:"no_same_kind_stream_reported"}}],right:[{index:4,finding:{status:"counterparts_unverified",indices:[1]}}]};
+  const decode = {status:"decoded",sha256:"a".repeat(64),channels:2,sample_rate:48000,channel_layout:"stereo"};
+  f.decoded_audio_tracks={status:"reported_profile",profile:"native_rate_channels_f64le_sha256",limit_per_side:2,
+    matches:[{left_index:1,right_index:4,equality:"samples_and_reported_layout"}],left:[{index:1,decode:{...decode},finding:{status:"equal_samples",counterparts:[{index:4,equality:"samples_and_reported_layout"}]}}],right:[{index:4,decode:{...decode},finding:{status:"equal_samples",counterparts:[{index:1,equality:"samples_and_reported_layout"}]}}]};
+  return f;
+}
+test("rejects unsupported retention, scope and priority claims", () => {
+  for (const mutate of [
+    f=>f.track_findings.left[0].finding.status="same_file_content",
+    f=>f.track_findings.same_file_content=true,
+    f=>f.decoded_audio_tracks.left[0].decode.sha256="b".repeat(64),
+    f=>f.decoded_audio_tracks.right[0].decode.channel_layout=null,
+    f=>f.decoded_audio_tracks.matches=[],
+    f=>f.decoded_audio_tracks.right[0].finding.status="incomplete",
+    f=>f.decoded_audio_tracks.status="incomplete",
+    f=>f.visual.status="reported_profile",
+    f=>f.visual.evidence.matches[0].review.higher_scored_overlap=true,
+    f=>f.coverage.left.visual.observed_fraction=0.5,
+  ]) {
+    const f=withAudio(); mutate(f);
+    assert.throws(()=>parsePairView(f), /Invalid pair report/);
+  }
+});
+test("stream inventory and decoded audio findings remain separate", () => {
+  const f=withAudio();
   const view=parsePairView(f);
   assert.equal(view.tracks.left.streams[0].audio.status,"equal_samples");
   assert.equal(view.tracks.left.streams[1].metadata.status,"no_same_kind_stream_reported");

@@ -139,7 +139,7 @@ function coverage(
   const spans: PairSpan[] = list(o.spans, "spans").map(v => {
     const span = obj(v, "span");
     const [start, end] = interval(span);
-    if (start < previous - 1e-6 || (duration !== null && (Math.abs(start - previous) > 1e-6 || end > duration + 1e-6))) fail("coverage bounds");
+    if (start < previous || (duration !== null && (Math.abs(start - previous) > 1e-6 || end > duration + 1e-6))) fail("coverage bounds");
     previous = end;
     const status = span.status;
     if (status !== "unconfirmed" && status !== "observed" && status !== "ambiguous") fail("span status");
@@ -170,6 +170,9 @@ function coverage(
     const [a,b] = recordInterval(entry);
     if (!referenceLengths.has(i) || !close(referenceLengths.get(i)!,b-a)) fail("incomplete record coverage");
   }
+  if (![observedSum,ambiguousSum,gapSum].every(Number.isFinite)) fail("coverage overflow");
+  if (o.observed_fraction !== undefined && (duration === null ? o.observed_fraction !== null
+    : !close(number(o.observed_fraction,"fraction"),observedSum/duration))) fail("coverage fraction");
   if (!close(observed, observedSum) || !close(ambiguous, ambiguousSum)) fail("coverage totals");
   if (duration === null ? unconfirmed !== null : duration <= 0 || !close(previous, duration) || unconfirmed === null || !close(unconfirmed, gapSum)) fail("coverage extent");
   if (s === "not_requested" && (spans.length || duration !== null || records.size)) fail("unexpected coverage");
@@ -190,7 +193,56 @@ function allowed(v: unknown, choices: readonly string[], where: string): string 
   if (!choices.includes(s)) fail(where);
   return s;
 }
-function trackInventories(doc: Obj): { tracks: PairView["tracks"]; audioTrackStatus: string } {
+// Reconstruct decoded equality independently of the two directional labels.
+// Only admitted streams (at most 16 per side) participate in comparisons.
+function validateAudio(audio: Obj, tracks: PairView["tracks"], hashes: Record<PairSide,Map<number,string>>) {
+  const sources = (side: PairSide) => tracks[side].streams.filter(t => t.audio);
+  const left = sources("left"), right = sources("right");
+  const decoded = (t: TrackView) => t.audio?.decodeStatus === "decoded";
+  const complete = {left:left.every(decoded), right:right.every(decoded)};
+  if ((audio.status === "reported_profile") !== (complete.left && complete.right)) fail("audio scope");
+  const hits = new Set<string>();
+  const equality = (a:TrackView,b:TrackView) => {
+    if (hashes.left.get(a.index) !== hashes.right.get(b.index) ||
+        a.sampleRate !== b.sampleRate || a.channels !== b.channels) return null;
+    if (a.layout === null || b.layout === null) return "samples_layout_unknown";
+    return a.layout === b.layout ? "samples_and_reported_layout" : null;
+  };
+  const declared = new Set<string>();
+  for (const raw of list(audio.matches,"decoded audio matches")) {
+    const m = obj(raw,"decoded audio match");
+    const id = JSON.stringify([index(m.left_index,"left stream"),index(m.right_index,"right stream"),text(m.equality,"audio equality")]);
+    if (declared.has(id)) fail("duplicate audio match");
+    declared.add(id);
+  }
+  for (const side of ["left","right"] as const) {
+    const opposite = side === "left" ? "right" : "left";
+    const other = side === "left" ? right : left;
+    const eligible = other.filter(decoded);
+    for (const t of side === "left" ? left : right) {
+      const expected = new Map<number,string>();
+      if (decoded(t)) {
+        for (const o of eligible) {
+          const [a,b] = side === "left" ? [t,o] : [o,t];
+          const kind = equality(a,b);
+          if (kind) {
+            expected.set(o.index,kind);
+            hits.add(JSON.stringify([a.index,b.index,kind]));
+          }
+        }
+      }
+      const status = expected.size ? "equal_samples"
+        : !decoded(t) || !complete[opposite] ? "incomplete"
+        : other.length ? "no_equal_samples_reported" : "no_audio_stream_reported";
+      const finding = t.audio!;
+      if (finding.status !== status || finding.counterparts.length !== expected.size ||
+          finding.counterparts.some(c => expected.get(c.index) !== c.equality)) fail("inconsistent audio finding");
+    }
+  }
+  if (declared.size !== hits.size || [...hits].some(key => !declared.has(key))) fail("inconsistent audio matches");
+}
+
+function trackInventories(doc: Obj, sameFile:boolean): { tracks: PairView["tracks"]; audioTrackStatus: string } {
   const raw = obj(doc.track_inventory, "track inventories");
   const metadata = obj(doc.track_findings, "track findings");
   const audio = obj(doc.decoded_audio_tracks, "decoded audio tracks");
@@ -220,6 +272,14 @@ function trackInventories(doc: Obj): { tracks: PairView["tracks"]; audioTrackSta
     return {status, streams};
   };
   const tracks = {left:read("left"), right:read("right")};
+  const hashes = {left:new Map<number,string>(), right:new Map<number,string>()};
+  const hasAudio = audioTrackStatus === "reported_profile" || audioTrackStatus === "incomplete";
+  const limit = hasAudio ? index(audio.limit_per_side,"audio budget") : 0;
+  if (hasAudio && (limit < 1 || limit > 16 || audio.profile !== "native_rate_channels_f64le_sha256")) fail("audio profile");
+  if (metadataStatus === "reported_profile") {
+    if (metadata.same_file_content !== sameFile) fail("file identity");
+    if (sameFile && JSON.stringify(tracks.left.streams) !== JSON.stringify(tracks.right.streams)) fail("identical file inventories");
+  }
   const known = tracks.left.status === "reported_profile" && tracks.right.status === "reported_profile";
   if ((metadataStatus === "reported_profile" || audioTrackStatus === "reported_profile" || audioTrackStatus === "incomplete") && !known) fail("findings without inventories");
   for (const side of ["left","right"] as const) {
@@ -227,6 +287,9 @@ function trackInventories(doc: Obj): { tracks: PairView["tracks"]; audioTrackSta
     const own = new Map(tracks[side].streams.map(s => [s.index,s]));
     const opposite = new Map(tracks[other].streams.map(s => [s.index,s]));
     if (metadataStatus === "reported_profile") {
+      const role = (s: TrackView) => s.kind + "/" + s.attachedPicture;
+      const totals = new Map<string,number>();
+      for (const s of opposite.values()) totals.set(role(s),(totals.get(role(s)) ?? 0)+1);
       const seen = new Set<number>();
       for (const raw of list(metadata[side], "directional metadata findings")) {
         const entry = obj(raw, "metadata finding");
@@ -242,13 +305,16 @@ function trackInventories(doc: Obj): { tracks: PairView["tracks"]; audioTrackSta
           if (!s || s.kind !== stream.kind || s.attachedPicture !== stream.attachedPicture) fail("metadata counterpart");
           return {index:i};
         }) : [];
-        if (status === "counterparts_unverified" && !counterparts.length) fail("empty counterparts");
+        const count = totals.get(role(stream)) ?? 0;
+        const expected = sameFile ? "same_file_content" : stream.kind === "unknown" ? "unknown_kind"
+          : count ? "counterparts_unverified" : "no_same_kind_stream_reported";
+        if (status !== expected || (status === "counterparts_unverified" && counterparts.length !== count)) fail("stream role finding");
         if (new Set(counterparts.map(v=>v.index)).size !== counterparts.length) fail("duplicate counterpart");
         stream.metadata = {status, counterparts};
       }
       if (seen.size !== own.size) fail("omitted metadata finding");
     }
-    if (audioTrackStatus === "reported_profile" || audioTrackStatus === "incomplete") {
+    if (hasAudio) {
       const seen = new Set<number>();
       for (const raw of list(audio[side], "audio tracks")) {
         const entry = obj(raw, "audio track");
@@ -258,6 +324,14 @@ function trackInventories(doc: Obj): { tracks: PairView["tracks"]; audioTrackSta
         seen.add(i);
         const decode = obj(entry.decode, "audio decode");
         const decodeStatus = allowed(decode.status, ["decoded","unsupported_metadata","budget_skipped","failed"], "audio decode status");
+        if ((seen.size > limit) !== (decodeStatus === "budget_skipped")) fail("audio budget mismatch");
+        if (decodeStatus === "decoded") {
+          const hash = text(decode.sha256,"audio digest").toLowerCase();
+          if (!/^[0-9a-f]{64}$/.test(hash) || hash === "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") fail("decoded digest");
+          if (!stream.sampleRate || !stream.channels || stream.sampleRate !== decode.sample_rate ||
+              stream.channels !== decode.channels || stream.layout !== decode.channel_layout) fail("decoded metadata");
+          hashes[side].set(i,hash);
+        }
         const f = obj(entry.finding, "audio finding");
         const status = allowed(f.status, ["equal_samples","no_equal_samples_reported","no_audio_stream_reported","incomplete"], "audio finding status");
         const counterparts = status === "equal_samples" ? list(f.counterparts, "audio counterparts").map(v => {
@@ -273,6 +347,7 @@ function trackInventories(doc: Obj): { tracks: PairView["tracks"]; audioTrackSta
       if (seen.size !== tracks[side].streams.filter(s=>s.kind==="audio").length) fail("omitted audio finding");
     }
   }
+  if (hasAudio) validateAudio(audio,tracks,hashes);
   return {tracks, audioTrackStatus};
 }
 
@@ -342,6 +417,9 @@ export function parsePairView(value: unknown): PairView {
   }
   const visual = Array.from(classification, ([i, priority]): VisualCandidate => {
     const {record, swapped} = visuals.get(i)!;
+    const rank = obj(record.review,"review");
+    const expected = rank.pair_rank === 0 || rank.score === null ? "unranked" : rank.higher_scored_overlap ? "competing" : "priority";
+    if (v.review !== undefined && priority !== expected) fail("review classification");
     const originalLeft = interval(record.left_interval), originalRight = interval(record.right_interval);
     const rate = number(record.rate, "rate"), offset = number(record.offset_seconds, "offset");
     if (rate === 0 || !Number.isFinite(1/rate) || !Number.isFinite(offset/rate)) fail("rate");
@@ -361,14 +439,20 @@ export function parsePairView(value: unknown): PairView {
     const s = obj(all[side], side);
     return {visual:coverage(s.visual, visuals, side, "visual"), acoustic:coverage(s.acoustic, acoustics, side, "acoustic")};
   };
+  const timelines = {left:readSide("left"), right:readSide("right")};
+  for (const modality of ["visual","acoustic"] as const) {
+    const scopes = new Set([timelines.left[modality].scope,timelines.right[modality].scope]);
+    const expected = (["incomplete","scope_unknown","reported_profile","not_requested"] as const).find(s=>scopes.has(s));
+    if ((scopes.has("not_requested") && scopes.size !== 1) || (modality === "visual" ? v : a).status !== expected) fail("modality scope");
+  }
   const spatial = obj(doc.spatial, "spatial");
   if (spatial.continuous_coverage !== undefined && spatial.continuous_coverage !== false) fail("spatial coverage");
   return {
     left, right, visual,
-    coverage:{left:readSide("left"), right:readSide("right")},
+    coverage:timelines,
     spatialStatus:text(spatial.status, "spatial status"),
     spatial:parseSpatial(spatial),
     exactStatus:text(obj(doc.exact, "exact").status, "exact status"),
-    ...trackInventories(doc),
+    ...trackInventories(doc,left.blake3 === right.blake3 && left.size_bytes === right.size_bytes),
   };
 }
