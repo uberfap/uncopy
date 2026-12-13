@@ -4,12 +4,13 @@ use super::{
     MAX_EXTENDED_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame, decode_spatial_extended_batch,
     discovery::MAX_PAGED_TARGET_SAMPLES,
 };
+use crate::excerpts::content_identity;
 use std::{
     fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     process::Command,
-    time::SystemTime,
+    time::{Duration, Instant},
 };
 
 const MAGIC: &[u8; 8] = b"UNCPSR01";
@@ -82,50 +83,14 @@ impl ScheduledWindow {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct SourceIdentity {
-    hash: blake3::Hash,
-    len: u64,
-    modified: SystemTime,
-}
-
-impl SourceIdentity {
-    fn check(self, path: &Path) -> io::Result<()> {
-        let metadata = path.metadata()?;
-        if !metadata.is_file()
-            || metadata.len() != self.len
-            || metadata.modified()? != self.modified
-        {
-            return Err(io::Error::other(
-                "source changed during spatial cache access",
-            ));
-        }
-        Ok(())
-    }
-}
-
-fn source_identity(path: &Path) -> io::Result<SourceIdentity> {
-    let mut file = File::open(path)?;
-    let before = file.metadata()?;
-    if !before.is_file() {
-        return Err(io::Error::other(
-            "spatial cache requires a regular source file",
-        ));
-    }
-    let mut hash = blake3::Hasher::new();
-    let bytes = io::copy(&mut file, &mut hash)?;
-    if bytes != before.len() {
-        return Err(io::Error::other(
-            "source changed during spatial cache hashing",
-        ));
-    }
-    let identity = SourceIdentity {
-        hash: hash.finalize(),
-        len: before.len(),
-        modified: before.modified()?,
-    };
-    identity.check(path)?;
-    Ok(identity)
+/// Wall times for successful cache operations. Reads include miss probes.
+/// Writing includes sync and validation of any concurrent winner.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CacheTimings {
+    pub hashing: Duration,
+    pub reading: Duration,
+    pub decoding: Duration,
+    pub writing: Duration,
 }
 
 /// Result of loading one complete scheduled window. A miss includes decoding
@@ -135,6 +100,7 @@ pub struct CachedSpatialWindow {
     pub frames: Vec<SpatialFrame>,
     pub hit: bool,
     pub source_bytes_hashed: u64,
+    pub timings: CacheTimings,
 }
 
 /// Separate v1 store. Callers explicitly opt in; corrupt entries and storage
@@ -173,28 +139,45 @@ impl ScheduledSpatialCache {
         request: ScheduledWindow,
         decode: impl FnOnce() -> io::Result<Vec<SpatialFrame>>,
     ) -> io::Result<CachedSpatialWindow> {
-        let source = source_identity(path)?;
-        let key = request.key(self.decoder, source.hash);
+        let started = Instant::now();
+        if !path.metadata()?.is_file() {
+            return Err(io::Error::other("expected regular spatial source"));
+        }
+        let source = content_identity(path)?;
+        let mut timings = CacheTimings {
+            hashing: started.elapsed(),
+            ..Default::default()
+        };
+        let key = request.key(self.decoder, source.hash_key().into());
         let entry = self.dir.join(format!("{}.ucsr", key.to_hex()));
-        match read_entry(&entry, key, request) {
+        let started = Instant::now();
+        let cached = read_entry(&entry, key, request);
+        timings.reading = started.elapsed();
+        match cached {
             Ok(frames) => {
                 source.check(path)?;
                 return Ok(CachedSpatialWindow {
                     frames,
                     hit: true,
-                    source_bytes_hashed: source.len,
+                    source_bytes_hashed: source.byte_len(),
+                    timings,
                 });
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
+        let started = Instant::now();
         let frames = decode()?;
+        timings.decoding = started.elapsed();
         request.validate(&frames)?;
-        if source_identity(path)? != source {
+        let started = Instant::now();
+        if content_identity(path)? != source {
             return Err(io::Error::other(
                 "source changed during spatial window decoding",
             ));
         }
+        timings.hashing += started.elapsed();
+        let started = Instant::now();
         match write_entry(&self.dir, &entry, key, request, &frames) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -205,11 +188,13 @@ impl ScheduledSpatialCache {
             }
             Err(error) => return Err(error),
         }
+        timings.writing = started.elapsed();
         source.check(path)?;
         Ok(CachedSpatialWindow {
             frames,
             hit: false,
-            source_bytes_hashed: source.len.saturating_mul(2),
+            source_bytes_hashed: source.byte_len().saturating_mul(2),
+            timings,
         })
     }
 }
@@ -396,5 +381,65 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn interrupted_decode_and_replacement_leave_no_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        fs::write(&source, b"before").unwrap();
+        let store = ScheduledSpatialCache {
+            dir: dir.path().to_owned(),
+            decoder: blake3::hash(b"decoder"),
+        };
+        let interrupted = store.get_with(&source, request(), || {
+            Err(io::ErrorKind::Interrupted.into())
+        });
+        assert_eq!(interrupted.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        let old_time = source.metadata().unwrap().modified().unwrap();
+        let replaced = store.get_with(&source, request(), || {
+            fs::remove_file(&source)?;
+            let mut file = File::create(&source)?;
+            file.write_all(b"after!")?;
+            file.set_modified(old_time)?;
+            Ok(frames())
+        });
+        assert!(replaced.is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(store.get_with(dir.path(), request(), || unreachable!()).is_err());
+    }
+
+    #[test]
+    fn simultaneous_writers_must_agree() {
+        for conflict in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("source");
+            fs::write(&source, b"stable").unwrap();
+            let store = ScheduledSpatialCache {
+                dir: dir.path().to_owned(),
+                decoder: blake3::hash(b"decoder"),
+            };
+            let barrier = std::sync::Barrier::new(2);
+            let write = |reverse: bool| {
+                store.get_with(&source, request(), || {
+                    let mut data = frames();
+                    if reverse {
+                        data.reverse();
+                    }
+                    barrier.wait();
+                    Ok(data)
+                })
+            };
+            let (a, b) = std::thread::scope(|scope| {
+                let first = scope.spawn(|| write(false));
+                let second = write(conflict);
+                (first.join().unwrap(), second)
+            });
+            assert_eq!(a.is_err() as usize + b.is_err() as usize, usize::from(conflict));
+            let hit = store.get_with(&source, request(), || unreachable!()).unwrap();
+            assert!(hit.hit);
+            assert_eq!(hit.frames, a.or(b).unwrap().frames);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
     }
 }
