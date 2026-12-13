@@ -20,5 +20,5 @@ test("rejects changed evidence, invalid references, and invalid decision types",
   assert.throws(()=>validatePairReview(s,hash,{visual:[{index:3}]}));
   assert.throws(()=>editPairReview(s,view,3,{verdict:"delete"}));
   assert.throws(()=>editPairReview(s,view,3,{note:"x".repeat(8193)}));
-  assert.throws(()=>validatePairReview({...s,decisions:{"__proto__":{}}},hash,view));
+  assert.throws(()=>validatePairReview({...s,decisions:JSON.parse('{"__proto__":{}}')},hash,view));
 });
