@@ -75,6 +75,7 @@ try {
     const site = await browser.newPage({ viewport: { width: 1440, height: 1000 },
       deviceScaleFactor: 1, colorScheme: theme });
     await site.goto("http://127.0.0.1:4174/", { waitUntil: "domcontentloaded" });
+    await site.locator("html[data-theme]").waitFor();
     const themeSelect = site.getByRole("combobox", { name: "Appearance" });
     const currentTheme = () => site.locator("html").getAttribute("data-theme");
     const palette = () => site.locator("html").evaluate(el =>
@@ -110,7 +111,7 @@ try {
     if (await palette() !== expected) throw Error("wrong initial desktop palette");
     await page.getByRole("button", { name: "Toggle appearance" }).click();
     if (await palette() === expected) throw Error("manual theme toggle did not apply");
-    await page.getByRole("button", { name: "Follow system appearance" }).click();
+    await page.getByTitle("Follow system appearance").click();
     if (await palette() !== expected) throw Error("system theme was not restored");
     await page.getByRole("button", { name: "Open report", exact: true }).click();
     await page.getByRole("button", { name: "Load frames", exact: true }).click();
