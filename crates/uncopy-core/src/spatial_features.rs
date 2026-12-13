@@ -4,6 +4,7 @@ pub mod cache;
 pub mod comparison;
 pub mod correspondence;
 pub mod discovery;
+pub mod library;
 pub mod native_refinement;
 mod retrieval;
 pub mod sketches;

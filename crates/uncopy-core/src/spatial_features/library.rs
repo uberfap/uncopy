@@ -1,0 +1,380 @@
+//! Streaming shortlist of scheduled offsets. These cues cannot accept a match.
+use super::sketches::{Sample, SketchPage};
+use std::{
+    cmp::Ordering,
+    collections::BTreeSet,
+    io,
+    time::{Duration, Instant},
+};
+
+const MAX_POSTINGS: usize = 64;
+const COARSE: usize = 1 << 15;
+const KEY_COUNT: usize = COARSE + 8 * 256;
+
+/// Pages must be in increasing file order. Successive pages of one file
+/// overlap by query length minus one, so each eligible start is scored once.
+#[derive(Clone, Debug)]
+pub struct TargetPage {
+    pub file: u64,
+    pub page: SketchPage,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// 1–8 pages of at most 256 samples each.
+    pub shard_pages: usize,
+    /// 1–256 scheduled offsets per file.
+    pub per_file: usize,
+    /// 1–4096 total scheduled offsets.
+    pub global: usize,
+    /// 1–3 workers for independent query anchors.
+    pub workers: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Candidate {
+    pub file: u64,
+    pub target_seconds: f64,
+    pub approximate_offset_seconds: f64,
+    pub descriptor_score: u32,
+    pub coarse_score: u32,
+    pub file_rank: usize,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Shortlist {
+    pub candidates: Vec<Candidate>,
+    pub shards: usize,
+    pub pages: usize,
+    pub eligible_starts: usize,
+    pub supported_starts: usize,
+    pub omitted_per_file: usize,
+    pub omitted_global: usize,
+    pub suppressed_buckets: usize,
+    pub peak_stored_postings: usize,
+}
+
+#[derive(Debug, Default)]
+pub struct SearchTimings {
+    pub index: Duration,
+    pub retrieval: Duration,
+}
+
+fn rotate(bits: u64) -> u64 {
+    let mut result = 0;
+    for i in 0..64 {
+        result |= ((bits >> i) & 1) << ((i % 8) * 8 + 7 - i / 8);
+    }
+    result
+}
+
+// Index four target crop scales. Probe with four orientations of the
+// full query. Deduplicate votes within each sampled frame and namespace.
+fn coarse_keys(sample: &Sample, query: bool) -> BTreeSet<usize> {
+    let mut keys = BTreeSet::new();
+    let mut bins = sample.coarse;
+    if query {
+        for i in 1..4 {
+            bins[i] = rotate(bins[i - 1]);
+        }
+    }
+    for bits in bins {
+        if bits != 0 {
+            for (band, byte) in bits.to_le_bytes().into_iter().enumerate() {
+                keys.insert(COARSE + band * 256 + byte as usize);
+            }
+        }
+    }
+    keys
+}
+
+fn keys(sample: &Sample, query: bool) -> impl Iterator<Item = usize> + '_ {
+    sample
+        .keys
+        .iter()
+        .map(|&key| key as usize)
+        .chain(coarse_keys(sample, query))
+}
+
+type Index = Vec<Vec<(u8, u8)>>;
+
+fn build(pages: &[TargetPage], report: &mut Shortlist) -> Index {
+    let mut index = vec![Vec::new(); KEY_COUNT];
+    let mut stored = 0;
+    for (p, target) in pages.iter().enumerate() {
+        for (i, sample) in target.page.samples.iter().enumerate() {
+            for key in keys(sample, false) {
+                let bucket = &mut index[key];
+                if bucket.len() <= MAX_POSTINGS {
+                    bucket.push((p as u8, i as u8));
+                    stored += 1;
+                    if bucket.len() > MAX_POSTINGS {
+                        report.suppressed_buckets += 1;
+                    }
+                }
+            }
+        }
+    }
+    report.peak_stored_postings = report.peak_stored_postings.max(stored);
+    index
+}
+
+type Votes = Vec<Vec<[u32; 2]>>;
+
+fn vote(query: &SketchPage, anchor: usize, pages: &[TargetPage], index: &Index) -> Votes {
+    let mut scores: Votes = pages
+        .iter()
+        .map(|t| vec![[0; 2]; t.page.sample_count() - query.sample_count() + 1])
+        .collect();
+    for key in keys(&query.samples[anchor], true) {
+        let bucket = &index[key];
+        if bucket.is_empty() || bucket.len() > MAX_POSTINGS {
+            continue;
+        }
+        let weight = (MAX_POSTINGS / bucket.len()) as u32;
+        for &(page, position) in bucket {
+            if let Some(start) = (position as usize).checked_sub(anchor)
+                && let Some(score) = scores[page as usize].get_mut(start)
+            {
+                score[usize::from(key >= COARSE)] += weight;
+            }
+        }
+    }
+    scores
+}
+
+fn rank(a: &Candidate, b: &Candidate) -> Ordering {
+    // Scale each channel by its own theoretical per-anchor key budget.
+    // These are retrieval heuristics, never verification thresholds.
+    let score = |c: &Candidate| c.descriptor_score.max(48 * c.coarse_score);
+    a.file_rank
+        .cmp(&b.file_rank)
+        .then_with(|| score(b).cmp(&score(a)))
+        .then_with(|| a.file.cmp(&b.file))
+        .then_with(|| a.target_seconds.total_cmp(&b.target_seconds))
+}
+
+fn admit(file: &mut Vec<Candidate>, report: &mut Shortlist, limit: usize) {
+    for (i, mut candidate) in file.drain(..).enumerate() {
+        candidate.file_rank = i + 1;
+        report.candidates.push(candidate);
+    }
+    report.candidates.sort_unstable_by(rank);
+    report.omitted_global += report.candidates.len().saturating_sub(limit);
+    report.candidates.truncate(limit);
+}
+
+fn search_shard(
+    query: &SketchPage,
+    pages: &[TargetPage],
+    limits: Limits,
+    file: &mut Vec<Candidate>,
+    report: &mut Shortlist,
+    timings: &mut SearchTimings,
+) -> io::Result<()> {
+    let started = Instant::now();
+    let index = build(pages, report);
+    timings.index += started.elapsed();
+    let started = Instant::now();
+    let anchors = [0, query.sample_count() / 2, query.sample_count() - 1];
+    let mut votes = Vec::new();
+    for group in anchors.chunks(limits.workers) {
+        if group.len() == 1 {
+            votes.push(vote(query, group[0], pages, &index));
+        } else {
+            std::thread::scope(|scope| -> io::Result<()> {
+                let mut handles = Vec::new();
+                for &anchor in group {
+                    let idx = &index;
+                    handles.push(std::thread::Builder::new().spawn_scoped(scope, move || {
+                        vote(query, anchor, pages, idx)
+                    })?);
+                }
+                for handle in handles {
+                    votes.push(handle.join().map_err(|_| io::Error::other("vote failed"))?);
+                }
+                Ok(())
+            })?;
+        }
+    }
+    for (p, target) in pages.iter().enumerate() {
+        if file.first().is_some_and(|c| c.file != target.file) {
+            admit(file, report, limits.global);
+        }
+        let starts = votes[0][p].len();
+        report.eligible_starts += starts;
+        for start in 0..starts {
+            let channel = |i: usize| {
+                let scores = votes.iter().map(|v| v[p][start][i]);
+                if scores.clone().filter(|&s| s > 0).count() >= 2 {
+                    scores.sum::<u32>()
+                } else {
+                    0
+                }
+            };
+            let (descriptor_score, coarse_score) = (channel(0), channel(1));
+            if descriptor_score == 0 && coarse_score == 0 {
+                continue;
+            }
+            report.supported_starts += 1;
+            let target_seconds = target.page.origin_seconds() + start as f64 * 0.25;
+            file.push(Candidate {
+                file: target.file,
+                target_seconds,
+                approximate_offset_seconds: target_seconds - query.origin_seconds(),
+                descriptor_score,
+                coarse_score,
+                file_rank: 0,
+            });
+        }
+        file.sort_unstable_by(rank);
+        report.omitted_per_file += file.len().saturating_sub(limits.per_file);
+        file.truncate(limits.per_file);
+    }
+    report.shards += 1;
+    report.pages += pages.len();
+    timings.retrieval += started.elapsed();
+    Ok(())
+}
+
+/// Consume at most one shard at a time. Pages may come directly from disk.
+/// Input errors abort the search. Absence of a candidate is inconclusive.
+/// Results are deterministic for a fixed shard partition and input order.
+pub fn shortlist(
+    query: &SketchPage,
+    targets: impl IntoIterator<Item = io::Result<TargetPage>>,
+    limits: Limits,
+) -> io::Result<(Shortlist, SearchTimings)> {
+    let n = query.sample_count();
+    if !(5..=32).contains(&n)
+        || !(1..=8).contains(&limits.shard_pages)
+        || !(1..=256).contains(&limits.per_file)
+        || !(1..=4096).contains(&limits.global)
+        || !(1..=3).contains(&limits.workers)
+    {
+        return Err(io::Error::other("invalid spatial shortlist limits"));
+    }
+    let mut report = Shortlist::default();
+    let mut timings = SearchTimings::default();
+    let mut file = Vec::new();
+    let mut pages = Vec::new();
+    let mut previous: Option<(u64, f64)> = None;
+    for target in targets {
+        let target = target?;
+        let origin = target.page.origin_seconds();
+        if target.page.sample_count() < n
+            || previous.is_some_and(|(id, next)| {
+                target.file < id || (target.file == id && (origin - next).abs() > 1e-6)
+            })
+        {
+            return Err(io::Error::other("invalid spatial page order or overlap"));
+        }
+        let next = origin + (target.page.sample_count() - n + 1) as f64 * 0.25;
+        previous = Some((target.file, next));
+        pages.push(target);
+        if pages.len() == limits.shard_pages {
+            search_shard(query, &pages, limits, &mut file, &mut report, &mut timings)?;
+            pages.clear();
+        }
+    }
+    if !pages.is_empty() {
+        search_shard(query, &pages, limits, &mut file, &mut report, &mut timings)?;
+    }
+    admit(&mut file, &mut report, limits.global);
+    Ok((report, timings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spatial_features::SpatialFrame;
+
+    fn frame(mut seed: u32) -> SpatialFrame {
+        let pixels = (0..4096)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        SpatialFrame::new(64, 64, pixels).unwrap()
+    }
+
+    fn target(file: u64, start: usize, frames: &[SpatialFrame]) -> io::Result<TargetPage> {
+        Ok(TargetPage {
+            file,
+            page: SketchPage::extract(start as f64 * 0.25, frames)?,
+        })
+    }
+
+    const LIMITS: Limits = Limits {
+        shard_pages: 1,
+        per_file: 2,
+        global: 3,
+        workers: 1,
+    };
+
+    #[test]
+    fn retain_repeats_and_files_across_shards_and_workers() {
+        let frames: Vec<_> = (0..5).map(frame).collect();
+        let q = SketchPage::extract(1.0, &frames).unwrap();
+        let mut a: Vec<_> = (100..124).map(frame).collect();
+        a[7..12].clone_from_slice(&frames);
+        a[19..24].clone_from_slice(&frames);
+        let pages = [
+            target(1, 0, &a[..12]).unwrap(),
+            target(1, 8, &a[8..]).unwrap(),
+            target(2, 0, &frames).unwrap(),
+        ];
+        for shard_pages in [1, 2, 3] {
+            let run = |workers, global| {
+                let limits = Limits {
+                    workers,
+                    global,
+                    shard_pages,
+                    ..LIMITS
+                };
+                shortlist(&q, pages.iter().cloned().map(Ok), limits).unwrap().0
+            };
+            let report = run(1, 3);
+            assert_eq!(report, run(2, 3));
+            assert_eq!(report, run(3, 3));
+            assert_eq!(report.eligible_starts, 21);
+            assert_eq!(report.candidates.len(), 3);
+            for (file, seconds) in [(1, 1.75), (1, 4.75), (2, 0.0)] {
+                assert!(report.candidates.iter().any(|c| {
+                    c.file == file && c.approximate_offset_seconds == seconds - 1.0
+                }));
+            }
+            let capped = run(1, 2);
+            assert_eq!(capped.omitted_global, 1);
+            assert_ne!(capped.candidates[0].file, capped.candidates[1].file);
+            assert_eq!(
+                capped.supported_starts,
+                capped.omitted_per_file + capped.omitted_global + 2
+            );
+        }
+        let wrong = [Ok(pages[0].clone()), Ok(pages[0].clone())];
+        assert!(shortlist(&q, wrong, LIMITS).is_err());
+        let failed = [Err(io::Error::other("missing page"))];
+        assert!(shortlist(&q, failed, LIMITS).is_err());
+    }
+
+    #[test]
+    fn coarse_channel_survives_without_descriptor_votes_and_frequent_keys_are_bounded() {
+        let frames: Vec<_> = (0..5).map(frame).collect();
+        let mut q = SketchPage::extract(0.0, &frames).unwrap();
+        let mut t = target(1, 0, &frames).unwrap();
+        for sample in &mut q.samples {
+            sample.keys.clear();
+            sample.coarse[0] = rotate(sample.coarse[0]);
+        }
+        let (report, _) = shortlist(&q, [Ok(t.clone())], LIMITS).unwrap();
+        assert_eq!(report.candidates[0].descriptor_score, 0);
+        assert!(report.candidates[0].coarse_score > 0);
+        t.page.samples = vec![t.page.samples[0].clone(); 256];
+        let (report, _) = shortlist(&q, [Ok(t)], LIMITS).unwrap();
+        assert!(report.suppressed_buckets > 0);
+        assert!(report.peak_stored_postings <= KEY_COUNT * (MAX_POSTINGS + 1));
+        assert!(report.candidates.is_empty());
+    }
+}
