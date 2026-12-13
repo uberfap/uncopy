@@ -19,19 +19,19 @@ Candidate version on the experimental branch. Not a published release.
 - Add independent photometric, reverse-playback, fixed-angle center rotation and local-region search passes.
 - Extend cropped and padded footage discovery, including joint crop/playback-rate experiments.
 - Discover translated overlaps and fixed half-size and three-quarter-size insets, with RGB and temporal motion corroboration.
-- Bound local target indexes in shards while retaining eligibility for cross-shard comparisons. Prioritize rare descriptors and target diversity, isolate incompatible patch scales, and screen weak candidates before expensive geometric refinement.
+- Bound local target indexes in shards while retaining eligibility for cross-shard comparisons. Prefer at most 16 files per shard, configurable via experimental `--local-shard-files`. Prioritize rare descriptors and target diversity, isolate incompatible patch scales, and screen weak candidates before expensive geometric refinement.
 - Add integral RGB sums, deterministic hash-based hypothesis accumulation and detailed local retrieval workload/timing diagnostics.
 - Keep the new visual passes opt-in and separate from ordinary evidence, timeline reconstruction and desktop review.
 
 ### Validation and known limitations
 
 - Generated transformation matrices, multi-shard tests, mixed-library stress fixtures and worker-count parity checks cover the new passes.
-- The 18- and 22-file mixed-library controls retained all 12 intended relationships. The 50-file run retained 10 of 12, with two shifted-inset misses also present in the prior experimental baseline. Ordinary evidence was unchanged in these comparisons.
+- The generated visual transformation matrix covered 24/24 positive cases across its tested profiles and flagged no designed negative case (5 controls). The acoustic matrix's signal-aware profile detected 6/6 challenging excerpts versus 4/6 in the baseline; no designed negative pair was flagged among 35 controls. Cold/warm acoustic evidence and serial/parallel verification evidence were identical in these tests.
 - At the measured intermediate optimization revision, local-stage elapsed time fell by roughly 25–30% across the three small synthetic libraries. Natural-footage accuracy and large-library throughput remain unestablished.
 - Repetitive descriptors, bounded admission, unsupported spatial transformations and incomplete content/track coverage remain limitations. Missing matches are inconclusive; matches do not authorize file deletion.
 - Final release acceptance requires a green exact candidate revision, package verification, review of evidence/schema compatibility, and documented outstanding experimental limitations. Registry publication is a separate verified step.
 
-- Prefer document-isolated local target shards (16 files per shard where possible); expose `--local-shard-files` for tuning. On the 50-file synthetic library this recovered one previously missed relationship (11/12), at the cost of roughly twice the posting visits. Across four stress libraries the measured result is 32/33 intended relationships and zero of 2,104 designed negative pairs flagged. These are synthetic controls, not a population-wide accuracy estimate.
+- The preferred 16-file target shard cap recovered one previously missed relationship on the 50-file library (11/12), at the cost of roughly twice the posting visits compared with the earlier one-shard optimization. Peak indexed postings fell from 203,252 to 80,449; this is not process memory. Across four stress libraries the measured result is 32/33 intended relationships and zero of 2,104 designed negative pairs flagged. The remaining known miss is recovered in isolation. All figures describe synthetic controls at validated checkpoints, not a population-wide accuracy estimate.
 
 ## 0.6.0-alpha.4 — 2026-12-12
 

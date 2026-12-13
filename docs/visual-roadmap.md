@@ -16,6 +16,21 @@ foundation, not exhaustive transformation invariance.
 | Discovery at scale | Hierarchical postings, bounded lookups, caches, local target shards and frequency-aware shortlist | Rare-first candidate admission, persistent local features, incremental indexes and natural-library resource measurements |
 | Audiovisual | Separate evidence reports | Explicit stream-time origin mapping, cross-modal candidate proposal, independent verification |
 
+## Release boundary
+
+The alpha.5 candidate retains the existing cached 16×16 RGB representation.
+Its independent local pass supports translation and fixed 1:2 and 3:4 scale
+families, bounded retrieval, per-shard limits and explicit suppression
+diagnostics. This is not a continuous-scale or affine feature engine.
+
+Keep alpha.5 focused on validation, release packaging and documented known
+limitations. Higher-resolution feature experiments belong to a separate
+prospective alpha.6 branch: first establish a bounded descriptor extraction
+and cache contract, then compare scale-aware retrieval and geometric consensus
+against the alpha.5 fixtures. Preserve independent evidence and ordinary
+matching parity. Do not promote experimental defaults without natural-media
+validation.
+
 ## Proposed order
 
 1. Establish a generated transformation matrix and keep existing regression
