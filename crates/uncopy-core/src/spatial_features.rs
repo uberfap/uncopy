@@ -5,6 +5,7 @@ pub mod correspondence;
 pub mod discovery;
 mod retrieval;
 pub mod temporal;
+pub mod timestamps;
 pub mod verification;
 
 use crate::media_process;

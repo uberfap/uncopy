@@ -1,0 +1,173 @@
+//! Bounded native-frame timing diagnostics. No synthetic fps grid.
+use super::{MAX_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame, parse_pgm_batch};
+use crate::media_process;
+use std::{io, path::Path, process::Command};
+
+/// Timestamp in the normalized FFmpeg filter timeline, before output muxing.
+/// The original stream may have a nonzero start time or edit list.
+#[derive(Clone, Debug)]
+pub struct TimestampedFrame {
+    pub pts: i64,
+    pub time_base_num: u32,
+    pub time_base_den: u32,
+    pub frame: SpatialFrame,
+}
+
+impl TimestampedFrame {
+    pub fn seconds(&self) -> f64 {
+        self.pts as f64 * f64::from(self.time_base_num) / f64::from(self.time_base_den)
+    }
+}
+
+fn parse_timestamps(
+    stderr: &[u8],
+    frames: Vec<SpatialFrame>,
+) -> io::Result<Vec<TimestampedFrame>> {
+    let bad = || io::Error::other("invalid or incomplete spatial timestamp metadata");
+    let log = String::from_utf8_lossy(stderr);
+    let mut time_base = None;
+    let mut timestamps = Vec::new();
+    for line in log.lines() {
+        if !line.contains("Parsed_showinfo_") {
+            continue;
+        }
+        if let Some((_, rest)) = line.split_once("config in time_base: ") {
+            let rational = rest.split(',').next().ok_or_else(bad)?;
+            let (n, d) = rational.split_once('/').ok_or_else(bad)?;
+            let n = n.trim().parse::<u32>().map_err(|_| bad())?;
+            let d = d.trim().parse::<u32>().map_err(|_| bad())?;
+            if n == 0 || d == 0 || time_base.is_some() {
+                return Err(bad());
+            }
+            time_base = Some((n, d));
+        }
+        if let Some((_, rest)) = line.split_once(" n:") {
+            let index = rest
+                .split_whitespace()
+                .next()
+                .ok_or_else(bad)?
+                .parse::<usize>()
+                .map_err(|_| bad())?;
+            let (_, rest) = rest.split_once("pts:").ok_or_else(bad)?;
+            let pts = rest
+                .split_whitespace()
+                .next()
+                .ok_or_else(bad)?
+                .parse::<i64>()
+                .map_err(|_| bad())?;
+            if index != timestamps.len() || timestamps.last().is_some_and(|&last| last >= pts) {
+                return Err(bad());
+            }
+            timestamps.push(pts);
+        }
+    }
+    let (time_base_num, time_base_den) = time_base.ok_or_else(bad)?;
+    if timestamps.len() != frames.len() {
+        return Err(bad());
+    }
+    Ok(timestamps
+        .into_iter()
+        .zip(frames)
+        .map(|(pts, frame)| TimestampedFrame {
+            pts,
+            time_base_num,
+            time_base_den,
+            frame,
+        })
+        .collect())
+}
+
+/// Select the first available native frame in each occupied quarter-second
+/// bucket. Empty buckets are skipped, not duplicated. The first bucket can
+/// be partial when the seek is fractional. Capture exact integer filter PTS
+/// and time base using showinfo, not its rounded pts_time display.
+/// FFmpeg -copyts -start_at_zero normalizes input start time; these are not
+/// raw container PTS or proof of exact seek accuracy. The output is NOT a
+/// regular 4 Hz sequence and must not be fed into regular-grid discovery.
+/// Return an error if the requested count or timing metadata is incomplete.
+pub fn decode_timestamped_spatial_batch(
+    path: &Path,
+    seek_seconds: f64,
+    count: usize,
+    long_edge: usize,
+) -> io::Result<Vec<TimestampedFrame>> {
+    if !seek_seconds.is_finite()
+        || seek_seconds < 0.0
+        || !(1..=MAX_SPATIAL_BATCH).contains(&count)
+        || !SPATIAL_FRAME_SIZES.contains(&long_edge)
+    {
+        return Err(io::Error::other("invalid timestamped spatial batch request"));
+    }
+    let mut command = Command::new("ffmpeg");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let seek = format!("{seek_seconds:.6}");
+    let count_arg = count.to_string();
+    let filter = format!(
+        "select='isnan(prev_selected_t)+gt(floor(t*4),floor(prev_selected_t*4))',scale={long_edge}:{long_edge}:force_original_aspect_ratio=decrease:flags=area,format=gray,showinfo"
+    );
+    command
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-v",
+            "info",
+            "-protocol_whitelist",
+            "file",
+            "-copyts",
+            "-start_at_zero",
+            "-ss",
+            &seek,
+            "-i",
+        ])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-frames:v",
+            &count_arg,
+            "-filter_threads",
+            "1",
+            "-threads",
+            "1",
+            "-vf",
+            &filter,
+            "-fps_mode",
+            "passthrough",
+            "-c:v",
+            "pgm",
+            "-f",
+            "image2pipe",
+            "pipe:1",
+        ]);
+    let output = media_process::capture(&mut command, count * (long_edge * long_edge + 128))?;
+    if !output.status.success() {
+        return Err(io::Error::other("timestamped spatial batch decode failed"));
+    }
+    let frames = parse_pgm_batch(&output.stdout, count, long_edge)?;
+    parse_timestamps(&output.stderr, frames)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_pts_and_time_base_not_rounded_display() {
+        let log = b"[Parsed_showinfo_3 @ x] config in time_base: 1/90000, frame_rate: 30/1\n[Parsed_showinfo_3 @ x] n: 0 pts: 900000001 pts_time:10000\n[Parsed_showinfo_3 @ x] n: 1 pts: 900022501 pts_time:10000.3\n";
+        let frame = SpatialFrame::new(1, 1, vec![1]).unwrap();
+        let frames = vec![frame; 2];
+        let result = parse_timestamps(log, frames.clone()).unwrap();
+        assert_eq!(result[0].pts, 900000001);
+        assert_eq!(result[1].pts, 900022501);
+        assert!((result[1].seconds() - result[0].seconds() - 0.25).abs() < 1e-8);
+        assert!(parse_timestamps(log, frames[..1].to_vec()).is_err());
+        assert!(parse_timestamps(b"no metadata", frames).is_err());
+    }
+}
