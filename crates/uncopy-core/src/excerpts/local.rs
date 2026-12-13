@@ -42,7 +42,7 @@ pub struct LocalReport {
     pub elapsed: std::time::Duration,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Rect {
     x: u8,
     y: u8,
@@ -528,7 +528,7 @@ impl Votes {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Fit {
     other: usize,
     bin: i64,
@@ -628,7 +628,7 @@ impl Bucket {
 // Leave one quarter of the bounded map available for discriminative keys.
 // Existing hypotheses can still receive votes from common or bursty keys.
 fn admit<'a>(
-    votes: &'a mut BTreeMap<Fit, Votes>,
+    votes: &'a mut HashMap<Fit, Votes>,
     fit: Fit,
     rare: bool,
     limit: usize,
@@ -636,8 +636,8 @@ fn admit<'a>(
 ) -> Option<&'a mut Votes> {
     let count = votes.len();
     match votes.entry(fit) {
-        std::collections::btree_map::Entry::Occupied(entry) => Some(entry.into_mut()),
-        std::collections::btree_map::Entry::Vacant(entry) => {
+        std::collections::hash_map::Entry::Occupied(entry) => Some(entry.into_mut()),
+        std::collections::hash_map::Entry::Vacant(entry) => {
             if count >= limit {
                 report.suppressed_votes += 1;
                 return None;
@@ -746,7 +746,9 @@ fn search_shard(
         let indexed = current < range.end;
         report.query_frames += query.samples.len();
         stage.start(query.path);
-        let mut votes = BTreeMap::<Fit, Votes>::new();
+        // No iteration order is observed until prioritize() applies a
+        // total ordering, so hashing does not affect evidence determinism.
+        let mut votes = HashMap::<Fit, Votes>::new();
         let mut pending = Vec::new();
         for (i, s) in query.samples.iter().enumerate() {
             if !query.informative[i] {
@@ -1027,7 +1029,7 @@ mod tests {
             left,
             right,
         };
-        let mut votes = BTreeMap::new();
+        let mut votes = HashMap::new();
         let mut report = LocalReport::default();
         for bin in 0..6 {
             assert!(admit(&mut votes, fit(bin), false, 8, &mut report).is_some());
