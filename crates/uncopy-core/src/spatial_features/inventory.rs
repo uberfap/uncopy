@@ -428,4 +428,25 @@ mod tests {
             .unwrap();
         assert_eq!(warm.pages, a.pages);
     }
+
+    #[test]
+    fn fixed_inventory_layout_covers_every_supported_query() {
+        let grid = ScheduledWindow::new(0.0, 8192, 64, 64).unwrap();
+        let fixed = ranges(grid, 32).unwrap();
+        for n in 5..=32 {
+            let starts: Vec<_> = fixed
+                .iter()
+                .enumerate()
+                .flat_map(|(i, r)| {
+                    let end = if i + 1 == fixed.len() {
+                        r.end - n + 1
+                    } else {
+                        r.end - 31
+                    };
+                    r.start..end
+                })
+                .collect();
+            assert_eq!(starts, (0..=8192 - n).collect::<Vec<_>>());
+        }
+    }
 }

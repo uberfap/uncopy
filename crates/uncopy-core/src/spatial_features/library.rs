@@ -603,4 +603,74 @@ mod tests {
         assert_eq!(report.candidates[0].target_seconds, 2.25);
         assert!(report.candidates[0].coarse_score > 0);
     }
+
+    #[test]
+    fn fixed_pages_and_postings_reuse_across_query_lengths() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = PostingCache::open(dir.path());
+        let frames: Vec<_> = (0..32).map(frame).collect();
+        let mut target_frames = vec![SpatialFrame::new(64, 64, vec![17; 4096]).unwrap(); 280];
+        target_frames[224..256].clone_from_slice(&frames);
+        let pages = [
+            target(1, 0, &target_frames[..256]).unwrap(),
+            target(1, 225, &target_frames[225..]).unwrap(),
+        ];
+        for (i, n) in [5, 12, 32].into_iter().enumerate() {
+            let query = SketchPage::extract(0.0, &frames[..n]).unwrap();
+            let limits = Limits {
+                shard_pages: 1,
+                per_file: 256,
+                global: 4096,
+                workers: 1,
+            };
+            let run = |cache, workers| {
+                shortlist_fixed(
+                    &query,
+                    pages.iter().cloned().map(Ok),
+                    Limits { workers, ..limits },
+                    cache,
+                )
+                .unwrap()
+            };
+            let (reference, _) = run(None, 1);
+            let (cached, times) = run(Some(&cache), 3);
+            assert_eq!(cached, reference);
+            assert_eq!(times.posting_cache_hits, if i == 0 { 0 } else { 2 });
+            assert_eq!(times.posting_cache_misses, if i == 0 { 2 } else { 0 });
+            assert_eq!(cached.eligible_starts, 280 - n + 1);
+            assert!(cached.candidates.iter().any(|c| c.target_seconds == 56.0));
+            let starts: BTreeSet<_> = cached
+                .candidates
+                .iter()
+                .map(|c| (c.file, c.target_seconds.to_bits()))
+                .collect();
+            assert_eq!(starts.len(), cached.candidates.len());
+            assert_eq!(
+                cached.supported_starts,
+                cached.candidates.len() + cached.omitted_per_file + cached.omitted_global
+            );
+        }
+        let query = SketchPage::extract(0.0, &frames[..5]).unwrap();
+        let wrong = [Ok(pages[0].clone()), target(1, 226, &target_frames[225..])];
+        assert!(shortlist_fixed(&query, wrong, LIMITS, None).is_err());
+        let shard = std::fs::read_dir(dir.path().join("spatial-postings-v1"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut bytes = std::fs::read(&shard).unwrap();
+        bytes[40] ^= 1;
+        std::fs::write(&shard, &bytes).unwrap();
+        assert!(
+            shortlist_fixed(
+                &query,
+                pages.iter().cloned().map(Ok),
+                LIMITS,
+                Some(&cache),
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read(shard).unwrap(), bytes);
+    }
 }

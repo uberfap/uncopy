@@ -13,6 +13,9 @@ Ordinary CLI matching, evidence formats and reviewer behavior remain unchanged.
   schedules and query lengths. Strictly hash source content on every access;
   validate compact page records and reuse them without reading scheduled rasters.
   The library search example reports inventory hits and preparation hashing.
+- Reuse fixed-overlap target pages and bounded persisted posting shards across
+  query lengths, preserving separate candidate verification and the legacy
+  query-specific retrieval API.
 
 ## 0.6.0-alpha.7 — 2026-12-13
 

@@ -7,7 +7,7 @@ use std::{
 use uncopy_core::spatial_features::{
     cache::ScheduledWindow,
     inventory::SpatialInventory,
-    library::{Candidate, Limits, TargetPage, shortlist},
+    library::{Candidate, Limits, PostingCache, TargetPage, shortlist_fixed},
     library_verification::{NativeQuery, Outcome, VerificationLimits},
     sketches::SketchPage,
 };
@@ -101,7 +101,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut keys = Vec::new();
     for (id, input) in inputs.iter().enumerate() {
         let grid = ScheduledWindow::new(input.origin, input.count, size, 64)?;
-        let data = inventory.prepare(&input.path, grid, q.count)?;
+        let data = inventory.prepare_fixed(&input.path, grid)?;
         digests.push(data.source);
         decoded += data.frames_decoded;
         hits += data.sketch_hits;
@@ -124,7 +124,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         workers: 1,
     };
     let started = Instant::now();
-    let (mut list, _) = shortlist(&query, pages, limits)?;
+    let cache = PostingCache::open(root);
+    let (mut list, times) = shortlist_fixed(&query, pages, limits, Some(&cache))?;
     list.prioritize(&query, |key| SketchPage::load(root, key))?;
     let retrieval = started.elapsed();
     let native = NativeQuery::decode(&q.path, &query, size)?;
@@ -144,10 +145,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         digest.revalidate(&input.path)?;
     }
     println!(
-        "pages={} sketch_hits={hits} frames_decoded={decoded} inventory_hits={inventory_hits} preparation_hash_bytes={bytes_hashed} preparation_s={:.6} retrieval_s={:.6}",
+        "pages={} sketch_hits={hits} frames_decoded={decoded} inventory_hits={inventory_hits} preparation_hash_bytes={bytes_hashed} preparation_s={:.6} retrieval_s={:.6} index_s={:.6} vote_s={:.6} posting_hits={} posting_misses={}",
         keys.len(),
         preparation.as_secs_f64(),
-        retrieval.as_secs_f64()
+        retrieval.as_secs_f64(),
+        times.index.as_secs_f64(),
+        times.retrieval.as_secs_f64(),
+        times.posting_cache_hits,
+        times.posting_cache_misses
     );
     println!(
         "approximate=true eligible={} supported={} omitted_per_file={} omitted_global={} suppressed_buckets={} query_pts={:?}",

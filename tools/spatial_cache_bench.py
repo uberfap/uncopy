@@ -52,6 +52,9 @@ def check_library(example, root, seed):
         if expected not in lines[0]:
             raise RuntimeError(f"unexpected library cache counters: {lines[0]}")
         counters = dict(field.split("=", 1) for field in lines[0].split())
+        if (int(counters["posting_hits"]), int(counters["posting_misses"])) != (
+                (1, 0) if warm else (0, 1)):
+            raise RuntimeError(f"unexpected posting cache counters: {lines[0]}")
         expected_bytes = source_bytes if warm else source_bytes * 2
         if int(counters["preparation_hash_bytes"]) != expected_bytes:
             raise RuntimeError(f"unexpected source hash cost: {lines[0]}")
@@ -70,6 +73,16 @@ def check_library(example, root, seed):
         results.append(lines[1:-1])  # Exclude timing-bearing summaries.
     if results[0] != results[1]:
         raise RuntimeError("cold/warm library candidate or native evidence changed")
+    # Change only query length; target inventories and the posting shard
+    # must remain warm even though the new query window is not cached.
+    shorter = command.copy()
+    shorter[6] = "12"
+    run = subprocess.run(shorter, check=True, stdout=subprocess.PIPE,
+                         text=True, timeout=120)
+    counters = dict(field.split("=", 1) for field in run.stdout.splitlines()[0].split())
+    if (int(counters["inventory_hits"]), int(counters["frames_decoded"]),
+            int(counters["posting_hits"]), int(counters["posting_misses"])) != (2, 12, 1, 0):
+        raise RuntimeError(f"query length invalidated target caches: {counters}")
     return metrics
 
 
