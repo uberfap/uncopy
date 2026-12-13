@@ -117,3 +117,31 @@ nine quarter turns in the orientation-aware profile, and the three
 previously recovered combined cases in the upright profile. It also
 rejects wrong fits and unrelated proposals. New positive recovery is
 allowed; known misses are not mandatory failures until improved.
+
+## Gradient-oriented, pixel-checked frame cascade
+
+Estimate a directed gradient over a circular weighted neighborhood and
+sample each patch in that orientation. The original upright extractor is
+unchanged. The oriented profile recovered 70/72 generated positive cases,
+including all nine combined transforms; both 64-pixel downscale misses
+were recovered upright. The pixel check uses a two-pixel grid in the
+lower-scale coordinate system, bilinear sampling, at least 64 overlap
+samples and 25% of the sampling grid, distributed textured tiles (at
+least four, with at least 75% agreeing at correlation 0.75 or higher),
+and overall positive correlation of at least 0.80. This is separate
+from descriptor matching but uses the same raster data. It does not
+validate entire video intervals or guarantee arbitrary small insets.
+
+The automatic frame comparison attempts upright geometry plus pixel checks
+first and falls back once to gradient-oriented features when necessary.
+The measured cascade recovered all 72 generated positive pairs (57 upright,
+15 fallback). After encoding constant-frame videos with MPEG-4 quality
+settings 3 and 6 and decoding at requested 0.5 seconds, it recovered 67/72
+(56 upright, 11 fallback). The five misses are combined transforms at
+(seed, resolution) = (42,64), (42,128), (91,128), (173,96), (173,128).
+No incorrect accepted fits or unrelated proposals in either matrix. The
+encoded fixtures are constant frames, not moving-video/PTS validation.
+The new CSV gate requires all raster and all previously recovered codec
+cases, rejecting incorrect accepted fits and new misses; the five known
+codec misses remain explicit exceptions. Natural-media validation,
+independent timestamps, temporal aggregation, and indexing remain open.

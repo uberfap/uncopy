@@ -1,7 +1,7 @@
 name: Spatial research
 on:
   pull_request:
-    paths: ['crates/uncopy-core/src/spatial_features.rs', 'crates/uncopy-core/src/spatial_features/**', 'crates/uncopy-core/tests/spatial_*.rs', 'crates/uncopy-core/examples/spatial_matrix.rs', 'tools/check_spatial_matrix.py', 'tools/test_spatial_matrix.py', '.github/workflows/spatial-research.yml']
+    paths: ['crates/uncopy-core/src/spatial_features.rs', 'crates/uncopy-core/src/spatial_features/**', 'crates/uncopy-core/tests/spatial_*.rs', 'crates/uncopy-core/examples/spatial_matrix.rs', 'tools/check_spatial_matrix.py', 'tools/test_spatial_matrix.py', 'tools/check_spatial_cascade.py', 'tools/test_spatial_cascade.py', '.github/workflows/spatial-research.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,6 +19,8 @@ jobs:
       - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --cascade > spatial-cascade.csv
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --cascade --encoded > spatial-encoded.csv
+      - run: python3 tools/check_spatial_cascade.py spatial-cascade.csv
+      - run: python3 tools/check_spatial_cascade.py spatial-encoded.csv --encoded
       - uses: actions/upload-artifact@v4
         if: always()
         with:

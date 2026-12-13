@@ -12,6 +12,8 @@ Research branch for a dedicated higher-resolution spatial feature engine.
 - Add bounded mutual nearest-neighbor spatial descriptor retrieval with ambiguity rejection, optional orthogonal descriptor comparison, and deterministic two-point similarity consensus with outlier rejection and least-squares refinement. Require spatially distributed support in both rasters; reject duplicate-position support. No temporal matching or verified shared-footage verdict is emitted.
 - Add a dedicated generated raster benchmark measuring estimated geometry against known scale, rotation and translation at 64/96/128 pixels. The initial upright profile recovered 57/72 intended transformations and produced no fit for nine unrelated controls. The quarter-turn profile recovered 63/72 (all nine 90-degree cases, but lost three upright combined-transform cases); either profile covered 66/72, with no unrelated proposals in either profile. These results are synthetic frame-level measurements, not library recall.
 
+- Add gradient-oriented patch extraction and distributed pixel-domain geometry verification, plus an automatic upright-first, gradient-oriented fallback. Generated raster cascade: 72/72 correct positive fits; MPEG-4 constant-frame codec experiment: 67/72; no incorrect accepted fits or unrelated proposals among nine negative controls per experiment. The five codec misses are combined transforms. No temporal or library-wide matching is implemented.
+
 ## 0.6.0-alpha.5 — 2026-12-13
 
 Experimental discovery prerelease. The independent acoustic and transformed-visual passes are opt-in.
