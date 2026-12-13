@@ -10,6 +10,7 @@ use uncopy_core::spatial_features::{
     discovery::{
         OffsetRetrieval, ProposalSearch, TimedFrame, propose_sampled_offsets_with_profile,
     },
+    library::{Limits, SearchTimings, TargetPage, shortlist},
     native_refinement::{AutoNativeReport, refine_native_auto},
     sketches::SketchPage,
     timestamps::{decode_dense_spatial_batch, decode_timestamped_spatial_batch},
@@ -96,6 +97,64 @@ fn verify(
     ))
 }
 
+fn check_library(
+    root: &Path,
+    size: usize,
+    left: &[SpatialFrame],
+    page: SketchPage,
+    restored: SketchPage,
+    reference: &Evidence,
+) -> io::Result<(SearchTimings, usize)> {
+    let query = SketchPage::extract(0.0, left)?;
+    let control = ScheduledWindow::new(0.0, 20, size, 20)?.decode(&root.join("control.mkv"))?;
+    let negative = SketchPage::extract(0.0, &control)?;
+    let search = |page, workers| {
+        let pages = [
+            Ok(TargetPage { file: 0, page }),
+            Ok(TargetPage {
+                file: 1,
+                page: negative.clone(),
+            }),
+        ];
+        let limits = Limits {
+            shard_pages: 2,
+            per_file: 2,
+            global: 3,
+            workers,
+        };
+        shortlist(&query, pages, limits)
+    };
+    let (fresh, _) = search(page, 1)?;
+    let (warm, times) = search(restored, 3)?;
+    assert_eq!(fresh, warm);
+    let native = decode_timestamped_spatial_batch(&root.join("query.mkv"), 0.0, 20, size)?;
+    let mut verified = Vec::new();
+    for candidate in &warm.candidates {
+        let offset = candidate.approximate_offset_seconds;
+        let (file, expected) = if candidate.file == 0 {
+            let i = reference
+                .search
+                .proposals
+                .iter()
+                .position(|p| p.approximate_offset_seconds == offset)
+                .expect("lost a known occurrence from the two-slot file budget");
+            ("target.mkv", &reference.native[i])
+        } else {
+            ("control.mkv", &reference.control)
+        };
+        let start = (native[0].seconds() + offset - 0.125).max(0.0);
+        let target = decode_dense_spatial_batch(&root.join(file), start, 22, size)?;
+        let result = refine_native_auto(&native, &target, offset)?;
+        assert_eq!(&result, expected);
+        if result.best.is_some() {
+            verified.push((candidate.file, offset));
+        }
+    }
+    verified.sort_by(|a, b| a.1.total_cmp(&b.1));
+    assert_eq!(verified, [(0, 6.75), (0, 23.25)]);
+    Ok((times, warm.peak_stored_postings))
+}
+
 fn storage(root: &Path) -> io::Result<u64> {
     fs::read_dir(root.join("spatial-scheduled-v1"))?
         .map(|entry| Ok(entry?.metadata()?.len()))
@@ -136,6 +195,7 @@ fn run(root: &Path, seed: u32, size: usize, batch: usize, origin: f64) -> io::Re
     let restored = SketchPage::load(grid_dir.path(), page.key())?;
     let restore = started.elapsed();
     assert_eq!(page, restored);
+    let (times, peak) = check_library(root, size, &left, page, restored, &reference)?;
     let dir = tempfile::tempdir()?;
     let cache = ScheduledSpatialCache::open(dir.path())?;
     let bytes = query.metadata()?.len() + target.metadata()?.len();
@@ -163,7 +223,7 @@ fn run(root: &Path, seed: u32, size: usize, batch: usize, origin: f64) -> io::Re
         let stored = storage(dir.path())?;
         let proposals = actual.search.proposals.len();
         println!(
-            "{seed},{size},{batch},{origin},{mode},{hashed},{stored},{},{},{},{},{},{},{},{},{},{},{proposals},2,0,{reused},{decoded},{grid_bytes},{sketch_bytes},{},{},{}",
+            "{seed},{size},{batch},{origin},{mode},{hashed},{stored},{},{},{},{},{},{},{},{},{},{},{proposals},2,0,{reused},{decoded},{grid_bytes},{sketch_bytes},{},{},{},{},{},{peak}",
             direct.as_micros(),
             (x.hashing + y.hashing).as_micros(),
             (x.reading + y.reading).as_micros(),
@@ -176,7 +236,9 @@ fn run(root: &Path, seed: u32, size: usize, batch: usize, origin: f64) -> io::Re
             elapsed.as_micros(),
             extract.as_micros(),
             save.as_micros(),
-            restore.as_micros()
+            restore.as_micros(),
+            times.index.as_micros(),
+            times.retrieval.as_micros()
         );
     }
     Ok(())
@@ -188,7 +250,7 @@ fn main() -> io::Result<()> {
     let seed: u32 = args[2].to_str().unwrap().parse().unwrap();
     if seed == 42 {
         println!(
-            "seed,size,batch,origin_s,mode,hashed_bytes,stored_bytes,direct_us,hash_us,read_us,decode_us,write_us,load_us,retrieval_us,native_decode_us,refine_us,total_us,proposals,accepted,control_hits,overlap_read,overlap_frames_decoded,grid_bytes,sketch_bytes,extract_us,save_us,restore_us"
+            "seed,size,batch,origin_s,mode,hashed_bytes,stored_bytes,direct_us,hash_us,read_us,decode_us,write_us,load_us,retrieval_us,native_decode_us,refine_us,total_us,proposals,accepted,control_hits,overlap_read,overlap_frames_decoded,grid_bytes,sketch_bytes,extract_us,save_us,restore_us,index_us,vote_us,peak_postings"
         );
     }
     for (size, batch, origin) in [(64, 16, 0.0), (96, 64, 0.25), (128, 256, 1.25)] {
