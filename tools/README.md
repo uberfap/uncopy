@@ -337,6 +337,10 @@ in isolation on both candidate and reference. Recovery in isolation
 suggests a library-context retrieval or ranking issue; a second miss
 requires pair-level descriptor/geometry/verification investigation.
 
-The larger libraries' recall is observational, not a hard gate. No
-absolute timing gate is imposed. Small synthetic fixtures do not
+CI gates all four libraries against unexpected missed relationships and
+any designed negative alert. Seed 173 explicitly permits only its two
+known shifted-inset misses until they are recovered. When a reference
+binary is present, newly missed or newly flagged pairs also fail the run,
+even if aggregate recall is unchanged. The output records permitted
+misses and gate failures. No absolute timing gate is imposed. Small synthetic fixtures do not
 establish natural-media accuracy or large-library performance.

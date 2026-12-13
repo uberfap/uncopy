@@ -201,6 +201,28 @@ def diagnose_misses(exe, media, root, required, ancestry, row, jobs, label):
     return results
 
 
+def regression_failures(output, allowed_misses=(), strict=False):
+    """Gate individual relationships, not just aggregate recall."""
+    candidate = output["candidate"]
+    failures = []
+    if candidate["local_diagnostics"]["skipped_budget"]:
+        failures.append("local pass skipped")
+    for key in ("ordinary_evidence_equal", "worker_evidence_equal"):
+        if output.get(key) is False:
+            failures.append(key)
+    if strict:
+        unexpected = set(map(tuple, candidate["missed_pairs"])) - set(map(tuple, allowed_misses))
+        if unexpected:
+            failures.append(f"unexpected misses: {sorted(unexpected)}")
+        if candidate["flagged_negative_pairs"]:
+            failures.append(f"negative alerts: {candidate['flagged_negative_pairs']}")
+    if output.get("new_missed_pairs"):
+        failures.append(f"new baseline misses: {output['new_missed_pairs']}")
+    if output.get("new_negative_pairs"):
+        failures.append(f"new baseline negative alerts: {output['new_negative_pairs']}")
+    return failures
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uncopy", required=True, type=Path)
@@ -217,19 +239,27 @@ def main():
     parser.add_argument("--diagnose-misses", action="store_true",
                         help="rerun missed relationships as isolated file pairs")
     parser.add_argument("--strict", action="store_true",
-                        help="fail on missing intended relationships or negative alerts")
+                        help="fail on unexpected missing relationships or any negative alerts")
+    parser.add_argument("--allow-missed-pair", nargs=2, action="append", default=[],
+                        metavar=("SOURCE", "TARGET"),
+                        help="explicit known missing pair allowed by --strict (repeatable)")
     args = parser.parse_args()
     if (args.seed < 0 or not 0 <= args.distractors <= 128
             or not 0 <= args.patterned_distractors <= args.distractors
             or not 1 <= args.families <= 16 or args.jobs < 1
             or (args.repeat_jobs is not None and args.repeat_jobs < 1)):
         parser.error("invalid seed, distractor count, family count or job count")
+    if args.allow_missed_pair and not args.strict:
+        parser.error("--allow-missed-pair requires --strict")
     if args.output.exists():
         parser.error("output already exists")
     with tempfile.TemporaryDirectory(prefix="uncopy-local-stress-") as directory:
         root = Path(directory)
         media, required, ancestry = fixtures(root, args.seed, args.distractors,
                                              args.families, args.patterned_distractors)
+        unknown = set(map(tuple, args.allow_missed_pair)) - required.keys()
+        if unknown:
+            parser.error(f"unknown allowed-miss pairs: {sorted(unknown)}")
         output = {"schema_version": 1, "seed": args.seed, "jobs": args.jobs,
                   "distractors": args.distractors, "families": args.families,
                   "patterned_distractors": args.patterned_distractors,
@@ -272,6 +302,9 @@ def main():
             output["repeat_jobs"] = args.repeat_jobs
             output["worker_evidence_equal"] = (ordinary == repeat_ordinary
                                                and local == repeat_local)
+    output["allowed_missed_pairs"] = args.allow_missed_pair
+    output["regression_failures"] = regression_failures(
+        output, args.allow_missed_pair, args.strict)
     with args.output.open("x", encoding="utf-8") as file:
         json.dump(output, file, indent=2, allow_nan=False)
         file.write("\n")
@@ -279,16 +312,13 @@ def main():
     print(json.dumps({k: row[k] for k in ("files", "recall", "recall_by_scale", "missed_pairs",
                                          "flagged_negative_pairs",
                                          "local_diagnostics", "wall_seconds")}, indent=2))
-    if row["local_diagnostics"]["skipped_budget"]:
-        return 1
-    if (output.get("ordinary_evidence_equal") is False
-            or output.get("worker_evidence_equal") is False):
-        return 1
     if args.baseline is not None:
         print(json.dumps({k: output[k] for k in (
             "ordinary_evidence_equal", "local_evidence_equal", "new_missed_pairs",
             "new_negative_pairs", "diagnostic_delta")}, indent=2))
-    return int(args.strict and bool(row["missed_pairs"] or row["flagged_negative_pairs"]))
+    if output["regression_failures"]:
+        print(json.dumps({"regression_failures": output["regression_failures"]}, indent=2))
+    return int(bool(output["regression_failures"]))
 
 
 if __name__ == "__main__":
