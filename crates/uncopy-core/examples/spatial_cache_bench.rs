@@ -7,7 +7,9 @@ use std::{
 use uncopy_core::spatial_features::{
     SpatialFrame,
     cache::{CachedSpatialWindow, ScheduledSpatialCache, ScheduledWindow},
-    discovery::{OffsetRetrieval, ProposalSearch, TimedFrame, propose_sampled_offsets_with_profile},
+    discovery::{
+        OffsetRetrieval, ProposalSearch, TimedFrame, propose_sampled_offsets_with_profile,
+    },
     native_refinement::{AutoNativeReport, refine_native_auto},
     timestamps::{decode_dense_spatial_batch, decode_timestamped_spatial_batch},
 };
@@ -157,7 +159,9 @@ fn main() -> io::Result<()> {
     let root = Path::new(&args[1]);
     let seed: u32 = args[2].to_str().unwrap().parse().unwrap();
     if seed == 42 {
-        println!("seed,size,batch,origin_s,mode,hashed_bytes,stored_bytes,direct_us,hash_us,read_us,decode_us,write_us,load_us,retrieval_us,native_decode_us,refine_us,total_us,proposals,accepted,control_hits");
+        println!(
+            "seed,size,batch,origin_s,mode,hashed_bytes,stored_bytes,direct_us,hash_us,read_us,decode_us,write_us,load_us,retrieval_us,native_decode_us,refine_us,total_us,proposals,accepted,control_hits"
+        );
     }
     for (size, batch, origin) in [(64, 16, 0.0), (96, 64, 0.25), (128, 256, 1.25)] {
         run(root, seed, size, batch, origin)?;
