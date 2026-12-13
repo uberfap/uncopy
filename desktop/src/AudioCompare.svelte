@@ -63,7 +63,8 @@
     const ctx = wave.getContext("2d")!;
     ctx.clearRect(0, 0, wave.width, wave.height);
     pair?.forEach((buffer, lane) => {
-      ctx.fillStyle = lane === selected && !muted ? "#408eff" : "#8994a5";
+      const palette = getComputedStyle(wave);
+      ctx.fillStyle = palette.getPropertyValue(lane === selected && !muted ? "--blue" : "--muted").trim();
       const data = buffer?.getChannelData(0);
       if (!data) return;
       const step = data.length / wave.width;
