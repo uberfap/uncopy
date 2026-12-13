@@ -60,6 +60,7 @@ jobs:
           cargo +stable build --release --locked -p uncopy-core --example spatial_library_search
           python3 tools/spatial_transformed_library.py target/release/examples/spatial_library_search > spatial-transformed-library.csv
           UNCOPY_SPATIAL_DENSE=1 python3 tools/spatial_transformed_library.py target/release/examples/spatial_library_search > spatial-transformed-dense.csv
+          UNCOPY_SPATIAL_POOL=1 python3 tools/spatial_transformed_library.py target/release/examples/spatial_library_search > spatial-transformed-pool.csv
       - name: Compare scheduled rasters, hybrid proposals and strict native reports
         run: |
           cargo +stable build --release --locked -p uncopy-core --example spatial_cache_bench --example spatial_library_search

@@ -429,7 +429,6 @@ fn estimate_points(
     })
 }
 
-
 #[cfg(test)]
 mod shared_tests {
     use super::*;
@@ -464,15 +463,39 @@ mod shared_tests {
         let (left_a, right_a) = (features(&a, false), features(&a, true));
         let (left_b, right_b) = (features(&b, false), features(&b, true));
         let pairs = matches(3);
-        assert!(estimate_similarity(&left_a, &right_a, &pairs).unwrap().is_none());
-        assert!(estimate_similarity(&left_b, &right_b, &pairs).unwrap().is_none());
+        assert!(
+            estimate_similarity(&left_a, &right_a, &pairs)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            estimate_similarity(&left_b, &right_b, &pairs)
+                .unwrap()
+                .is_none()
+        );
         let observations = [
-            GeometryObservation { left: &left_a, right: &right_a, matches: &pairs },
-            GeometryObservation { left: &left_b, right: &right_b, matches: &pairs },
+            GeometryObservation {
+                left: &left_a,
+                right: &right_a,
+                matches: &pairs,
+            },
+            GeometryObservation {
+                left: &left_b,
+                right: &right_b,
+                matches: &pairs,
+            },
         ];
         let result = estimate_shared_similarity(&observations).unwrap().unwrap();
         assert_eq!(result.inliers.len(), 6);
-        assert_eq!(result.transform, Similarity { a: 1.0, b: 0.0, tx: 4.0, ty: 6.0 });
+        assert_eq!(
+            result.transform,
+            Similarity {
+                a: 1.0,
+                b: 0.0,
+                tx: 4.0,
+                ty: 6.0,
+            }
+        );
     }
 
     #[test]
@@ -482,13 +505,29 @@ mod shared_tests {
         let pairs = matches(6);
         let short = matches(3);
         let repeated = [
-            GeometryObservation { left: &left[..3], right: &right[..3], matches: &short },
-            GeometryObservation { left: &left[..3], right: &right[..3], matches: &short },
+            GeometryObservation {
+                left: &left[..3],
+                right: &right[..3],
+                matches: &short,
+            },
+            GeometryObservation {
+                left: &left[..3],
+                right: &right[..3],
+                matches: &short,
+            },
         ];
         assert!(estimate_shared_similarity(&repeated).unwrap().is_none());
         let dominated = [
-            GeometryObservation { left: &left, right: &right, matches: &pairs },
-            GeometryObservation { left: &left, right: &right, matches: &[] },
+            GeometryObservation {
+                left: &left,
+                right: &right,
+                matches: &pairs,
+            },
+            GeometryObservation {
+                left: &left,
+                right: &right,
+                matches: &[],
+            },
         ];
         assert!(estimate_shared_similarity(&dominated).unwrap().is_none());
         assert!(estimate_shared_similarity(&dominated[..1]).is_err());

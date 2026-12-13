@@ -61,11 +61,12 @@ def trial(example, root, seed, name, query, target, filters, quality, positive):
         raise RuntimeError(f"false acceptance {seed}/{name}: {accepted}")
     if positive and any(abs(value - 2.0) > 0.125 for value in offsets):
         raise RuntimeError(f"incorrect native offset {seed}/{name}: {accepted}")
-    if name == "identity" and not (shortlisted and verified):
-        raise RuntimeError(f"identity regression {seed}: {run.stdout}")
+    if name in ("identity", "rotate_resize") and not (shortlisted and verified):
+        raise RuntimeError(f"required positive regression {seed}/{name}: {run.stdout}")
     return {
         "seed": seed, "case": name, "positive": int(positive),
         "dense": int(os.environ.get("UNCOPY_SPATIAL_DENSE") == "1"),
+        "pool": int(os.environ.get("UNCOPY_SPATIAL_POOL") == "1"),
         "candidates": len(candidates), "expected_start_retained": int(shortlisted and positive),
         "expected_native_verified": int(verified and positive),
         "accepted_windows": len(accepted),

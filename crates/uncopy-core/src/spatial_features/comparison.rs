@@ -1,7 +1,10 @@
 //! A bounded two-profile frame-pair cascade. Not a video interval matcher.
 use super::{
     SpatialFeature, SpatialFrame,
-    correspondence::{GeometryObservation, GeometryProposal, correspond, estimate_shared_similarity, estimate_similarity},
+    correspondence::{
+        GeometryObservation, GeometryProposal, correspond, estimate_shared_similarity,
+        estimate_similarity,
+    },
     extract_oriented_spatial_features, extract_spatial_features,
     verification::{PixelCheck, verify_similarity},
 };
@@ -138,7 +141,6 @@ pub fn diagnose_frames(
     }
     Ok(result)
 }
-
 
 /// Build common geometry from distinct, already hypothesized frame pairs.
 /// Each profile is pooled independently; at most 64 best mutual matches

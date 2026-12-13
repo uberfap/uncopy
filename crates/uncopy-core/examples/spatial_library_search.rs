@@ -37,12 +37,14 @@ fn describe(candidate: &Candidate, result: Outcome) -> String {
     let verdict = window.verdict();
     let report = window.refinement;
     let summary = format!(
-        "{prefix} {verdict:?} decoded={} tested_models={} passing_models={} dense_anchor_pairs={} dense_models={}",
+        "{prefix} {verdict:?} decoded={} tested_models={} passing_models={} dense_anchor_pairs={} dense_models={} pooled_proposals={} pooled_models={}",
         window.target_times.len(),
         report.tested_models,
         report.strict_passing_models,
         report.dense_anchor_pairs,
-        report.dense_tested_models
+        report.dense_tested_models,
+        report.pooled_proposals,
+        report.pooled_tested_models
     );
     let Some(hit) = report.best else {
         return summary;
@@ -146,8 +148,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         target_frames: 256,
     };
     let dense = env::var_os("UNCOPY_SPATIAL_DENSE").is_some_and(|v| v == "1");
+    let pool = env::var_os("UNCOPY_SPATIAL_POOL").is_some_and(|v| v == "1");
+    if dense && pool {
+        return Err("select only one experimental geometry fallback".into());
+    }
     let stats = if dense {
         native.verify_with_dense(
+            &list,
+            budget,
+            |file| Ok(inputs[file as usize].path.clone()),
+            |c, outcome| lines.push(describe(c, outcome)),
+        )?
+    } else if pool {
+        native.verify_with_pool(
             &list,
             budget,
             |file| Ok(inputs[file as usize].path.clone()),

@@ -12,6 +12,8 @@ Ordinary CLI matching and accepted evidence formats remain unchanged.
 - Add an experimental bounded dense raster registration proposal search,
   with optional native fallback after descriptor-based refinement fails.
   The existing strict native alignment, pixel and motion checks remain.
+- Add a separate experimental multi-anchor descriptor geometry estimator
+  and fallback, requiring distributed spatial support across observations.
 
 ## 0.6.0-alpha.8 — 2026-12-13
 
