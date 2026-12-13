@@ -84,7 +84,7 @@ semantics; strict validation of all diagnostic numerics and an independent
 consumer validator remain future work.
 
 Experimental spatial CLI uses an explicit left/right scheduled window,
-64-pixel long edge, at most four candidates, 128 target native frames and
+64-pixel long edge, at most four candidates, 256 target native frames by default and
 sequence+dense profile. The target sample count is required (5–4096,
 at least the query count); query defaults to 20 samples, both starts to
 zero. Native timestamps are exact normalized filter PTS with time bases;
@@ -98,3 +98,10 @@ For an explicit spatial window add `--spatial-cache CACHE --spatial-target-sampl
 Exact-only, stale-snapshot, and generated native-assignment regressions are
 included. CI confirmation, broader independent consumer validation, and
 additional track content evidence remain pending.
+
+A high-frame-rate target may exhaust a consecutive native frame budget
+before the last query sample. `--spatial-target-frames N` explicitly sets
+that budget (5–256, at least the query sample count). Shorten the query
+for high-rate targets when 256 frames cannot cover its time extent.
+An unaligned result is inconclusive; inspect native target timestamps
+and shortlisted offsets before interpreting a missed occurrence.

@@ -46,6 +46,10 @@ Prospective integration milestone. Existing matching commands and evidence forma
   native assignments, model diagnostics and rejected/skipped outcomes.
   This is sampled evidence only, not continuous coverage or loss advice.
 
+- Forward live stage and matcher progress during pair analysis; expose the
+  bounded native target frame budget and default to 256 frames to avoid
+  prematurely truncating ordinary 30 fps target windows.
+
 ## 0.6.0-alpha.9 — 2026-12-13
 
 Experimental geometric proposal and transformed-excerpt recall research.

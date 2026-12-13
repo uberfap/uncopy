@@ -110,7 +110,10 @@ fn spatial_json_keeps_native_assignments_and_explicit_scope() {
     let raw_right = dir.path().join("right.gray");
     fs::write(&raw_left, &raw[8 * 128 * 128..28 * 128 * 128]).unwrap();
     fs::write(&raw_right, &raw).unwrap();
-    for (input, output) in [(&raw_left, &left), (&raw_right, &right)] {
+    // A native 128-frame target budget cannot span the 20-sample query
+    // when the target is 32 fps. Keep the 4 Hz query and use a high-rate
+    // target to exercise the CLI's enlarged, still bounded default.
+    for (input, output, fps) in [(&raw_left, &left, "4"), (&raw_right, &right, "32")] {
         let result = Command::new("ffmpeg")
             .args([
                 "-nostdin",
@@ -127,7 +130,7 @@ fn spatial_json_keeps_native_assignments_and_explicit_scope() {
                 "-i",
             ])
             .arg(input)
-            .args(["-threads", "1", "-c:v", "ffv1"])
+            .args(["-vf", &format!("fps={fps}"), "-threads", "1", "-c:v", "ffv1"])
             .arg(output)
             .output()
             .unwrap();
@@ -149,6 +152,7 @@ fn spatial_json_keeps_native_assignments_and_explicit_scope() {
     let spatial = &report["spatial"];
     assert_eq!(spatial["status"], "reported_profile");
     assert_eq!(spatial["continuous_coverage"], false);
+    assert_eq!(spatial["request"]["target_frame_limit"], 256);
     assert_eq!(spatial["query_times"].as_array().unwrap().len(), 20);
     assert_eq!(
         report["coverage"]["left"]["visual"]["scope"],

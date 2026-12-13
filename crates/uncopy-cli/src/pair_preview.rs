@@ -46,6 +46,9 @@ pub(super) struct PairArgs {
     /// Number of 4 Hz query samples in the left file (default 20).
     #[arg(long, requires = "spatial_cache", value_parser = clap::value_parser!(u16).range(5..=32))]
     spatial_query_samples: Option<u16>,
+    /// Maximum consecutive native target frames per candidate (default 256).
+    #[arg(long, requires = "spatial_cache", value_parser = clap::value_parser!(u16).range(5..=256))]
+    spatial_target_frames: Option<u16>,
     /// Start of the left query window (seconds, default 0).
     #[arg(long, requires = "spatial_cache")]
     spatial_query_start: Option<f64>,
@@ -192,6 +195,11 @@ fn preview(report: &Analysis) -> io::Result<bool> {
             );
             complete &= spatial.stats.failed == 0 && spatial.stats.skipped == 0;
             println!("  Native sampled evidence only; not continuous coverage.");
+            if spatial.stats.unaligned > 0 {
+                println!(
+                    "  Unaligned candidates may have insufficient native frame extent; inspect target timestamps in JSON."
+                );
+            }
         }
     }
     for issues in [
@@ -227,7 +235,7 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
             target_samples: usize::from(args.spatial_target_samples.unwrap_or(0)),
             raster_size: 64,
             attempts: 4,
-            target_frames: 128,
+            target_frames: usize::from(args.spatial_target_frames.unwrap_or(256)),
             profile: Profile::SequenceDense,
         },
     });
@@ -236,7 +244,8 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
             || !config.request.target_start.is_finite()
             || config.request.query_start < 0.0
             || config.request.target_start < 0.0
-            || config.request.target_samples < config.request.query_samples)
+            || config.request.target_samples < config.request.query_samples
+            || config.request.target_frames < config.request.query_samples)
     {
         eprintln!("uncopy: invalid spatial window");
         return ExitCode::FAILURE;
