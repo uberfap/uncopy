@@ -83,9 +83,7 @@ pub fn decode_spatial_frame(
     seek_seconds: f64,
     long_edge: usize,
 ) -> io::Result<SpatialFrame> {
-    if !seek_seconds.is_finite()
-        || seek_seconds < 0.0
-        || !SPATIAL_FRAME_SIZES.contains(&long_edge)
+    if !seek_seconds.is_finite() || seek_seconds < 0.0 || !SPATIAL_FRAME_SIZES.contains(&long_edge)
     {
         return Err(io::Error::other("invalid spatial frame request"));
     }
@@ -129,7 +127,9 @@ pub fn decode_spatial_frame(
     }
     let frame = parse_pgm(&output.stdout)?;
     if frame.width.max(frame.height) > long_edge {
-        return Err(io::Error::other("spatial frame exceeds requested resolution"));
+        return Err(io::Error::other(
+            "spatial frame exceeds requested resolution",
+        ));
     }
     Ok(frame)
 }

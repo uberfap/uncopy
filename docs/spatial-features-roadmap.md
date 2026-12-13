@@ -54,3 +54,15 @@ Moving insets, perspective, nonrigid motion, variable rate, alternate
 audio/subtitle completeness and automated deletion are not part of the
 first geometric prototype. Existing independent acoustic evidence remains
 separate. No absolute performance or recall promises precede measurements.
+
+## First extraction checkpoint
+
+The independent `uncopy_core::spatial_features` module provides bounded
+single-frame grayscale decoding at 64/96/128 long-edge pixels. FFmpeg
+rotation and coded pixel aspect are retained; sample aspect ratio and
+actual presentation timestamps are not yet represented. A frame yields
+at most 192 deterministic corner proposals (64 each at radii 4, 8, 12)
+with 64-component mean-centered, L2-normalized luminance descriptors.
+The descriptor is not rotation invariant. No persistent cache or spatial
+interval evidence is emitted. Generated landscape/portrait/flat decoding
+controls and exact patch translation tests precede retrieval research.
