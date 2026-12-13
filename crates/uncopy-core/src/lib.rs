@@ -78,3 +78,6 @@ pub use detail::{
     MotionMeasurement, MotionTransition, ReviewHint, SpatialEvidence, review_hint, verify_detail,
     verify_detail_cached, verify_local_motion,
 };
+
+/// Independent frame-level spatial feature research API.
+pub mod spatial_features;

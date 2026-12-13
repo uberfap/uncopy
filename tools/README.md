@@ -361,3 +361,300 @@ and recovered timeline records, match records, review groups and issues.
 Version strings, timing and unrelated experimental diagnostics are excluded.
 A field difference fails the matrix and is included in its JSON artifact.
 This tests generated footage only and does not establish real-library parity.
+
+## Real-video spatial search benchmark (alpha.6 research)
+
+Build from `experiment/spatial-features` with FFmpeg on PATH:
+
+```powershell
+cargo build --release --locked -p uncopy-core --example spatial_search_bench
+$query = Read-Host "Path to a known short excerpt"
+$target = Read-Host "Path to the longer video containing it"
+$targetStart = [int](Read-Host "Start of a 30-second search window (seconds)")
+& .\target\release\examples\spatial_search_bench.exe $query $target 0 20 $targetStart 120 96 16 | Tee-Object -FilePath spatial-real-96-k16.txt
+```
+
+Arguments after the two paths: query start seconds, query sample count,
+target start seconds, target sample count, long-edge pixels (64/96/128),
+and ranked offset limit per page (1–256). At 4 Hz, 20 samples cover a
+4.75-second sampled span; 120 cover 29.75 seconds. Use a query window
+with changing footage, and choose a target window that fully contains the
+known occurrence. Both requested windows must fit the actual footage.
+For short clips or short target windows reduce counts; query must contain
+5–32 samples, target must contain at least as many and at most 8,192.
+
+The benchmark first decodes identical shared inputs for both profiles,
+then runs exhaustive and ranked search. Compare `exact_evidence_equal`,
+`missed_starts`, `added_starts`, hit timestamps, per-mode search seconds
+and candidate counts. No hits in either profile is not a successful recall
+test even if exact parity is true. Record expected offsets separately.
+Repeat at k=32 or k=64 if a ranked hit is missing; try 64/128 resolution
+only after establishing a baseline. No measured PTS, persistent cache or
+library-wide scan is implied. A decode timeout, short read or missed known
+relationship is useful diagnostic evidence, not proof of no shared footage.
+
+For failure-stage analysis, append `--diagnose` (target at most 256
+samples). This prints dimensions, three query anchor self-controls, both
+profiles' feature and mutual correspondence counts, geometry proposal counts,
+pixel-check coverage and correlation, and the five strongest candidate frame
+pairs per anchor/profile. No thresholds or matching verdicts are changed.
+Diagnostic work is additional to the reported search timings. Confirm the
+known occurrence is inside the tested window before interpreting missed
+matches; the diagnostics do not search fractional time offsets.
+
+Sequence diagnostics additionally verify the query against itself with identity
+geometry, and evaluate both profiles' pixel-accepted anchors on their full
+eligible alignment windows. Report the eight strongest distinct offsets,
+frame and transition correlations (scaled by 1000), failed frames,
+contradictory motion, and the number of proposals passing every frame check.
+These are diagnostics only; alternate profiles do not change the production
+cascade. The known offset must lie inside the selected window. A fractional
+target start (e.g. 300.125 rather than 300.0) changes the scheduled sampling
+phase; it is not measured timestamp recovery.
+
+### Opt-in multi-baseline search
+
+Append `--multilag` to `spatial_search_bench` with 12–32 query samples.
+It runs strict exhaustive/ranked searches as before, then experimental
+strict-first exhaustive/ranked searches on the same decoded inputs.
+A strict hit always takes precedence at the same offset; fallback hits
+are labeled `verification=experimental_multilag` and retain their failed
+strict verdict plus all lag checks. Report exact evidence equality,
+missed/added starts, new starts and whether strict evidence is preserved.
+Only strict failures satisfying the adjacent and pixel prerequisites
+invoke the additional longer-baseline checks. The research thresholds
+are unchanged; the profile remains opt-in and is not production evidence.
+Use known positive windows and wrong-offset or unrelated-video controls.
+Two natural-video windows corroborated the expected alignment under the
+research criterion while all 14 other reported offsets failed. Those
+selected diagnostics are not an exhaustive false-positive measurement.
+
+### Native timestamp probe
+
+`spatial_pts_probe QUERY TARGET QUERY_START TARGET_START COUNT SIZE`
+compares native selected frame pairs against the regular fps-filter samples
+at a supplied candidate alignment. It reports exact rational PTS on
+FFmpeg's normalized input timeline, observed per-pair offsets, identity
+pixel checks and byte-identical raster counts. No timestamp is inferred
+from the requested sampling grid. Native selection takes the first frame
+in each occupied quarter-second bucket, skipping empty buckets; it is
+not a nearest-frame alignment algorithm and pairs by index only. The
+first bucket may be partial. Separate seeks can still have boundary effects.
+Use 1–64 samples and long-edge size 64/96/128. Incomplete decodes, missing
+or nonmonotonic PTS, or unexpected metadata counts are errors. No changes
+to strict or multilag discovery, persistent caches or production decoding.
+Generated controls include fractional seeks at 30 fps and sparse 2 fps
+input, which must not synthesize duplicate frames.
+
+### Bounded native identity refinement
+
+Run `spatial_pts_refine QUERY TARGET QUERY_START APPROX_OFFSET QUERY_COUNT TARGET_NATIVE_COUNT SIZE`
+to refine an already known approximate normal-rate identity alignment.
+The query uses native samples; the dense target seek is based on the first
+actual query PTS rather than the requested origin. Exact low-resolution
+rasters vote for a unique offset within ±125 ms (1 ms bins, five supporting
+query samples minimum). The chosen offset then pairs each query sample
+to the nearest target PTS, without target reuse or reordering, with at
+most 50 ms residual. Strict motion verification is reported separately.
+A result is not proof of byte-identical source footage, and no unique
+offset is inconclusive. The dense target must cover the entire local
+query span (up to 256 frames); reduce query count if high frame rate
+makes the target window too short. No production matching or caching
+changes. A generated initial-gap fixture tests offset recovery and
+rejection of wrong or ambiguous offsets.
+
+### Fixed-geometry native refinement without exact equality
+
+The exact identity reference recovered all 80 sampled raster pairs in
+four local windows of a natural-media pair, with a consistent normalized
+PTS offset and zero contradictory motion checks. All four passed the
+strict verifier, including a query with an initial video timestamp gap.
+This is one known pair, not a population-wide accuracy estimate.
+
+The separate `refine_native_similarity` experiment accepts a supplied
+left-to-right raster similarity. It sweeps a bounded 1 ms offset grid
+within ±125 ms, pairs by nearest native timestamps with no reuse and
+at most 50 ms residual, deduplicates assignments and caches pixel checks.
+Every aligned frame and strict temporal verification must pass.
+Report the number of distinct, pixel-passing and strict-passing
+assignments; rank accepted assignments by mean pixel correlation and
+timing residual. Multiple passing assignments are not a unique alignment.
+The reported offset is a grid estimate, unlike exact identity voting.
+This does not estimate geometry or arbitrary playback rates and is not
+a global search, automatic fallback or production confidence score.
+
+Append `--similarity A B TX TY` to `spatial_pts_refine`, where the map is
+`x' = A*x - B*y + TX, y' = B*x + A*y + TY` in decoded raster pixels.
+Use `--similarity 1 0 0 0` for unchanged geometry after re-encoding.
+Synthetic translated/brightness-adjusted changing rasters, frozen
+controls, wrong offset and incorrect geometry are covered by regression
+tests. No private media or paths are stored in the repository.
+
+### Automatic local geometry refinement
+
+A CRF 28 re-encoded natural-video excerpt passed fixed-identity native
+refinement: 20/20 frame checks, 19/19 motion checks, mean correlation
+0.999895796, maximum timing residual 1.667 ms. Five of 59 distinct
+assignments passed strict verification, so this is not unique alignment.
+
+Append `--auto` to `spatial_pts_refine` instead of supplying coefficients.
+It tests identity plus up to eight feature-derived similarities from
+three query anchors, with at most nine native target samples nearest each
+anchor's approximate time. Both descriptor profiles propose geometry;
+anchor pixel checks, correlation and inlier count guide proposal order.
+Models within 0.25 raster pixels at all four corners of an already
+tested model are skipped. These are heuristic budgets; counters report
+skipped proposals and compared versus eligible anchor pairs. All tested
+models use the unchanged strict native refinement. The winning model
+is ranked by mean pixel correlation and timing residual, not calibrated
+confidence, and different overlaps or multiple passing models can be
+ambiguous. No global offset search, rate changes, library integration or
+production decoder/cache changes. A generated translated/brightness
+positive and frozen/wrong-offset controls exercise automatic geometry.
+
+### Multi-anchor geometry polishing fallback
+
+Five of six reported natural-video variants passed automatic local
+refinement (re-encoding, resize, both right-angle rotations and
+brightness/contrast); the centered crop failed, despite 32 pixel-passing
+anchor proposals. The combined variant has no report. All five successes
+had 20/20 frame and 19/19 motion agreement. This is one source excerpt,
+not an independent accuracy sample.
+
+If the original nine-model search yields no strict result, rank all
+pixel-passing proposals by their best passing pixel correlation at each
+of three anchors. Independently selected anchor frames only guide model
+proposals; they are not sequence evidence. Polish up to four distinct
+seeds against their fixed anchor pairs using bounded center-relative
+scale, rotation and translation coordinate descent. Verify the resulting
+models using the same common-offset native refinement and strict
+sequence gates. At most 13 models are tested in total. The original
+successful path is unchanged. Report consensus candidate and polished
+model counts; preserve the original feature proposal as provenance.
+A generated smooth-texture crop fixture tests improvement over perturbed
+geometry and strict local verification. This still assumes a similarity,
+not an affine or moving transform; raster aspect rounding can limit fit.
+
+### Adaptive resolution and failure diagnostics
+
+The same centered-crop natural-video sample passed strict local refinement
+at 64 px (20/20 frame, 19/19 motion checks) but failed at 96 and 128 px.
+This does not prove that affine geometry is needed or that low resolution
+is generally superior. The combined variant was an unreadable MP4
+(container metadata missing), so it is excluded from accuracy counts.
+
+Use `spatial_pts_refine ... SIZE --adaptive` to try the requested size
+and then lower supported sizes (128, 96, 64 in descending order).
+Stop at the first strict acceptance, label the accepted resolution and
+retain prior failed attempts. Each size is decoded independently; never
+mix raster geometry across sizes, silently accept decode errors or
+change strict thresholds. The existing `--auto` remains single-size.
+Failed automatic models now report eligible assignments, the largest
+passing pixel prefix, all-frame pixel pass counts, invalid timing counts,
+and best motion-rejected alignment with transition correlations.
+FFmpeg failure reports include a bounded stderr tail and the decoder side.
+These diagnostics are not accepted evidence. Multi-resolution search
+increases the number of hypotheses and needs negative-control validation.
+
+### Bounded retrieval-to-native verification bridge
+
+The adaptive crop and combined-transform positives both passed (64 and
+128 px respectively), while both presumed negative windows returned no
+match at all three resolutions. The high-resolution crop had 18/19
+agreeing motion checks under near-correct geometry; its single veto
+remains unresolved. Rejection output now exposes contradictory transition
+indices and agreeing/informative tile counts. No thresholds changed.
+
+Use `spatial_discover_refine QUERY TARGET QUERY_START QUERY_COUNT TARGET_START TARGET_COUNT SIZE PER_PAGE PROPOSALS DENSE_COUNT`.
+The supplied target range is a search domain, not a known offset. Decode
+scheduled 4 Hz rasters in bounded batches, rank page-local descriptor
+postings, evaluate up to three geometries per selected start and keep
+proposals with at least half the frames passing spatial checks. Retain
+up to PROPOSALS (1–32 in the example) globally by frame count and mean
+passing correlation. These are proposals, not accepted matches.
+Decode the query native samples once and dense target samples per
+retained offset, then require unchanged automatic strict native
+verification at the same raster size. Report all retained starts,
+verified hypotheses and decode errors; multiple neighboring proposals
+may describe the same occurrence. No silent partial success on decode
+errors. Explicit bounded search (up to 8192 scheduled target samples);
+no persistent index, library integration, adaptive cross-resolution
+retrieval, rate changes, automatic EOF handling or guaranteed recall.
+Scheduled sample origins can differ from native PTS and the local
+±125 ms refinement radius can miss offsets. A generated regression
+exercises a scheduled motion failure rescued by native verification.
+
+### Unknown-offset retrieval audit
+
+Two natural-media cropped-query searches over 5000 scheduled target
+samples produced identical shortlisted offsets, none near the known
+approximately 579 s occurrence. All 16 shortlisted candidates failed
+strict native verification, with no decoder errors. Of 4981 eligible
+offsets, 676 were selected and 55 passed the spatial proposal gate.
+This is a retrieval/shortlist miss, not proof of which gate failed.
+Average measured decoding time was about 61 s, retrieval 4 s and
+native candidate verification 10 s.
+
+Append `--audit EXPECTED_OFFSET` to `spatial_discover_refine` to inspect
+nine scheduled starts within one second of a known offset, using the
+same page boundaries and index budget. Report whether each was selected,
+its one-based page rank (None if ranking bypassed), whether it would
+pass the spatial proposal gate, its global rank among the top 256
+selected proposals, and whether it is shortlisted. Unselected starts
+are evaluated only for diagnostics, never added to verification.
+An absent global rank means the offset was not among those 256.
+The original native shortlist, thresholds and sampling batches remain
+unchanged. Scheduled progress messages use stdout to avoid Windows
+PowerShell NativeCommandError for ordinary progress.
+
+### Independent centered-containment retrieval
+
+The natural crop audit isolated a descriptor-selection miss: the 579 s
+scheduled start ranked 82nd in a page with a budget of 32, despite
+20/20 passing spatial frames and mean correlation 0.949114173.
+Seven of nine audited starts would pass the proposal gate; none were
+selected. Increasing the descriptor budget to 96 admits the expected
+start, but does not guarantee shortlist admission or native verification.
+
+Use `--hybrid` on spatial_discover_refine to union the existing
+descriptor selections with up to the same number of independently
+ranked coarse starts per page. The second ranker uses 8x8 pooled
+luminance sketches under four centered crop scales (0.5, 0.625, 0.8, 1)
+and four quarter turns. Rank using three anchor appearances plus
+informative differences between adjacent anchors, with one common
+geometry per hypothesis. All scores are proposal cues, never evidence.
+The hybrid may evaluate up to twice the original per-page geometry
+budget; the final native shortlist budget and strict verifier are
+unchanged. Descriptor-only remains the default. Combine with
+`--audit EXPECTED_OFFSET` to see descriptor rank, coarse rank,
+union selection and global proposal rank. These fixed hypotheses
+do not cover arbitrary translations, reflections or affine changes.
+A generated centered-crop/quarter-turn rank test is included.
+Natural-media retrieval recovery remains to be demonstrated.
+
+### Natural hybrid discovery success and scheduled batch experiment
+
+The natural centered-crop search over 5000 scheduled samples recovered
+the expected occurrence at 579.005 s under the hybrid profile. The
+scheduled 579 s offset was 82nd in descriptor ranking and 8th in coarse
+ranking, 4th globally among spatial proposals; strict native verification
+passed 19/19 motion checks with zero contradictions. All other 15
+shortlisted proposals were rejected. Retrieval time was 4.252 s, versus
+4.149 s descriptor-only; selected offsets increased from 676 to 1264.
+This is one natural positive case, not calibrated recall or specificity.
+Decode took 65.605 s and refinement 10.631 s.
+
+Append `--batch-size 256 --compare-batches` to spatial_discover_refine
+to test longer scheduled FFmpeg batches against the default 64-frame
+batches on the same files and search domain. Report separate decode
+times, raster equality and differing sample indices, plus retained
+proposal equality and starts if rasters differ. Continue the audited
+search and native refinement using the requested batch size. The
+reference path is decoded in the same process, not reused from disk.
+A 5000-frame target needs 20 rather than 79 scheduled subprocesses;
+this does not guarantee a corresponding speedup. FFmpeg sampling can
+differ across seek boundaries, and a longer subprocess can exceed the
+existing 30-second timeout. Strict verification, default batch limit,
+native decoder and production caches remain unchanged. The generated
+4 Hz fixture tests exact seam parity and rejection of over-budget or
+incomplete batches. No assumption of natural-media parity is made.

@@ -4,6 +4,79 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.0-alpha.6 — Unreleased
+
+Experimental higher-resolution spatial correspondence and native timestamp
+refinement. The new research APIs and repository examples are independent of
+the existing production CLI discovery and reviewer.
+
+### Spatial matching
+
+- Add bounded 64/96/128-pixel grayscale rasters, multiscale normalized
+  patch descriptors and rotation-aware feature extraction.
+- Estimate continuous similarity geometry (uniform scale, rotation and
+  translation) from mutual descriptor correspondences with ambiguity
+  rejection, distributed support and outlier refinement. Independently
+  verify textured pixel overlap and motion across aligned frames.
+- Add exhaustive and ranked paged excerpt search, optional multi-baseline
+  motion corroboration, and a hybrid descriptor/coarse-temporal retrieval
+  profile. Coarse retrieval tests centered crop scales and quarter turns;
+  approximate proposals are not accepted evidence.
+- Preserve normalized native FFmpeg presentation timestamps with rational
+  time bases; refine local normal-rate offsets with exact-raster voting
+  or a bounded similarity-based timestamp sweep.
+- Estimate local geometry automatically, polish multiple anchor proposals
+  after strict failures, and optionally try lower raster resolutions.
+  Report rejected models, ambiguity, timing residuals and tile-level
+  contradictions without relaxing strict verification.
+- Connect bounded unknown-offset candidate retrieval to independent native
+  verification. Repository research examples expose selection audits,
+  decode timings, and optional 256-frame scheduled batches with reference
+  raster and proposal parity diagnostics.
+
+### Measured validation
+
+- Generated raster cascade: 72/72 intended transformations; encoded
+  constant-frame cascade: 67/72, with no accepted unrelated control among
+  nine per matrix. Generated temporal fixtures exercise frozen sequences,
+  wrong offsets, repeated occurrences, initial PTS gaps, crop/rotation
+  retrieval and batch seams.
+- On one natural-video pair, exact native refinement recovered all 80
+  sampled raster pairs in four windows with a consistent normalized
+  timestamp offset and no contradictory transitions. This is not
+  full-resolution byte equality.
+- Seven transformed variants of one natural excerpt passed local
+  automatic verification across the tested resolutions. Two presumed
+  wrong-time controls rejected at all three adaptive resolutions.
+- End-to-end hybrid retrieval recovered both the crop and combined
+  crop/quarter-turn/resize occurrences across 5,000 scheduled target
+  samples. Correct global proposal ranks were fourth and first,
+  respectively; each passed 19/19 motion checks, rejected the other
+  15 shortlisted hypotheses, and had no decode errors. The combined
+  result retained five strict-passing temporal assignments under its
+  winning model, so exact temporal alignment remains ambiguous.
+- A same-run scheduled batch comparison decoded 5,020 identical rasters
+  with 64- and 256-frame batches, with identical proposals and the
+  same recovered crop occurrence. Decode time was 61.341 versus 53.728 s
+  (12.4% less). This single comparison does not establish a general
+  throughput or parity guarantee; the 64-frame default remains.
+
+### Scope and release safeguards
+
+- New spatial research is opt-in and separate from ordinary CLI evidence,
+  caches, timeline reconstruction and desktop review. No persistent spatial
+  index, library-wide integration, arbitrary affine/reflection support,
+  variable-speed native refinement or automated deletion is introduced.
+- Bounded retrieval can miss occurrences; a missed match is inconclusive.
+  Higher-resolution crop motion verification remains unresolved, and
+  adaptive matching tests additional hypotheses. The natural results
+  above reuse one source excerpt and are not independent population-wide
+  recall or false-positive estimates.
+- Release gates include the spatial raster and encoded-media suite,
+  existing Linux/Windows checks, packaging and GUI checks, and ordinary
+  visual evidence parity against published alpha.5. Registry publication
+  remains a separate verified step.
+
 ## 0.6.0-alpha.5 — 2026-12-13
 
 Experimental discovery prerelease. The independent acoustic and transformed-visual passes are opt-in.

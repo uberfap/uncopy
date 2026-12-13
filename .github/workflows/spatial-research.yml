@@ -1,0 +1,36 @@
+name: Spatial research
+on:
+  pull_request:
+    paths: ['crates/uncopy-core/src/spatial_features.rs', 'crates/uncopy-core/src/spatial_features/**', 'crates/uncopy-core/tests/spatial_*.rs', 'crates/uncopy-core/examples/spatial_*.rs', 'tools/check_spatial_matrix.py', 'tools/test_spatial_matrix.py', 'tools/check_spatial_cascade.py', 'tools/test_spatial_cascade.py', '.github/workflows/spatial-research.yml']
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  raster:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --release --locked -p uncopy-core --test spatial_correspondence
+      - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix > spatial-matrix.csv
+      - run: cargo +stable test --release --locked -p uncopy-core --test spatial_verification
+      - run: cargo +stable test --release --locked -p uncopy-core --test spatial_temporal -- --nocapture
+      - run: cargo +stable build --release --locked -p uncopy-core --example spatial_search_bench --example spatial_pts_probe --example spatial_pts_refine --example spatial_discover_refine
+      - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::timestamps::tests
+      - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::native_refinement::tests
+      - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::retrieval::tests
+      - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --oriented > spatial-oriented.csv
+      - run: python3 tools/check_spatial_matrix.py spatial-matrix.csv
+      - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --cascade > spatial-cascade.csv
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: cargo +stable test --release --locked -p uncopy-core --test spatial_temporal -- --ignored --nocapture
+      - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --cascade --encoded > spatial-encoded.csv
+      - run: python3 tools/check_spatial_cascade.py spatial-cascade.csv
+      - run: python3 tools/check_spatial_cascade.py spatial-encoded.csv --encoded
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spatial-raster-matrix
+          path: spatial-*.csv
+          if-no-files-found: error
