@@ -246,6 +246,27 @@ fn document(report: &Analysis) -> io::Result<Value> {
             let evidence = legacy_json(|out| reporting::write_report(out, r))?;
             json!({
                 "status": if pair.left.visual_scope == Scope::Incomplete || pair.right.visual_scope == Scope::Incomplete { "incomplete" } else if pair.left.visual_scope == Scope::Unknown || pair.right.visual_scope == Scope::Unknown { "scope_unknown" } else { "reported_profile" },
+                "execution": {
+                    "workers": r.metrics.jobs,
+                    "hardware_requested": match r.metrics.decoder.hardware {
+                        uncopy_core::HardwareAcceleration::Software => "software",
+                        uncopy_core::HardwareAcceleration::Auto => "auto",
+                        uncopy_core::HardwareAcceleration::D3d11va => "d3d11va",
+                        uncopy_core::HardwareAcceleration::Qsv => "qsv",
+                        uncopy_core::HardwareAcceleration::Cuda => "cuda",
+                        uncopy_core::HardwareAcceleration::Vaapi => "vaapi",
+                    },
+                    "scale_first": r.metrics.decoder.scale_first,
+                    "recover_partial": r.metrics.decoder.recover_partial,
+                    "cache": r.cache.as_ref().map(|cache| json!({
+                        "validation": "strict",
+                        "hits": cache.hits,
+                        "misses": cache.misses,
+                        "writes": cache.writes,
+                        "decode_attempts": cache.decode_attempts,
+                        "warnings": cache.warnings.len(),
+                    })),
+                },
                 "evidence": evidence,
                 "direct_records": pair.visual_evidence.iter().map(|m| json!({
                     "index": m.index, "swapped": m.swapped

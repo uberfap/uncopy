@@ -126,6 +126,22 @@ fn decoded_audio_matches_reordered_streams_without_matching_extra_track() {
         },
     )
     .unwrap();
+    let cache = dir.path().join("audio-cache");
+    let options = Options {
+        audio: true,
+        audio_cache: Some(&cache),
+        audio_workers: 2,
+        ..Options::default()
+    };
+    let cold = analyze(&a, &b, options).unwrap();
+    let warm = analyze(&a, &b, options).unwrap();
+    assert_eq!(cold.audio().unwrap().cache.misses, 2);
+    assert_eq!(warm.audio().unwrap().cache.hits, 2);
+    assert_eq!(warm.audio().unwrap().cache.decode_attempts, 0);
+    assert_eq!(
+        cold.audio().unwrap().matches.len(),
+        warm.audio().unwrap().matches.len()
+    );
     let audio = report.audio_tracks().unwrap().as_ref().unwrap();
     assert_eq!(
         audio

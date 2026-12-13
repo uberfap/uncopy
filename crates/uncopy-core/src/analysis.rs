@@ -1,8 +1,8 @@
 //! One explicit pair, independent analysis stages and original provenance.
 //! No automatic deletion, exhaustive-match guarantee or new legacy format.
 use crate::{
-    AudioProgress, AudioSearchOptions, AudioSearchReport, CacheValidation, DecodeOptions, ExcerptOptions,
-    ExcerptReport, ScanExecution, ScanProgress, ScanReport, audio_tracks,
+    AudioProgress, AudioSearchOptions, AudioSearchReport, CacheValidation, DecodeOptions,
+    ExcerptOptions, ExcerptReport, ScanExecution, ScanProgress, ScanReport, audio_tracks,
     excerpts::content_identity,
     pair_analysis::{self, PairAnalysis},
     scan_audio_intervals_with_progress, scan_exact, scan_excerpts_with_decoder,

@@ -144,6 +144,32 @@ fn spatial_json_keeps_native_assignments_and_explicit_scope() {
         assert!(result.status.success(), "{result:?}");
     }
     // Reproduce the former frame-cap failure before checking the fix.
+    // The pair visual cache is the same strict cache used by the library scan.
+    let visual_cache = dir.path().join("visual-cache");
+    let run_visual = |name| {
+        let destination = dir.path().join(name);
+        let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+            .arg("analyze-pair")
+            .args([&left, &right])
+            .args(["--visual", "--jobs", "2", "--visual-cache"])
+            .arg(&visual_cache)
+            .arg("--json-report")
+            .arg(&destination)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&fs::read(destination).unwrap()).unwrap()
+    };
+    let cold = run_visual("visual-cold.json");
+    let warm = run_visual("visual-warm.json");
+    assert_eq!(cold["visual"]["execution"]["cache"]["misses"], 2);
+    assert_eq!(warm["visual"]["execution"]["cache"]["hits"], 2);
+    assert_eq!(warm["visual"]["execution"]["cache"]["decode_attempts"], 0);
+    assert_eq!(
+        cold["visual"]["evidence"]["matches"],
+        warm["visual"]["evidence"]["matches"]
+    );
+    assert_eq!(cold["coverage"], warm["coverage"]);
     let capped_destination = dir.path().join("capped.json");
     let capped_output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
         .arg("analyze-pair")

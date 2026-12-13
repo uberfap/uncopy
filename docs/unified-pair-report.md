@@ -113,3 +113,17 @@ normalized PTS even when its requested window starts at zero. Inspect
 The high-rate regression compares the former 128-frame budget (unaligned)
 with the new default 256-frame budget (verified at the planted offset),
 without altering pixel or motion acceptance criteria.
+
+## Pair execution profiles
+
+`--visual-cache DIR` reuses strict ordinary visual fingerprints (including
+compatible caches from `find-excerpts`); `--audio-cache DIR` enables strict
+acoustic interval caching. Use distinct directories for different modalities.
+`--jobs 2` and `--audio-workers 2` allow both selected files to be processed
+concurrently. `--hwaccel cuda` (or another supported backend), `--scale-first`
+and `--recover-partial` apply only to ordinary visual decoding. Requested
+hardware acceleration is not proof of actual GPU decoding. Experimental
+hardware/scale profiles have separate fingerprint cache identities.
+The outer snapshot remains strictly source-bound. Cache hits avoid fingerprint
+decoding, not all hashing, matching or decoded track comparisons.
+The visual execution object records requested hardware and cache counters.

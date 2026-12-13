@@ -50,6 +50,10 @@ Prospective integration milestone. Existing matching commands and evidence forma
   bounded native target frame budget and default to 256 frames to avoid
   prematurely truncating ordinary 30 fps target windows.
 
+- Enable strict reusable visual and acoustic fingerprint caches for pair
+  analysis, adjustable worker counts and explicit ordinary visual hardware
+  decoder profiles. Retain the requested decoder and cache metrics in JSON.
+
 ## 0.6.0-alpha.9 — 2026-12-13
 
 Experimental geometric proposal and transformed-excerpt recall research.
