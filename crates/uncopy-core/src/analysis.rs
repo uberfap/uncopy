@@ -1,12 +1,11 @@
 //! One explicit pair, independent analysis stages and original provenance.
 //! No automatic deletion, exhaustive-match guarantee or new legacy format.
 use crate::{
-    AudioProgress, AudioSearchOptions, AudioSearchReport, CacheValidation, ExcerptOptions,
+    AudioProgress, AudioSearchOptions, AudioSearchReport, CacheValidation, DecodeOptions, ExcerptOptions,
     ExcerptReport, ScanExecution, ScanProgress, ScanReport, audio_tracks,
     excerpts::content_identity,
     pair_analysis::{self, PairAnalysis},
-    scan_audio_intervals, scan_audio_intervals_with_progress, scan_exact,
-    scan_excerpts_with_execution, scan_excerpts_with_options,
+    scan_audio_intervals_with_progress, scan_exact, scan_excerpts_with_decoder,
     spatial_features::pair_search::{self, PairSearch},
     track_analysis, tracks,
 };
@@ -28,7 +27,15 @@ pub struct SpatialOptions<'a> {
 pub struct Options<'a> {
     pub exact: bool,
     pub visual: Option<ExcerptOptions>,
+    /// Reuse the ordinary library fingerprint cache, with strict source validation.
+    pub visual_cache: Option<&'a Path>,
+    pub visual_decoder: DecodeOptions,
+    /// Independent file workers for visual analysis (1–32).
+    pub visual_jobs: usize,
     pub audio: bool,
+    /// Reuse the acoustic interval fingerprint cache, with strict validation.
+    pub audio_cache: Option<&'a Path>,
+    pub audio_workers: usize,
     pub tracks: bool,
     /// Also inventory and compare full decoded audio streams.
     pub audio_track_limit: Option<usize>,
@@ -40,7 +47,12 @@ impl Default for Options<'_> {
         Self {
             exact: true,
             visual: None,
+            visual_cache: None,
+            visual_decoder: DecodeOptions::default(),
+            visual_jobs: 1,
             audio: false,
+            audio_cache: None,
+            audio_workers: 1,
             tracks: false,
             audio_track_limit: None,
             spatial: None,
@@ -202,6 +214,9 @@ fn analyze_inner(
     {
         return Err(io::Error::other("invalid audio track budget"));
     }
+    if !(1..=32).contains(&options.visual_jobs) || !(1..=8).contains(&options.audio_workers) {
+        return Err(io::Error::other("invalid pair worker count"));
+    }
     let left = left.canonicalize()?;
     let right = right.canonicalize()?;
     if left == right || !left.is_file() || !right.is_file() {
@@ -217,36 +232,39 @@ fn analyze_inner(
     });
     let visual = options.visual.map(|config| {
         stage("Visual intervals");
-        if let Some(observer) = observer {
-            let progress = |event| observer(Progress::Visual(event));
-            scan_excerpts_with_execution(
-                paths,
-                config,
-                None,
-                CacheValidation::Strict,
-                ScanExecution {
-                    jobs: 1,
-                    progress: Some(&progress),
-                },
-            )
-        } else {
-            scan_excerpts_with_options(paths, config)
-        }
+        let progress = |event| {
+            if let Some(observer) = observer {
+                observer(Progress::Visual(event));
+            }
+        };
+        scan_excerpts_with_decoder(
+            paths,
+            config,
+            options.visual_cache,
+            CacheValidation::Strict,
+            ScanExecution {
+                jobs: options.visual_jobs,
+                progress: observer.map(|_| &progress as &crate::ProgressObserver<'_>),
+            },
+            options.visual_decoder,
+        )
     });
     let audio = options.audio.then(|| {
         stage("Acoustic intervals");
-        if let Some(observer) = observer {
-            scan_audio_intervals_with_progress(
-                paths,
-                AudioSearchOptions {
-                    workers: 1,
-                    ..Default::default()
-                },
-                |event| observer(Progress::Audio(event)),
-            )
-        } else {
-            scan_audio_intervals(paths)
-        }
+        scan_audio_intervals_with_progress(
+            paths,
+            AudioSearchOptions {
+                cache_dir: options.audio_cache,
+                workers: options.audio_workers,
+                validation: CacheValidation::Strict,
+                ..Default::default()
+            },
+            |event| {
+                if let Some(observer) = observer {
+                    observer(Progress::Audio(event));
+                }
+            },
+        )
     });
     let probe_tracks = options.tracks || options.audio_track_limit.is_some();
     let left_tracks = probe_tracks.then(|| {

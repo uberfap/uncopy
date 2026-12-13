@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use uncopy_core::{
-    ExcerptOptions, ExcerptSampling, ScanProgress,
+    DecodeOptions, ExcerptOptions, ExcerptSampling, ScanProgress,
     analysis::{self, Analysis, Options, Progress, SpatialOptions},
     audio_tracks,
     coverage::Coverage,
@@ -25,9 +25,30 @@ pub(super) struct PairArgs {
     /// Also search ordinary visual intervals.
     #[arg(long)]
     visual: bool,
+    /// Reuse ordinary visual fingerprints (strict validation).
+    #[arg(long, requires = "visual", value_name = "DIR")]
+    visual_cache: Option<PathBuf>,
+    /// Concurrent visual file workers (default 1; at most two files).
+    #[arg(long, requires = "visual", value_parser = clap::value_parser!(u16).range(1..=32))]
+    jobs: Option<u16>,
+    /// Experimental hardware acceleration for ordinary visual decoding only.
+    #[arg(long, requires = "visual", value_enum)]
+    hwaccel: Option<crate::HardwareArg>,
+    /// Experimental scale-before-conversion visual decoder profile.
+    #[arg(long, requires = "visual")]
+    scale_first: bool,
+    /// Retain safely paired partial visual decodes.
+    #[arg(long, requires = "visual")]
+    recover_partial: bool,
     /// Also search acoustic intervals (not all individual tracks).
     #[arg(long)]
     audio: bool,
+    /// Reuse acoustic interval fingerprints (strict validation).
+    #[arg(long, requires = "audio", value_name = "DIR")]
+    audio_cache: Option<PathBuf>,
+    /// Concurrent acoustic file workers (default 1).
+    #[arg(long, requires = "audio", value_parser = clap::value_parser!(u16).range(1..=8))]
+    audio_workers: Option<u16>,
     /// Also enumerate media tracks.
     #[arg(long)]
     tracks: bool,
@@ -300,7 +321,16 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
                 sampling: ExcerptSampling::Dense,
                 ..ExcerptOptions::default()
             }),
+            visual_cache: args.visual_cache.as_deref(),
+            visual_decoder: DecodeOptions {
+                hardware: args.hwaccel.unwrap_or(crate::HardwareArg::Software).into(),
+                scale_first: args.scale_first,
+                recover_partial: args.recover_partial,
+            },
+            visual_jobs: usize::from(args.jobs.unwrap_or(1)),
             audio: args.audio,
+            audio_cache: args.audio_cache.as_deref(),
+            audio_workers: usize::from(args.audio_workers.unwrap_or(1)),
             tracks: args.tracks,
             audio_track_limit: args.audio_tracks.map(usize::from),
             spatial,
