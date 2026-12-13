@@ -323,39 +323,8 @@ pub fn propose_sampled_offsets(
         report.selected_offsets += ranked.starts.len();
         report.suppressed_posting_keys += ranked.suppressed_keys;
         for start in ranked.starts {
-            let mut best: Option<OffsetProposal> = None;
-            for index in anchors {
-                report.anchor_comparisons += 1;
-                let Some(anchor) = compare_prepared(&left[index], &right[start + index])?.result
-                else {
-                    continue;
-                };
-                let mut passing = 0;
-                let mut sum = 0.0;
-                for (q, t) in query.iter().zip(&page[start..start + query.len()]) {
-                    let check = verify_similarity(q.frame, t.frame, anchor.geometry.transform)?;
-                    if check.accepted {
-                        passing += 1;
-                        sum += check.correlation.unwrap_or(0.0);
-                    }
-                }
-                if passing * 2 < query.len() {
-                    continue;
-                }
-                let candidate = OffsetProposal {
-                    target_start_index: begin + start,
-                    approximate_offset_seconds: page[start].seconds - query[0].seconds,
-                    passing_frames: passing,
-                    mean_passing_correlation: sum / passing as f64,
-                    anchor,
-                };
-                if best
-                    .as_ref()
-                    .is_none_or(|old| proposal_order(&candidate, old).is_lt())
-                {
-                    best = Some(candidate);
-                }
-            }
+            report.anchor_comparisons += anchors.len();
+            let best = evaluate_offset(query, page, &left, &right, &anchors, start, begin + start)?;
             if let Some(hit) = best {
                 report.eligible_proposals += 1;
                 report.proposals.push(hit);
@@ -365,6 +334,104 @@ pub fn propose_sampled_offsets(
         report.proposals.truncate(limit);
     }
     Ok(report)
+}
+
+fn evaluate_offset(
+    query: &[TimedFrame<'_>],
+    page: &[TimedFrame<'_>],
+    left: &[PreparedFrame<'_>],
+    right: &[PreparedFrame<'_>],
+    anchors: &[usize],
+    start: usize,
+    global_start: usize,
+) -> io::Result<Option<OffsetProposal>> {
+    let mut best: Option<OffsetProposal> = None;
+    for &index in anchors {
+        
+        let Some(anchor) = compare_prepared(&left[index], &right[start + index])?.result
+        else {
+            continue;
+        };
+        let mut passing = 0;
+        let mut sum = 0.0;
+        for (q, t) in query.iter().zip(&page[start..start + query.len()]) {
+            let check = verify_similarity(q.frame, t.frame, anchor.geometry.transform)?;
+            if check.accepted {
+                passing += 1;
+                sum += check.correlation.unwrap_or(0.0);
+            }
+        }
+        if passing * 2 < query.len() {
+            continue;
+        }
+        let candidate = OffsetProposal {
+            target_start_index: global_start,
+            approximate_offset_seconds: page[start].seconds - query[0].seconds,
+            passing_frames: passing,
+            mean_passing_correlation: sum / passing as f64,
+            anchor,
+        };
+        if best
+            .as_ref()
+            .is_none_or(|old| proposal_order(&candidate, old).is_lt())
+        {
+            best = Some(candidate);
+        }
+    }
+    Ok(best)
+}
+
+/// A diagnostic does not alter selection or promote an audited offset.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OffsetAudit {
+    pub target_start_index: usize,
+    pub selected_by_index: bool,
+    pub proposal: Option<OffsetProposal>,
+}
+
+/// Inspect up to nine known scheduled starts using exactly the same page
+/// boundaries, index budget and geometry gates as ordinary retrieval.
+/// An unselected start is evaluated for diagnosis only.
+pub fn audit_sampled_offsets(
+    query: &[TimedFrame<'_>],
+    target: &[TimedFrame<'_>],
+    per_page: usize,
+    starts: &[usize],
+) -> io::Result<Vec<OffsetAudit>> {
+    if !(5..=MAX_ALIGNED_PAIRS).contains(&query.len())
+        || target.len() > MAX_PAGED_TARGET_SAMPLES
+        || !(1..=MAX_TARGET_SAMPLES).contains(&per_page)
+        || starts.len() > 9
+        || starts.iter().any(|&i| i >= target.len().saturating_sub(query.len() - 1))
+    {
+        return Err(io::Error::other("invalid offset audit request"));
+    }
+    validate(query)?;
+    validate(target)?;
+    let left: Vec<_> = query.iter().map(|s| PreparedFrame::new(s.frame)).collect();
+    let anchors = [query.len() / 2, 0, query.len() - 1];
+    let mut result = Vec::new();
+    for (begin, end) in pages(query.len(), target.len()) {
+        let eligible_end = end - query.len() + 1;
+        let watched: Vec<_> = starts.iter().copied()
+            .filter(|&i| i >= begin && i < eligible_end)
+            .collect();
+        if watched.is_empty() {
+            continue;
+        }
+        let page = &target[begin..end];
+        let right: Vec<_> = page.iter().map(|s| PreparedFrame::new(s.frame)).collect();
+        let ranked = rank_starts(&left, &right, &anchors, per_page);
+        for i in watched {
+            result.push(OffsetAudit {
+                target_start_index: i,
+                selected_by_index: ranked.starts.contains(&(i - begin)),
+                proposal: evaluate_offset(query, page, &left, &right, &anchors, i - begin, i)?,
+            });
+        }
+    }
+    result.sort_by_key(|a| a.target_start_index);
+    Ok(result)
 }
 
 fn proposal_order(a: &OffsetProposal, b: &OffsetProposal) -> std::cmp::Ordering {

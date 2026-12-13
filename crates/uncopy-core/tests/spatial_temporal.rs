@@ -698,7 +698,7 @@ fn automatic_native_refinement_recovers_geometry_and_offset() {
 #[test]
 fn scheduled_proposals_feed_native_verification_without_motion_gate() {
     use uncopy_core::spatial_features::{
-        discovery::propose_sampled_offsets, native_refinement::refine_native_auto,
+        discovery::{audit_sampled_offsets, propose_sampled_offsets}, native_refinement::refine_native_auto,
         timestamps::TimestampedFrame,
     };
 
@@ -715,6 +715,9 @@ fn scheduled_proposals_feed_native_verification_without_motion_gate() {
     assert_eq!(best.target_start_index, 7);
     assert_eq!(best.passing_frames, 7);
     assert_eq!(best.approximate_offset_seconds, 11.75);
+    let audit = audit_sampled_offsets(&q, &t, 256, &[7]).unwrap();
+    assert!(audit[0].selected_by_index);
+    assert_eq!(audit[0].proposal.as_ref(), Some(best));
     assert!(discover_paged_excerpts(&q, &t).unwrap().matches.is_empty());
 
     let native = |pts, frame| TimestampedFrame {

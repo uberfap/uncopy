@@ -2,7 +2,7 @@
 use std::{path::Path, time::Instant};
 use uncopy_core::spatial_features::{
     MAX_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame, decode_spatial_batch,
-    discovery::{MAX_PAGED_TARGET_SAMPLES, TimedFrame, propose_sampled_offsets},
+    discovery::{MAX_PAGED_TARGET_SAMPLES, TimedFrame, audit_sampled_offsets, propose_sampled_offsets},
     native_refinement::refine_native_auto,
     timestamps::{MAX_NATIVE_FRAMES, decode_dense_spatial_batch, decode_timestamped_spatial_batch},
 };
@@ -18,7 +18,7 @@ fn load(path: &Path, start: f64, count: usize, size: usize) -> std::io::Result<V
             batch,
             size,
         )?);
-        eprintln!("scheduled_decode={}/{}", frames.len(), count);
+        println!("scheduled_decode={}/{}", frames.len(), count);
     }
     Ok(frames)
 }
@@ -36,8 +36,9 @@ fn timed(frames: &[SpatialFrame], origin: f64) -> Vec<TimedFrame<'_>> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.len() != 10 {
-        return Err("usage: spatial_discover_refine QUERY TARGET QUERY_START QUERY_COUNT TARGET_START TARGET_COUNT SIZE PER_PAGE PROPOSALS DENSE_COUNT".into());
+    let audit = args.len() == 12 && args[10] == "--audit";
+    if args.len() != 10 && !audit {
+        return Err("usage: spatial_discover_refine QUERY TARGET QUERY_START QUERY_COUNT TARGET_START TARGET_COUNT SIZE PER_PAGE PROPOSALS DENSE_COUNT [--audit EXPECTED_OFFSET]".into());
     }
     let query = Path::new(&args[0]);
     let target = Path::new(&args[1]);
@@ -65,6 +66,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "size={size} query_start={qs} query_count={qc} target_start={ts} target_count={tc} per_page={per_page} refinement_budget={limit} dense_count={dense}"
     );
+    let watched = if audit {
+        let expected: f64 = args[11].to_string_lossy().parse()?;
+        let center = (qs + expected - ts) * 4.0;
+        if !center.is_finite() || center < 0.0 || center > (tc - qc) as f64 {
+            return Err("audited offset outside search range".into());
+        }
+        let center = center.round() as usize;
+        (center.saturating_sub(4)..=(center + 4).min(tc - qc)).collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let started = Instant::now();
     let left = load(query, qs, qc, size)?;
     let right = load(target, ts, tc, size)?;
@@ -73,8 +85,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         started.elapsed().as_secs_f64()
     );
     let started = Instant::now();
-    let proposals =
-        propose_sampled_offsets(&timed(&left, qs), &timed(&right, ts), per_page, limit)?;
+    let l = timed(&left, qs);
+    let r = timed(&right, ts);
+    let mut proposals = propose_sampled_offsets(&l, &r, per_page, if audit { 256 } else { limit })?;
     println!(
         "retrieval_seconds={:.6} pages={} eligible={} selected={} anchors={} suppressed_keys={} eligible_proposals={} retained={}",
         started.elapsed().as_secs_f64(),
@@ -84,8 +97,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         proposals.anchor_comparisons,
         proposals.suppressed_posting_keys,
         proposals.eligible_proposals,
-        proposals.proposals.len()
+        proposals.proposals.len().min(limit)
     );
+    if audit {
+        for item in audit_sampled_offsets(&l, &r, per_page, &watched)? {
+            let rank = proposals.proposals.iter().position(|p| p.target_start_index == item.target_start_index).map(|i| i + 1);
+            println!(
+                "audit_start={} scheduled_offset={:.6} index_selected={} spatial_proposal={} global_rank={rank:?} shortlisted={}",
+                item.target_start_index,
+                ts + item.target_start_index as f64 * 0.25 - qs,
+                item.selected_by_index,
+                item.proposal.is_some(),
+                rank.is_some_and(|r| r <= limit)
+            );
+            if let Some(p) = item.proposal {
+                println!("  audit_frames={}/{} mean_passing_corr={:.9} scale={:.6} rotation_deg={:.6}", p.passing_frames, qc, p.mean_passing_correlation, p.anchor.geometry.transform.scale(), p.anchor.geometry.transform.rotation_radians().to_degrees());
+            }
+        }
+        println!("audit_rank_note=None means not among top 256 selected spatial proposals");
+    }
+    proposals.proposals.truncate(limit);
     drop(left);
     drop(right);
     let native_query = decode_timestamped_spatial_batch(query, qs, qc, size)?;
