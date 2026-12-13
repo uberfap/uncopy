@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, io, path::Path, process::Command};
 use super::{
     correspondence::Similarity,
     temporal::{AlignedPair, SequenceCheck, verify_aligned_sequence},
+    verification::verify_similarity,
 };
 
 /// Timestamp in the normalized FFmpeg filter timeline, before output muxing.
@@ -318,6 +319,155 @@ pub fn refine_native_identity(
         max_time_error_seconds: max_error,
         sequence,
     }))
+}
+
+
+/// Refine a known approximate offset under a caller-supplied fixed spatial
+/// similarity. Unlike exact-raster voting, this allows encoding changes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SimilarityRefinement {
+    pub offset_seconds: f64,
+    pub paired_target_indices: Vec<usize>,
+    pub max_time_error_seconds: f64,
+    pub mean_pixel_correlation: f64,
+    pub sequence: SequenceCheck,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SimilarityRefinementReport {
+    pub distinct_alignments: usize,
+    pub pixel_passing_alignments: usize,
+    pub strict_passing_alignments: usize,
+    pub best: Option<SimilarityRefinement>,
+}
+
+/// Bounded local 1 ms offset sweep within ±125 ms. Pair by nearest native
+/// timestamp at each offset, not independently by appearance. Reuse pixel
+/// checks across distinct assignments; every frame must pass the existing
+/// spatial gates and the full sequence must pass strict motion verification.
+/// Rank accepted assignments by mean pixel correlation, then timing error.
+/// This is a research refinement of a supplied geometry and approximate
+/// offset, not a global search, unique-offset guarantee or calibrated score.
+pub fn refine_native_similarity(
+    query: &[TimestampedFrame],
+    target: &[TimestampedFrame],
+    approximate_offset: f64,
+    model: Similarity,
+) -> io::Result<SimilarityRefinementReport> {
+    if !(5..=32).contains(&query.len())
+        || target.is_empty()
+        || target.len() > MAX_NATIVE_FRAMES
+        || !approximate_offset.is_finite()
+        || !valid_times(query)
+        || !valid_times(target)
+        || !(0.25..=4.0).contains(&model.scale())
+        || !model.tx.is_finite()
+        || !model.ty.is_finite()
+    {
+        return Err(io::Error::other("invalid native similarity refinement input"));
+    }
+
+    let times: Vec<_> = target.iter().map(TimestampedFrame::seconds).collect();
+    let mut assignments: BTreeMap<Vec<usize>, (f64, f64)> = BTreeMap::new();
+    for step in -125..=125 {
+        let offset = approximate_offset + f64::from(step) / 1000.0;
+        let mut indices = Vec::with_capacity(query.len());
+        let mut max_error: f64 = 0.0;
+        for q in query {
+            let expected = q.seconds() + offset;
+            let next = times.partition_point(|&time| time < expected);
+            let index = if next == 0 {
+                0
+            } else if next == times.len()
+                || expected - times[next - 1] <= times[next] - expected
+            {
+                next - 1
+            } else {
+                next
+            };
+            let error = (times[index] - expected).abs();
+            if error > 0.05 || indices.last().is_some_and(|&last| last >= index) {
+                break;
+            }
+            max_error = max_error.max(error);
+            indices.push(index);
+        }
+        if indices.len() != query.len() {
+            continue;
+        }
+        let entry = assignments.entry(indices).or_insert((offset, max_error));
+        if max_error < entry.1 {
+            *entry = (offset, max_error);
+        }
+    }
+
+    let mut report = SimilarityRefinementReport {
+        distinct_alignments: assignments.len(),
+        ..Default::default()
+    };
+    let mut pixel_cache = BTreeMap::new();
+    for (indices, (offset, max_error)) in assignments {
+        let mut sum = 0.0;
+        let mut all_pass = true;
+        for (i, &j) in indices.iter().enumerate() {
+            let pixel = match pixel_cache.entry((i, j)) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(verify_similarity(&query[i].frame, &target[j].frame, model)?)
+                }
+            };
+            if !pixel.accepted {
+                all_pass = false;
+                break;
+            }
+            sum += pixel.correlation.unwrap_or(0.0);
+        }
+        if !all_pass {
+            continue;
+        }
+        report.pixel_passing_alignments += 1;
+        let pairs: Vec<_> = query
+            .iter()
+            .zip(&indices)
+            .map(|(q, &j)| AlignedPair {
+                left_seconds: q.seconds(),
+                right_seconds: target[j].seconds(),
+                left: &q.frame,
+                right: &target[j].frame,
+            })
+            .collect();
+        // Sparse input can violate the strict sequence gap/span contract.
+        // Such an alignment is not valid evidence; do not abort other starts.
+        if pairs.windows(2).any(|w| {
+            w[1].left_seconds - w[0].left_seconds > 1.0
+                || w[1].right_seconds - w[0].right_seconds > 1.0
+        }) || pairs.last().unwrap().left_seconds - pairs[0].left_seconds < 1.0
+            || pairs.last().unwrap().right_seconds - pairs[0].right_seconds < 1.0
+        {
+            continue;
+        }
+        let sequence = verify_aligned_sequence(&pairs, model)?;
+        if !sequence.accepted {
+            continue;
+        }
+        report.strict_passing_alignments += 1;
+        let candidate = SimilarityRefinement {
+            offset_seconds: offset,
+            paired_target_indices: indices,
+            max_time_error_seconds: max_error,
+            mean_pixel_correlation: sum / query.len() as f64,
+            sequence,
+        };
+        let better = report.best.as_ref().is_none_or(|best| {
+            candidate.mean_pixel_correlation > best.mean_pixel_correlation
+                || (candidate.mean_pixel_correlation == best.mean_pixel_correlation
+                    && candidate.max_time_error_seconds < best.max_time_error_seconds)
+        });
+        if better {
+            report.best = Some(candidate);
+        }
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

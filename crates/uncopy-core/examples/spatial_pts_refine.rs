@@ -1,14 +1,18 @@
-//! Refine an approximate identity alignment using actual native PTS.
+//! Refine an approximate alignment using actual native PTS.
 use std::path::Path;
-use uncopy_core::spatial_features::timestamps::{
-    decode_dense_spatial_batch, decode_timestamped_spatial_batch, refine_native_identity,
+use uncopy_core::spatial_features::{
+    correspondence::Similarity,
+    timestamps::{
+        decode_dense_spatial_batch, decode_timestamped_spatial_batch, refine_native_identity,
+        refine_native_similarity,
+    },
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.len() != 7 {
+    if args.len() != 7 && (args.len() != 12 || args[7] != "--similarity") {
         return Err(
-            "usage: spatial_pts_refine QUERY TARGET QUERY_START APPROX_OFFSET QUERY_COUNT TARGET_NATIVE_COUNT SIZE".into(),
+            "usage: spatial_pts_refine QUERY TARGET QUERY_START APPROX_OFFSET QUERY_COUNT TARGET_NATIVE_COUNT SIZE [--similarity A B TX TY]".into(),
         );
     }
     let start: f64 = args[2].to_string_lossy().parse()?;
@@ -31,6 +35,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     if right[dense - 1].seconds() < left[count - 1].seconds() + offset + 0.125 {
         println!("warning: target native window may not cover full refinement range");
+    }
+    if args.len() == 12 {
+        let model = Similarity {
+            a: args[8].to_string_lossy().parse()?,
+            b: args[9].to_string_lossy().parse()?,
+            tx: args[10].to_string_lossy().parse()?,
+            ty: args[11].to_string_lossy().parse()?,
+        };
+        let report = refine_native_similarity(&left, &right, offset, model)?;
+        println!(
+            "similarity_refinement: distinct_alignments={} pixel_passing={} strict_passing={}",
+            report.distinct_alignments, report.pixel_passing_alignments, report.strict_passing_alignments
+        );
+        let Some(result) = report.best else {
+            println!("similarity_refinement_found=false");
+            return Ok(());
+        };
+        println!(
+            "similarity_refinement_found=true offset={:.9} max_time_error_ms={:.6} mean_pixel_corr={:.9} strict_accepted={} frame_pass={}/{} motion={}/{} contradictory={}",
+            result.offset_seconds,
+            result.max_time_error_seconds * 1000.0,
+            result.mean_pixel_correlation,
+            result.sequence.accepted,
+            result.sequence.frames.iter().filter(|f| f.accepted).count(),
+            count,
+            result.sequence.agreeing_transitions,
+            result.sequence.transitions.len(),
+            result.sequence.contradictory_transitions
+        );
+        for (i, &j) in result.paired_target_indices.iter().enumerate() {
+            println!(
+                "pair={i} query_time={:.9} target_time={:.9} observed_offset={:.9} corr={:?}",
+                left[i].seconds(),
+                right[j].seconds(),
+                right[j].seconds() - left[i].seconds(),
+                result.sequence.frames[i].correlation
+            );
+        }
+        return Ok(());
     }
     let Some(result) = refine_native_identity(&left, &right, offset)? else {
         println!("refinement_found=false (no unique supported local alignment)");
