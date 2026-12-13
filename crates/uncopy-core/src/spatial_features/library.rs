@@ -1,4 +1,7 @@
 //! Streaming shortlist of scheduled offsets. These cues cannot accept a match.
+mod postings;
+
+pub use postings::PostingCache;
 use super::sketches::{PageKey, Sample, SketchPage};
 use std::{
     cmp::Ordering,
@@ -63,6 +66,8 @@ pub struct Shortlist {
 pub struct SearchTimings {
     pub index: Duration,
     pub retrieval: Duration,
+    pub posting_cache_hits: usize,
+    pub posting_cache_misses: usize,
 }
 
 fn rotate(bits: u64) -> u64 {
@@ -172,13 +177,18 @@ fn admit(file: &mut Vec<Candidate>, report: &mut Shortlist, limit: usize) {
 fn search_shard(
     query: &SketchPage,
     pages: &[TargetPage],
+    layout: (&[usize], Option<&PostingCache>),
     limits: Limits,
     file: &mut Vec<Candidate>,
     report: &mut Shortlist,
     timings: &mut SearchTimings,
 ) -> io::Result<()> {
+    let (owned_starts, cache) = layout;
     let started = Instant::now();
-    let index = build(pages, report);
+    let index = match cache {
+        Some(cache) => cache.get(pages, report, timings)?,
+        None => build(pages, report),
+    };
     timings.index += started.elapsed();
     let started = Instant::now();
     let anchors = [0, query.sample_count() / 2, query.sample_count() - 1];
@@ -207,7 +217,7 @@ fn search_shard(
         if file.first().is_some_and(|c| c.file != target.file) {
             admit(file, report, limits.global);
         }
-        let starts = votes[0][p].len();
+        let starts = owned_starts[p];
         report.eligible_starts += starts;
         for start in 0..starts {
             let channel = |i: usize| {
@@ -254,6 +264,29 @@ pub fn shortlist(
     targets: impl IntoIterator<Item = io::Result<TargetPage>>,
     limits: Limits,
 ) -> io::Result<(Shortlist, SearchTimings)> {
+    shortlist_inner(query, targets, limits, false, None)
+}
+
+/// Query-independent pages overlap by 31 samples. Each nonfinal page
+/// owns exactly 225 starts; a final page owns every remaining valid start.
+/// Optional persisted shards reuse postings across query lengths, not votes
+/// or verification. Ranking can differ from the query-specific layout.
+pub fn shortlist_fixed(
+    query: &SketchPage,
+    targets: impl IntoIterator<Item = io::Result<TargetPage>>,
+    limits: Limits,
+    cache: Option<&PostingCache>,
+) -> io::Result<(Shortlist, SearchTimings)> {
+    shortlist_inner(query, targets, limits, true, cache)
+}
+
+fn shortlist_inner(
+    query: &SketchPage,
+    targets: impl IntoIterator<Item = io::Result<TargetPage>>,
+    limits: Limits,
+    fixed: bool,
+    cache: Option<&PostingCache>,
+) -> io::Result<(Shortlist, SearchTimings)> {
     let n = query.sample_count();
     if !(5..=32).contains(&n)
         || !(1..=8).contains(&limits.shard_pages)
@@ -270,35 +303,60 @@ pub fn shortlist(
     let mut timings = SearchTimings::default();
     let mut file = Vec::new();
     let mut pages = Vec::new();
-    let mut previous: Option<(u64, f64)> = None;
+    let mut owned = Vec::new();
+    let mut previous: Option<(u64, f64, bool)> = None;
     let mut overlap = Vec::new();
-    for target in targets {
+    let mut targets = targets.into_iter().peekable();
+    while let Some(target) = targets.next() {
         let target = target?;
         let origin = target.page.origin_seconds();
-        if target.page.sample_count() < n
-            || previous.is_some_and(|(id, next)| {
-                let wrong_time = (origin - next).abs() > 1e-6;
-                let changed = wrong_time || target.page.samples[..n - 1] != overlap;
-                target.file < id || (target.file == id && changed)
+        let count = target.page.sample_count();
+        let seam = if fixed { 31 } else { n - 1 };
+        if count < n
+            || previous.is_some_and(|(id, next, full)| {
+                target.file < id
+                    || (target.file == id
+                        && (!full
+                            || (origin - next).abs() > 1e-6
+                            || count <= seam
+                            || target.page.samples[..seam] != overlap))
             })
         {
             return Err(io::Error::other("invalid spatial page order or overlap"));
         }
-        let next = origin + (target.page.sample_count() - n + 1) as f64 * 0.25;
-        if next <= origin {
+        let followed = targets
+            .peek()
+            .and_then(|next| next.as_ref().ok())
+            .is_some_and(|next| next.file == target.file);
+        if fixed && followed && count != 256 {
+            return Err(io::Error::other("nonfinal fixed spatial page is short"));
+        }
+        let tail = count.saturating_sub(seam);
+        let starts = if fixed && followed {
+            tail
+        } else {
+            count - n + 1
+        };
+        let next = origin + tail as f64 * 0.25;
+        if (!fixed || followed) && next <= origin {
             return Err(io::Error::other("unrepresentable spatial page timing"));
         }
-        let tail = target.page.sample_count() - n + 1;
         overlap = target.page.samples[tail..].to_vec();
-        previous = Some((target.file, next));
+        previous = Some((target.file, next, !fixed || count == 256));
         pages.push(target);
+        owned.push(starts);
         if pages.len() == limits.shard_pages {
-            search_shard(query, &pages, limits, &mut file, &mut report, &mut timings)?;
+            search_shard(
+                query, &pages, (&owned, cache), limits, &mut file, &mut report, &mut timings,
+            )?;
             pages.clear();
+            owned.clear();
         }
     }
     if !pages.is_empty() {
-        search_shard(query, &pages, limits, &mut file, &mut report, &mut timings)?;
+        search_shard(
+            query, &pages, (&owned, cache), limits, &mut file, &mut report, &mut timings,
+        )?;
     }
     admit(&mut file, &mut report, limits.global);
     Ok((report, timings))

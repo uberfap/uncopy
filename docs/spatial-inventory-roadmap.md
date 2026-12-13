@@ -45,3 +45,23 @@ measured CI results are available.
 - Add safely owned cache accounting and explicit reclamation policy.
 - Broaden transformed and negative controls before changing retrieval
   admission or strict verification rules.
+
+## Query-independent retrieval pages and posting shards (experimental)
+
+`SpatialInventory::prepare_fixed` uses the existing 32-sample inventory
+layout (or one short page). Adjacent 256-sample pages overlap by 31, so
+all supported 5–32-sample queries can reuse the same pages. With
+`library::shortlist_fixed`, each nonfinal page owns 225 eligible starts;
+the last page owns all remaining starts. No start is voted into the
+shortlist twice. The original query-specific API remains available.
+
+An optional `PostingCache` persists independently checksummed shards in
+page order, bound to the exact sketch keys, page lengths and posting profile.
+It preserves saturated buckets, posting order and integer rarity weights.
+A cache hit avoids building postings, but still loads sketch pages, votes,
+ranks candidates and independently verifies native windows. The same shard
+layout can be reused across query lengths and worker counts. Shard grouping
+and overlapping samples affect frequencies, so fixed-layout rankings are not
+claimed identical to the older query-dependent layout. Cold/warm equality
+within the fixed layout is mandatory. Cache corruption fails closed.
+The cache is private, trusted, unbounded and has no automatic eviction.

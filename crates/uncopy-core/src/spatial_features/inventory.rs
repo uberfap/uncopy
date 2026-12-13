@@ -157,6 +157,16 @@ impl SpatialInventory {
         })
     }
 
+    /// Reuse one page layout for all query lengths from 5 to 32 samples.
+    /// Search these pages with `library::shortlist_fixed`.
+    pub fn prepare_fixed(
+        &self,
+        path: &Path,
+        grid: ScheduledWindow,
+    ) -> io::Result<InventoryEntry> {
+        self.prepare(path, grid, grid.count.min(32))
+    }
+
     fn prepare_with(
         &self,
         path: &Path,

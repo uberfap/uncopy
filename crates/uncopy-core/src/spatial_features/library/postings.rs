@@ -1,0 +1,151 @@
+//! Persistent bounded posting shards. Not candidate or verification evidence.
+use super::{Index, KEY_COUNT, MAX_POSTINGS, SearchTimings, Shortlist, TargetPage, build};
+use std::{
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+const MAGIC: &[u8; 8] = b"UNCPPI01";
+const MAX_BYTES: usize = 8 + 32 + KEY_COUNT * (1 + 2 * (MAX_POSTINGS + 1)) + 32;
+
+/// Immutable posting shards for a private trusted cache directory.
+/// Missing shards are built; corrupt shards are errors.
+pub struct PostingCache {
+    dir: PathBuf,
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid spatial posting shard")
+}
+
+fn key(pages: &[TargetPage]) -> blake3::Hash {
+    let mut hash = blake3::Hasher::new();
+    hash.update(MAGIC);
+    hash.update(super::super::sketches::PROFILE);
+    hash.update(&(MAX_POSTINGS as u64).to_le_bytes());
+    hash.update(&(KEY_COUNT as u64).to_le_bytes());
+    for page in pages {
+        hash.update(&page.page.key().to_bytes());
+        hash.update(&(page.page.sample_count() as u64).to_le_bytes());
+    }
+    hash.finalize()
+}
+
+fn read(path: &Path, key: blake3::Hash, pages: &[TargetPage]) -> io::Result<Index> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if !(8 + 32 + KEY_COUNT + 32..=MAX_BYTES).contains(&bytes.len()) {
+        return Err(invalid());
+    }
+    let (data, sum) = bytes.split_at(bytes.len() - 32);
+    if &data[..8] != MAGIC
+        || &data[8..40] != key.as_bytes()
+        || blake3::hash(data).as_bytes() != sum
+    {
+        return Err(invalid());
+    }
+    let mut data = &data[40..];
+    let mut index = Vec::with_capacity(KEY_COUNT);
+    for _ in 0..KEY_COUNT {
+        let mut count = [0];
+        data.read_exact(&mut count)?;
+        let count = count[0] as usize;
+        if count > MAX_POSTINGS + 1 {
+            return Err(invalid());
+        }
+        let mut bucket = Vec::with_capacity(count);
+        for _ in 0..count {
+            let mut item = [0; 2];
+            data.read_exact(&mut item)?;
+            let [p, i] = item;
+            if pages
+                .get(p as usize)
+                .is_none_or(|page| i as usize >= page.page.sample_count())
+                || bucket.last().is_some_and(|&prev| prev >= (p, i))
+            {
+                return Err(invalid());
+            }
+            bucket.push((p, i));
+        }
+        index.push(bucket);
+    }
+    if !data.is_empty() {
+        return Err(invalid());
+    }
+    Ok(index)
+}
+
+fn write(
+    path: &Path,
+    key: blake3::Hash,
+    pages: &[TargetPage],
+    index: &Index,
+) -> io::Result<()> {
+    let dir = path.parent().unwrap();
+    fs::create_dir_all(dir)?;
+    let mut bytes = Vec::new();
+    bytes.extend(MAGIC);
+    bytes.extend(key.as_bytes());
+    for bucket in index {
+        bytes.push(bucket.len() as u8);
+        for &(page, pos) in bucket {
+            bytes.extend([page, pos]);
+        }
+    }
+    let checksum = blake3::hash(&bytes);
+    bytes.extend(checksum.as_bytes());
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(&bytes)?;
+    temp.as_file().sync_all()?;
+    match temp.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            if read(path, key, pages)? == *index {
+                Ok(())
+            } else {
+                Err(invalid())
+            }
+        }
+        Err(error) => Err(error.error),
+    }
+}
+
+impl PostingCache {
+    pub fn open(root: &Path) -> Self {
+        Self {
+            dir: root.join("spatial-postings-v1"),
+        }
+    }
+
+    pub(super) fn get(
+        &self,
+        pages: &[TargetPage],
+        report: &mut Shortlist,
+        timings: &mut SearchTimings,
+    ) -> io::Result<Index> {
+        let key = key(pages);
+        let path = self.dir.join(format!("{}.ucpi", key.to_hex()));
+        match read(&path, key, pages) {
+            Ok(index) => {
+                let stored = index.iter().map(Vec::len).sum();
+                report.peak_stored_postings = report.peak_stored_postings.max(stored);
+                report.suppressed_buckets += index
+                    .iter()
+                    .filter(|bucket| bucket.len() > MAX_POSTINGS)
+                    .count();
+                timings.posting_cache_hits += 1;
+                Ok(index)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let index = build(pages, report);
+                write(&path, key, pages, &index)?;
+                timings.posting_cache_misses += 1;
+                Ok(index)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
