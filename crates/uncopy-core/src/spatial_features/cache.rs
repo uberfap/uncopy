@@ -8,6 +8,7 @@ use crate::excerpts::content_identity;
 use std::{
     fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Write},
+    ops::Range,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
@@ -99,7 +100,12 @@ pub struct CacheTimings {
 #[derive(Debug)]
 pub struct CachedSpatialWindow {
     pub frames: Vec<SpatialFrame>,
+    /// True only when every required entry was already present.
     pub hit: bool,
+    pub entries_read: usize,
+    pub entries_decoded: usize,
+    /// Includes unused edges of any decoded grid batches.
+    pub frames_decoded: usize,
     pub source_bytes_hashed: u64,
     pub timings: CacheTimings,
 }
@@ -134,11 +140,49 @@ impl ScheduledSpatialCache {
         self.get_with(path, request, || request.decode(path))
     }
 
+    /// Return a nonempty sample range of a fixed 4 Hz schedule. This is a
+    /// slice of grid.decode(path), including its seek boundaries. A fresh
+    /// seek to the first requested sample can produce different rasters.
+    /// The caller specifies the usable extent, including any short tail.
+    /// An incomplete intersecting batch is an error, even for a shorter slice.
+    pub fn get_range(
+        &self,
+        path: &Path,
+        grid: ScheduledWindow,
+        range: Range<usize>,
+    ) -> io::Result<CachedSpatialWindow> {
+        if range.is_empty() || range.end > grid.count {
+            return Err(io::Error::other("invalid spatial grid range"));
+        }
+        let first = range.start / grid.batch_size * grid.batch_size;
+        let batches = (first..range.end)
+            .step_by(grid.batch_size)
+            .map(|offset| ScheduledWindow {
+                start: grid.start + offset as f64 * 0.25,
+                count: grid.batch_size.min(grid.count - offset),
+                ..grid
+            });
+        let mut result = self.load(path, batches, |batch| batch.decode(path))?;
+        let skip = range.start - first;
+        result.frames.truncate(skip + range.len());
+        result.frames.drain(..skip);
+        Ok(result)
+    }
+
     fn get_with(
         &self,
         path: &Path,
         request: ScheduledWindow,
-        decode: impl FnOnce() -> io::Result<Vec<SpatialFrame>>,
+        mut decode: impl FnMut() -> io::Result<Vec<SpatialFrame>>,
+    ) -> io::Result<CachedSpatialWindow> {
+        self.load(path, [request], |_| decode())
+    }
+
+    fn load(
+        &self,
+        path: &Path,
+        requests: impl IntoIterator<Item = ScheduledWindow>,
+        mut decode: impl FnMut(ScheduledWindow) -> io::Result<Vec<SpatialFrame>>,
     ) -> io::Result<CachedSpatialWindow> {
         let started = Instant::now();
         if !path.metadata()?.is_file() {
@@ -149,52 +193,69 @@ impl ScheduledSpatialCache {
             hashing: started.elapsed(),
             ..Default::default()
         };
-        let key = request.key(self.decoder, source.hash_key().into());
-        let entry = self.dir.join(format!("{}.ucsr", key.to_hex()));
-        let started = Instant::now();
-        let cached = read_entry(&entry, key, request);
-        timings.reading = started.elapsed();
-        match cached {
-            Ok(frames) => {
-                source.check(path)?;
-                return Ok(CachedSpatialWindow {
-                    frames,
-                    hit: true,
-                    source_bytes_hashed: source.byte_len(),
-                    timings,
-                });
+        let mut frames = Vec::new();
+        let mut pending = Vec::new();
+        let mut entries_read = 0;
+        let mut frames_decoded = 0;
+        for request in requests {
+            let key = request.key(self.decoder, source.hash_key().into());
+            let entry = self.dir.join(format!("{}.ucsr", key.to_hex()));
+            let started = Instant::now();
+            let cached = read_entry(&entry, key, request);
+            timings.reading += started.elapsed();
+            match cached {
+                Ok(data) => {
+                    entries_read += 1;
+                    frames.extend(data);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let started = Instant::now();
+                    let data = decode(request)?;
+                    timings.decoding += started.elapsed();
+                    request.validate(&data)?;
+                    frames_decoded += data.len();
+                    pending.push((entry, key, request, frames.len()));
+                    frames.extend(data);
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
         }
-        let started = Instant::now();
-        let frames = decode()?;
-        timings.decoding = started.elapsed();
-        request.validate(&frames)?;
-        let started = Instant::now();
-        if content_identity(path)? != source {
-            return Err(io::Error::other(
-                "source changed during spatial window decoding",
-            ));
-        }
-        timings.hashing += started.elapsed();
-        let started = Instant::now();
-        match write_entry(&self.dir, &entry, key, request, &frames) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                // A concurrent writer must have published identical validated data.
-                if read_entry(&entry, key, request)? != frames {
-                    return Err(invalid());
+        // Validate the entire read set before publishing any misses. Keep
+        // offsets into the output buffer, never a second full raster copy.
+        let entries_decoded = pending.len();
+        let mut source_bytes_hashed = source.byte_len();
+        if !pending.is_empty() {
+            let started = Instant::now();
+            if content_identity(path)? != source {
+                return Err(io::Error::other(
+                    "source changed during spatial window decoding",
+                ));
+            }
+            timings.hashing += started.elapsed();
+            source_bytes_hashed = source_bytes_hashed.saturating_mul(2);
+            let started = Instant::now();
+            for (entry, key, request, start) in pending {
+                let data = &frames[start..start + request.count];
+                match write_entry(&self.dir, &entry, key, request, data) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        if read_entry(&entry, key, request)? != data {
+                            return Err(invalid());
+                        }
+                    }
+                    Err(error) => return Err(error),
                 }
             }
-            Err(error) => return Err(error),
+            timings.writing = started.elapsed();
         }
-        timings.writing = started.elapsed();
         source.check(path)?;
         Ok(CachedSpatialWindow {
             frames,
-            hit: false,
-            source_bytes_hashed: source.byte_len().saturating_mul(2),
+            hit: entries_decoded == 0,
+            entries_read,
+            entries_decoded,
+            frames_decoded,
+            source_bytes_hashed,
             timings,
         })
     }
@@ -454,5 +515,27 @@ mod tests {
             assert_eq!(hit.frames, a.or(b).unwrap().frames);
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
         }
+    }
+
+    #[test]
+    fn failed_last_batch_does_not_publish_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ScheduledSpatialCache {
+            dir: dir.path().to_owned(),
+            decoder: blake3::hash(b"decoder"),
+        };
+        let path = dir.path().join("media");
+        fs::write(&path, b"source").unwrap();
+        let later = ScheduledWindow::new(0.75, 2, 64, 64).unwrap();
+        let result = store.load(&path, [request(), later], |batch| {
+            if batch.start == later.start {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            Ok(frames())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(store.get_range(&path, later, 1..1).is_err());
+        assert!(store.get_range(&path, later, 1..3).is_err());
     }
 }

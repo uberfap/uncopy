@@ -788,3 +788,60 @@ fn extended_scheduled_batches_match_reference_on_four_hz_fixture() {
     assert!(decode_spatial_extended_batch(&path, 0.0, 257, 64).is_err());
     assert!(decode_spatial_extended_batch(&path, 0.0, 200, 64).is_err());
 }
+
+#[test]
+#[ignore = "requires FFmpeg"]
+fn reusable_grid_preserves_fractional_batch_seams_and_short_tail() {
+    use std::{fs, process::Command};
+    use uncopy_core::spatial_features::cache::{ScheduledSpatialCache, ScheduledWindow};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cache = ScheduledSpatialCache::open(dir.path()).unwrap();
+    for (i, rate) in ["4", "2", "30000/1001"].iter().enumerate() {
+        let path = dir.path().join(format!("seams-{i}.mp4"));
+        let status = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"])
+            .arg(format!("testsrc2=size=128x96:rate={rate}:duration=20"))
+            .args(["-threads", "1", "-c:v", "mpeg4"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let bytes = path.metadata().unwrap().len();
+        let grid = ScheduledWindow::new(0.125, 69, 64, 16).unwrap();
+        let expected = grid.decode(&path).unwrap();
+        let single = ScheduledWindow::new(0.125, 69, 64, 128).unwrap();
+        let continuous = single.decode(&path).unwrap();
+        let differences: Vec<_> = (0..69).filter(|&j| expected[j] != continuous[j]).collect();
+        println!("rate={rate} separate_seek_differences={differences:?}");
+
+        let first = cache.get_range(&path, grid, 7..31).unwrap();
+        assert_eq!(first.frames, expected[7..31]);
+        assert_eq!((first.entries_read, first.entries_decoded), (0, 2));
+        assert_eq!(first.frames_decoded, 32);
+        assert_eq!(first.source_bytes_hashed, bytes * 2);
+        let overlap = cache.get_range(&path, grid, 25..69).unwrap();
+        assert_eq!(overlap.frames, expected[25..]);
+        assert_eq!((overlap.entries_read, overlap.entries_decoded), (1, 3));
+        assert_eq!(overlap.frames_decoded, 37);
+        assert_eq!(overlap.source_bytes_hashed, bytes * 2);
+        let warm = cache.get_range(&path, grid, 0..69).unwrap();
+        assert!(warm.hit);
+        assert_eq!(warm.entries_read, 5);
+        assert_eq!(warm.frames, expected);
+        assert_eq!(warm.source_bytes_hashed, bytes);
+        let separate = cache.get_range(&path, single, 0..69).unwrap();
+        assert!(!separate.hit);
+        assert_eq!(separate.frames, continuous);
+
+        let records = || {
+            fs::read_dir(dir.path().join("spatial-scheduled-v1"))
+                .unwrap()
+                .count()
+        };
+        let before = records();
+        let beyond = ScheduledWindow::new(0.0, 96, 64, 32).unwrap();
+        assert!(cache.get_range(&path, beyond, 0..70).is_err());
+        assert_eq!(records(), before);
+    }
+}
