@@ -51,3 +51,10 @@ prevent concurrent overwrite, failed saves block closing, and no-clobber
 export preserves notes before an explicit discard. Manual annotations do
 not change engine evidence. Portable import/migration across regenerated
 reports remains pending.
+
+The spatial inspector presents verified native timestamp assignments and
+similarity parameters in the original decoded raster coordinate system.
+It does not fabricate a full-resolution transform or merge sampled matches
+into ordinary coverage. The directional retention view lists observed,
+ambiguous and unconfirmed evidence and stream findings for the hypothetical
+source not retained. It is not a deletion decision or exact loss estimate.

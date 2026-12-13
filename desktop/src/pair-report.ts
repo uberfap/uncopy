@@ -1,6 +1,7 @@
 // First desktop consumer of the unified pair envelope. This module does
 // not open media or grant deletion authority. Keep legacy reviews separate.
 import type { Match, Region, Interval } from "./report";
+import { parseSpatial, type SpatialView } from "./pair-spatial.ts";
 
 type Obj = Record<string, unknown>;
 export type PairScope = "not_requested" | "scope_unknown" | "incomplete" | "reported_profile";
@@ -45,6 +46,7 @@ export type PairView = {
   coverage: Record<PairSide, { visual: PairCoverage; acoustic: PairCoverage }>;
   visual: VisualCandidate[];
   spatialStatus: string;
+  spatial: SpatialView;
   exactStatus: string;
   tracks: Record<PairSide, TrackInventory>;
   audioTrackStatus: string;
@@ -365,6 +367,7 @@ export function parsePairView(value: unknown): PairView {
     left, right, visual,
     coverage:{left:readSide("left"), right:readSide("right")},
     spatialStatus:text(spatial.status, "spatial status"),
+    spatial:parseSpatial(spatial),
     exactStatus:text(obj(doc.exact, "exact").status, "exact status"),
     ...trackInventories(doc),
   };

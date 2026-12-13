@@ -3,6 +3,8 @@
   import { invoke } from "@tauri-apps/api/core";
   import { nameOf, clock, type Match } from "./report";
   import Frames from "./Frames.svelte";
+  import SpatialInspector from "./SpatialInspector.svelte";
+  import { retention } from "./pair-retention";
   import { bindPlayback } from "./pair-report";
   import type { PairView, PairCoverage, PairSide, VisualCandidate } from "./pair-report";
   import type { PairReview, PairDecision, PairVerdict } from "./pair-reviews";
@@ -38,6 +40,8 @@
     }
   }
   let selected = $state<number | null>(null);
+  let keep = $state<PairSide>("left");
+  let retained = $derived(retention(view,keep));
   let filter = $state<"all" | VisualCandidate["priority"]>("priority");
   let page = $state(0);
   const pageSize = 50;
@@ -229,6 +233,33 @@
         {/each}
       </div>
       <small class="note">Track metadata is not content equality. Equal decoded audio samples do not establish timing or metadata retention. No equal samples reported does not rule out edited or re-encoded audio.</small>
+    </section>
+    <SpatialInspector spatial={view.spatial}/>
+    <section class="panel">
+      <div class="panel-heading"><h3>If retaining only one file</h3><span>Hypothetical evidence inventory</span></div>
+      <div class="filters">
+        {#each (["left","right"] as const) as side}
+          <button class:active={keep===side} aria-pressed={keep===side} onclick={()=>keep=side}>Retain {sideLabel(side)}</button>
+        {/each}
+      </div>
+      <small class="note">Inspecting the source not retained: {nameOf(view[retained.other].path)}. No files are modified.</small>
+      <div class="sources">
+        {#each (["visual","acoustic"] as const) as modality}
+          {@const c=retained[modality]}
+          <div class="stream">
+            <strong>{modality==="visual"?"Visual":"Acoustic"} evidence</strong>
+            <small>{scopeLabel(c.scope)}</small>
+            <span>Observed: {seconds(c.observed)}</span>
+            <span>Ambiguous within observed: {seconds(c.ambiguous)}</span>
+            <span>Unconfirmed: {seconds(c.unconfirmed)}</span>
+          </div>
+        {/each}
+      </div>
+      <b>Streams in the source not retained</b>
+      {#each retained.tracks as track (track.index)}
+        <div class="stream"><div class="stream-heading"><strong>#{track.index} · {track.kind}</strong><span>{track.codec??"Unknown codec"}</span></div><small>{track.status==="equal_decoded_samples"?"Equal decoded samples reported":track.status==="unverified"?"Content retention unverified":findingLabel(track.status)}</small></div>
+      {:else}<small class="note">{scopeLabel(retained.inventoryStatus)} · no stream details available.</small>{/each}
+      <small class="note">Unconfirmed time is not proven unique. Equal samples and observed footage do not establish identical quality, timing, metadata or full content retention. Manual reviews do not alter this inventory.</small>
     </section>
     <div class="panel limitations"><Info size={19}/><div><strong>Evidence, not a deletion decision</strong><small>Exact analysis: {scopeLabel(view.exactStatus)} · Spatial analysis: {scopeLabel(view.spatialStatus)}</small><span>Unconfirmed content is not proven unique. Spatial samples do not certify continuous coverage.</span></div></div>
   </article>
