@@ -34,3 +34,14 @@ jobs:
           }
           cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml -- --ignored gallery::tests::generated_ spatial_replay::tests::generated_
       - run: cargo +stable test --locked --manifest-path gui/Cargo.toml
+      - name: Build the archive browser test bridge
+        run: cargo +stable build --locked --manifest-path desktop/src-tauri/Cargo.toml --example library_archive_bridge
+      - name: Install the pinned browser test runner
+        working-directory: desktop
+        run: |
+          npm install --no-save --package-lock=false playwright@1.51.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx playwright install chromium
+      - name: Exercise large synthetic library archive and review navigation
+        working-directory: desktop
+        run: node tools/library-archive-smoke.mjs

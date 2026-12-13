@@ -130,3 +130,30 @@ contain up to 100 groups; clusters contain at most 64 records, with a
 bounded search of four recent clusters per exact signature. The view may
 therefore leave compatible records separate. It neither edits the report
 nor changes review identity, scope warnings or coverage.
+
+## Large-library browser smoke test
+
+The test-only archive bridge calls the actual Rust report loader,
+compression and revision-bound session functions. The Chromium harness
+uses the production Svelte application with simulated picker results and
+a test IPC bridge. It generates 297 synthetic paths, 59 direct pairs,
+37,174 records and 3,054,081 timestamp pairs; it reads no media. It
+exercises grouping navigation, an individual verdict, archive cancellation,
+successful compression, no-clobber failure and reopening the archive with
+the same review restored.
+
+From the desktop directory after installing the locked frontend dependencies:
+
+```sh
+cargo build --locked --manifest-path src-tauri/Cargo.toml --example library_archive_bridge
+npm install --no-save --package-lock=false playwright@1.51.1
+npx playwright install chromium
+node tools/library-archive-smoke.mjs
+```
+
+The harness prints separate Rust load, session, serialization and compression
+timings, process/Node parsing and browser bridge timings, gallery paint latency
+and approximate Chromium JavaScript heap/Node peak RSS. The fixture is
+synthetic, the browser bridge is not native Tauri IPC, and the gallery paint
+does not measure decoded video playback. Native dialog interaction, whole-app
+peak memory and real-library performance still need independent validation.

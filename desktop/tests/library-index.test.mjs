@@ -48,7 +48,7 @@ test("separate repetitions, offsets, direction, geometry and ambiguity stay sepa
   assert.deepEqual(clusterIds(matches),matches.map((_,i)=>[i]));
 });
 test("overlap on both raw timelines is not sufficient without mapped overlap",()=>{
-  const matches=[candidate(0,10,0,5),candidate(0,10,4,10)];
+  const matches=[candidate(0,10,0,8),candidate(5,15,4,14)];
   assert.deepEqual(clusterIds(matches),[[0],[1]]);
 });
 test("non-transitive chains are not collapsed",()=>{
@@ -60,4 +60,9 @@ test("original engine groups stay separate and large clusters have bounded size"
   const groups=clusterIds(matches);
   assert.ok(groups.every(g=>g.length<=64));
   assert.deepEqual(groups.flat(),matches.map((_,i)=>i));
+});
+
+test("identical reverse mappings can group, with contained intervals",()=>{
+  const geometry={rate:-1,offset_seconds:10};
+  assert.deepEqual(clusterIds([candidate(0,6,4,10,geometry),candidate(2,4,6,8,geometry)]),[[0,1]]);
 });

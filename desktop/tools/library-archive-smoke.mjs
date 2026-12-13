@@ -1,0 +1,161 @@
+// Browser test of production Svelte and real Rust archive/session functions.
+// Only picker results and the Tauri IPC boundary are replaced by a test bridge.
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
+import { chromium } from "playwright";
+import { counts, writeFixture } from "./library-fixture.mjs";
+
+const bridge = resolve(process.argv[2] ?? join("src-tauri","target","debug","examples",
+  "library_archive_bridge" + (process.platform === "win32" ? ".exe" : "")));
+const port = 4175;
+const url = "http://127.0.0.1:" + port + "/screenshot.html";
+const dir = await mkdtemp(join(tmpdir(),"uncopy-archive-smoke-"));
+const raw = join(dir,"library.json"), archive = join(dir,"library.json.gz");
+const sessions = join(dir,"sessions");
+let browser, server;
+const metrics = [];
+let nextPath = raw, openedKey, openedDigest, mode = "cancel", archiveCalls = 0;
+
+async function backend(args, data) {
+  const started = performance.now();
+  const result = await new Promise((resolve,reject) => {
+    const child = execFile(bridge,args,{encoding:"utf8",maxBuffer:128*1024*1024,timeout:180000},
+      (error,stdout,stderr) => error ? reject(Error(stderr.trim() || String(error))) : resolve({stdout,stderr}));
+    child.stdin.on("error",()=>{});
+    child.stdin.end(data === undefined ? undefined : JSON.stringify(data));
+  });
+  const process_ms = performance.now()-started;
+  const parseStart = performance.now();
+  const value = JSON.parse(result.stdout);
+  const parse_ms = performance.now()-parseStart;
+  if (result.stderr.trim()) {
+    metrics.push({command:args[0],...JSON.parse(result.stderr),process_ms,node_parse_ms:parse_ms});
+  }
+  return value;
+}
+
+async function invoke(command,args) {
+  switch(command) {
+    case "open_report": {
+      const opened = await backend(["open",nextPath,sessions]);
+      assert.equal(opened.report.matches.length,counts.records);
+      assert.equal(opened.report.pairs.length,counts.pairs);
+      assert.equal(Object.keys(opened.report.videos).length,counts.files);
+      if (openedKey) {
+        assert.equal(opened.key,openedKey);
+        assert.equal(opened.evidence_hash,openedDigest);
+      }
+      openedKey = opened.key; openedDigest = opened.evidence_hash;
+      return {value:opened};
+    }
+    case "save_review_session":
+      assert.equal(args.key,openedKey);
+      return {value:await backend(["save",sessions,args.key,String(args.revision)],args.data)};
+    case "compress_library_report":
+      archiveCalls++;
+      assert.equal(args.source,raw);
+      assert.equal(args.expected,openedDigest);
+      return {value:mode==="cancel"?null:await backend(["compress",args.source,archive,args.expected])};
+    case "plugin:event|listen": return {value:1};
+    case "plugin:event|unlisten": return {value:null};
+    default: throw Error("Unexpected IPC in unlinked fixture: "+command);
+  }
+}
+async function ready() {
+  for (let i=0;i<200;i++) {
+    if (server.exitCode !== null) throw Error("Vite exited before smoke test");
+    try { if ((await fetch(url)).ok) return; } catch { /* wait for dev server */ }
+    await new Promise(r=>setTimeout(r,250));
+  }
+  throw Error("Vite did not start");
+}
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+try {
+  await writeFixture(raw);
+  server = spawn(process.execPath,["node_modules/vite/bin/vite.js","--host","127.0.0.1","--port",String(port),"--strictPort"],
+    {stdio:"inherit"});
+  await ready();
+  browser = await chromium.launch({headless:true,args:["--enable-precise-memory-info"]});
+  const page = await browser.newPage({viewport:{width:1440,height:1000}});
+  page.setDefaultTimeout(180000);
+  const errors = [];
+  page.on("pageerror",error=>errors.push(String(error)));
+  await page.exposeBinding("captureIPC",(_source,command,args)=>invoke(command,args));
+  await page.goto(url,{waitUntil:"networkidle"});
+  const heapBefore = await page.evaluate(()=>performance.memory?.usedJSHeapSize??null);
+  const openButton = page.getByRole("button",{name:"Open report",exact:true});
+  async function openGallery() {
+    await openButton.evaluate(el=>el.addEventListener("click",()=>performance.mark("archive-smoke-click"),{once:true,capture:true}));
+    await openButton.click();
+    await page.getByRole("heading",{name:"Media library",exact:true}).waitFor();
+    await page.locator("button.asset").first().waitFor();
+    assert.equal(await page.locator("button.asset").count(),80);
+    return page.evaluate(async()=>{
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return {
+        click_to_gallery_ms:performance.now()-performance.getEntriesByName("archive-smoke-click").at(-1).startTime,
+        test_bridge_ms:performance.getEntriesByName("uncopy-test-open-report").at(-1).duration,
+        browser_js_heap_bytes:performance.memory?.usedJSHeapSize??null,
+      };
+    });
+  }
+  const gallery = await openGallery();
+  const status = page.locator(".session-status");
+  const alignment = page.getByRole("combobox",{name:"Alignment",exact:true});
+  const group = page.getByRole("combobox",{name:"Overlap group",exact:true});
+  const saved = () => page.waitForFunction(()=>document.querySelector(".session-status")?.textContent.includes("Reviews saved locally"));
+  await page.getByRole("button",{name:"Review alignments",exact:true}).click();
+  assert.equal(await alignment.inputValue(),"0");
+  await page.getByRole("button",{name:"Group overlapping alignments",exact:true}).click();
+  assert.equal(await alignment.inputValue(),"0");
+  assert.equal(await group.inputValue(),"0");
+  await page.getByRole("button",{name:"Next overlap group page",exact:true}).click();
+  assert.equal(await group.inputValue(),"100");
+  await saved();
+  await page.getByRole("button",{name:"Previous overlap group page",exact:true}).click();
+  assert.equal(await group.inputValue(),"0");
+  await saved();
+  await alignment.selectOption("1");
+  await saved();
+  await page.getByRole("button",{name:"Confirm match",exact:true}).click();
+  await saved();
+  assert.equal(await page.getByRole("button",{name:"Confirm match",exact:true}).getAttribute("aria-pressed"),"true");
+  await page.getByRole("button",{name:"Show all alignments",exact:true}).click();
+  assert.equal(await alignment.inputValue(),"1");
+  await page.getByRole("button",{name:"Media library",exact:true}).click();
+
+  const archiveButton = page.getByRole("button",{name:"Save compressed copy…",exact:true});
+  await archiveButton.click();
+  await archiveButton.waitFor();
+  assert.equal(archiveCalls,1);
+  assert.ok(!(await status.textContent()).includes("Verified compressed copy saved"));
+  mode = "save";
+  await archiveButton.click();
+  await page.getByText(/Verified compressed copy saved/).waitFor();
+  const before = sha256(await readFile(archive));
+  assert.ok((await stat(archive)).size>0);
+  await archiveButton.click();
+  await page.getByRole("alert").filter({hasText:"destination already exists"}).waitFor();
+  assert.equal(sha256(await readFile(archive)),before);
+
+  nextPath = archive;
+  const reopened = await openGallery();
+  assert.match(await status.textContent(),/Restored 1 decisions/);
+  await page.getByRole("button",{name:"Review alignments",exact:true}).click();
+  assert.equal(await alignment.inputValue(),"1");
+  assert.equal(await page.getByRole("button",{name:"Confirm match",exact:true}).getAttribute("aria-pressed"),"true");
+  assert.deepEqual(errors,[]);
+  console.log(JSON.stringify({fixture:counts,raw_bytes:(await stat(raw)).size,archive_bytes:(await stat(archive)).size,
+    heap_before_bytes:heapBefore,raw_gallery:gallery,gzip_gallery:reopened,backend:metrics,
+    node_max_rss_kib:process.resourceUsage().maxRSS,
+    limits:"Synthetic data; browser test bridge, not native Tauri IPC or dialogs; gallery paint, not a decoded video frame."},null,2));
+} finally {
+  await browser?.close();
+  server?.kill();
+  await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+}
