@@ -50,8 +50,7 @@ video, a re-encoded recording or a rotated clip requires a different kind of evi
 | Can I safely keep just one? | Review the evidence and unmatched content; no automated deletion verdict |
 
 > **Read-only by design.** Source media is never deleted, moved or modified by Uncopy.
-> This is alpha software: a match is a candidate for review, not proof of full file
-> equivalence. Natural-media accuracy and large-library throughput remain under evaluation.
+> A match is a candidate for review. It does not establish full file equivalence. Natural-media accuracy and large-library throughput remain under evaluation.
 
 ## Features
 
@@ -132,6 +131,23 @@ Add `--detail-report detail.json` to the same invocation to produce optional
 high-resolution verification evidence for the top-ranked alignment of each
 direct pair. Reports are create-only: choose new output filenames for new scans.
 See the [technical guide](docs/README.md) for all scan modes and limitations.
+
+### Unified evidence in 0.6.0-beta.1
+
+Build the beta source to use `analyze-pair`. The registry installation
+example above stays on the last verified package until beta installation
+checks pass. Exact comparison works without FFmpeg. For visual intervals,
+first-stream acoustic evidence and up to four decoded audio tracks per side, run
+
+```sh
+uncopy analyze-pair original.mp4 alternate-cut.mp4 --visual --audio --audio-tracks 4 --json-report pair.json
+python tools/validate_pair_report.py pair.json
+```
+
+[The unified report](docs/unified-pair-report.md) preserves original indices,
+source digests and separate directional timelines. A nonzero exit can still
+leave a valid report describing incomplete analysis. Review its scope and
+issues before interpreting any gaps. Existing scan formats are unchanged.
 
 ### Experimental discovery (alpha.9)
 
