@@ -53,7 +53,16 @@ fn inventory_multistream_fixture_and_source_mutation() {
     );
     assert_eq!(inventory.byte_len(), fs::metadata(&path).unwrap().len());
     inventory.revalidate().unwrap();
+    let copy = dir.path().join("copy.mkv");
+    fs::copy(&path, &copy).unwrap();
+    let copy_inventory = inspect(&copy).unwrap();
+    let compared = uncopy_core::track_analysis::compare(&inventory, &copy_inventory).unwrap();
+    assert!(compared.same_file_content);
+    assert!(compared.left.iter().all(|track| {
+        track.finding == uncopy_core::track_analysis::Finding::SameFileContent
+    }));
     fs::write(&path, b"changed generated fixture").unwrap();
     assert!(inventory.revalidate().is_err());
+    assert!(uncopy_core::track_analysis::compare(&inventory, &copy_inventory).is_err());
     assert!(inspect(&path).is_err());
 }

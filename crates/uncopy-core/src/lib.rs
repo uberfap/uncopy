@@ -90,3 +90,6 @@ pub mod pair_analysis;
 
 /// Read-only, content-bound metadata inventory; not track matching evidence.
 pub mod tracks;
+
+/// Conservative directional track-inventory comparison.
+pub mod track_analysis;
