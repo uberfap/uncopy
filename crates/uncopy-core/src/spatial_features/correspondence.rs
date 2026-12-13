@@ -308,6 +308,15 @@ pub fn estimate_similarity(
     right: &[SpatialFeature],
     matches: &[Correspondence],
 ) -> io::Result<Option<GeometryProposal>> {
+    let points = matched_points(left, right, matches)?;
+    Ok(estimate_points(&points, |_| true))
+}
+
+fn matched_points(
+    left: &[SpatialFeature],
+    right: &[SpatialFeature],
+    matches: &[Correspondence],
+) -> io::Result<Vec<(Point, Point)>> {
     validate(left)?;
     validate(right)?;
     if matches.len() > MAX_FEATURES {
@@ -328,11 +337,58 @@ pub fn estimate_similarity(
         used_right[m.right] = true;
         points.push((point(&left[m.left]), point(&right[m.right])));
     }
+    Ok(points)
+}
+
+/// An independent frame-pair's feature correspondence set. All pairs
+/// must share a common source and target raster coordinate system.
+pub struct GeometryObservation<'a> {
+    pub left: &'a [SpatialFeature],
+    pub right: &'a [SpatialFeature],
+    pub matches: &'a [Correspondence],
+}
+
+/// Pool two or three frame-pair observations into a common similarity
+/// proposal. Retain the same six separated inliers, distribution and
+/// consensus requirements, and require at least two inliers from each
+/// of at least two observations. The inlier indices refer to the
+/// concatenated correspondence slices in input order. This does not
+/// establish a common timestamp offset or accepted video evidence.
+pub fn estimate_shared_similarity(
+    observations: &[GeometryObservation<'_>],
+) -> io::Result<Option<GeometryProposal>> {
+    if !(2..=3).contains(&observations.len()) {
+        return Err(io::Error::other("expected two or three spatial observations"));
+    }
+    let mut points = Vec::new();
+    let mut groups = Vec::new();
+    for (group, observation) in observations.iter().enumerate() {
+        let local = matched_points(observation.left, observation.right, observation.matches)?;
+        if points.len() + local.len() > MAX_FEATURES {
+            return Err(io::Error::other("too many pooled correspondences"));
+        }
+        groups.extend(std::iter::repeat_n(group, local.len()));
+        points.extend(local);
+    }
+    Ok(estimate_points(&points, |indices| {
+        let mut support = [0; 3];
+        for &index in indices {
+            support[groups[index]] += 1;
+        }
+        support.into_iter().filter(|&count| count >= 2).count() >= 2
+    }))
+}
+
+fn estimate_points(
+    points: &[(Point, Point)],
+    group_support: impl Fn(&[usize]) -> bool,
+) -> Option<GeometryProposal> {
     let supported = |indices: &[usize]| {
         indices.len() >= MIN_INLIERS
+            && group_support(indices)
             && indices.len() * 100 >= 35 * points.len()
-            && distributed(&points, indices, false)
-            && distributed(&points, indices, true)
+            && distributed(points, indices, false)
+            && distributed(points, indices, true)
     };
     let mut best: Option<(Similarity, Vec<usize>, f64)> = None;
     let mut tested = 0;
@@ -344,7 +400,7 @@ pub fn estimate_similarity(
                 continue;
             };
             tested += 1;
-            let (indices, error) = consensus(model, &points);
+            let (indices, error) = consensus(model, points);
             if supported(&indices)
                 && best.as_ref().is_none_or(|(_, previous, residual)| {
                     indices.len() > previous.len()
@@ -355,22 +411,86 @@ pub fn estimate_similarity(
             }
         }
     }
-    let Some((model, indices, error)) = best else {
-        return Ok(None);
-    };
-    let (model, indices, error) = refine(&points, &indices)
+    let (model, indices, error) = best?;
+    let (model, indices, error) = refine(points, &indices)
         .and_then(|refined| {
-            let (inliers, residual) = consensus(refined, &points);
+            let (inliers, residual) = consensus(refined, points);
             (supported(&inliers)
                 && (inliers.len() > indices.len()
                     || (inliers.len() == indices.len() && residual <= error)))
                 .then_some((refined, inliers, residual))
         })
         .unwrap_or((model, indices, error));
-    Ok(Some(GeometryProposal {
+    Some(GeometryProposal {
         transform: model,
         rms_pixels: (error / indices.len() as f64).sqrt(),
         inliers: indices,
         tested_hypotheses: tested,
-    }))
+    })
+}
+
+
+#[cfg(test)]
+mod shared_tests {
+    use super::*;
+
+    fn features(points: &[(u16, u16)], shifted: bool) -> Vec<SpatialFeature> {
+        points
+            .iter()
+            .map(|&(x, y)| SpatialFeature {
+                x: x + if shifted { 4 } else { 0 },
+                y: y + if shifted { 6 } else { 0 },
+                radius: 4,
+                response: 1,
+                descriptor: [0; 64],
+            })
+            .collect()
+    }
+
+    fn matches(count: usize) -> Vec<Correspondence> {
+        (0..count)
+            .map(|i| Correspondence {
+                left: i,
+                right: i,
+                distance: 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn separate_weak_anchors_support_one_distributed_model() {
+        let a = [(8, 8), (24, 8), (8, 24)];
+        let b = [(40, 40), (56, 40), (40, 56)];
+        let (left_a, right_a) = (features(&a, false), features(&a, true));
+        let (left_b, right_b) = (features(&b, false), features(&b, true));
+        let pairs = matches(3);
+        assert!(estimate_similarity(&left_a, &right_a, &pairs).unwrap().is_none());
+        assert!(estimate_similarity(&left_b, &right_b, &pairs).unwrap().is_none());
+        let observations = [
+            GeometryObservation { left: &left_a, right: &right_a, matches: &pairs },
+            GeometryObservation { left: &left_b, right: &right_b, matches: &pairs },
+        ];
+        let result = estimate_shared_similarity(&observations).unwrap().unwrap();
+        assert_eq!(result.inliers.len(), 6);
+        assert_eq!(result.transform, Similarity { a: 1.0, b: 0.0, tx: 4.0, ty: 6.0 });
+    }
+
+    #[test]
+    fn repeated_coordinates_and_single_anchor_cannot_inflate_support() {
+        let points = [(8, 8), (24, 8), (8, 24), (40, 40), (56, 40), (40, 56)];
+        let (left, right) = (features(&points, false), features(&points, true));
+        let pairs = matches(6);
+        let short = matches(3);
+        let repeated = [
+            GeometryObservation { left: &left[..3], right: &right[..3], matches: &short },
+            GeometryObservation { left: &left[..3], right: &right[..3], matches: &short },
+        ];
+        assert!(estimate_shared_similarity(&repeated).unwrap().is_none());
+        let dominated = [
+            GeometryObservation { left: &left, right: &right, matches: &pairs },
+            GeometryObservation { left: &left, right: &right, matches: &[] },
+        ];
+        assert!(estimate_shared_similarity(&dominated).unwrap().is_none());
+        assert!(estimate_shared_similarity(&dominated[..1]).is_err());
+    }
 }

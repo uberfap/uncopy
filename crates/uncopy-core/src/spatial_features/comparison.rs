@@ -1,7 +1,7 @@
 //! A bounded two-profile frame-pair cascade. Not a video interval matcher.
 use super::{
     SpatialFeature, SpatialFrame,
-    correspondence::{GeometryProposal, correspond, estimate_similarity},
+    correspondence::{GeometryObservation, GeometryProposal, correspond, estimate_shared_similarity, estimate_similarity},
     extract_oriented_spatial_features, extract_spatial_features,
     verification::{PixelCheck, verify_similarity},
 };
@@ -135,6 +135,53 @@ pub fn diagnose_frames(
             geometry,
             pixels,
         });
+    }
+    Ok(result)
+}
+
+
+/// Build common geometry from distinct, already hypothesized frame pairs.
+/// Each profile is pooled independently; at most 64 best mutual matches
+/// per pair enter the bounded estimator. No pixel or timestamp acceptance
+/// is implied. Callers must verify the model against the complete sequence.
+pub fn propose_shared_frames(
+    pairs: &[(&SpatialFrame, &SpatialFrame)],
+) -> io::Result<Vec<(FrameProfile, GeometryProposal)>> {
+    if !(2..=3).contains(&pairs.len())
+        || pairs.iter().any(|(left, right)| {
+            left.width() != pairs[0].0.width()
+                || left.height() != pairs[0].0.height()
+                || right.width() != pairs[0].1.width()
+                || right.height() != pairs[0].1.height()
+        })
+    {
+        return Err(io::Error::other("inconsistent pooled raster dimensions"));
+    }
+    let prepared: Vec<_> = pairs
+        .iter()
+        .map(|(left, right)| (PreparedFrame::new(left), PreparedFrame::new(right)))
+        .collect();
+    let mut result = Vec::new();
+    for profile in [FrameProfile::Upright, FrameProfile::GradientOriented] {
+        let mut matches = Vec::new();
+        for (left, right) in &prepared {
+            let mut local = correspond(left.features(profile), right.features(profile))?;
+            local.sort_by_key(|m| (m.distance, m.left, m.right));
+            local.truncate(64);
+            matches.push(local);
+        }
+        let observations: Vec<_> = prepared
+            .iter()
+            .zip(&matches)
+            .map(|((left, right), matches)| GeometryObservation {
+                left: left.features(profile),
+                right: right.features(profile),
+                matches,
+            })
+            .collect();
+        if let Some(model) = estimate_shared_similarity(&observations)? {
+            result.push((profile, model));
+        }
     }
     Ok(result)
 }
