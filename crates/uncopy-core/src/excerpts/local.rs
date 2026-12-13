@@ -3,7 +3,9 @@
 use super::*;
 
 const HZ: u32 = STANDARD_HZ;
+// Bound each target index rather than the aggregate media library.
 const MAX_SAMPLES: usize = 32_000;
+const MAX_SHARDS: usize = 64;
 const MAX_BINS: usize = 32_768;
 const MAX_FITS: usize = 32;
 const MAX_BUCKET: usize = 128;
@@ -22,6 +24,14 @@ pub struct LocalReport {
     pub screened_fits: usize,
     pub rejected_anchors: usize,
     pub verified_fits: usize,
+    pub target_shards: usize,
+    pub sampled_frames: usize,
+    pub max_shard_samples: usize,
+    pub query_frames: usize,
+    pub posting_visits: usize,
+    pub generated_bins: usize,
+    pub peak_index_keys: usize,
+    pub peak_index_postings: usize,
     pub elapsed: std::time::Duration,
 }
 
@@ -590,9 +600,65 @@ fn prioritize(fits: &mut [(Fit, Votes)]) {
     }
 }
 
-fn search_views(views: &[ClipView<'_>], stage: &Stage<'_>, report: &mut LocalReport) {
+fn sampled_count(clip: &Clip, hz: u32) -> usize {
+    if hz == HZ {
+        return clip.samples.len();
+    }
+    // Mirror ClipView's actual timestamp-bucket selection, not an assumed
+    // duration or fixed decoder cadence.
+    let mut last_bucket = -1.;
+    clip.samples
+        .iter()
+        .filter(|s| {
+            let bucket = (s.time * f64::from(HZ)).floor();
+            if bucket <= last_bucket {
+                return false;
+            }
+            last_bucket = bucket;
+            true
+        })
+        .count()
+}
+
+fn target_shards(counts: &[usize], limit: usize) -> Option<Vec<std::ops::Range<usize>>> {
+    let mut result = Vec::new();
+    let mut start = 0;
+    let mut size = 0;
+    for (i, &count) in counts.iter().enumerate() {
+        if count > limit {
+            return None;
+        }
+        if size + count > limit {
+            result.push(start..i);
+            start = i;
+            size = 0;
+        }
+        size += count;
+    }
+    if start < counts.len() {
+        result.push(start..counts.len());
+    }
+    (result.len() <= MAX_SHARDS).then_some(result)
+}
+
+// Each pair belongs to the shard containing its earlier file. Later files
+// query that shard even when they are not indexed there. This is not a set
+// of independent sublibraries: every cross-shard pair is considered once.
+// Candidate and posting limits apply independently to each target shard.
+fn search_shard(
+    clips: &[&Clip],
+    range: std::ops::Range<usize>,
+    hz: u32,
+    stage: &Stage<'_>,
+    report: &mut LocalReport,
+) {
     let mut index: HashMap<u64, Bucket> = HashMap::new();
-    for (current, query) in views.iter().enumerate() {
+    let mut views: Vec<ClipView<'_>> = Vec::new();
+    let mut index_postings = 0;
+    for (current, clip) in clips.iter().enumerate().skip(range.start) {
+        let query = ClipView::new(clip, HZ, hz);
+        let indexed = current < range.end;
+        report.query_frames += query.samples.len();
         stage.start(query.path);
         let mut votes = BTreeMap::<Fit, Votes>::new();
         let mut pending = Vec::new();
@@ -602,7 +668,9 @@ fn search_views(views: &[ClipView<'_>], stage: &Stage<'_>, report: &mut LocalRep
             }
             for (p, keys) in features(&s.frame) {
                 for key in keys {
-                    pending.push((key, i as u32, p));
+                    if indexed {
+                        pending.push((key, i as u32, p));
+                    }
                     let Some(bucket) = index.get(&key) else {
                         continue;
                     };
@@ -611,6 +679,7 @@ fn search_views(views: &[ClipView<'_>], stage: &Stage<'_>, report: &mut LocalRep
                         continue;
                     }
                     let weight = bucket.weight();
+                    report.posting_visits += bucket.posts.len();
                     for &(other, j, q) in &bucket.posts {
                         let Some((left, right)) = p.regions(q) else {
                             continue;
@@ -634,6 +703,7 @@ fn search_views(views: &[ClipView<'_>], stage: &Stage<'_>, report: &mut LocalRep
                 }
             }
         }
+        report.generated_bins += votes.len();
         let mut fits: Vec<_> = votes.into_iter().filter(|(_, s)| s.supported()).collect();
         prioritize(&mut fits);
         report.supported_fits += fits.len();
@@ -649,7 +719,7 @@ fn search_views(views: &[ClipView<'_>], stage: &Stage<'_>, report: &mut LocalRep
                 report.rejected_anchors += 1;
                 continue;
             };
-            let error = anchor_error(query, target, *fit, support, pair);
+            let error = anchor_error(&query, target, *fit, support, pair);
             // This is the original refinement rejection threshold, moved
             // ahead of the expensive verification budget without relaxing it.
             if error > 3 * BYTES as u32 * 32 {
@@ -657,15 +727,26 @@ fn search_views(views: &[ClipView<'_>], stage: &Stage<'_>, report: &mut LocalRep
                 continue;
             }
             verified += 1;
-            check(query, target, *fit, support, error, report);
+            check(&query, target, *fit, support, error, report);
         }
         report.screened_fits += screened;
         report.verified_fits += verified;
         report.suppressed_fits += fits.len() - screened;
-        for (key, i, p) in pending {
-            index.entry(key).or_default().insert(current as u32, i, p);
+        if indexed {
+            let document = views.len() as u32;
+            for (key, i, p) in pending {
+                let bucket = index.entry(key).or_default();
+                let before = bucket.posts.len();
+                bucket.insert(document, i, p);
+                index_postings += bucket.posts.len() - before;
+            }
         }
+        report.peak_index_keys = report.peak_index_keys.max(index.len());
+        report.peak_index_postings = report.peak_index_postings.max(index_postings);
         stage.complete(query.path);
+        if indexed {
+            views.push(query);
+        }
     }
 }
 
@@ -677,16 +758,25 @@ pub(super) fn search(
 ) -> LocalReport {
     let start = std::time::Instant::now();
     let mut report = LocalReport::default();
-    let full = clips.iter().filter(|c| c.region.is_full_frame());
-    if full.clone().map(|c| c.samples.len()).sum::<usize>() > MAX_SAMPLES {
-        report.skipped_budget = true;
-    } else {
-        let views: Vec<_> = full.map(|c| ClipView::new(c, HZ, hz)).collect();
-        let stage = Stage::new("Local regions 4 Hz", views.len(), progress);
-        search_views(&views, &stage, &mut report);
+    let full: Vec<_> = clips.iter().filter(|c| c.region.is_full_frame()).collect();
+    let counts: Vec<_> = full.iter().map(|c| sampled_count(c, hz)).collect();
+    report.sampled_frames = counts.iter().sum();
+    if let Some(shards) = target_shards(&counts, MAX_SAMPLES) {
+        report.target_shards = shards.len();
+        let work = shards.iter().map(|range| full.len() - range.start).sum();
+        let stage = Stage::new("Local regions 4 Hz", work, progress);
+        for range in shards {
+            let size = counts[range.clone()].iter().sum();
+            report.max_shard_samples = report.max_shard_samples.max(size);
+            search_shard(&full, range, hz, &stage, &mut report);
+        }
         report.matches = coalesce(std::mem::take(&mut report.matches));
         review::rank(&mut report.matches);
         metrics.stages.push(stage.finish());
+    } else {
+        // A single oversized file or excessive shard count still prevents
+        // a complete experiment. Do not silently omit those relationships.
+        report.skipped_budget = true;
     }
     report.elapsed = start.elapsed();
     report
@@ -905,6 +995,26 @@ mod tests {
                 assert_eq!(inset_frame(&[251; BYTES], large), [251; BYTES]);
             }
         }
+    }
+
+    #[test]
+    fn target_shards_bound_memory_without_losing_cross_shard_pairs() {
+        let counts = [3, 5, 2, 7, 1, 4];
+        let shards = target_shards(&counts, 8).unwrap();
+        assert_eq!(shards, vec![0..2, 2..3, 3..5, 5..6]);
+        let mut pairs = std::collections::BTreeSet::new();
+        for range in shards {
+            assert!(counts[range.clone()].iter().sum::<usize>() <= 8);
+            for target in range {
+                for query in target + 1..counts.len() {
+                    assert!(pairs.insert((target, query)));
+                }
+            }
+        }
+        assert_eq!(pairs.len(), counts.len() * (counts.len() - 1) / 2);
+        assert!(target_shards(&[9, 1], 8).is_none());
+        assert!(target_shards(&[8; MAX_SHARDS + 1], 8).is_none());
+        assert!(target_shards(&[], 8).unwrap().is_empty());
     }
 
     #[test]
