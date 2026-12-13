@@ -116,7 +116,7 @@ def compare(old, new):
                                            "added": sum((raw_b - raw_a).values())}
         compare_records(key, map(evidence, old[key]), map(evidence, new[key]))
 
-    for key in ("photometric", "reverse", "rotation"):
+    for key in ("photometric", "reverse", "rotation", "local"):
         before, after = independent_pass(old, key), independent_pass(new, key)
         if before[0] != after[0]:
             changes[key] = {"before": before[0], "after": after[0]}

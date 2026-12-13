@@ -17,6 +17,7 @@ mod crops;
 mod decoder;
 mod descriptor;
 mod execution;
+mod local;
 mod matching;
 mod overlays;
 mod photometric;
@@ -32,6 +33,7 @@ use descriptor::Blocks;
 pub use descriptor::{MotionEvidence, MotionScaleEvidence};
 pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming};
 use execution::{Stage, parallel_map};
+pub use local::LocalReport;
 pub use matching::MatchingStats;
 pub use overlays::OverlayEvidence;
 pub use photometric::{PhotometricMatch, PhotometricReport};
@@ -247,6 +249,7 @@ pub struct ExcerptReport {
     /// Independent reverse-playback evidence; not ordinary forward matches.
     pub reverse: Option<ReverseReport>,
     pub rotation: Option<RotationReport>,
+    pub local: Option<LocalReport>,
     /// Container durations of complete decodes and explicitly recovered
     /// prefixes, including files with no matching intervals.
     pub video_durations: BTreeMap<PathBuf, f64>,
@@ -717,6 +720,7 @@ pub struct VisualExperiments {
     pub photometric: bool,
     pub reverse: bool,
     pub rotation: bool,
+    pub local: bool,
 }
 
 /// Run ordinary discovery and explicitly selected independent experiments.
@@ -1023,6 +1027,14 @@ pub fn scan_excerpts_with_experiments(
     }
     if experiments.rotation {
         report.rotation = Some(rotation::search(
+            &clips,
+            decoded_hz,
+            execution.progress,
+            &mut report.metrics,
+        ));
+    }
+    if experiments.local {
+        report.local = Some(local::search(
             &clips,
             decoded_hz,
             execution.progress,

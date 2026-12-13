@@ -308,6 +308,7 @@ pub(super) fn export(path: &Path, report: &ExcerptReport) -> io::Result<String> 
 
 fn independent_matches<'a>(
     out: &mut impl Write,
+    ranked: bool,
     matches: impl Iterator<
         Item = (
             &'a uncopy_core::IntervalMatch,
@@ -320,13 +321,15 @@ fn independent_matches<'a>(
             write!(out, ",")?;
         }
         write!(out, "{{")?;
+        if ranked {
+            write!(out, "\"ambiguous\":{},", m.ambiguous)?;
+        }
         if let Some(hit) = rotation {
             write!(
                 out,
-                "\"clockwise_degrees\":{},\"estimated_aspect\":{},\"ambiguous\":{},",
+                "\"clockwise_degrees\":{},\"estimated_aspect\":{},",
                 hit.clockwise_degrees,
-                number(hit.estimated_aspect),
-                m.ambiguous
+                number(hit.estimated_aspect)
             )?;
         }
         write!(
@@ -349,7 +352,7 @@ fn independent_matches<'a>(
             region(m.right_region),
             number(m.mean_rgb_error),
             number(m.review.score),
-            if rotation.is_some() {
+            if ranked {
                 format!(
                     ",\"pair_rank\":{},\"higher_scored_overlap\":{}",
                     m.review.pair_rank, m.review.higher_scored_overlap
@@ -520,7 +523,7 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
             reverse.suppressed_hypotheses,
             number(reverse.elapsed.as_secs_f64())
         )?;
-        independent_matches(out, reverse.matches.iter().map(|m| (m, None)))?;
+        independent_matches(out, false, reverse.matches.iter().map(|m| (m, None)))?;
     }
     if let Some(r) = &report.rotation {
         write!(
@@ -532,7 +535,23 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
             r.suppressed_fits,
             number(r.elapsed.as_secs_f64())
         )?;
-        independent_matches(out, r.matches.iter().map(|hit| (&hit.alignment, Some(hit))))?;
+        independent_matches(
+            out,
+            true,
+            r.matches.iter().map(|hit| (&hit.alignment, Some(hit))),
+        )?;
+    }
+    if let Some(r) = &report.local {
+        write!(
+            out,
+            ",\"local\":{{\"profile\":\"local_regions_v1\",\"sampling_hz\":4,\"skipped_budget\":{},\"suppressed_lookups\":{},\"suppressed_votes\":{},\"suppressed_fits\":{},\"elapsed_seconds\":{},\"matches\":[",
+            r.skipped_budget,
+            r.suppressed_lookups,
+            r.suppressed_votes,
+            r.suppressed_fits,
+            number(r.elapsed.as_secs_f64())
+        )?;
+        independent_matches(out, true, r.matches.iter().map(|m| (m, None)))?;
     }
     writeln!(out, ",\"review_groups\":[")?;
     let mut first_group = true;

@@ -54,6 +54,9 @@ enum Command {
         /// Fit fixed non-orthogonal rotations independently (experimental).
         #[arg(long)]
         rotation_search: bool,
+        /// Find translated overlaps and half-size insets (experimental).
+        #[arg(long)]
+        local_search: bool,
         /// Search moderate asymmetric crops (slower, experimental).
         #[arg(long)]
         crop_search: bool,
@@ -319,6 +322,7 @@ fn main() -> ExitCode {
             photometric_search,
             reverse_search,
             rotation_search,
+            local_search,
             crop_search,
             overlay_search,
             rate_search,
@@ -342,6 +346,7 @@ fn main() -> ExitCode {
                 photometric: photometric_search,
                 reverse: reverse_search,
                 rotation: rotation_search,
+                local: local_search,
             },
         ),
         Command::CompareTimelines {
@@ -808,6 +813,35 @@ fn find_excerpts(
                 m.right_interval.end_seconds,
                 hit.clockwise_degrees,
                 hit.estimated_aspect,
+                m.mean_rgb_error
+            );
+            println!(
+                "  {}. Ambiguous: {}",
+                reporting::review_text(m),
+                m.ambiguous
+            );
+        }
+    }
+    if let Some(r) = &report.local {
+        println!(
+            "{} independent local-region candidates, budget skipped {}, suppressed lookups {}, votes {}, fits {}",
+            r.matches.len(),
+            r.skipped_budget,
+            r.suppressed_lookups,
+            r.suppressed_votes,
+            r.suppressed_fits
+        );
+        for m in &r.matches {
+            println!(
+                "  {:?} {:.3}-{:.3}s {:?} to {:?} {:.3}-{:.3}s {:?}, regional RGB error {:.2}",
+                m.left,
+                m.left_interval.start_seconds,
+                m.left_interval.end_seconds,
+                m.left_region,
+                m.right,
+                m.right_interval.start_seconds,
+                m.right_interval.end_seconds,
+                m.right_region,
                 m.mean_rgb_error
             );
             println!(

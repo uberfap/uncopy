@@ -109,7 +109,7 @@ class EvaluationTests(unittest.TestCase):
             evaluate(r, truth, [0])
 
     def test_independent_pass_parity(self):
-        for key in ("photometric", "reverse", "rotation"):
+        for key in ("photometric", "reverse", "rotation", "local"):
             with self.subTest(key=key):
                 a = report([])
                 a[key] = {"matches": [{"rate": -1}, {"rate": 1}], "suppressed_lookups": 0}
