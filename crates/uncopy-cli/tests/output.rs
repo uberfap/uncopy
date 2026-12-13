@@ -152,3 +152,15 @@ fn audio_progress_can_be_disabled_and_worker_range_is_checked() {
     assert!(quiet.stderr.is_empty());
     assert!(!run(&["--workers", "9"]).status.success());
 }
+
+#[test]
+fn shard_cap_requires_local_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args(["find-excerpts", "--local-shard-files", "0"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--local-search"));
+}

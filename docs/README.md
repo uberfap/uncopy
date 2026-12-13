@@ -1035,7 +1035,10 @@ change of at least 6 and relative error at most 0.15 at each scale. Inspect
 The target index is split deterministically into shards of at most 32,000
 actual 4 Hz samples, preferably with at most 16 files per shard. If the
 file cap would require more than 64 shards, the pass falls back to the
-sample-only partition. A file queries all earlier target shards, so sharding
+sample-only partition. Use `--local-shard-files N` with `--local-search`
+to tune the preferred cap; zero disables the document cap, not the sample
+cap. Smaller caps can improve recall but increase repeated query work.
+The report records the requested cap and any relaxation. A file queries all earlier target shards, so sharding
 does not exclude cross-shard file pairs. The pass is explicitly skipped
 if a single file exceeds the per-shard limit or more than 64 shards are
 required. Index memory is bounded per shard; query work and the total

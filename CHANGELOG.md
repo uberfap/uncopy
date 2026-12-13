@@ -31,7 +31,7 @@ Candidate version on the experimental branch. Not a published release.
 - Repetitive descriptors, bounded admission, unsupported spatial transformations and incomplete content/track coverage remain limitations. Missing matches are inconclusive; matches do not authorize file deletion.
 - Final release acceptance requires a green exact candidate revision, package verification, review of evidence/schema compatibility, and documented outstanding experimental limitations. Registry publication is a separate verified step.
 
-- Prefer document-isolated local target shards (16 files per shard where possible) to reduce candidate competition; validate the recall and runtime tradeoff before release.
+- Prefer document-isolated local target shards (16 files per shard where possible); expose `--local-shard-files` for tuning. On the 50-file synthetic library this recovered one previously missed relationship (11/12), at the cost of roughly twice the posting visits. Across four stress libraries the measured result is 32/33 intended relationships and zero of 2,104 designed negative pairs flagged. These are synthetic controls, not a population-wide accuracy estimate.
 
 ## 0.6.0-alpha.4 — 2026-12-12
 

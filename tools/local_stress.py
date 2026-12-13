@@ -168,17 +168,21 @@ def evaluate(report, required, ancestry):
     }
 
 
-def scan(exe, media, dest, required, ancestry, jobs):
+def scan(exe, media, dest, required, ancestry, jobs, shard_files=None):
     roots = [media] if isinstance(media, Path) else media
+    command = [str(exe), "find-excerpts", "--sampling", "dense", "--local-search"]
+    if shard_files is not None:
+        command += ["--local-shard-files", str(shard_files)]
+    command += ["--no-progress", "--summary", "--jobs", str(jobs), "--json-report",
+                str(dest), *map(str, roots)]
     start = time.monotonic()
-    result = subprocess.run(
-        [str(exe), "find-excerpts", "--sampling", "dense", "--local-search",
-         "--no-progress", "--summary", "--jobs", str(jobs), "--json-report",
-         str(dest), *map(str, roots)], capture_output=True, timeout=600)
+    result = subprocess.run(command, capture_output=True, timeout=600)
     if result.returncode:
         raise RuntimeError(result.stderr.decode(errors="replace")[-4000:])
     report = json.loads(dest.read_text(encoding="utf-8"))
     row = evaluate(report, required, ancestry)
+    if shard_files is not None and row["local_diagnostics"].get("preferred_shard_files") != shard_files:
+        raise RuntimeError("local report did not record the requested shard cap")
     row["wall_seconds"] = time.monotonic() - start
     return row, report["matches"], report["local"]["matches"]
 
@@ -220,6 +224,14 @@ def regression_failures(output, allowed_misses=(), strict=False):
         failures.append(f"new baseline misses: {output['new_missed_pairs']}")
     if output.get("new_negative_pairs"):
         failures.append(f"new baseline negative alerts: {output['new_negative_pairs']}")
+    for cap, alternative in output.get("shard_sweep", {}).items():
+        if not alternative["ordinary_evidence_equal"]:
+            failures.append(f"shard cap {cap}: ordinary evidence changed")
+        row = alternative["measurement"]
+        if row["local_diagnostics"]["skipped_budget"]:
+            failures.append(f"shard cap {cap}: local pass skipped")
+        if row["flagged_negative_pairs"]:
+            failures.append(f"shard cap {cap}: negative alerts: {row['flagged_negative_pairs']}")
     return failures
 
 
@@ -235,6 +247,8 @@ def main():
                         help="replace this many distractors with repetitive static backgrounds")
     parser.add_argument("--repeat-jobs", type=int,
                         help="rerun with this worker count and require identical local evidence")
+    parser.add_argument("--shard-sweep", type=int, nargs="+", default=[],
+                        help="also measure these target-file caps (0 = sample-only)")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--diagnose-misses", action="store_true",
                         help="rerun missed relationships as isolated file pairs")
@@ -249,6 +263,8 @@ def main():
             or not 1 <= args.families <= 16 or args.jobs < 1
             or (args.repeat_jobs is not None and args.repeat_jobs < 1)):
         parser.error("invalid seed, distractor count, family count or job count")
+    if any(n < 0 for n in args.shard_sweep) or len(set(args.shard_sweep)) != len(args.shard_sweep):
+        parser.error("shard sweep caps must be distinct nonnegative integers")
     if args.allow_missed_pair and not args.strict:
         parser.error("--allow-missed-pair requires --strict")
     if args.output.exists():
@@ -302,6 +318,17 @@ def main():
             output["repeat_jobs"] = args.repeat_jobs
             output["worker_evidence_equal"] = (ordinary == repeat_ordinary
                                                and local == repeat_local)
+        if args.shard_sweep:
+            output["shard_sweep"] = {}
+            for cap in args.shard_sweep:
+                row, alt_ordinary, alt_local = scan(
+                    args.uncopy.resolve(), media, root / f"shard-{cap}.json",
+                    required, ancestry, args.jobs, shard_files=cap)
+                output["shard_sweep"][str(cap)] = {
+                    "measurement": row,
+                    "ordinary_evidence_equal": ordinary == alt_ordinary,
+                    "local_evidence_equal": local == alt_local,
+                }
     output["allowed_missed_pairs"] = args.allow_missed_pair
     output["regression_failures"] = regression_failures(
         output, args.allow_missed_pair, args.strict)

@@ -338,9 +338,13 @@ suggests a library-context retrieval or ranking issue; a second miss
 requires pair-level descriptor/geometry/verification investigation.
 
 CI gates all four libraries against unexpected missed relationships and
-any designed negative alert. Seed 173 explicitly permits only its two
-known shifted-inset misses until they are recovered. When a reference
+any designed negative alert. Seed 173 explicitly permits only the remaining source-2 shifted-inset
+miss. The recovered source-0 relationship is now a required hit. When a reference
 binary is present, newly missed or newly flagged pairs also fail the run,
 even if aggregate recall is unchanged. The output records permitted
-misses and gate failures. No absolute timing gate is imposed. Small synthetic fixtures do not
+misses and gate failures. Seed 173 also sweeps caps 0, 8 and 4 on the
+same generated files using the same binary (`--shard-sweep 0 8 4`).
+These alternative caps are observational for recall but must preserve
+ordinary evidence and reject designed negatives. No absolute timing
+gate is imposed. Small synthetic fixtures do not
 establish natural-media accuracy or large-library performance.
