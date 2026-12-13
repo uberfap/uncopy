@@ -14,6 +14,8 @@ Ordinary CLI matching and accepted evidence formats remain unchanged.
   The existing strict native alignment, pixel and motion checks remain.
 - Add a separate experimental multi-anchor descriptor geometry estimator
   and fallback, requiring distributed spatial support across observations.
+- Add an optional full-sequence compact-sketch shortlist that ranks eligible
+  offsets before candidate truncation, independent of posting votes.
 
 ## 0.6.0-alpha.8 — 2026-12-13
 

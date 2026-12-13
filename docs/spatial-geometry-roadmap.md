@@ -24,3 +24,18 @@ Alpha.9 is the final alpha, not a deadline to enable every experimental
 matcher by default. Preserve known misses and publish only after exact-head
 validation; subsequent development targets beta readiness. See
 [beta-readiness.md](beta-readiness.md).
+
+## Full-sequence retrieval alternative
+
+The new `shortlist_sequence` operates on the original fixed sketch pages,
+without posting construction or a separate on-disk format. Score every owned
+start with the existing appearance/change-mask consistency function, testing
+four query crop scales as well as four target scales and quarter turns.
+Rank before per-file/global truncation rather than only reordering the
+retained anchor-vote candidates. Scores above chance are proposals, not
+matches. This is a linear full-start scan with more arithmetic per offset;
+it is intentionally an opt-in comparison, not a performance improvement
+claim. `UNCOPY_SPATIAL_SEQUENCE=1` selects it in the repository example;
+CI measures it with dense verification, compared to the same verifier on
+posting-based retrieval. The baseline APIs and cache identities remain
+unchanged. Nonorthogonal rotation and severe crop remain potential misses.

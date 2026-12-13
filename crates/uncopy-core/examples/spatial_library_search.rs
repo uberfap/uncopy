@@ -7,7 +7,7 @@ use std::{
 use uncopy_core::spatial_features::{
     cache::ScheduledWindow,
     inventory::SpatialInventory,
-    library::{Candidate, Limits, PostingCache, TargetPage, shortlist_fixed},
+    library::{Candidate, Limits, PostingCache, TargetPage, shortlist_fixed, shortlist_sequence},
     library_verification::{NativeQuery, Outcome, VerificationLimits},
     sketches::SketchPage,
 };
@@ -138,8 +138,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(env::VarError::NotPresent) => PostingCache::open(root),
         Err(error) => return Err(error.into()),
     };
-    let (mut list, times) = shortlist_fixed(&query, pages, limits, Some(&cache))?;
-    list.prioritize(&query, |key| SketchPage::load(root, key))?;
+    let sequence = env::var_os("UNCOPY_SPATIAL_SEQUENCE").is_some_and(|v| v == "1");
+    let (mut list, times) = if sequence {
+        shortlist_sequence(&query, pages, limits)?
+    } else {
+        shortlist_fixed(&query, pages, limits, Some(&cache))?
+    };
+    if !sequence {
+        list.prioritize(&query, |key| SketchPage::load(root, key))?;
+    }
     let retrieval = started.elapsed();
     let native = NativeQuery::decode(&q.path, &query, size)?;
     let mut lines = Vec::new();
