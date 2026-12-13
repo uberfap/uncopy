@@ -94,7 +94,7 @@ fn cell(frame: &Frame, x: u8, y: u8, step: u8) -> [u8; 3] {
 
 // Keep high-contrast corners at both scales. Brightness layout encodes
 // shape, while mean red and blue distinguish similarly shaped patches.
-fn features(frame: &Frame) -> Vec<(Patch, [u32; 2])> {
+fn features(frame: &Frame) -> Vec<(Patch, [u32; 3])> {
     let mut result = Vec::new();
     for step in [1u8, 2] {
         let mut candidates = Vec::new();
@@ -111,10 +111,12 @@ fn features(frame: &Frame) -> Vec<(Patch, [u32; 2])> {
                     continue;
                 }
                 let mean = |c: usize| rgb.iter().map(|p| u32::from(p[c])).sum::<u32>() / 4;
-                let keys = [0, 1].map(|shift| {
+                // Keep a fine key when the two broader buckets saturate.
+                // Coarse keys tolerate resampling at an inset boundary.
+                let keys = [(0, 56, 0), (1, 56, 28), (2, 24, 12)].map(|(tag, width, bias)| {
                     l.into_iter()
                         .chain([mean(0), mean(2)])
-                        .fold(shift, |k, v| (k << 5) | ((v + shift * 12) / 24))
+                        .fold(tag, |k, v| (k << 5) | ((v + bias) / width))
                 });
                 candidates.push((std::cmp::Reverse(score), Patch { x, y, step }, keys));
             }
@@ -130,29 +132,198 @@ fn features(frame: &Frame) -> Vec<(Patch, [u32; 2])> {
     result
 }
 
-fn project(view: &ClipView<'_>, rect: Rect, step: u8, offset: f64, duration: f64) -> Clip {
+// Work in the report's 64-unit coordinate system. Never clamp a proposed
+// inset to the canvas: that would silently stretch an incomplete projection.
+fn shifted(fit: Fit, dx: i16, dy: i16) -> Option<(VisualRegion, VisualRegion)> {
+    let (mut a, mut b) = (fit.left.region(), fit.right.region());
+    if a.width != b.width {
+        let inset = if a.width < b.width { &mut a } else { &mut b };
+        inset.x = u8::try_from(i16::from(inset.x) + dx).ok()?;
+        inset.y = u8::try_from(i16::from(inset.y) + dy).ok()?;
+        if inset.x > 32 || inset.y > 32 {
+            return None;
+        }
+        let (small, large) = interior(*inset);
+        return Some(if a.width < b.width {
+            (small, large)
+        } else {
+            (large, small)
+        });
+    }
+    let x = i16::from(a.x) - i16::from(b.x) + dx;
+    let y = i16::from(a.y) - i16::from(b.y) + dy;
+    if !(4..=32).contains(&x.abs().max(y.abs())) {
+        return None;
+    }
+    let region = |sign: i16| VisualRegion {
+        x: (x * sign).max(0) as u8,
+        y: (y * sign).max(0) as u8,
+        width: 64 - x.unsigned_abs() as u8,
+        height: 64 - y.unsigned_abs() as u8,
+    };
+    Some((region(1), region(-1)))
+}
+
+// Cells crossing an inset boundary mix in unrelated background. Only
+// compare whole cells inside the inset and trim the source accordingly.
+fn interior(mut inset: VisualRegion) -> (VisualRegion, VisualRegion) {
+    let axis = |p: u8| {
+        let first = p.next_multiple_of(4);
+        let width = (p + 32) / 4 * 4 - first;
+        (first, width, (first - p) * 2)
+    };
+    let (x, width, sx) = axis(inset.x);
+    let (y, height, sy) = axis(inset.y);
+    inset = VisualRegion {
+        x,
+        y,
+        width,
+        height,
+    };
+    (
+        inset,
+        VisualRegion {
+            x: sx,
+            y: sy,
+            width: width * 2,
+            height: height * 2,
+        },
+    )
+}
+
+fn inset_frame(frame: &Frame, r: VisualRegion) -> Frame {
+    let step = if r.width > 32 { 8usize } else { 4 };
+    let (w, h) = (usize::from(r.width) / step, usize::from(r.height) / step);
+    let mut out = [0; BYTES];
+    for y in 0..h {
+        for x in 0..w {
+            let u = usize::from(r.x) + x * step;
+            let v = usize::from(r.y) + y * step;
+            let mut rgb = [0usize; 3];
+            for j in v / 4..(v + step).div_ceil(4) {
+                let wy = (v + step).min(j * 4 + 4) - v.max(j * 4);
+                for i in u / 4..(u + step).div_ceil(4) {
+                    let wx = (u + step).min(i * 4 + 4) - u.max(i * 4);
+                    for c in 0..3 {
+                        rgb[c] += usize::from(frame[(j * 16 + i) * 3 + c]) * wx * wy;
+                    }
+                }
+            }
+            let color = rgb.map(|c| ((c + step * step / 2) / (step * step)) as u8);
+            for row in y * 16 / h..(y + 1) * 16 / h {
+                for col in x * 16 / w..(x + 1) * 16 / w {
+                    let k = (row * 16 + col) * 3;
+                    out[k..k + 3].copy_from_slice(&color);
+                }
+            }
+        }
+    }
+    out
+}
+
+// Sample both sides at equal resolution. A half-size inset has only eight
+// independent thumbnail cells per axis. Repeating cells lets the ordinary
+// temporal verifier operate without inventing fine detail.
+fn render(frame: &Frame, r: VisualRegion, inset: bool) -> Frame {
+    if inset {
+        return inset_frame(frame, r);
+    }
+    let mut out = [0; BYTES];
+    for y in 0..8 {
+        for x in 0..8 {
+            let axis = |i: usize, start: u8, size: u8| {
+                let v = usize::from(start) * 16 + (2 * i + 1) * usize::from(size) - 32;
+                (v / 64, (v % 64) as u32)
+            };
+            let (u, fx) = axis(x, r.x, r.width);
+            let (v, fy) = axis(y, r.y, r.height);
+            let mut rgb = [0u32; 3];
+            for (row, wy) in [(v, 64 - fy), ((v + 1).min(15), fy)] {
+                for (col, wx) in [(u, 64 - fx), ((u + 1).min(15), fx)] {
+                    for c in 0..3 {
+                        rgb[c] += u32::from(frame[(row * 16 + col) * 3 + c]) * wx * wy;
+                    }
+                }
+            }
+            let pixel = rgb.map(|c| ((c + 2048) / 4096) as u8);
+            for j in [0, 1] {
+                for i in [0, 1] {
+                    let k = ((y * 2 + j) * 16 + x * 2 + i) * 3;
+                    out[k..k + 3].copy_from_slice(&pixel);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn refine(
+    query: &ClipView<'_>,
+    target: &ClipView<'_>,
+    fit: Fit,
+    votes: &Votes,
+) -> Option<(VisualRegion, VisualRegion)> {
+    let error = |(a, b)| {
+        votes
+            .anchors
+            .iter()
+            .map(|&(i, j)| {
+                distance(
+                    &render(&query.samples[i].frame, a, fit.left.w != fit.right.w),
+                    &render(&target.samples[j].frame, b, fit.left.w != fit.right.w),
+                )
+            })
+            .sum::<u32>()
+    };
+    let original = shifted(fit, 0, 0)?;
+    // Two bounded refinements move the mapping by at most 3/64 per axis.
+    let mut best = (error(original), original, 0, 0);
+    if best.0 > 3 * BYTES as u32 * 32 {
+        return None;
+    }
+    if best.0 > 3 * BYTES as u32 * 5 {
+        for step in [2, 1] {
+            let (cx, cy) = (best.2, best.3);
+            for dx in [-step, 0, step] {
+                for dy in [-step, 0, step] {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    if let Some(pair) = shifted(fit, cx + dx, cy + dy) {
+                        let e = error(pair);
+                        if e < best.0 {
+                            best = (e, pair, cx + dx, cy + dy);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (best.0 <= 3 * MAX_DISTANCE).then_some(best.1)
+}
+
+fn project(
+    view: &ClipView<'_>,
+    region: VisualRegion,
+    inset: bool,
+    offset: f64,
+    duration: f64,
+) -> Clip {
     let samples = view
         .samples
         .iter()
         .filter(|s| (-0.25..=duration + 0.25).contains(&(s.time + offset)))
-        .map(|s| {
-            let mut frame = [0; BYTES];
-            for (i, p) in frame.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-                let x = rect.x + ((i % SIDE) as u8 * (rect.w / step) / 16) * step;
-                let y = rect.y + ((i / SIDE) as u8 * (rect.h / step) / 16) * step;
-                *p = cell(&s.frame, x, y, step);
-            }
-            Sample {
-                time: s.time,
-                frame,
-            }
+        .map(|s| Sample {
+            time: s.time,
+            frame: render(&s.frame, region, inset),
         })
         .collect();
     Clip {
         path: view.path.to_owned(),
         duration: view.duration,
-        region: rect.region(),
-        is_crop: !rect.region().is_full_frame(),
+        region,
+        is_crop: !region.is_full_frame(),
         samples,
     }
 }
@@ -160,6 +331,7 @@ fn project(view: &ClipView<'_>, rect: Rect, step: u8, offset: f64, duration: f64
 #[derive(Default)]
 struct Votes {
     frames: usize,
+    anchors: [Posting; 3],
     last: Option<(usize, usize)>,
     x: u16,
     y: u16,
@@ -169,6 +341,13 @@ impl Votes {
         if self.last.is_none_or(|(a, b)| i > a && j > b) {
             self.last = Some((i, j));
             self.frames += 1;
+            if self.frames == 1 {
+                self.anchors[0] = (i, j);
+            }
+            if self.frames.is_power_of_two() {
+                self.anchors[1] = self.anchors[2];
+            }
+            self.anchors[2] = (i, j);
         }
         if self.last == Some((i, j)) {
             self.x |= 1 << p.x;
@@ -188,20 +367,28 @@ struct Fit {
     right: Rect,
 }
 
-fn check(query: &ClipView<'_>, target: &ClipView<'_>, fit: Fit, report: &mut LocalReport) {
+fn check(
+    query: &ClipView<'_>,
+    target: &ClipView<'_>,
+    fit: Fit,
+    votes: &Votes,
+    report: &mut LocalReport,
+) {
     let offset = fit.bin as f64 / f64::from(HZ);
-    let common = fit.left.w.min(fit.right.w);
+    let Some((left, right)) = refine(query, target, fit, votes) else {
+        return;
+    };
     let a = project(
         query,
-        fit.left,
-        fit.left.w / common,
+        left,
+        fit.left.w != fit.right.w,
         offset,
         target.duration,
     );
     let b = project(
         target,
-        fit.right,
-        fit.right.w / common,
+        right,
+        fit.left.w != fit.right.w,
         -offset,
         query.duration,
     );
@@ -265,8 +452,8 @@ fn search_views(views: &[ClipView<'_>], stage: &Stage<'_>, report: &mut LocalRep
         let mut fits: Vec<_> = votes.into_iter().filter(|(_, s)| s.supported()).collect();
         fits.sort_unstable_by_key(|(fit, s)| (std::cmp::Reverse(s.frames), *fit));
         report.suppressed_fits += fits.len().saturating_sub(MAX_FITS);
-        for (fit, _) in fits.into_iter().take(MAX_FITS) {
-            check(query, &views[fit.other], fit, report);
+        for (fit, support) in fits.into_iter().take(MAX_FITS) {
+            check(query, &views[fit.other], fit, &support, report);
         }
         for (key, i, p) in pending {
             let bucket = index.entry(key).or_default();
@@ -365,5 +552,91 @@ mod tests {
         }
         assert!(v.supported());
         assert!(features(&[128; BYTES]).is_empty());
+    }
+
+    #[test]
+    fn inset_boundaries_exclude_mixed_cells_in_both_directions() {
+        let full = Rect {
+            x: 0,
+            y: 0,
+            w: 16,
+            h: 16,
+        };
+        let small = Rect {
+            x: 6,
+            y: 3,
+            w: 8,
+            h: 8,
+        };
+        let fit = Fit {
+            other: 0,
+            bin: 0,
+            left: small,
+            right: full,
+        };
+        let (a, b) = shifted(fit, -1, -2).unwrap();
+        assert_eq!(
+            a,
+            VisualRegion {
+                x: 24,
+                y: 12,
+                width: 28,
+                height: 28
+            }
+        );
+        assert_eq!(
+            b,
+            VisualRegion {
+                x: 2,
+                y: 4,
+                width: 56,
+                height: 56
+            }
+        );
+        assert_eq!(
+            shifted(
+                Fit {
+                    left: full,
+                    right: small,
+                    ..fit
+                },
+                -1,
+                -2
+            ),
+            Some((b, a))
+        );
+        assert_eq!(render(&[127; BYTES], b, true), [127; BYTES]);
+        assert_eq!(render(&[127; BYTES], a, true), [127; BYTES]);
+        assert!(
+            shifted(
+                Fit {
+                    left: Rect { x: 8, ..small },
+                    ..fit
+                },
+                1,
+                0
+            )
+            .is_none()
+        );
+    }
+    #[test]
+    fn every_inset_position_preserves_scale_and_constant_color() {
+        for x in 0..=32 {
+            for y in 0..=32 {
+                let (small, large) = interior(VisualRegion {
+                    x,
+                    y,
+                    width: 32,
+                    height: 32,
+                });
+                assert_eq!(
+                    (small.width * 2, small.height * 2),
+                    (large.width, large.height)
+                );
+                assert_eq!((small.x - x) * 2, large.x);
+                assert_eq!((small.y - y) * 2, large.y);
+                assert_eq!(inset_frame(&[251; BYTES], large), [251; BYTES]);
+            }
+        }
     }
 }
