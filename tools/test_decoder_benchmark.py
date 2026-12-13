@@ -1,0 +1,76 @@
+"""Profile comparison controls. No GPU or media required."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import decoder_benchmark as benchmark
+
+
+class DecoderBenchmark(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.files = [self.root / name for name in ("left.mp4", "right.mp4")]
+        for path in self.files:
+            path.touch()
+        self.args = ["--uncopy", __file__, "--output-dir", str(self.root),
+                     "--profiles", "cuda", "software", "--warm", *map(str, self.files)]
+
+    def fake(self, exe, files, directory, profile, jobs, phase):
+        metrics = dict(discovered_files=2, decoder_processes=0, decoded_samples=0, matching=[])
+        row = dict(profile=profile, jobs=jobs, phase=phase, analyzed=2, issues=0,
+                   exit_code=0, partial_videos=0, metrics=metrics)
+        report = dict(visual_evidence_only=True, schema_version=1, uncopy_version="fixture",
+                      metrics=metrics, matches=[], issues=[], videos=[], timeline_recovered=[],
+                      partial_videos=[], sampling_hz=8, suppressed_lookups=0, suppressed_rate_groups=0)
+        return row, report
+
+    def rows(self):
+        return json.loads(next(self.root.glob("decoder-*/summary.json")).read_text())["runs"]
+
+    def test_comparisons_are_order_independent_and_report_drift(self):
+        def changed(*args):
+            row, report = self.fake(*args)
+            if row["profile"] == "cuda":
+                report["matches"].append({"left": "a", "right": "b"})
+            return row, report
+
+        with patch.object(benchmark, "run", changed):
+            self.assertEqual(benchmark.main(self.args), 1)
+        rows = self.rows()
+        self.assertEqual(rows[0]["profile"], "software")
+        self.assertFalse(rows[2]["software_comparison"]["evidence_equal"])
+        self.assertTrue(rows[3]["cold_comparison"]["evidence_equal"])
+
+    def test_redecode_is_not_a_warm_hit(self):
+        def decoded(*args):
+            row, report = self.fake(*args)
+            row["metrics"]["decoder_processes"] = 1
+            return row, report
+
+        with patch.object(benchmark, "run", decoded):
+            self.assertEqual(benchmark.main(self.args), 1)
+        self.assertFalse(self.rows()[1]["zero_decode"])
+
+    def test_cold_results_survive_interruption(self):
+        def interrupted(*args):
+            if args[-1] == "warm":
+                raise KeyboardInterrupt
+            return self.fake(*args)
+
+        with patch.object(benchmark, "run", interrupted), self.assertRaises(KeyboardInterrupt):
+            benchmark.main(self.args)
+        self.assertEqual([r["phase"] for r in self.rows()], ["cold"])
+
+    def test_incomplete_cold_pass_is_not_reused(self):
+        def partial(*args):
+            row, report = self.fake(*args)
+            row["partial_videos"] = 1
+            return row, report
+
+        with patch.object(benchmark, "run", partial):
+            self.assertEqual(benchmark.main(self.args), 1)
+        self.assertEqual([r["phase"] for r in self.rows()], ["cold", "cold"])
