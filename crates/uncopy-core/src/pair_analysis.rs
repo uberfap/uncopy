@@ -24,7 +24,14 @@ pub enum Scope {
 pub enum ByteEvidence {
     NotAnalyzed,
     NoGroupReported,
-    IdenticalGroup { size_bytes: u64 },
+    /// No matching group was found and at least one requested path had an issue.
+    Incomplete,
+    IdenticalGroup {
+        group_index: usize,
+        size_bytes: u64,
+        /// Count for the whole original group, not just this pair.
+        distinct_files: Option<usize>,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -79,7 +86,7 @@ fn visual_scope(path: &Path, report: Option<&ExcerptReport>) -> Scope {
         return Scope::NotAnalyzed;
     };
     if report.partial_videos.contains_key(path)
-        || report.issues.iter().any(|issue| issue.path == path)
+        || report.issues.iter().any(|issue| issue.path.as_path() == path)
         || report.suppressed_lookups != 0
         || report.suppressed_rate_groups != 0
     {
@@ -95,7 +102,7 @@ fn audio_scope(path: &Path, report: Option<&AudioSearchReport>) -> Scope {
     let Some(report) = report else {
         return Scope::NotAnalyzed;
     };
-    if report.issues.iter().any(|issue| issue.path == path)
+    if report.issues.iter().any(|issue| issue.path.as_path() == path)
         || report.suppressed_lookups != 0
         || report.suppressed_offsets != 0
         || report.suppressed_hypotheses != 0
@@ -136,19 +143,29 @@ pub fn analyze_pair<'a>(
     let bytes = match exact {
         None => ByteEvidence::NotAnalyzed,
         Some(report) => {
-            let mut size = None;
-            for group in &report.groups {
-                if group.paths.iter().any(|p| p == left)
-                    && group.paths.iter().any(|p| p == right)
+            let mut found = None;
+            for (group_index, group) in report.groups.iter().enumerate() {
+                if group.paths.iter().any(|p| p.as_path() == left)
+                    && group.paths.iter().any(|p| p.as_path() == right)
                 {
-                    if size.is_some_and(|prior| prior != group.size_bytes) {
-                        return Err(io::Error::other("conflicting exact group sizes"));
+                    if found.is_some() {
+                        return Err(io::Error::other("pair appears in multiple exact groups"));
                     }
-                    size = Some(group.size_bytes);
+                    found = Some(ByteEvidence::IdenticalGroup {
+                        group_index,
+                        size_bytes: group.size_bytes,
+                        distinct_files: group.distinct_files,
+                    });
                 }
             }
-            size.map_or(ByteEvidence::NoGroupReported, |size_bytes| {
-                ByteEvidence::IdenticalGroup { size_bytes }
+            found.unwrap_or_else(|| {
+                if report.issues.iter().any(|issue| {
+                    issue.path.as_path() == left || issue.path.as_path() == right
+                }) {
+                    ByteEvidence::Incomplete
+                } else {
+                    ByteEvidence::NoGroupReported
+                }
             })
         }
     };
@@ -209,7 +226,7 @@ pub fn analyze_pair<'a>(
             });
         }
     }
-    let side = |path, v: &[Observation], a: &[Observation]| -> io::Result<Side<'a>> {
+    let side = |path: &'a Path, v: &[Observation], a: &[Observation]| -> io::Result<Side<'a>> {
         let duration = visual.and_then(|report| report.video_durations.get(path).copied());
         Ok(Side {
             path,
@@ -302,9 +319,58 @@ mod tests {
             ..Default::default()
         };
         let result = analyze_pair(a, b, Some(&report), None, None).unwrap();
-        assert_eq!(result.bytes, ByteEvidence::IdenticalGroup { size_bytes: 123 });
+        assert_eq!(
+            result.bytes,
+            ByteEvidence::IdenticalGroup {
+                group_index: 0,
+                size_bytes: 123,
+                distinct_files: Some(1),
+            }
+        );
         assert!(result.left.visual.spans.is_empty());
         assert_eq!(result.left.visual_scope, Scope::NotAnalyzed);
         assert!(analyze_pair(a, a, Some(&report), None, None).is_err());
+    }
+
+    #[test]
+    fn invalid_direct_audio_is_rejected_without_using_other_pairs() {
+        let a = Path::new("a");
+        let b = Path::new("b");
+        let mut report = AudioSearchReport {
+            matches: vec![AudioIntervalMatch {
+                left: a.into(),
+                right: b.into(),
+                left_start_seconds: 0.0,
+                right_start_seconds: 0.0,
+                duration_seconds: f64::NAN,
+                matching_frames: 0,
+                compared_frames: 0,
+                landmark_votes: 0,
+            }],
+            ..Default::default()
+        };
+        assert!(analyze_pair(a, b, None, None, Some(&report)).is_err());
+        report.matches[0].right = "c".into();
+        assert!(
+            analyze_pair(a, b, None, None, Some(&report))
+                .unwrap()
+                .audio_evidence
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn exact_issue_does_not_assert_difference() {
+        let a = Path::new("a");
+        let b = Path::new("b");
+        let report = ScanReport {
+            issues: vec![ScanIssue {
+                path: a.into(),
+                error: io::Error::other("cannot read file"),
+            }],
+            ..Default::default()
+        };
+        let result = analyze_pair(a, b, Some(&report), None, None).unwrap();
+        assert_eq!(result.bytes, ByteEvidence::Incomplete);
     }
 }

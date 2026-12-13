@@ -177,13 +177,7 @@ pub fn aggregate(duration: Option<f64>, observations: &[Observation]) -> io::Res
     let mut spans = Vec::new();
     let mut previous = 0.0;
     for event in events {
-        emit(
-            &mut spans,
-            previous,
-            event.time,
-            &active,
-            duration.is_some(),
-        );
+        emit(&mut spans, previous, event.time, &active, duration.is_some());
         let count = active.entry(event.index).or_default();
         if event.start {
             count.0 += 1;

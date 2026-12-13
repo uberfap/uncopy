@@ -66,3 +66,16 @@ behavior forever.
 A beta need not solve every possible edit or rate change. Its documented
 supported scope must be usable and its failure modes transparent. Do not
 publish solely because a version is initialized or a research PR is green.
+
+## Beta.1 implementation checkpoints
+
+The prospective integration branch starts with two pure core APIs: `coverage`
+partitions temporal observations into disjoint extents, and `pair_analysis`
+joins exact, ordinary visual and audio reports for a selected pair. No
+matcher, decoder or file write is invoked by either API. They require the
+caller to establish consistent source identity across reports. Unknown audio
+stream inventory and duration remain unknown, and overlapping evidence is
+represented conservatively rather than treated as independent coverage.
+The first APIs do not include experimental visual reports, track-loss
+conclusions, or a persistent schema. Do not mark the integration gate
+complete until those contracts and their end-to-end adapters are validated.

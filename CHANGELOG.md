@@ -8,6 +8,13 @@ and [the technical reference](docs/README.md) for algorithm history.
 
 Prospective integration milestone. Existing matching commands and evidence formats remain unchanged unless an explicit migration is documented.
 
+- Introduce deterministic temporal coverage aggregation with explicit
+  unconfirmed and ambiguous ranges, original evidence indices, and
+  unknown-duration support. Do not equate observed coverage with retention.
+- Add a read-only pair analysis API joining existing exact, ordinary visual
+  and audio reports while preserving original records and direction.
+  No CLI change or new serialized evidence contract yet.
+
 ## 0.6.0-alpha.9 — 2026-12-13
 
 Experimental geometric proposal and transformed-excerpt recall research.
