@@ -1,6 +1,8 @@
 //! Additive unified pair JSON. Legacy evidence documents are nested without
 //! rewriting their matching records or indices. Do not treat this as a loss verdict.
 use crate::reporting;
+
+mod spatial;
 use serde_json::{Value, json};
 use std::{
     io::{self, Write},
@@ -207,10 +209,6 @@ fn track_findings(report: &Analysis) -> Value {
 
 fn document(report: &Analysis) -> io::Result<Value> {
     let pair = report.pair()?;
-    // The first export intentionally supports only stages exposed by the CLI.
-    if report.spatial().is_some() {
-        return Err(io::Error::other("spatial export is not implemented yet"));
-    }
     let (a, b) = report.digests();
     let (left_bytes, right_bytes) = report.byte_lengths();
     let byte_evidence = match pair.bytes {
@@ -275,7 +273,7 @@ fn document(report: &Analysis) -> io::Result<Value> {
         "exact": exact,
         "visual": visual,
         "acoustic": acoustic,
-        "spatial": {"status": "not_requested"},
+        "spatial": spatial::document(report)?,
         "track_inventory": {"left": inventory(report.left_tracks()), "right": inventory(report.right_tracks())},
         "track_findings": track_findings(report),
         "decoded_audio_tracks": audio_tracks(report),

@@ -56,6 +56,7 @@ pub struct Analysis {
     right_digest: [u8; 32],
     byte_lengths: (u64, u64),
     audio_track_limit: Option<usize>,
+    spatial_request: Option<pair_search::Request>,
     exact: Option<ScanReport>,
     visual: Option<ExcerptReport>,
     audio: Option<AudioSearchReport>,
@@ -104,6 +105,10 @@ impl Analysis {
 
     pub fn right_tracks(&self) -> Option<&io::Result<tracks::Inventory>> {
         self.right_tracks.as_ref()
+    }
+
+    pub fn spatial_request(&self) -> Option<pair_search::Request> {
+        self.spatial_request
     }
 
     pub fn spatial(&self) -> Option<&io::Result<PairSearch>> {
@@ -198,6 +203,7 @@ pub fn analyze(left: &Path, right: &Path, options: Options<'_>) -> io::Result<An
         right_digest: before_right.hash_key(),
         byte_lengths: (before_left.byte_len(), before_right.byte_len()),
         audio_track_limit: options.audio_track_limit,
+        spatial_request: options.spatial.map(|config| config.request),
         exact,
         visual,
         audio,

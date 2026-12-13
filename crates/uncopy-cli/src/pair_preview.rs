@@ -5,10 +5,11 @@ use clap::Args;
 use std::{io, path::PathBuf, process::ExitCode};
 use uncopy_core::{
     ExcerptOptions, ExcerptSampling,
-    analysis::{self, Analysis, Options},
+    analysis::{self, Analysis, Options, SpatialOptions},
     audio_tracks,
     coverage::Coverage,
     pair_analysis::Scope,
+    spatial_features::pair_search::{Profile, Request},
 };
 
 #[derive(Args)]
@@ -30,6 +31,21 @@ pub(super) struct PairArgs {
     /// Write a new versioned unified JSON report; never overwrite.
     #[arg(long, value_name = "FILE")]
     json_report: Option<PathBuf>,
+    /// Opt in to bounded spatial research using a private cache directory.
+    #[arg(long, requires = "spatial_target_samples", value_name = "DIR")]
+    spatial_cache: Option<PathBuf>,
+    /// Number of 4 Hz scheduled samples to search in the right file.
+    #[arg(long, requires = "spatial_cache", value_parser = clap::value_parser!(u16).range(5..=4096))]
+    spatial_target_samples: Option<u16>,
+    /// Number of 4 Hz query samples in the left file (default 20).
+    #[arg(long, requires = "spatial_cache", value_parser = clap::value_parser!(u16).range(5..=32))]
+    spatial_query_samples: Option<u16>,
+    /// Start of the left query window (seconds, default 0).
+    #[arg(long, requires = "spatial_cache")]
+    spatial_query_start: Option<f64>,
+    /// Start of the right target window (seconds, default 0).
+    #[arg(long, requires = "spatial_cache")]
+    spatial_target_start: Option<f64>,
 }
 
 fn coverage(label: &str, scope: Scope, value: &Coverage) {
@@ -153,6 +169,25 @@ fn preview(report: &Analysis) -> io::Result<bool> {
             }
         }
     }
+    match report.spatial() {
+        None => println!("Experimental spatial search: not requested"),
+        Some(Err(error)) => {
+            eprintln!("uncopy: spatial search unavailable: {error}");
+            complete = false;
+        }
+        Some(Ok(spatial)) => {
+            println!(
+                "Experimental spatial search: {} verified, {} rejected, {} unaligned, {} failed, {} skipped",
+                spatial.stats.verified,
+                spatial.stats.rejected,
+                spatial.stats.unaligned,
+                spatial.stats.failed,
+                spatial.stats.skipped
+            );
+            complete &= spatial.stats.failed == 0 && spatial.stats.skipped == 0;
+            println!("  Native sampled evidence only; not continuous coverage.");
+        }
+    }
     for issues in [
         report.exact().map(|r| r.issues.as_slice()),
         report.visual().map(|r| r.issues.as_slice()),
@@ -177,6 +212,29 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
         eprintln!("uncopy: {error}");
         return ExitCode::FAILURE;
     }
+    let spatial = args.spatial_cache.as_deref().map(|cache| SpatialOptions {
+        cache,
+        request: Request {
+            query_start: args.spatial_query_start.unwrap_or(0.0),
+            query_samples: usize::from(args.spatial_query_samples.unwrap_or(20)),
+            target_start: args.spatial_target_start.unwrap_or(0.0),
+            target_samples: usize::from(args.spatial_target_samples.unwrap_or(0)),
+            raster_size: 64,
+            attempts: 4,
+            target_frames: 128,
+            profile: Profile::SequenceDense,
+        },
+    });
+    if let Some(config) = spatial
+        && (!config.request.query_start.is_finite()
+            || !config.request.target_start.is_finite()
+            || config.request.query_start < 0.0
+            || config.request.target_start < 0.0
+            || config.request.target_samples < config.request.query_samples)
+    {
+        eprintln!("uncopy: invalid spatial window");
+        return ExitCode::FAILURE;
+    }
     let result = analysis::analyze(
         &args.left,
         &args.right,
@@ -188,6 +246,7 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
             audio: args.audio,
             tracks: args.tracks,
             audio_track_limit: args.audio_tracks.map(usize::from),
+            spatial,
             ..Options::default()
         },
     )
