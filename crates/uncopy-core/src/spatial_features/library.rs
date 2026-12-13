@@ -1,8 +1,8 @@
 //! Streaming shortlist of scheduled offsets. These cues cannot accept a match.
 mod postings;
 
-pub use postings::PostingCache;
 use super::sketches::{PageKey, Sample, SketchPage};
+pub use postings::PostingCache;
 use std::{
     cmp::Ordering,
     collections::BTreeSet,
@@ -347,7 +347,13 @@ fn shortlist_inner(
         owned.push(starts);
         if pages.len() == limits.shard_pages {
             search_shard(
-                query, &pages, (&owned, cache), limits, &mut file, &mut report, &mut timings,
+                query,
+                &pages,
+                (&owned, cache),
+                limits,
+                &mut file,
+                &mut report,
+                &mut timings,
             )?;
             pages.clear();
             owned.clear();
@@ -355,7 +361,13 @@ fn shortlist_inner(
     }
     if !pages.is_empty() {
         search_shard(
-            query, &pages, (&owned, cache), limits, &mut file, &mut report, &mut timings,
+            query,
+            &pages,
+            (&owned, cache),
+            limits,
+            &mut file,
+            &mut report,
+            &mut timings,
         )?;
     }
     admit(&mut file, &mut report, limits.global);

@@ -41,9 +41,7 @@ fn read(path: &Path, key: blake3::Hash, pages: &[TargetPage]) -> io::Result<Inde
         return Err(invalid());
     }
     let (data, sum) = bytes.split_at(bytes.len() - 32);
-    if &data[..8] != MAGIC
-        || &data[8..40] != key.as_bytes()
-        || blake3::hash(data).as_bytes() != sum
+    if &data[..8] != MAGIC || &data[8..40] != key.as_bytes() || blake3::hash(data).as_bytes() != sum
     {
         return Err(invalid());
     }
@@ -78,12 +76,7 @@ fn read(path: &Path, key: blake3::Hash, pages: &[TargetPage]) -> io::Result<Inde
     Ok(index)
 }
 
-fn write(
-    path: &Path,
-    key: blake3::Hash,
-    pages: &[TargetPage],
-    index: &Index,
-) -> io::Result<()> {
+fn write(path: &Path, key: blake3::Hash, pages: &[TargetPage], index: &Index) -> io::Result<()> {
     let dir = path.parent().unwrap();
     fs::create_dir_all(dir)?;
     let mut bytes = Vec::new();
