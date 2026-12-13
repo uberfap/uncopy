@@ -39,3 +39,15 @@ claim. `UNCOPY_SPATIAL_SEQUENCE=1` selects it in the repository example;
 CI measures it with dense verification, compared to the same verifier on
 posting-based retrieval. The baseline APIs and cache identities remain
 unchanged. Nonorthogonal rotation and severe crop remain potential misses.
+
+## Additional encoded cases
+
+Each of the four retrieval/verification profiles also observes 180-degree
+rotation, a rotated portrait excerpt embedded in a padded landscape video,
+and a displaced crop. The query and target may have different raster
+aspect ratios. A reversed-time excerpt is a hard negative for normal-rate
+forward-only verification; no acceptance is allowed for this control.
+The CSV now retains the accepted similarity model as well as native offset,
+so geometry can be audited separately from retrieval. Positive recall for
+these new cases is observational. Unit tests require exact successful
+baseline-report parity for both fallbacks and rejection of reversed motion.

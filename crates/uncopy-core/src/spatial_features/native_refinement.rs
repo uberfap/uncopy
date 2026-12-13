@@ -561,4 +561,42 @@ mod tests {
         let wrong = refine_native_similarity(&query, &target, 9.0, model).unwrap();
         assert!(wrong.best.is_none());
     }
+
+    #[test]
+    fn fallback_preserves_successful_baseline_and_rejects_reversed_motion() {
+        let query: Vec<_> = (0..5)
+            .map(|i| timestamped(i * 250, smooth_texture(900 + i as u32 * 71)))
+            .collect();
+        let target: Vec<_> = query
+            .iter()
+            .map(|frame| timestamped(frame.pts + 2000, frame.frame.clone()))
+            .collect();
+        let baseline = refine_native_auto(&query, &target, 2.0).unwrap();
+        assert!(baseline.best.is_some());
+        assert_eq!(
+            baseline,
+            refine_native_auto_with_dense(&query, &target, 2.0).unwrap()
+        );
+        assert_eq!(
+            baseline,
+            refine_native_auto_with_pool(&query, &target, 2.0).unwrap()
+        );
+        let reversed: Vec<_> = target
+            .iter()
+            .zip(target.iter().rev())
+            .map(|(time, frame)| timestamped(time.pts, frame.frame.clone()))
+            .collect();
+        assert!(
+            refine_native_auto_with_dense(&query, &reversed, 2.0)
+                .unwrap()
+                .best
+                .is_none()
+        );
+        assert!(
+            refine_native_auto_with_pool(&query, &reversed, 2.0)
+                .unwrap()
+                .best
+                .is_none()
+        );
+    }
 }

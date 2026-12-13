@@ -38,12 +38,13 @@ def bordered(frame, border):
     return bytes(pixels)
 
 
-def trial(example, root, seed, name, query, target, filters, quality, positive):
+def trial(example, root, seed, name, query, target, filters, quality, positive,
+          query_filters=None):
     case = root / name
     case.mkdir()
     source = case / "query.mkv"
     destination = case / "target.mkv"
-    encode(source, query)
+    encode(source, query, query_filters)
     encode(destination, target, filters, quality)
     command = [str(example.resolve()), str(case / "cache"), "64", "16",
                str(source), "0", "20", str(destination), "0", "32"]
@@ -55,6 +56,7 @@ def trial(example, root, seed, name, query, target, filters, quality, positive):
     candidates = [float(re.search(r"target_s=([0-9.]+)", line)[1]) for line in rows]
     accepted = [line for line in rows if " Verified " in line]
     offsets = [float(re.search(r"\boffset_s=(-?[0-9.]+)", line)[1]) for line in accepted]
+    models = [re.search(r"model=Similarity \{([^}]+)\}", line)[1] for line in accepted]
     shortlisted = any(abs(value - 2.0) <= 0.125 for value in candidates)
     verified = any(abs(value - 2.0) <= 0.125 for value in offsets)
     if not positive and accepted:
@@ -72,6 +74,7 @@ def trial(example, root, seed, name, query, target, filters, quality, positive):
         "expected_native_verified": int(verified and positive),
         "accepted_windows": len(accepted),
         "offsets": ";".join(f"{value:.6f}" for value in offsets),
+        "models": ";".join(models),
         "wall_s": f"{wall:.6f}",
     }
 
@@ -95,6 +98,8 @@ def main():
             border = texture(rng)
             shared_query = [bordered(frame, border) for frame in query]
             shared_target = [bordered(frame, border) for frame in background]
+            reversed_excerpt = background.copy()
+            reversed_excerpt[8:28] = query[::-1]
             cases = [
                 ("identity", query, planted, None, None, True),
                 ("rotate_resize", query, planted, "transpose=clock,scale=96:96", 3, True),
@@ -103,10 +108,16 @@ def main():
                  "crop=96:96,rotate=15*PI/180,scale=96:96,eq=brightness=0.04", 12, True),
                 ("anchor_decoy", query, anchors, None, 3, False),
                 ("shared_border", shared_query, shared_target, None, 3, False),
+                ("rotate_180", query, planted, "hflip,vflip", 6, True),
+                ("portrait_in_landscape", query, planted,
+                 "crop=80:128,transpose=clock,pad=160:96:16:8:color=black", 6,
+                 True, "crop=80:128"),
+                ("offcenter_crop", query, planted, "crop=96:96:8:24", 6, True),
+                ("reverse_time", query, reversed_excerpt, None, 3, False),
             ]
-            for name, source, target, filters, quality, positive in cases:
+            for name, source, target, filters, quality, positive, *query_filters in cases:
                 row = trial(args.example, root, seed, name, source, target,
-                            filters, quality, positive)
+                            filters, quality, positive, *query_filters)
                 if writer is None:
                     writer = csv.DictWriter(sys.stdout, fieldnames=list(row))
                     writer.writeheader()
