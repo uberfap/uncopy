@@ -1,5 +1,9 @@
 # Uncopy desktop preview
 
+![Desktop reviewer](../docs/assets/screenshots/desktop-dark.png)
+
+*Actual Svelte reviewer rendered in a browser test harness, with CLI-generated synthetic evidence and FFmpeg-decoded fixture frames. Not a native-window screenshot.*
+
 From this directory, install Node.js 22.12+ and stable Rust with the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
 On Windows use MSVC build tools and WebView2. Put FFmpeg on PATH for previews.
