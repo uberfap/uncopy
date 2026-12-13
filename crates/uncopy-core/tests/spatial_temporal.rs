@@ -480,3 +480,41 @@ fn multi_lag_diagnostics_tolerate_isolated_sample_errors_not_unrelated_motion() 
             .corroborated
     );
 }
+
+#[test]
+#[ignore = "requires FFmpeg"]
+fn native_pts_probe_preserves_fractional_seek_and_sparse_frames() {
+    use std::process::Command;
+    use uncopy_core::spatial_features::timestamps::decode_timestamped_spatial_batch;
+
+    let dir = tempfile::tempdir().unwrap();
+    for (rate, seek) in [(30, 1.125), (2, 0.0)] {
+        let path = dir.path().join(format!("native-{rate}.mp4"));
+        let input = format!("testsrc2=size=128x96:rate={rate}:duration=5");
+        let output = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"])
+            .arg(input)
+            .args(["-c:v", "mpeg4", "-threads", "1"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let frames = decode_timestamped_spatial_batch(&path, seek, 5, 96).unwrap();
+        assert_eq!(frames.len(), 5);
+        assert!(frames.windows(2).all(|w| w[0].seconds() < w[1].seconds()));
+        assert!(frames.iter().all(|f| f.frame.width() == 96 && f.frame.height() == 72));
+        if rate == 30 {
+            assert!((frames[0].seconds() - 34.0 / 30.0).abs() < 1e-6);
+            assert!((frames[1].seconds() - 38.0 / 30.0).abs() < 1e-6);
+        } else {
+            for (i, frame) in frames.iter().enumerate() {
+                assert!((frame.seconds() - i as f64 * 0.5).abs() < 1e-6);
+            }
+        }
+        assert!(decode_timestamped_spatial_batch(&path, 4.9, 5, 96).is_err());
+    }
+}

@@ -428,3 +428,20 @@ Use known positive windows and wrong-offset or unrelated-video controls.
 Two natural-video windows corroborated the expected alignment under the
 research criterion while all 14 other reported offsets failed. Those
 selected diagnostics are not an exhaustive false-positive measurement.
+
+### Native timestamp probe
+
+`spatial_pts_probe QUERY TARGET QUERY_START TARGET_START COUNT SIZE`
+compares native selected frame pairs against the regular fps-filter samples
+at a supplied candidate alignment. It reports exact rational PTS on
+FFmpeg's normalized input timeline, observed per-pair offsets, identity
+pixel checks and byte-identical raster counts. No timestamp is inferred
+from the requested sampling grid. Native selection takes the first frame
+in each occupied quarter-second bucket, skipping empty buckets; it is
+not a nearest-frame alignment algorithm and pairs by index only. The
+first bucket may be partial. Separate seeks can still have boundary effects.
+Use 1–64 samples and long-edge size 64/96/128. Incomplete decodes, missing
+or nonmonotonic PTS, or unexpected metadata counts are errors. No changes
+to strict or multilag discovery, persistent caches or production decoding.
+Generated controls include fractional seeks at 30 fps and sparse 2 fps
+input, which must not synthesize duplicate frames.
