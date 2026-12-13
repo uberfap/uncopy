@@ -166,10 +166,42 @@ mod tests {
         assert_eq!(normalize(&[70; BYTES]), [128; BYTES]);
     }
 
+    fn fixture(path: &str, shift: u8, moving: bool) -> Clip {
+        Clip {
+            path: path.into(),
+            duration: 4.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..16)
+                .map(|i| {
+                    let mut state = if moving { 42 + i / 2 } else { 42_u32 };
+                    let values: [u8; SIDE * SIDE] = std::array::from_fn(|_| {
+                        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        30 + ((state >> 24) % 120) as u8 + shift
+                    });
+                    Sample {
+                        time: f64::from(i) / 4.0,
+                        frame: std::array::from_fn(|j| values[j / 3]),
+                    }
+                })
+                .collect(),
+        }
+    }
+
     #[test]
-    fn normalization_does_not_invent_static_motion() {
-        let frame: Frame = std::array::from_fn(|i| (i / 3 % 200) as u8);
-        assert_eq!(normalize(&frame), normalize(&frame));
-        assert!(informative(&normalize(&frame)));
+    fn photometric_search_retains_original_error_and_rejects_static_sequences() {
+        let clips = [fixture("a", 0, true), fixture("b", 60, true)];
+        let mut metrics = ScanMetrics::default();
+        let report = search(&clips, 4, 1, None, &mut metrics);
+        assert!(!report.skipped_budget);
+        assert!(!report.matches.is_empty());
+        assert!(report.matches.iter().any(|m| {
+            m.alignment.mean_rgb_error < 0.1
+                && (m.original_mean_rgb_error - 60.0).abs() < 0.1
+                && m.alignment.aligned_positions.len() >= 8
+        }));
+        let clips = [fixture("a", 0, false), fixture("b", 60, false)];
+        let report = search(&clips, 4, 1, None, &mut ScanMetrics::default());
+        assert!(report.matches.is_empty());
     }
 }

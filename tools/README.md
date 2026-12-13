@@ -285,3 +285,8 @@ CI uploads the matrix. See [visual research roadmap](../docs/visual-roadmap.md).
 The visual matrix also runs the independent normalized-luminance profile
 and records its aligned candidates separately from ordinary RGB matches.
 The negative gate includes both collections.
+
+The photometric profile also gates exact ordinary-match parity against dense
+scanning on every generated pair, and reports total and photometric elapsed
+time plus copied thumbnail capacity. The independent evidence must never
+silently replace the original RGB results.

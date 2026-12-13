@@ -112,12 +112,25 @@ def main():
                 run(["ffmpeg", "-nostdin", "-v", "error", "-filter_threads", "1",
                      "-i", source, "-vf", filters, "-c:v", "mpeg4", "-q:v", "5", target])
             profiles = {}
+            ordinary = None
             for profile, flags in PROFILES.items():
                 dest = pair / f"{profile}.json"
                 run([exe, "find-excerpts", "--no-progress", "--summary", "--json-report",
                      dest, *flags, source, target])
                 report = json.loads(dest.read_text(encoding="utf-8"))
                 result = check_pair(report, rate, offset, duration)
+                if profile == "dense":
+                    ordinary = report["matches"]
+                elif profile == "photometric":
+                    if ordinary != report["matches"]:
+                        raise RuntimeError("photometric pass changed ordinary visual evidence")
+                    result["ordinary_evidence_equal"] = True
+                    photo = report["photometric"]
+                    if photo["skipped_budget"]:
+                        raise RuntimeError("unexpected generated photometric budget skip")
+                    result["photometric_elapsed_seconds"] = photo["elapsed_seconds"]
+                    result["photometric_normalized_bytes"] = photo["normalized_bytes"]
+                result["scan_elapsed_seconds"] = report["metrics"]["elapsed_seconds"]
                 if filters is None:
                     result["negative_pair_flagged"] = (result["total_candidates"]
                                                        + result["photometric_candidates"]) > 0
