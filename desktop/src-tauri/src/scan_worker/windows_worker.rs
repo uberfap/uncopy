@@ -253,7 +253,7 @@ mod tests {
             return;
         }
         let mut gate = [0];
-        if std::io::stdin().read_exact(&mut gate).is_err() || gate != [b'1'] {
+        if std::io::stdin().read_exact(&mut gate).is_err() || gate != *b"1" {
             return;
         }
         let mut descendant = Command::new(std::env::current_exe().unwrap())

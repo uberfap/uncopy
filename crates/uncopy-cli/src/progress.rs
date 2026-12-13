@@ -14,7 +14,7 @@ pub(super) fn wait_for_worker_start() -> bool {
     use std::io::Read;
     eprintln!("uncopy-worker-v1 {}", env!("CARGO_PKG_VERSION"));
     let mut permission = [0];
-    if std::io::stdin().lock().read_exact(&mut permission).is_err() || permission != [b'1'] {
+    if std::io::stdin().lock().read_exact(&mut permission).is_err() || permission != *b"1" {
         eprintln!("uncopy: desktop worker start was not authorized");
         return false;
     }
