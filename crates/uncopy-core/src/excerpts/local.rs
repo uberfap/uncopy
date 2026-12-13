@@ -232,7 +232,12 @@ fn scaled_interior(inset: VisualRegion) -> (VisualRegion, VisualRegion) {
         let last = (p + size) / 4 * 4;
         let source_first = (u16::from(first - p) * 64).div_ceil(u16::from(size)) as u8;
         let source_last = (u16::from(last - p) * 64 / u16::from(size)) as u8;
-        (first, last - first, source_first, source_last - source_first)
+        (
+            first,
+            last - first,
+            source_first,
+            source_last - source_first,
+        )
     };
     let (x, w, sx, sw) = axis(inset.x, inset.width);
     let (y, h, sy, sh) = axis(inset.y, inset.height);
