@@ -675,13 +675,7 @@ mod tests {
         bytes[40] ^= 1;
         std::fs::write(&shard, &bytes).unwrap();
         assert!(
-            shortlist_fixed(
-                &query,
-                pages.iter().cloned().map(Ok),
-                LIMITS,
-                Some(&cache),
-            )
-            .is_err()
+            shortlist_fixed(&query, pages.iter().cloned().map(Ok), LIMITS, Some(&cache),).is_err()
         );
         assert_eq!(std::fs::read(shard).unwrap(), bytes);
     }

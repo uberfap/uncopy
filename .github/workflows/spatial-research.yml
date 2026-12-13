@@ -40,6 +40,15 @@ jobs:
           cargo +stable build --release --locked -p uncopy-core --example spatial_library_bench
           /usr/bin/time -f 'peak_rss_kib,wall_s\n%M,%e' -o spatial-library-process.csv target/release/examples/spatial_library_bench | tee spatial-library.csv
           target/release/examples/spatial_library_bench --native | tee spatial-native-library.csv
+      - name: Measure fixed posting reuse at increasing library sizes
+        shell: bash
+        run: |
+          set -eu
+          cargo +stable build --release --locked -p uncopy-core --example spatial_posting_bench
+          for files in 32 128 512 1024; do
+            /usr/bin/time -f 'peak_rss_kib,wall_s\n%M,%e' -o "spatial-posting-process-$files.csv" \
+              target/release/examples/spatial_posting_bench "$files" > "spatial-posting-$files.csv"
+          done
       - name: Compare scheduled rasters, hybrid proposals and strict native reports
         run: |
           cargo +stable build --release --locked -p uncopy-core --example spatial_cache_bench --example spatial_library_search

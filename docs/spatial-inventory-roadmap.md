@@ -65,3 +65,17 @@ and overlapping samples affect frequencies, so fixed-layout rankings are not
 claimed identical to the older query-dependent layout. Cold/warm equality
 within the fixed layout is mandatory. Cache corruption fails closed.
 The cache is private, trusted, unbounded and has no automatic eviction.
+
+### Scaling benchmark
+
+`spatial_posting_bench FILES` generates independent 32×32 grayscale rasters
+for 24 samples per file with two exact inserted query sequences. Run at
+32, 128, 512 and 1,024 files. Compare complete uncached and cached shortlist
+reports at query lengths 5, 12 and 20, including omission counters and
+known retained offsets. The first cached pass builds shards and later
+lengths must reuse every shard. CSV records actual elapsed index and vote
+times, total search time, cache file bytes and preparation time. The CI
+wrapper additionally measures peak RSS and wall time in a separate process
+for each library size. These inexpensive retrieval-only fixtures are not
+encoded or natural footage; known offsets are not independent native
+verification results. No speedup is assumed before measurement.
