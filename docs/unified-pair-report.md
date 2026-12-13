@@ -1,6 +1,6 @@
 # Unified pair report — proposed beta.1 contract
 
-Status: design checkpoint, not a shipped or frozen schema. The existing
+Status: initial implementation on the beta branch, not a shipped or frozen schema. The existing
 visual and acoustic JSON formats remain separate and unchanged. The new
 `analyze-pair` text preview is not a parser contract. This document guides
 the next additive machine-readable export and its CLI/desktop consumers.
@@ -69,3 +69,32 @@ are not implemented by this profile and must remain unverified.
   and hard-negative controls. No automatic deletion or keep-one verdict.
 - Treat schema stability as an RC.1 freeze gate, not a promise about this
   draft. Beta.2 may add the desktop view after the contract is implemented.
+
+## Implemented exporter checkpoint
+
+`analyze-pair --json-report FILE` emits format `uncopy.pair-analysis`,
+schema 1. Visual/acoustic reports are embedded as `visual.evidence` and
+`acoustic.evidence`, preserving their original match arrays and meanings.
+`direct_records` identifies selected records and direction; coverage indices
+refer to the corresponding nested legacy `matches` array. The new exporter
+uses serde_json and same-directory tempfile no-clobber publication.
+It revalidates the sources before export and before publishing. Legacy
+exporters retain their existing formats. Unknown numeric fields retain null
+semantics; strict validation of all diagnostic numerics and an independent
+consumer validator remain future work.
+
+Experimental spatial CLI uses an explicit left/right scheduled window,
+64-pixel long edge, at most four candidates, 128 target native frames and
+sequence+dense profile. The target sample count is required (5–4096,
+at least the query count); query defaults to 20 samples, both starts to
+zero. Native timestamps are exact normalized filter PTS with time bases;
+model coordinates refer to decoded aspect-preserving grayscale rasters.
+The report includes best and rejected assignments and model diagnostics,
+not every tested alignment or original descriptor feature. No continuous
+coverage is inferred. This is not a full-video spatial search.
+
+Example: `uncopy analyze-pair a.mp4 b.mp4 --visual --audio --audio-tracks 8 --json-report pair.json`.
+For an explicit spatial window add `--spatial-cache CACHE --spatial-target-samples 80`.
+Exact-only, stale-snapshot, and generated native-assignment regressions are
+included. CI confirmation, broader independent consumer validation, and
+additional track content evidence remain pending.

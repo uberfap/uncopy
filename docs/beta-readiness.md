@@ -128,3 +128,8 @@ contract. The spatial research stage is available via the Rust API only
 at this checkpoint. See [proposed unified report contract](unified-pair-report.md)
 for the next implementation milestone. No production default changes or
 existing report migration are made by this preview.
+
+The unified exporter and explicit spatial CLI window have initial
+implementations. See `unified-pair-report.md` for the report namespaces,
+no-clobber output behavior and remaining validation limits. Beta.2 should
+consume this structured evidence rather than parse human-readable text.

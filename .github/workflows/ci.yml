@@ -42,6 +42,9 @@ jobs:
       - name: Generated multi-stream inventory fixture
         if: runner.os == 'Linux'
         run: cargo +stable test --locked -p uncopy-core --test tracks -- --ignored --nocapture
+      - name: Generated unified spatial JSON fixture
+        if: runner.os == 'Linux'
+        run: cargo +stable test --locked -p uncopy --test pair_preview -- --ignored --nocapture
       - name: Generated acoustic retrieval controls
         if: runner.os == 'Linux'
         run: cargo +stable test --locked -p uncopy-core --test audio_search -- --ignored --nocapture

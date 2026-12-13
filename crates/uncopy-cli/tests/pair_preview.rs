@@ -72,12 +72,97 @@ fn unified_report_is_versioned_lossless_and_never_overwrites() {
         value["coverage"]["left"]["visual"]["scope"],
         "not_requested"
     );
-    assert!(
-        value["coverage"]["left"]["visual"]["observed_fraction"].is_null()
-    );
+    assert!(value["coverage"]["left"]["visual"]["observed_fraction"].is_null());
     assert_eq!(value["decoded_audio_tracks"]["status"], "not_requested");
     assert!(!run().status.success());
     assert_eq!(fs::read(&report).unwrap(), bytes);
     assert_eq!(fs::read(&a).unwrap(), b"same bytes");
     assert_eq!(fs::read(&b).unwrap(), b"same bytes");
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe"]
+fn spatial_json_keeps_native_assignments_and_explicit_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let left = dir.path().join("left.mkv");
+    let right = dir.path().join("right.mkv");
+    let mut raw = Vec::new();
+    for frame in 0..32_u32 {
+        let seed = if (8..28).contains(&frame) {
+            1000 + (frame - 8) * 937
+        } else {
+            95000 + frame * 127
+        };
+        let mut state = seed;
+        let blocks: Vec<_> = (0..256)
+            .map(|_| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                (state >> 24) as u8
+            })
+            .collect();
+        raw.extend((0..128 * 128).map(|i| blocks[(i / 128 / 8) * 16 + (i % 128 / 8)]));
+    }
+    let raw_left = dir.path().join("left.gray");
+    let raw_right = dir.path().join("right.gray");
+    fs::write(&raw_left, &raw[8 * 128 * 128..28 * 128 * 128]).unwrap();
+    fs::write(&raw_right, &raw).unwrap();
+    for (input, output) in [(&raw_left, &left), (&raw_right, &right)] {
+        let result = Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "rawvideo",
+                "-pixel_format",
+                "gray",
+                "-video_size",
+                "128x128",
+                "-framerate",
+                "4",
+                "-i",
+            ])
+            .arg(input)
+            .args(["-threads", "1", "-c:v", "ffv1"])
+            .arg(output)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+    let destination = dir.path().join("pair.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .arg("analyze-pair")
+        .args([&left, &right])
+        .arg("--spatial-cache")
+        .arg(dir.path().join("cache"))
+        .args(["--spatial-target-samples", "32", "--json-report"])
+        .arg(&destination)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(destination).unwrap()).unwrap();
+    let spatial = &report["spatial"];
+    assert_eq!(spatial["status"], "reported_profile");
+    assert_eq!(spatial["continuous_coverage"], false);
+    assert_eq!(spatial["query_times"].as_array().unwrap().len(), 20);
+    assert_eq!(
+        report["coverage"]["left"]["visual"]["scope"],
+        "not_requested"
+    );
+    let hit = spatial["attempts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["outcome"]["status"] == "verified")
+        .unwrap();
+    let assignment = &hit["outcome"]["best"]["assignment"];
+    assert!((assignment["offset_seconds"].as_f64().unwrap() - 2.0).abs() <= 0.125);
+    let indices = assignment["paired_target_indices"].as_array().unwrap();
+    assert_eq!(indices.len(), 20);
+    let target_count = hit["outcome"]["target_times"].as_array().unwrap().len();
+    assert!(
+        indices
+            .iter()
+            .all(|i| i.as_u64().unwrap() < target_count as u64)
+    );
 }
