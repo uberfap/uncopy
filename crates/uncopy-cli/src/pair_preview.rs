@@ -58,6 +58,9 @@ pub(super) struct PairArgs {
     /// Write a new versioned unified JSON report; never overwrite.
     #[arg(long, value_name = "FILE")]
     json_report: Option<PathBuf>,
+    /// Print all visual records, including lower-priority alternatives.
+    #[arg(long, requires = "visual")]
+    all_alignments: bool,
     /// Opt in to bounded spatial research using a private cache directory.
     #[arg(long, requires = "spatial_target_samples", value_name = "DIR")]
     spatial_cache: Option<PathBuf>,
@@ -120,7 +123,7 @@ fn probe_result(label: &str, result: Option<&io::Result<uncopy_core::tracks::Inv
     }
 }
 
-fn preview(report: &Analysis) -> io::Result<bool> {
+fn preview(report: &Analysis, all_alignments: bool) -> io::Result<bool> {
     let pair = report.pair()?;
     println!(
         "Pair: {} and {}",
@@ -136,8 +139,28 @@ fn preview(report: &Analysis) -> io::Result<bool> {
         complete &= side.visual_scope != Scope::Incomplete;
         complete &= side.audio_scope != Scope::Incomplete;
     }
-    println!("Visual evidence: {} record(s)", pair.visual_evidence.len());
-    for hit in &pair.visual_evidence {
+    let review = pair.visual_review();
+    println!(
+        "Visual evidence: {} record(s); {} priority, {} competing, {} unranked",
+        pair.visual_evidence.len(),
+        review.priority.len(),
+        review.competing.len(),
+        review.unranked.len()
+    );
+    let lookup: std::collections::BTreeMap<_, _> = pair
+        .visual_evidence
+        .iter()
+        .map(|hit| (hit.index, hit))
+        .collect();
+    let limit = if all_alignments { usize::MAX } else { 20 };
+    for index in review
+        .priority
+        .iter()
+        .chain(&review.competing)
+        .chain(&review.unranked)
+        .take(limit)
+    {
+        let hit = lookup[index];
         let m = hit.record;
         println!(
             "  record #{} (original direction, swapped={}): {:.3}–{:.3}s -> {:.3}–{:.3}s; {:?}, {:?}, rate {:.6}",
@@ -150,6 +173,12 @@ fn preview(report: &Analysis) -> io::Result<bool> {
             m.transform,
             m.spatial_match,
             m.temporal.rate
+        );
+    }
+    if pair.visual_evidence.len() > limit {
+        println!(
+            "  {} additional records retained; use --all-alignments or inspect JSON. Ranking is not confidence.",
+            pair.visual_evidence.len() - limit
         );
     }
     println!("Acoustic evidence: {} record(s)", pair.audio_evidence.len());
@@ -350,7 +379,7 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
             "uncopy: [{:.1}s] Summarize evidence",
             started.elapsed().as_secs_f64()
         );
-        preview(&report)
+        preview(&report, args.all_alignments)
     });
     match result {
         Ok(true) => ExitCode::SUCCESS,

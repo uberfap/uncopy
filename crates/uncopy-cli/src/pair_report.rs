@@ -244,8 +244,16 @@ fn document(report: &Analysis) -> io::Result<Value> {
         Some(r) => {
             reporting::validate_report_paths(r)?;
             let evidence = legacy_json(|out| reporting::write_report(out, r))?;
+            let review = pair.visual_review();
             json!({
                 "status": if pair.left.visual_scope == Scope::Incomplete || pair.right.visual_scope == Scope::Incomplete { "incomplete" } else if pair.left.visual_scope == Scope::Unknown || pair.right.visual_scope == Scope::Unknown { "scope_unknown" } else { "reported_profile" },
+                "review": {
+                    "profile": "original_rank_partition_v1",
+                    "priority_indices": review.priority,
+                    "competing_indices": review.competing,
+                    "unranked_indices": review.unranked,
+                    "coverage_uses_all_records": true,
+                },
                 "execution": {
                     "workers": r.metrics.jobs,
                     "hardware_requested": match r.metrics.decoder.hardware {

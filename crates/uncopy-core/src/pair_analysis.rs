@@ -71,6 +71,40 @@ pub struct PairAnalysis<'a> {
     pub audio_evidence: Vec<AudioEvidence<'a>>,
 }
 
+/// Presentation-only partition of direct visual record indices. The original
+/// review rank is a heuristic, not confidence or proof of a unique alignment.
+/// No coverage, ambiguity, evidence record or deletion decision is changed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct VisualReview {
+    pub priority: Vec<usize>,
+    pub competing: Vec<usize>,
+    pub unranked: Vec<usize>,
+}
+
+impl PairAnalysis<'_> {
+    /// Preserve ties and non-overlapping lower-ranked records as priorities.
+    /// A competing record may be a genuine repeat or alternative occurrence.
+    pub fn visual_review(&self) -> VisualReview {
+        let mut ordered: Vec<_> = self.visual_evidence.iter().collect();
+        ordered.sort_by_key(|e| {
+            let rank = e.record.review.pair_rank;
+            (rank == 0, rank, e.index)
+        });
+        let mut result = VisualReview::default();
+        for entry in ordered {
+            let review = entry.record.review;
+            if review.pair_rank == 0 || !review.score.is_finite() {
+                result.unranked.push(entry.index);
+            } else if review.higher_scored_overlap {
+                result.competing.push(entry.index);
+            } else {
+                result.priority.push(entry.index);
+            }
+        }
+        result
+    }
+}
+
 fn direction(left: &Path, right: &Path, a: &Path, b: &Path) -> Option<bool> {
     if left == a && right == b {
         Some(false)
@@ -457,6 +491,40 @@ mod tests {
             swapped.visual_evidence[0].record.transform,
             VisualTransform::Rotate90Clockwise
         );
+    }
+
+    #[test]
+    fn review_partition_preserves_ties_repeats_and_unranked_evidence() {
+        let z = Path::new("z.mp4");
+        let a = Path::new("a.mp4");
+        let mut report = ExcerptReport {
+            matches: vec![
+                visual_match((0.0, 3.0), (4.0, 7.0), true),
+                visual_match((0.0, 3.0), (0.0, 3.0), true),
+                visual_match((0.0, 3.0), (7.0, 10.0), true),
+                visual_match((4.0, 7.0), (4.0, 7.0), true),
+                visual_match((7.0, 10.0), (7.0, 10.0), true),
+            ],
+            video_durations: BTreeMap::from([(z.into(), 10.0), (a.into(), 10.0)]),
+            ..Default::default()
+        };
+        for (index, rank, overlap) in [(0, 3, true), (1, 1, false), (2, 1, false), (3, 4, false)]
+        {
+            report.matches[index].review = crate::AlignmentReview {
+                score: 1.0 / rank as f64,
+                pair_rank: rank,
+                higher_scored_overlap: overlap,
+            };
+        }
+        let pair = analyze_pair(z, a, None, Some(&report), None).unwrap();
+        let review = pair.visual_review();
+        assert_eq!(review.priority, vec![1, 2, 3]);
+        assert_eq!(review.competing, vec![0]);
+        assert_eq!(review.unranked, vec![4]);
+        assert_eq!(pair.visual_evidence.len(), 5);
+        assert_eq!(pair.left.visual.ambiguous_seconds(), 9.0);
+        let swapped = analyze_pair(a, z, None, Some(&report), None).unwrap();
+        assert_eq!(swapped.visual_review(), review);
     }
 
     #[test]
