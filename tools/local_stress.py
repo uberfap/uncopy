@@ -14,8 +14,9 @@ from visual_profiles import encode_source, run
 
 # Expected source/target geometry in the report's 64-unit coordinates.
 INSETS = (
-    ("aligned", "36:8", (0, 0, 64, 64), (24, 8, 32, 32)),
-    ("shifted", "34:10", (2, 4, 56, 56), (24, 12, 28, 28)),
+    ("aligned", "48:32", "36:8", (0, 0, 64, 64), (24, 8, 32, 32)),
+    ("shifted", "48:32", "34:10", (2, 4, 56, 56), (24, 12, 28, 28)),
+    ("three-quarter", "72:48", "12:8", (0, 0, 64, 64), (8, 8, 48, 48)),
 )
 
 
@@ -28,7 +29,7 @@ def fixtures(root, seed, distractors):
         source = media / f"source-{family}.mp4"
         encode_source(source, seed + family)
         ancestry[source.name] = family
-        for index, (name, position, source_rect, inset_rect) in enumerate(INSETS):
+        for index, (name, size, position, source_rect, inset_rect) in enumerate(INSETS):
             # Distinct backgrounds: do not accidentally generate true matches
             # between the inset videos because of reused background footage.
             background = root / f"background-{family}-{index}.mp4"
@@ -36,7 +37,7 @@ def fixtures(root, seed, distractors):
             target = media / f"inset-{family}-{name}.mp4"
             run(["ffmpeg", "-nostdin", "-v", "error", "-filter_complex_threads", "1",
                  "-i", background, "-i", source, "-filter_complex",
-                 "[1:v]trim=start=1.5:end=6.5,setpts=PTS-STARTPTS,scale=48:32[in];"
+                 f"[1:v]trim=start=1.5:end=6.5,setpts=PTS-STARTPTS,scale={size}[in];"
                  f"[0:v][in]overlay={position}:shortest=1",
                  "-c:v", "mpeg4", "-q:v", "5", target])
             required[(source.name, target.name)] = (source_rect, inset_rect)
@@ -118,8 +119,15 @@ def evaluate(report, required, ancestry):
     negative_pairs = sum(
         ancestry[a] is None or ancestry[b] is None or ancestry[a] != ancestry[b]
         for a, b in itertools.combinations(ancestry, 2))
+    strata = {}
+    for pair, (_, inset) in required.items():
+        name = "three_quarter" if inset[2] == 48 else "half"
+        row = strata.setdefault(name, {"required": 0, "aligned": 0})
+        row["required"] += 1
+        row["aligned"] += int(pair in hits)
     return {
         "files": len(paths), "required_pairs": len(required),
+        "recall_by_scale": strata,
         "aligned_pairs": len(hits), "recall": len(hits) / len(required),
         "missed_pairs": [list(pair) for pair in sorted(set(required) - hits)],
         "negative_pairs": negative_pairs,
@@ -180,7 +188,7 @@ def main():
         json.dump(output, file, indent=2, allow_nan=False)
         file.write("\n")
     row = output["candidate"]
-    print(json.dumps({k: row[k] for k in ("files", "recall", "missed_pairs",
+    print(json.dumps({k: row[k] for k in ("files", "recall", "recall_by_scale", "missed_pairs",
                                          "flagged_negative_pairs",
                                          "local_diagnostics", "wall_seconds")}, indent=2))
     if row["local_diagnostics"]["skipped_budget"]:
