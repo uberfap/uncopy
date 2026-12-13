@@ -23,5 +23,6 @@ The initial pair workspace now has an explicit local JSON picker (64 MiB
 bound), separate visual and PCM timelines, original-index candidate
 pagination, and directional stream inventory/decoded audio findings. It
 leaves the legacy review session intact. Import does not open source paths.
-Playback and binding selected source files to reported digests are still
-pending. No review or deletion action is exposed for unified reports yet.
+Explicit source location now checks byte length and BLAKE3 before accepting
+a relocated file. Verification is point-in-time; playback and revalidation
+at use remain pending. No review or deletion action is exposed for unified reports yet.

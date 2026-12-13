@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { ArrowLeft, FolderOpen, Sun, Moon, Film, Layers, Info } from "@lucide/svelte";
+  import { ArrowLeft, FolderOpen, Sun, Moon, Film, Layers, Info, CheckCircle } from "@lucide/svelte";
+  import { invoke } from "@tauri-apps/api/core";
   import { nameOf, clock } from "./report";
   import type { PairView, PairCoverage, PairSide, VisualCandidate } from "./pair-report";
 
@@ -7,6 +8,25 @@
     view: PairView; dark: boolean; error: string; loading: boolean;
     onopen: () => void; onclose: () => void; ontheme: () => void;
   } = $props();
+  let located = $state<Partial<Record<PairSide,string>>>({});
+  let locating = $state<PairSide | null>(null);
+  let locateError = $state("");
+  async function locate(side: PairSide) {
+    if (locating !== null || loading) return;
+    locating = side;
+    locateError = "";
+    const expected = view[side];
+    try {
+      const result = await invoke<string | null>("locate_pair_source", {
+        expectedHash: expected.blake3, expectedBytes: expected.size_bytes
+      });
+      if (result !== null) located = {...located, [side]:result};
+    } catch (e) {
+      locateError = String(e);
+    } finally {
+      locating = null;
+    }
+  }
   let selected = $state<number | null>(null);
   let filter = $state<"all" | VisualCandidate["priority"]>("priority");
   let page = $state(0);
@@ -19,6 +39,8 @@
     // A replacement report must not inherit an index from the last pair.
     const first = view.visual[0];
     selected = first?.index ?? null;
+    located = {};
+    locateError = "";
     filter = view.visual.some(c => c.priority === "priority") ? "priority" : "all";
     page = 0;
   });
@@ -43,18 +65,19 @@
 
 <main class="pair-workspace">
   <header class="pair-toolbar">
-    <button onclick={onclose} disabled={loading}><ArrowLeft size={17}/> Library review</button>
+    <button onclick={onclose} disabled={loading || locating !== null}><ArrowLeft size={17}/> Library review</button>
     <div class="spacer"></div>
     <span class="mode"><Layers size={15}/> Pair evidence</span>
     <div class="spacer"></div>
-    <button onclick={onopen} disabled={loading}><FolderOpen size={17}/> {loading ? "Opening…" : "Open pair"}</button>
+    <button onclick={onopen} disabled={loading || locating !== null}><FolderOpen size={17}/> {loading ? "Opening…" : "Open pair"}</button>
     <button title="Toggle appearance" onclick={ontheme}>{#if dark}<Sun size={18}/>{:else}<Moon size={18}/>{/if}</button>
   </header>
   {#if error}<p role="alert">{error}</p>{/if}
   <article class="pair-content">
     <div class="eyebrow">UNCOPY / COMPARISON</div>
     <h1>Shared content</h1>
-    <div class="subheading">Read-only evidence overview · source files have not been revalidated.</div>
+    <div class="subheading">Read-only evidence overview · locate files to verify their reported byte identities.</div>
+    {#if locateError}<p role="alert">{locateError}</p>{/if}
     <div class="sources">
       {#each (["left","right"] as const) as side}
         {@const source = view[side]}
@@ -63,9 +86,10 @@
           <div class="source-name">
             <small>{sideLabel(side)} source</small>
             <strong title={source.path}>{nameOf(source.path)}</strong>
-            <small title={source.path}>{source.path}</small>
+            <small title={located[side] ?? source.path}>{located[side] ?? source.path}</small>
+            {#if located[side]}<span class="verified"><CheckCircle size={13}/> Verified at selection</span>{/if}
           </div>
-          <span class="size">{bytes(source.size_bytes)}</span>
+          <div class="source-action"><span class="size">{bytes(source.size_bytes)}</span><button disabled={locating!==null || loading} onclick={() => locate(side)}>{locating===side ? "Verifying…" : located[side] ? "Relocate" : "Locate"}</button></div>
         </section>
       {/each}
     </div>
@@ -165,6 +189,9 @@
   .source-icon { background:var(--tint); color:var(--blue); border-radius:12px; padding:12px; display:flex; }
   .source-name { min-width:0; flex:1; }
   .source-name strong { font-size:16px; }
+  .source-action { display:grid; justify-items:end; gap:4px; }
+  .source-action button { background:var(--bg); border:1px solid var(--line); font-size:12px; }
+  .verified { display:flex; align-items:center; gap:5px; font-size:11px; color:var(--blue); margin-top:4px; }
   .size { font-variant-numeric:tabular-nums; color:var(--muted); font-size:12px; white-space:nowrap; }
   .panel { border:1px solid var(--line); border-radius:15px; padding:18px; display:flex; flex-direction:column; gap:12px; background:var(--bg); }
   .panel-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; }

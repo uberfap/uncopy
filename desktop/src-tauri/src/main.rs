@@ -93,6 +93,25 @@ async fn open_pair_report() -> Result<Option<Value>, String> {
 }
 
 #[tauri::command]
+async fn locate_pair_source(
+    expected_hash: String,
+    expected_bytes: u64,
+) -> Result<Option<String>, String> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("Choose source matching the report")
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        pair_import::verify_source(file.path(), &expected_hash, expected_bytes).map(Some)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn save_review_session(
     app: tauri::AppHandle,
     key: String,
@@ -284,6 +303,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             open_report,
             open_pair_report,
+            locate_pair_source,
             preview,
             stop_preview,
             still,
