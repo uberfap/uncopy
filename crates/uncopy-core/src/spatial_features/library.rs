@@ -260,17 +260,25 @@ pub fn shortlist(
     let mut file = Vec::new();
     let mut pages = Vec::new();
     let mut previous: Option<(u64, f64)> = None;
+    let mut overlap = Vec::new();
     for target in targets {
         let target = target?;
         let origin = target.page.origin_seconds();
         if target.page.sample_count() < n
             || previous.is_some_and(|(id, next)| {
-                target.file < id || (target.file == id && (origin - next).abs() > 1e-6)
+                let wrong_time = (origin - next).abs() > 1e-6;
+                let changed = wrong_time || target.page.samples[..n - 1] != overlap;
+                target.file < id || (target.file == id && changed)
             })
         {
             return Err(io::Error::other("invalid spatial page order or overlap"));
         }
         let next = origin + (target.page.sample_count() - n + 1) as f64 * 0.25;
+        if next <= origin {
+            return Err(io::Error::other("unrepresentable spatial page timing"));
+        }
+        let tail = target.page.sample_count() - n + 1;
+        overlap = target.page.samples[tail..].to_vec();
         previous = Some((target.file, next));
         pages.push(target);
         if pages.len() == limits.shard_pages {
@@ -360,6 +368,8 @@ mod tests {
         }
         let wrong = [Ok(pages[0].clone()), Ok(pages[0].clone())];
         assert!(shortlist(&q, wrong, LIMITS).is_err());
+        let changed = [Ok(pages[0].clone()), target(1, 8, &frames)];
+        assert!(shortlist(&q, changed, LIMITS).is_err());
         let failed = [Err(io::Error::other("missing page"))];
         assert!(shortlist(&q, failed, LIMITS).is_err());
     }
@@ -381,5 +391,32 @@ mod tests {
         assert!(report.suppressed_buckets > 0);
         assert!(report.peak_stored_postings <= KEY_COUNT * (MAX_POSTINGS + 1));
         assert!(report.candidates.is_empty());
+    }
+
+    #[test]
+    fn rotated_center_crop_ranks_first_on_real_sketches() {
+        let target_frames: Vec<_> = (0..32)
+            .map(|seed| {
+                let noise = frame(seed);
+                let pixels = (0..4096)
+                    .map(|i| noise.pixels()[(i / 256) * 256 + (i % 64) / 4 * 4])
+                    .collect();
+                SpatialFrame::new(64, 64, pixels).unwrap()
+            })
+            .collect();
+        let cropped: Vec<_> = target_frames[9..17]
+            .iter()
+            .map(|f| {
+                let pixels = (0..4096)
+                    .map(|i| f.pixels()[(47 - (i % 64) / 2) * 64 + 16 + i / 128])
+                    .collect();
+                SpatialFrame::new(64, 64, pixels).unwrap()
+            })
+            .collect();
+        let q = SketchPage::extract(0.0, &cropped).unwrap();
+        let pages = [target(0, 0, &target_frames)];
+        let (report, _) = shortlist(&q, pages, LIMITS).unwrap();
+        assert_eq!(report.candidates[0].target_seconds, 2.25);
+        assert!(report.candidates[0].coarse_score > 0);
     }
 }
