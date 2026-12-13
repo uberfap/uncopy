@@ -4,9 +4,9 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
-## 0.6.0-beta.1 — Unreleased
+## 0.6.0-beta.1 — 2026-12-13
 
-Prospective integration milestone. Existing matching commands and evidence formats remain unchanged unless an explicit migration is documented.
+Analyze two files together while keeping visual, audio, track and sampled spatial evidence separate. Existing matching commands remain available.
 
 - Introduce deterministic temporal coverage aggregation with explicit
   unconfirmed and ambiguous ranges, original evidence indices, and
