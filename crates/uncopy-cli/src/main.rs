@@ -723,7 +723,10 @@ fn find_excerpts(
     if let Some(photo) = &report.photometric {
         println!(
             "{} independent photometric candidates; {} samples; budget skipped: {}; {} suppressed lookups",
-            photo.matches.len(), photo.samples, photo.skipped_budget, photo.suppressed_lookups
+            photo.matches.len(),
+            photo.samples,
+            photo.skipped_budget,
+            photo.suppressed_lookups
         );
         for p in &photo.matches {
             let m = &p.alignment;
@@ -740,7 +743,9 @@ fn find_excerpts(
                 p.original_mean_rgb_error
             );
         }
-        println!("Photometric evidence is separate from ordinary matches, coverage and detail export.");
+        println!(
+            "Photometric evidence is separate from ordinary matches, coverage and detail export."
+        );
     }
     let status = report_excerpt_diagnostics(&report);
     let report_digest = if let Some(path) = output.json_report {

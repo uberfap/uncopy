@@ -32,9 +32,8 @@ fn normalize(frame: &Frame) -> Frame {
             / 256.0
     });
     let mean = values.iter().sum::<f64>() / values.len() as f64;
-    let deviation = (values.iter().map(|x| (x - mean).powi(2)).sum::<f64>()
-        / values.len() as f64)
-        .sqrt();
+    let deviation =
+        (values.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / values.len() as f64).sqrt();
     if deviation < MIN_STDDEV {
         return [128; BYTES];
     }
@@ -122,10 +121,9 @@ pub(super) fn search(
         let find = |path: &Path, region: VisualRegion| {
             clips.iter().find(|c| c.path == path && c.region == region)
         };
-        let (Some(left), Some(right)) = (
-            find(&m.left, m.left_region),
-            find(&m.right, m.right_region),
-        ) else {
+        let (Some(left), Some(right)) =
+            (find(&m.left, m.left_region), find(&m.right, m.right_region))
+        else {
             continue;
         };
         let lookup = |clip: &Clip, time: f64| {
