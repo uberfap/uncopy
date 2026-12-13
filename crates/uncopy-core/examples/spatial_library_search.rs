@@ -124,7 +124,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         workers: 1,
     };
     let started = Instant::now();
-    let cache = PostingCache::open(root);
+    let cache = match env::var("UNCOPY_SPATIAL_POSTING_MAX_BYTES") {
+        Ok(cap) => PostingCache::bounded(root, cap.parse()?),
+        Err(env::VarError::NotPresent) => PostingCache::open(root),
+        Err(error) => return Err(error.into()),
+    };
     let (mut list, times) = shortlist_fixed(&query, pages, limits, Some(&cache))?;
     list.prioritize(&query, |key| SketchPage::load(root, key))?;
     let retrieval = started.elapsed();
@@ -145,14 +149,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         digest.revalidate(&input.path)?;
     }
     println!(
-        "pages={} sketch_hits={hits} frames_decoded={decoded} inventory_hits={inventory_hits} preparation_hash_bytes={bytes_hashed} preparation_s={:.6} retrieval_s={:.6} index_s={:.6} vote_s={:.6} posting_hits={} posting_misses={}",
+        "pages={} sketch_hits={hits} frames_decoded={decoded} inventory_hits={inventory_hits} preparation_hash_bytes={bytes_hashed} preparation_s={:.6} retrieval_s={:.6} index_s={:.6} vote_s={:.6} posting_hits={} posting_misses={} posting_writes={} posting_skipped={}",
         keys.len(),
         preparation.as_secs_f64(),
         retrieval.as_secs_f64(),
         times.index.as_secs_f64(),
         times.retrieval.as_secs_f64(),
         times.posting_cache_hits,
-        times.posting_cache_misses
+        times.posting_cache_misses,
+        times.posting_cache_writes,
+        times.posting_cache_skipped
     );
     println!(
         "approximate=true eligible={} supported={} omitted_per_file={} omitted_global={} suppressed_buckets={} query_pts={:?}",

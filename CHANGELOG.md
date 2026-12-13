@@ -16,6 +16,8 @@ Ordinary CLI matching, evidence formats and reviewer behavior remain unchanged.
 - Reuse fixed-overlap target pages and bounded persisted posting shards across
   query lengths, preserving separate candidate verification and the legacy
   query-specific retrieval API.
+- Optional posting-byte admission limit with in-memory fallback, serialized
+  publication, and stable file-ID shard grouping for incremental retrieval.
 
 ## 0.6.0-alpha.7 — 2026-12-13
 

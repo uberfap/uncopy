@@ -218,7 +218,6 @@ impl PostingCache {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,7 +247,8 @@ mod tests {
         assert_eq!(times.posting_cache_skipped, 1);
         assert_eq!(times.posting_cache_writes, 0);
         assert_eq!(occupied(&cache.dir).unwrap(), 0);
-        let size = (8 + 32 + KEY_COUNT + 32 + 2 * expected.iter().map(Vec::len).sum::<usize>()) as u64;
+        let size =
+            (8 + 32 + KEY_COUNT + 32 + 2 * expected.iter().map(Vec::len).sum::<usize>()) as u64;
         let unrelated = cache.dir.join("keep.txt");
         fs::write(&unrelated, b"x").unwrap();
         let cache = PostingCache::bounded(root.path(), size);

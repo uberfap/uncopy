@@ -738,8 +738,7 @@ mod tests {
             workers: 1,
         };
         let run = |pages: &[TargetPage], cache| {
-            shortlist_incremental(&query, pages.iter().cloned().map(Ok), limits, cache)
-                .unwrap()
+            shortlist_incremental(&query, pages.iter().cloned().map(Ok), limits, cache).unwrap()
         };
         let (initial, times) = run(&pages, Some(&cache));
         assert_eq!(initial, run(&pages, None).0);
@@ -760,18 +759,30 @@ mod tests {
         pages.insert(9, target(9, 0, &inserted).unwrap());
         let (report, times) = run(&pages, Some(&cache));
         assert_eq!(report, run(&pages, None).0);
-        assert_eq!((times.posting_cache_hits, times.posting_cache_misses), (2, 1));
+        assert_eq!(
+            (times.posting_cache_hits, times.posting_cache_misses),
+            (2, 1)
+        );
         pages.remove(9);
         let (report, times) = run(&pages, Some(&cache));
         assert_eq!(report, initial);
-        assert_eq!((times.posting_cache_hits, times.posting_cache_misses), (3, 0));
+        assert_eq!(
+            (times.posting_cache_hits, times.posting_cache_misses),
+            (3, 0)
+        );
         pages[9] = target(10, 0, &inserted).unwrap();
         let (report, times) = run(&pages, Some(&cache));
         assert_eq!(report, run(&pages, None).0);
-        assert_eq!((times.posting_cache_hits, times.posting_cache_misses), (2, 1));
+        assert_eq!(
+            (times.posting_cache_hits, times.posting_cache_misses),
+            (2, 1)
+        );
         // A path rename does not change the supplied persistent ID or page.
         let (again, times) = run(&pages, Some(&cache));
         assert_eq!(again, report);
-        assert_eq!((times.posting_cache_hits, times.posting_cache_misses), (3, 0));
+        assert_eq!(
+            (times.posting_cache_hits, times.posting_cache_misses),
+            (3, 0)
+        );
     }
 }

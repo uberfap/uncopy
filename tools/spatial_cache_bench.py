@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import os
 from pathlib import Path
 import random
 import shutil
@@ -83,6 +84,23 @@ def check_library(example, root, seed):
     if (int(counters["inventory_hits"]), int(counters["frames_decoded"]),
             int(counters["posting_hits"]), int(counters["posting_misses"])) != (2, 12, 1, 0):
         raise RuntimeError(f"query length invalidated target caches: {counters}")
+    # Move only this generated fixture's posting namespace out of the way.
+    # A zero-byte cap must build in memory, preserve native evidence, and
+    # leave no new posting records (the zero-length lock is not a record).
+    cache = root / "library-cache"
+    (cache / "spatial-postings-v1").rename(root / "saved-fixture-postings")
+    env = dict(os.environ, UNCOPY_SPATIAL_POSTING_MAX_BYTES="0")
+    run = subprocess.run(command, check=True, stdout=subprocess.PIPE,
+                         text=True, timeout=120, env=env)
+    lines = run.stdout.splitlines()
+    counters = dict(field.split("=", 1) for field in lines[0].split())
+    if (int(counters["posting_hits"]), int(counters["posting_misses"]),
+            int(counters["posting_writes"]), int(counters["posting_skipped"])) != (0, 1, 0, 1):
+        raise RuntimeError(f"zero-cap cache counters: {counters}")
+    if list((cache / "spatial-postings-v1").glob("*.ucpi")):
+        raise RuntimeError("zero-cap cache wrote a posting record")
+    if lines[1:-1] != results[0]:
+        raise RuntimeError("capacity admission changed native evidence")
     return metrics
 
 
