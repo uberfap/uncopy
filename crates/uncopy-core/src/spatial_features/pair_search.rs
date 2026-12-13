@@ -5,7 +5,9 @@ use super::{
     cache::ScheduledWindow,
     inventory::SpatialInventory,
     library::{self, Candidate, Limits, Shortlist, TargetPage},
-    library_verification::{NativeQuery, NativeTime, Outcome, VerificationLimits, VerificationStats},
+    library_verification::{
+        NativeQuery, NativeTime, Outcome, VerificationLimits, VerificationStats,
+    },
     sketches::SketchPage,
 };
 use crate::excerpts::content_identity;
@@ -179,8 +181,7 @@ pub fn search(
     };
     q.source.revalidate(&query)?;
     t.source.revalidate(&target)?;
-    if content_identity(&query)? != query_identity
-        || content_identity(&target)? != target_identity
+    if content_identity(&query)? != query_identity || content_identity(&target)? != target_identity
     {
         return Err(io::Error::other("spatial pair changed during analysis"));
     }

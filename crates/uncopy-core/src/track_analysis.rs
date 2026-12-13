@@ -29,11 +29,7 @@ pub struct Comparison<'a> {
     pub same_file_content: bool,
 }
 
-fn findings<'a>(
-    own: &'a [Stream],
-    other: &[Stream],
-    same: bool,
-) -> Vec<TrackFinding<'a>> {
+fn findings<'a>(own: &'a [Stream], other: &[Stream], same: bool) -> Vec<TrackFinding<'a>> {
     own.iter()
         .map(|stream| {
             let finding = if same {
@@ -69,7 +65,9 @@ pub fn compare<'a>(left: &'a Inventory, right: &'a Inventory) -> io::Result<Comp
     right.revalidate()?;
     let same = left.digest() == right.digest() && left.byte_len() == right.byte_len();
     if same && left.streams() != right.streams() {
-        return Err(io::Error::other("inconsistent inventories for identical bytes"));
+        return Err(io::Error::other(
+            "inconsistent inventories for identical bytes",
+        ));
     }
     Ok(Comparison {
         left: findings(left.streams(), right.streams(), same),
@@ -102,10 +100,7 @@ mod tests {
             stream(4, Kind::Video, true),
             stream(5, Kind::Unknown, false),
         ];
-        let right = [
-            stream(7, Kind::Video, false),
-            stream(8, Kind::Audio, false),
-        ];
+        let right = [stream(7, Kind::Video, false), stream(8, Kind::Audio, false)];
         let result = findings(&left, &right, false);
         assert_eq!(result[0].finding, Finding::CounterpartsUnverified(vec![7]));
         assert_eq!(result[1].finding, Finding::CounterpartsUnverified(vec![8]));

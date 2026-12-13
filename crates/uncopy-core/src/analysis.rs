@@ -125,10 +125,10 @@ impl Analysis {
         self.revalidate()?;
         match (&self.left_tracks, &self.right_tracks) {
             (None, None) => Ok(None),
-            (Some(Ok(left)), Some(Ok(right))) => {
-                track_analysis::compare(left, right).map(Some)
-            }
-            _ => Err(io::Error::other("track inventory unavailable; inspect probe results")),
+            (Some(Ok(left)), Some(Ok(right))) => track_analysis::compare(left, right).map(Some),
+            _ => Err(io::Error::other(
+                "track inventory unavailable; inspect probe results",
+            )),
         }
     }
 }
@@ -154,9 +154,9 @@ pub fn analyze(left: &Path, right: &Path, options: Options<'_>) -> io::Result<An
     let audio = options.audio.then(|| scan_audio_intervals(paths));
     let left_tracks = options.tracks.then(|| tracks::inspect(&left));
     let right_tracks = options.tracks.then(|| tracks::inspect(&right));
-    let spatial = options.spatial.map(|config| {
-        pair_search::search(&left, &right, config.cache, config.request)
-    });
+    let spatial = options
+        .spatial
+        .map(|config| pair_search::search(&left, &right, config.cache, config.request));
     if content_identity(&left)? != before_left || content_identity(&right)? != before_right {
         return Err(io::Error::other("source changed during analysis"));
     }
