@@ -93,3 +93,6 @@ pub mod tracks;
 
 /// Conservative directional track-inventory comparison.
 pub mod track_analysis;
+
+/// Explicit, read-only orchestration of the independent pair analysis stages.
+pub mod analysis;
