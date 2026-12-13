@@ -132,7 +132,10 @@ must first survive fingerprint retrieval and temporal verification. Two
 independently cropped versions and moving crops are not yet searched.
 The crop pass also searches a separate border-normalized target index,
 so a fixed crop can align with footage embedded within stable black padding.
-Both matched rectangles are reported; this is not arbitrary two-sided crop search. The opt-in mode retains the temporary
+Both matched rectangles are reported; this is not arbitrary two-sided crop search.
+The border-target pass adds at most 32 measured or nearby rectangles to the
+coarse crop hypotheses, with orthogonal geometry variants. Not every padded
+crop will survive candidate retrieval and verification. The opt-in mode retains the temporary
 64×64 grids for the library until crop search finishes and performs many
 more comparisons. Use it on smaller collections for now.
 

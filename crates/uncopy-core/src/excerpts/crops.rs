@@ -120,9 +120,17 @@ pub(super) fn search(
     }
     let index = build_index(&views);
     let border_index = build_index(&borders);
+    let border_regions = border_hypotheses(&borders);
     for source in sources {
         stage.start(&source.path);
-        match search_source(source, &views, &index, hz, &mut report.suppressed_lookups) {
+        match search_source(
+            source,
+            &views,
+            &index,
+            hz,
+            &[],
+            &mut report.suppressed_lookups,
+        ) {
             Ok(matches) => report.matches.extend(matches),
             Err(error) => report.issues.push(ScanIssue {
                 path: source.path.clone(),
@@ -137,6 +145,7 @@ pub(super) fn search(
                 &borders,
                 &border_index,
                 hz,
+                &border_regions,
                 &mut report.suppressed_lookups,
             ) {
                 Ok(matches) => report.matches.extend(matches),
@@ -148,6 +157,55 @@ pub(super) fn search(
         }
         stage.complete(&source.path);
     }
+}
+
+// Try measured padding geometry before coarse hypotheses. Inset/expand
+// each dimension by two grid cells to tolerate border-analysis uncertainty.
+// Keep this independent of the full-frame pass and bound the extra work.
+fn border_hypotheses(views: &[ClipView<'_>]) -> Vec<VisualRegion> {
+    let mut measured = Vec::new();
+    for view in views {
+        let [l, t, r, b] = edges(view.region);
+        for e in [
+            [l, t, r, b],
+            [b, l, t, r],
+            [r, b, l, t],
+            [t, r, b, l],
+            [r, t, l, b],
+            [l, b, r, t],
+            [t, l, b, r],
+            [b, r, t, l],
+        ] {
+            if let Some(region) = region_from_edges(e)
+                && !measured.contains(&region)
+                && measured.len() < 32
+            {
+                measured.push(region);
+            }
+        }
+    }
+    let mut result = measured.clone();
+    for region in measured {
+        let e = edges(region);
+        for (x, y) in [(-2_i16, 0), (2, 0), (0, -2), (0, 2), (-2, -2), (2, 2)] {
+            if result.len() >= 32 {
+                return result;
+            }
+            let candidate = [
+                i16::from(e[0]) + x,
+                i16::from(e[1]) + y,
+                i16::from(e[2]) + x,
+                i16::from(e[3]) + y,
+            ];
+            if let [Ok(l), Ok(t), Ok(r), Ok(b)] = candidate.map(u8::try_from)
+                && let Some(region) = region_from_edges([l, t, r, b])
+                && !result.contains(&region)
+            {
+                result.push(region);
+            }
+        }
+    }
+    result
 }
 
 fn build_index(views: &[ClipView<'_>]) -> HashMap<u16, Vec<Posting>> {
@@ -172,6 +230,7 @@ fn search_source(
     views: &[ClipView<'_>],
     index: &HashMap<u16, Vec<Posting>>,
     hz: u32,
+    extra_regions: &[VisualRegion],
     suppressed: &mut usize,
 ) -> io::Result<Vec<IntervalMatch>> {
     let mut reader = BufReader::new(File::open(&source.raw)?);
@@ -179,7 +238,12 @@ fn search_source(
     if indices.len() < 8 {
         return Ok(Vec::new());
     }
-    let regions = hypotheses();
+    let mut regions = extra_regions.to_vec();
+    for region in hypotheses() {
+        if !regions.contains(&region) {
+            regions.push(region);
+        }
+    }
     let step = 1.0 / f64::from(hz);
     // Keep only offset votes per region, not a complete fingerprint library
     // for every geometric hypothesis. Only surviving regions are reread.
@@ -354,6 +418,23 @@ mod tests {
         }));
         assert!(regions.iter().all(|r| r.width >= 32 && r.height >= 32));
         assert!(regions.iter().all(|r| !r.is_full_frame()));
+    }
+
+    #[test]
+    fn border_hypotheses_include_measured_non_grid_geometry_and_rotation() {
+        let clip = Clip {
+            path: "padded".into(),
+            duration: 1.0,
+            region: region_from_edges([7, 9, 8, 10]).unwrap(),
+            is_crop: false,
+            samples: Vec::new(),
+        };
+        let view = ClipView::new(&clip, 4, 4);
+        let regions = border_hypotheses(&[view]);
+        assert!(regions.contains(&clip.region));
+        assert!(regions.contains(&region_from_edges([10, 7, 9, 8]).unwrap()));
+        assert!(regions.contains(&region_from_edges([9, 9, 10, 10]).unwrap()));
+        assert!(regions.len() <= 32);
     }
 
     #[test]
