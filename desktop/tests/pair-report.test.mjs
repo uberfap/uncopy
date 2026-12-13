@@ -13,6 +13,8 @@ function fixture() {
       {left:"b",right:"a",left_interval:{start_seconds:5,end_seconds:7},right_interval:{start_seconds:1,end_seconds:3},rate:1,offset_seconds:-4,transform:"Rotate90Clockwise",spatial_match:"FullFrame",ambiguous:true}
     ]},review:{profile:"original_rank_partition_v1",coverage_uses_all_records:true,priority_indices:[0],competing_indices:[],unranked_indices:[]}},
     acoustic:{status:"not_requested"},exact:{status:"reported_profile"},spatial:{status:"not_requested"},
+    track_inventory:{left:{status:"not_requested"},right:{status:"not_requested"}},
+    track_findings:{status:"not_requested"},decoded_audio_tracks:{status:"not_requested"},
     coverage:{left:{visual:v(1),acoustic:blank},right:{visual:v(5),acoustic:blank}}
   };
 }
@@ -42,4 +44,17 @@ test("rejects unsupported versions, wrong direction and dangling review or cover
     const f=fixture(); mutate(f);
     assert.throws(()=>parsePairView(f), /Invalid pair report/);
   }
+});
+
+test("stream inventory and decoded audio findings remain separate", () => {
+  const f=fixture();
+  const stream=(index,kind) => ({index,kind,codec:"aac",duration_seconds:null,attached_picture:false,sample_rate:48000,channels:2,channel_layout:"stereo"});
+  f.track_inventory={left:{status:"reported_profile",streams:[stream(1,"audio"),stream(3,"subtitle")]},right:{status:"reported_profile",streams:[stream(4,"audio")]}};
+  f.track_findings={status:"reported_profile",left:[{index:1,finding:{status:"counterparts_unverified",indices:[4]}},{index:3,finding:{status:"no_same_kind_stream_reported"}}],right:[{index:4,finding:{status:"counterparts_unverified",indices:[1]}}]};
+  f.decoded_audio_tracks={status:"reported_profile",left:[{index:1,decode:{status:"decoded"},finding:{status:"equal_samples",counterparts:[{index:4,equality:"samples_and_reported_layout"}]}}],right:[{index:4,decode:{status:"decoded"},finding:{status:"equal_samples",counterparts:[{index:1,equality:"samples_and_reported_layout"}]}}]};
+  const view=parsePairView(f);
+  assert.equal(view.tracks.left.streams[0].audio.status,"equal_samples");
+  assert.equal(view.tracks.left.streams[1].metadata.status,"no_same_kind_stream_reported");
+  f.decoded_audio_tracks.left[0].finding.counterparts[0].index=99;
+  assert.throws(()=>parsePairView(f), /Invalid pair report/);
 });

@@ -22,14 +22,22 @@
     filter = view.visual.some(c => c.priority === "priority") ? "priority" : "all";
     page = 0;
   });
-  const scopeLabel = (scope: string) => ({
+  const scopeLabels: Record<string,string> = {
     not_requested: "Not analyzed", scope_unknown: "Scope unknown",
     incomplete: "Incomplete search", reported_profile: "Reported profile",
     unavailable: "Unavailable"
-  }[scope] ?? scope);
+  };
+  const scopeLabel = (scope: string) => scopeLabels[scope] ?? scope;
+  const findingLabels: Record<string,string> = {
+    same_file_content: "Same file content", no_same_kind_stream_reported: "No same-kind stream reported",
+    counterparts_unverified: "Potential counterparts · unverified", unknown_kind: "Unknown stream type",
+    equal_samples: "Equal decoded samples", no_equal_samples_reported: "No equal samples reported",
+    no_audio_stream_reported: "No audio stream reported", incomplete: "Incomplete comparison"
+  };
+  const findingLabel = (status: string) => findingLabels[status] ?? status;
   const seconds = (value: number | null) => value === null ? "Unknown" : clock(value);
   const bytes = (value: number) => value >= 1e9 ? (value/1e9).toFixed(2)+" GB" : (value/1e6).toFixed(2)+" MB";
-  const extent = (c: PairCoverage) => c.duration ?? (c.spans.at(-1)?.end ?? 0);
+  const extent = (c: PairCoverage) => c.duration ?? (c.spans[c.spans.length-1]?.end ?? 0);
   const sideLabel = (side: PairSide) => side === "left" ? "Left" : "Right";
 </script>
 
@@ -114,6 +122,32 @@
       </div>
       <div class="pagination"><button disabled={page===0} onclick={() => page--}>Previous</button><small>{page+1} / {pages}</small><button disabled={page+1>=pages} onclick={() => page++}>Next</button></div>
     </section>
+    <section class="panel">
+      <div class="panel-heading"><h3>Track inspection</h3><span>Decoded audio · {scopeLabel(view.audioTrackStatus)}</span></div>
+      <div class="sources">
+        {#each (["left","right"] as const) as side}
+          {@const inv = view.tracks[side]}
+          <div class="inventory">
+            <div class="panel-heading"><b>{sideLabel(side)} tracks</b><small>{scopeLabel(inv.status)}</small></div>
+            {#each inv.streams as stream (stream.index)}
+              <div class="stream">
+                <div class="stream-heading"><strong>#{stream.index} · {stream.kind}</strong><span>{stream.codec ?? "Unknown codec"}</span></div>
+                <small>{stream.attachedPicture ? "Attached picture · " : ""}{stream.duration === null ? "Duration unknown" : seconds(stream.duration)}{stream.channels === null ? "" : " · "+stream.channels+" ch"}{stream.sampleRate === null ? "" : " · "+stream.sampleRate+" Hz"}</small>
+                <span class="finding">{stream.metadata ? findingLabel(stream.metadata.status) : "Metadata correspondence not established"}</span>
+                {#if stream.metadata?.counterparts.length}<small>Potential streams: {stream.metadata.counterparts.map(c=>"#"+c.index).join(", ")}</small>{/if}
+                {#if stream.audio}
+                  <span class="audio-finding">{findingLabel(stream.audio.status)} · {stream.audio.decodeStatus.replaceAll("_"," ")}</span>
+                  {#each stream.audio.counterparts as c}
+                    <small>#{c.index} · {c.equality === "samples_layout_unknown" ? "Layout unknown" : "Reported layout agrees"}</small>
+                  {/each}
+                {/if}
+              </div>
+            {:else}<div class="no-extent">{inv.status==="reported_profile" ? "No streams reported" : "No inventory available"}</div>{/each}
+          </div>
+        {/each}
+      </div>
+      <small class="note">Track metadata is not content equality. Equal decoded audio samples do not establish timing or metadata retention. No equal samples reported does not rule out edited or re-encoded audio.</small>
+    </section>
     <div class="panel limitations"><Info size={19}/><div><strong>Evidence, not a deletion decision</strong><small>Exact analysis: {scopeLabel(view.exactStatus)} · Spatial analysis: {scopeLabel(view.spatialStatus)}</small><span>Unconfirmed content is not proven unique. Spatial samples do not certify continuous coverage.</span></div></div>
   </article>
 </main>
@@ -159,6 +193,13 @@
   .candidate { display:grid; grid-template-columns:65px minmax(0,1fr) 24px minmax(0,1fr) minmax(80px,.7fr); text-align:left; font-variant-numeric:tabular-nums; font-size:12px; gap:8px; }
   .index { color:var(--muted); }
   .pagination { display:flex; justify-content:center; align-items:center; gap:8px; }
+  .inventory { display:flex; flex-direction:column; gap:9px; min-width:0; }
+  .stream { display:grid; gap:5px; background:var(--side); border-radius:10px; padding:12px; }
+  .stream-heading { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .stream-heading span { font-size:12px; color:var(--muted); }
+  .stream small { white-space:normal; }
+  .finding { font-size:12px; color:var(--muted); }
+  .audio-finding { font-size:12px; color:var(--blue); }
   .limitations { flex-direction:row; background:var(--side); align-items:flex-start; color:var(--muted); }
   .limitations div { display:grid; gap:5px; min-width:0; }
   .limitations strong { color:var(--text); }.limitations small { white-space:normal; }

@@ -22,12 +22,29 @@ export type VisualCandidate = {
   originalTransform: string; originalSpatialMatch: string;
   ambiguous: boolean;
 };
+export type TrackFinding = {
+  status: string;
+  counterparts: { index: number; equality?: string }[];
+};
+export type TrackView = {
+  index: number; kind: string; codec: string | null;
+  duration: number | null; attachedPicture: boolean;
+  sampleRate: number | null; channels: number | null; layout: string | null;
+  metadata: TrackFinding | null;
+  audio: (TrackFinding & { decodeStatus: string }) | null;
+};
+export type TrackInventory = {
+  status: "reported_profile" | "not_requested" | "unavailable";
+  streams: TrackView[];
+};
 export type PairView = {
   left: PairIdentity; right: PairIdentity;
   coverage: Record<PairSide, { visual: PairCoverage; acoustic: PairCoverage }>;
   visual: VisualCandidate[];
   spatialStatus: string;
   exactStatus: string;
+  tracks: Record<PairSide, TrackInventory>;
+  audioTrackStatus: string;
 };
 
 function fail(where: string): never { throw new Error("Invalid pair report: " + where); }
@@ -126,6 +143,106 @@ function coverage(v: unknown, records: Set<number>): PairCoverage {
   return {scope:s, duration, observed, ambiguous, unconfirmed, spans};
 }
 
+function optionalText(v: unknown, where: string): string | null {
+  return v === null ? null : text(v, where);
+}
+function optionalNumber(v: unknown, where: string, positive = false): number | null {
+  if (v === null) return null;
+  const n = positive ? index(v, where) : number(v, where);
+  if (n < 0 || (positive && n === 0)) fail(where);
+  return n;
+}
+function allowed(v: unknown, choices: readonly string[], where: string): string {
+  const s = text(v, where);
+  if (!choices.includes(s)) fail(where);
+  return s;
+}
+function trackInventories(doc: Obj): { tracks: PairView["tracks"]; audioTrackStatus: string } {
+  const raw = obj(doc.track_inventory, "track inventories");
+  const metadata = obj(doc.track_findings, "track findings");
+  const audio = obj(doc.decoded_audio_tracks, "decoded audio tracks");
+  const audioTrackStatus = allowed(audio.status, ["not_requested","unavailable","reported_profile","incomplete"], "audio track status");
+  const metadataStatus = allowed(metadata.status, ["not_requested","unavailable","reported_profile"], "track finding status");
+  const read = (side: PairSide): TrackInventory => {
+    const inv = obj(raw[side], side+" inventory");
+    const status = allowed(inv.status, ["not_requested","unavailable","reported_profile"], "inventory status") as TrackInventory["status"];
+    if (status !== "reported_profile") return {status, streams:[]};
+    const seen = new Set<number>();
+    const streams = list(inv.streams, "streams").map(value => {
+      const s = obj(value, "stream");
+      const i = index(s.index, "stream index");
+      if (seen.has(i)) fail("duplicate stream index");
+      seen.add(i);
+      return {
+        index:i, kind:allowed(s.kind, ["video","audio","subtitle","attachment","data","unknown"], "stream kind"),
+        codec:optionalText(s.codec, "codec"),
+        duration:optionalNumber(s.duration_seconds, "stream duration"),
+        attachedPicture:bool(s.attached_picture, "attached picture"),
+        sampleRate:optionalNumber(s.sample_rate, "sample rate", true),
+        channels:optionalNumber(s.channels, "channels", true),
+        layout:optionalText(s.channel_layout, "layout"),
+        metadata:null, audio:null
+      };
+    });
+    return {status, streams};
+  };
+  const tracks = {left:read("left"), right:read("right")};
+  const known = tracks.left.status === "reported_profile" && tracks.right.status === "reported_profile";
+  if ((metadataStatus === "reported_profile" || audioTrackStatus === "reported_profile" || audioTrackStatus === "incomplete") && !known) fail("findings without inventories");
+  for (const side of ["left","right"] as const) {
+    const other = side === "left" ? "right" : "left";
+    const own = new Map(tracks[side].streams.map(s => [s.index,s]));
+    const opposite = new Map(tracks[other].streams.map(s => [s.index,s]));
+    if (metadataStatus === "reported_profile") {
+      const seen = new Set<number>();
+      for (const raw of list(metadata[side], "directional metadata findings")) {
+        const entry = obj(raw, "metadata finding");
+        const i = index(entry.index, "finding index");
+        const stream = own.get(i);
+        if (!stream || seen.has(i)) fail("metadata finding index");
+        seen.add(i);
+        const f = obj(entry.finding, "finding");
+        const status = allowed(f.status, ["same_file_content","no_same_kind_stream_reported","counterparts_unverified","unknown_kind"], "finding status");
+        const counterparts = status === "counterparts_unverified" ? list(f.indices, "counterparts").map(v => {
+          const i = index(v, "counterpart");
+          const s = opposite.get(i);
+          if (!s || s.kind !== stream.kind || s.attachedPicture !== stream.attachedPicture) fail("metadata counterpart");
+          return {index:i};
+        }) : [];
+        if (status === "counterparts_unverified" && !counterparts.length) fail("empty counterparts");
+        if (new Set(counterparts.map(v=>v.index)).size !== counterparts.length) fail("duplicate counterpart");
+        stream.metadata = {status, counterparts};
+      }
+      if (seen.size !== own.size) fail("omitted metadata finding");
+    }
+    if (audioTrackStatus === "reported_profile" || audioTrackStatus === "incomplete") {
+      const seen = new Set<number>();
+      for (const raw of list(audio[side], "audio tracks")) {
+        const entry = obj(raw, "audio track");
+        const i = index(entry.index, "audio track index");
+        const stream = own.get(i);
+        if (!stream || stream.kind !== "audio" || seen.has(i)) fail("audio track index");
+        seen.add(i);
+        const decode = obj(entry.decode, "audio decode");
+        const decodeStatus = allowed(decode.status, ["decoded","unsupported_metadata","budget_skipped","failed"], "audio decode status");
+        const f = obj(entry.finding, "audio finding");
+        const status = allowed(f.status, ["equal_samples","no_equal_samples_reported","no_audio_stream_reported","incomplete"], "audio finding status");
+        const counterparts = status === "equal_samples" ? list(f.counterparts, "audio counterparts").map(v => {
+          const c = obj(v, "audio counterpart");
+          const i = index(c.index, "audio counterpart index");
+          if (opposite.get(i)?.kind !== "audio") fail("audio counterpart");
+          return {index:i, equality:allowed(c.equality, ["samples_and_reported_layout","samples_layout_unknown"], "audio equality")};
+        }) : [];
+        if (status === "equal_samples" && (decodeStatus !== "decoded" || !counterparts.length)) fail("audio equality without decoded evidence");
+        if (new Set(counterparts.map(v=>v.index)).size !== counterparts.length) fail("duplicate audio counterpart");
+        stream.audio = {status, decodeStatus, counterparts};
+      }
+      if (seen.size !== tracks[side].streams.filter(s=>s.kind==="audio").length) fail("omitted audio finding");
+    }
+  }
+  return {tracks, audioTrackStatus};
+}
+
 export function parsePairView(value: unknown): PairView {
   const doc = obj(value, "envelope");
   if (doc.format !== "uncopy.pair-analysis" || doc.schema_version !== 1 || doc.paths_may_be_lossy !== false) fail("format/version");
@@ -175,5 +292,6 @@ export function parsePairView(value: unknown): PairView {
     coverage:{left:readSide("left"), right:readSide("right")},
     spatialStatus:text(spatial.status, "spatial status"),
     exactStatus:text(obj(doc.exact, "exact").status, "exact status"),
+    ...trackInventories(doc),
   };
 }
