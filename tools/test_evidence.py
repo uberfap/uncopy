@@ -127,6 +127,16 @@ class EvaluationTests(unittest.TestCase):
                 b[key]["matches"][0]["rate"] = -1
                 self.assertFalse(compare(a, b)["evidence_equal"])
 
+    def test_local_timing_changes_do_not_change_evidence(self):
+        a, b = report([]), report([])
+        a["local"] = {"matches": [], "generated_bins": 4,
+                      "timings": {"feature_seconds": 0.1}}
+        b["local"] = {"matches": [], "generated_bins": 4,
+                      "timings": {"feature_seconds": 0.2}}
+        self.assertTrue(compare(a, b)["evidence_equal"])
+        b["local"]["generated_bins"] = 5
+        self.assertFalse(compare(a, b)["evidence_equal"])
+
     def test_missing_skipped_and_malformed_passes(self):
         a, b = report([]), report([])
         b["photometric"] = {"matches": [], "skipped_budget": True}
