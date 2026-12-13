@@ -113,13 +113,18 @@ prerelease. The existing CLI remains unchanged.
 - [x] Verify the exact candidate's full CI, including ordinary evidence
       parity against the immutable alpha.5 release commit.
 - [x] Accept scope, date the changelog, and merge the reviewed candidate.
-- [ ] Verify the GitHub prerelease and tag from the release workflow.
-- [ ] Dispatch Trusted Publishing for core, then CLI; verify both versions
+- [x] Verify the GitHub prerelease and tag from the release workflow.
+- [x] Dispatch Trusted Publishing for core, then CLI; verify both versions
       and run the registry installation workflow.
-- [ ] Update published installation instructions after registry verification.
-- [ ] Start alpha.7 with synchronized prospective versions and an Unreleased
+- [x] Update published installation instructions after registry verification.
+- [x] Start alpha.7 with synchronized prospective versions and an Unreleased
       changelog entry; preserve the alpha.6 tag.
 
-The alpha.6 candidate passed all six CI workflows and was merged. The dated
-changelog triggers release validation on main; publication is not assumed
-until the release workflow and registry steps have succeeded.
+The [release workflow](https://github.com/uberfap/uncopy/actions/runs/49130120774)
+published the [alpha.6 prerelease](https://github.com/uberfap/uncopy/releases/tag/v0.6.0-alpha.6)
+at `76d0887d1bdd643ba255618be88793da906448a5`. Trusted Publishing completed for
+[core](https://github.com/uberfap/uncopy/actions/runs/49131065562) and then
+[CLI](https://github.com/uberfap/uncopy/actions/runs/49131074857) on 2026-12-13.
+[Fresh Linux and Windows installs](https://github.com/uberfap/uncopy/actions/runs/49131811317)
+downloaded both alpha.6 packages and passed the version, help and exact-scan
+checks. Development continues separately in [PR #39](https://github.com/uberfap/uncopy/pull/39).
