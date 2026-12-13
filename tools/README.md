@@ -354,7 +354,7 @@ establish natural-media accuracy or large-library performance.
 ### Previous-release ordinary evidence parity
 
 The visual matrix optionally runs a previous published binary on the identical
-fixtures using `--release-reference`. CI pins the commit behind alpha.4.
+fixtures using `--release-reference`. CI pins the commit behind alpha.6.
 All 29 pairs are compared in dense mode, with an additional six pairs in
 adaptive and micro modes. The gate compares schema, video inventory, partial
 and recovered timeline records, match records, review groups and issues.
