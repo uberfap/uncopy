@@ -104,3 +104,16 @@ Next: improve descriptor repeatability, add encoded-video and independent
 pixel/temporal verification, and design bounded library retrieval. This
 pairwise implementation must not be applied naively to every frame pair
 in a media library.
+
+The two-profile sweep recovered 57/72 upright and 63/72 quarter-turn
+cases, with union coverage of 66/72. Neither profile flagged an unrelated
+control. The quarter-turn profile lost the three upright combined cases;
+keep both profiles and avoid assuming that minimum orientation distance
+improves every retrieval. On the same run the median descriptor retrieval
+was 0.646 ms upright versus 2.000 ms with four orientations. The union is
+an observational upper bound, not a validated automatic model selector.
+The CSV gate protects each of the 54 simple cases in both profiles, all
+nine quarter turns in the orientation-aware profile, and the three
+previously recovered combined cases in the upright profile. It also
+rejects wrong fits and unrelated proposals. New positive recovery is
+allowed; known misses are not mandatory failures until improved.
