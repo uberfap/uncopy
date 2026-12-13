@@ -52,12 +52,21 @@ def trial(example, root, seed, name, query, target, filters, quality, positive,
     run = subprocess.run(command, check=True, stdout=subprocess.PIPE,
                          text=True, timeout=120)
     wall = time.monotonic() - started
-    rows = [line for line in run.stdout.splitlines() if line.startswith("file=1 ")]
+    lines = run.stdout.splitlines()
+    counters = dict(field.split("=", 1) for field in lines[0].split())
+    rows = [line for line in lines if line.startswith("file=1 ")]
     candidates = [float(re.search(r"target_s=([0-9.]+)", line)[1]) for line in rows]
     accepted = [line for line in rows if " Verified " in line]
     offsets = [float(re.search(r"\boffset_s=(-?[0-9.]+)", line)[1]) for line in accepted]
     models = [re.search(r"model=Similarity \{([^}]+)\}", line)[1] for line in accepted]
-    shortlisted = any(abs(value - 2.0) <= 0.125 for value in candidates)
+    expected_rows = [line for value, line in zip(candidates, rows)
+                     if abs(value - 2.0) <= 0.125]
+    shortlisted = bool(expected_rows)
+    expected_verdict = ";".join(re.search(r" (Verified|Rejected|Unaligned) ", line)[1]
+                                for line in expected_rows)
+    def total_counter(name):
+        return sum(int(match[1]) for line in rows
+                   if (match := re.search(rf"\b{name}=(\d+)", line)))
     verified = any(abs(value - 2.0) <= 0.125 for value in offsets)
     if not positive and accepted:
         raise RuntimeError(f"false acceptance {seed}/{name}: {accepted}")
@@ -75,6 +84,14 @@ def trial(example, root, seed, name, query, target, filters, quality, positive,
         "accepted_windows": len(accepted),
         "offsets": ";".join(f"{value:.6f}" for value in offsets),
         "models": ";".join(models),
+        "candidate_starts": ";".join(f"{value:.6f}" for value in candidates),
+        "accepted_starts": ";".join(re.search(r"target_s=([0-9.]+)", line)[1]
+                                    for line in accepted),
+        "expected_verdict": expected_verdict if positive else "",
+        "dense_models": total_counter("dense_models"),
+        "pooled_models": total_counter("pooled_models"),
+        "preparation_s": counters["preparation_s"],
+        "retrieval_s": counters["retrieval_s"],
         "wall_s": f"{wall:.6f}",
     }
 

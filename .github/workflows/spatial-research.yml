@@ -1,7 +1,7 @@
 name: Spatial research
 on:
   pull_request:
-    paths: ['tools/spatial_cache_bench.py', 'tools/spatial_transformed_library.py', 'crates/uncopy-core/src/spatial_features.rs', 'crates/uncopy-core/src/spatial_features/**', 'crates/uncopy-core/tests/spatial_*.rs', 'crates/uncopy-core/examples/spatial_*.rs', 'crates/uncopy-core/examples/spatial_library_bench/**', 'tools/check_spatial_matrix.py', 'tools/test_spatial_matrix.py', 'tools/check_spatial_cascade.py', 'tools/test_spatial_cascade.py', '.github/workflows/spatial-research.yml']
+    paths: ['tools/spatial_cache_bench.py', 'tools/spatial_transformed_library.py', 'tools/check_spatial_geometry.py', 'crates/uncopy-core/src/spatial_features.rs', 'crates/uncopy-core/src/spatial_features/**', 'crates/uncopy-core/tests/spatial_*.rs', 'crates/uncopy-core/examples/spatial_*.rs', 'crates/uncopy-core/examples/spatial_library_bench/**', 'tools/check_spatial_matrix.py', 'tools/test_spatial_matrix.py', 'tools/check_spatial_cascade.py', 'tools/test_spatial_cascade.py', '.github/workflows/spatial-research.yml']
   workflow_dispatch:
   workflow_call:
 permissions:
@@ -62,6 +62,7 @@ jobs:
           UNCOPY_SPATIAL_DENSE=1 python3 tools/spatial_transformed_library.py target/release/examples/spatial_library_search > spatial-transformed-dense.csv
           UNCOPY_SPATIAL_POOL=1 python3 tools/spatial_transformed_library.py target/release/examples/spatial_library_search > spatial-transformed-pool.csv
           UNCOPY_SPATIAL_SEQUENCE=1 UNCOPY_SPATIAL_DENSE=1 python3 tools/spatial_transformed_library.py target/release/examples/spatial_library_search > spatial-transformed-sequence.csv
+          python3 tools/check_spatial_geometry.py spatial-transformed-library.csv spatial-transformed-dense.csv spatial-transformed-pool.csv spatial-transformed-sequence.csv > spatial-geometry-summary.csv
       - name: Compare scheduled rasters, hybrid proposals and strict native reports
         run: |
           cargo +stable build --release --locked -p uncopy-core --example spatial_cache_bench --example spatial_library_search

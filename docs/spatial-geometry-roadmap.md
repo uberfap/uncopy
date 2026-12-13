@@ -51,3 +51,12 @@ The CSV now retains the accepted similarity model as well as native offset,
 so geometry can be audited separately from retrieval. Positive recall for
 these new cases is observational. Unit tests require exact successful
 baseline-report parity for both fallbacks and rejection of reversed motion.
+
+The comparative CSV records ordered candidate starts, accepted candidate
+starts, native offsets and fitted models, expected-start verdict, fallback
+model counts, preparation/retrieval time and total wall time. A separate
+checker requires the same case inventory in all four profiles, unchanged
+candidate order and preservation of each successful baseline model for
+geometry-only fallbacks. It writes stage-specific positive recovery,
+false-acceptance and cost summaries, without treating a different
+retrieval profile as evidence-equivalent.
