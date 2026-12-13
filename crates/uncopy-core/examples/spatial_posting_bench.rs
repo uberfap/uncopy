@@ -39,9 +39,7 @@ fn main() -> io::Result<()> {
     let started = Instant::now();
     let mut keys = Vec::new();
     for file in 0..files {
-        let mut frames: Vec<_> = (0..24)
-            .map(|i| texture(1000 * (file + 1) + i))
-            .collect();
+        let mut frames: Vec<_> = (0..24).map(|i| texture(1000 * (file + 1) + i)).collect();
         if file == 0 || file + 1 == files {
             frames[2..22].clone_from_slice(&query_frames);
         }
