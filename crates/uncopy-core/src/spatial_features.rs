@@ -454,6 +454,17 @@ mod tests {
     }
 
     #[test]
+    fn pgm_batch_uses_exact_binary_lengths() {
+        let bytes = b"P5\n2 2\n255\nP5\n\xffP5\n2 2\n255\n\x00\n\xff\x20";
+        let frames = parse_pgm_batch(bytes, 2, 64).unwrap();
+        assert_eq!(frames[0].pixels(), b"P5\n\xff");
+        assert_eq!(frames[1].pixels(), &[0, 10, 255, 32]);
+        assert!(parse_pgm_batch(bytes, 1, 64).is_err());
+        assert!(parse_pgm_batch(bytes, 3, 64).is_err());
+        assert!(parse_pgm_batch(&bytes[..bytes.len() - 1], 2, 64).is_err());
+    }
+
+    #[test]
     fn flat_and_narrow_frames_have_no_features() {
         for (width, height) in [(96, 64), (128, 3)] {
             let frame = SpatialFrame::new(width, height, vec![100; width * height]).unwrap();

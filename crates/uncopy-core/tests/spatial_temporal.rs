@@ -2,7 +2,9 @@ use uncopy_core::spatial_features::{
     SpatialFrame,
     comparison::compare_frames,
     correspondence::Similarity,
-    discovery::{TimedFrame, discover_paged_excerpts, discover_sampled_excerpts},
+    discovery::{
+        TimedFrame, discover_paged_excerpts, discover_ranked_excerpts, discover_sampled_excerpts,
+    },
     temporal::{AlignedPair, verify_aligned_sequence},
 };
 
@@ -115,7 +117,7 @@ fn reject_invalid_alignment_contract() {
 #[ignore = "requires FFmpeg"]
 fn encoded_changing_frames_preserve_temporal_support() {
     use std::{path::Path, process::Command};
-    use uncopy_core::spatial_features::decode_spatial_frame;
+    use uncopy_core::spatial_features::{decode_spatial_batch, decode_spatial_frame};
 
     fn encode(frames: &[SpatialFrame], root: &Path, quality: &str) -> Vec<SpatialFrame> {
         std::fs::create_dir(root).unwrap();
@@ -139,9 +141,13 @@ fn encoded_changing_frames_preserve_temporal_support() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        (0..frames.len())
-            .map(|i| decode_spatial_frame(&video, i as f64 * 0.25, 96).unwrap())
-            .collect()
+        let batch = decode_spatial_batch(&video, 0.0, frames.len(), 96).unwrap();
+        for (i, frame) in batch.iter().enumerate() {
+            let single = decode_spatial_frame(&video, i as f64 * 0.25, 96).unwrap();
+            assert_eq!(frame.pixels(), single.pixels());
+        }
+        assert!(decode_spatial_batch(&video, 0.0, frames.len() + 8, 96).is_err());
+        batch
     }
 
     // Block textures retain controlled, broad changes through compression.
@@ -214,6 +220,17 @@ fn discover_five_second_query_twice_and_reject_single_frame_decoy() {
     assert_eq!(report.candidate_offsets, 62);
     assert!(report.anchor_comparisons <= 3 * report.candidate_offsets);
     assert!(report.frame_proposals >= 3);
+    let ranked = discover_ranked_excerpts(&timed(&query, 0.0), &timed(&target, 100.0), 16).unwrap();
+    assert_eq!(ranked.matches, report.matches);
+    assert_eq!(ranked.selected_offsets, 16);
+    assert!(ranked.anchor_comparisons < report.anchor_comparisons);
+    let full = discover_ranked_excerpts(&timed(&query, 0.0), &timed(&target, 100.0), 256).unwrap();
+    assert_eq!(full, report);
+    assert!(discover_ranked_excerpts(&timed(&query, 0.0), &timed(&target, 100.0), 0).is_err());
+    println!(
+        "ranked offsets={}, anchors={}, exhaustive anchors={}",
+        ranked.selected_offsets, ranked.anchor_comparisons, report.anchor_comparisons
+    );
     for hit in &report.matches {
         assert_eq!(hit.query_last_sample_seconds, 5.0);
         assert_eq!(
