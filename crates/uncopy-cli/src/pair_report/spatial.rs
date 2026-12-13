@@ -102,20 +102,30 @@ pub(super) fn document(report: &Analysis) -> io::Result<Value> {
             return Err(io::Error::other("inconsistent spatial candidate order"));
         }
         let outcome = match &attempt.outcome {
-            Outcome::Unavailable(error) => json!({"status": "unavailable", "error": error.to_string()}),
-            Outcome::DecodeFailed(error) => json!({"status": "decode_failed", "error": error.to_string()}),
-            Outcome::RefinementFailed(error) => json!({"status": "refinement_failed", "error": error.to_string()}),
+            Outcome::Unavailable(error) => {
+                json!({"status": "unavailable", "error": error.to_string()})
+            }
+            Outcome::DecodeFailed(error) => {
+                json!({"status": "decode_failed", "error": error.to_string()})
+            }
+            Outcome::RefinementFailed(error) => {
+                json!({"status": "refinement_failed", "error": error.to_string()})
+            }
             Outcome::BudgetSkipped => json!({"status": "budget_skipped"}),
             Outcome::Checked(window) => {
                 let n = window.target_times.len();
                 let r = &window.refinement;
-                let best = r.best.as_ref().map(|hit| {
-                    Ok::<_, io::Error>(json!({
-                        "model": model(hit.model),
-                        "strict_passing_alignments": hit.strict_passing_alignments,
-                        "assignment": assignment(&hit.refinement, count, n)?,
-                    }))
-                }).transpose()?;
+                let best = r
+                    .best
+                    .as_ref()
+                    .map(|hit| {
+                        Ok::<_, io::Error>(json!({
+                            "model": model(hit.model),
+                            "strict_passing_alignments": hit.strict_passing_alignments,
+                            "assignment": assignment(&hit.refinement, count, n)?,
+                        }))
+                    })
+                    .transpose()?;
                 let diagnostics = r.models.iter().map(|m| {
                     let p = &m.report;
                     Ok::<_, io::Error>(json!({
