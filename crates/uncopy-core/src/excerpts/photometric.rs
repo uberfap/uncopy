@@ -51,7 +51,7 @@ fn normalize(frame: &Frame) -> Frame {
 }
 
 // Match the existing ClipView cadence selection without allocating a view.
-fn selected<'a>(clip: &'a Clip, cadence: u32, decoded_hz: u32) -> impl Iterator<Item = &'a Sample> {
+fn selected(clip: &Clip, cadence: u32, decoded_hz: u32) -> impl Iterator<Item = &Sample> {
     let mut last_bucket = -1.0;
     clip.samples.iter().filter(move |s| {
         if cadence == decoded_hz {
@@ -240,7 +240,10 @@ mod tests {
         assert_eq!(choose_cadence(&clips, 8, 7), None);
         let times: Vec<_> = selected(&clips[0], 4, 8).map(|s| s.time).collect();
         let view = ClipView::new(&clips[0], 4, 8);
-        assert_eq!(times, view.samples.iter().map(|s| s.time).collect::<Vec<_>>());
+        assert_eq!(
+            times,
+            view.samples.iter().map(|s| s.time).collect::<Vec<_>>()
+        );
     }
 
     #[test]
