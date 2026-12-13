@@ -8,8 +8,7 @@ use uncopy_core::spatial_features::{
     decode_spatial_batch,
     discovery::{
         ExcerptSearch, MAX_PAGED_TARGET_SAMPLES, TimedFrame, discover_multilag_excerpts,
-        discover_paged_excerpts,
-        discover_ranked_excerpts,
+        discover_paged_excerpts, discover_ranked_excerpts,
     },
     temporal::{
         AlignedPair, MAX_ALIGNED_PAIRS, SequenceCheck, diagnose_motion_lags,
@@ -64,7 +63,11 @@ fn print_report(label: &str, report: &ExcerptSearch, elapsed: f64) {
     );
     for hit in &report.matches {
         let model = hit.anchor.geometry.transform;
-        let profile = if hit.sequence.accepted { "strict" } else { "experimental_multilag" };
+        let profile = if hit.sequence.accepted {
+            "strict"
+        } else {
+            "experimental_multilag"
+        };
         println!(
             "{label}_hit: query={:.3}..{:.3} target={:.3}..{:.3} start_index={} scale={:.5} rotation_deg={:.3} offset={:.3} inliers={} motion_agreements={} verification={profile}",
             hit.query_start_seconds,
@@ -480,14 +483,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let a = starts(&multi);
         let b = starts(&multi_ranked);
-        println!("multilag_exact_evidence_equal={}", multi.matches == multi_ranked.matches);
-        println!("multilag_missed_starts={:?}", a.difference(&b).collect::<Vec<_>>());
-        println!("multilag_added_starts={:?}", b.difference(&a).collect::<Vec<_>>());
+        println!(
+            "multilag_exact_evidence_equal={}",
+            multi.matches == multi_ranked.matches
+        );
+        println!(
+            "multilag_missed_starts={:?}",
+            a.difference(&b).collect::<Vec<_>>()
+        );
+        println!(
+            "multilag_added_starts={:?}",
+            b.difference(&a).collect::<Vec<_>>()
+        );
         println!(
             "multilag_preserves_strict_evidence={}",
-            reference.matches.iter().all(|hit| multi.matches.contains(hit))
+            reference
+                .matches
+                .iter()
+                .all(|hit| multi.matches.contains(hit))
         );
-        println!("multilag_new_starts={:?}", a.difference(&reference_starts).collect::<Vec<_>>());
+        println!(
+            "multilag_new_starts={:?}",
+            a.difference(&reference_starts).collect::<Vec<_>>()
+        );
     }
     if diagnostics {
         // Keep this deliberately bounded. Use a smaller search window to

@@ -235,6 +235,7 @@ fn discover_paged(
     query: &[TimedFrame<'_>],
     target: &[TimedFrame<'_>],
     ranked_limit: Option<usize>,
+    multilag: bool,
 ) -> io::Result<ExcerptSearch> {
     if !(5..=MAX_ALIGNED_PAIRS).contains(&query.len()) || target.len() > MAX_PAGED_TARGET_SAMPLES {
         return Err(io::Error::other(

@@ -260,3 +260,20 @@ verified match, and must be tested on natural positive/negative data
 before any promotion. Generated controls cover an isolated repeated
 sample, independent motion on a shared background, wrong offset and
 freezing. Scheduled sample origins remain distinct from measured PTS.
+
+### Opt-in multi-baseline search
+
+Append `--multilag` to `spatial_search_bench` with 12–32 query samples.
+It runs strict exhaustive/ranked searches as before, then experimental
+strict-first exhaustive/ranked searches on the same decoded inputs.
+A strict hit always takes precedence at the same offset; fallback hits
+are labeled `verification=experimental_multilag` and retain their failed
+strict verdict plus all lag checks. Report exact evidence equality,
+missed/added starts, new starts and whether strict evidence is preserved.
+Only strict failures satisfying the adjacent and pixel prerequisites
+invoke the additional longer-baseline checks. The research thresholds
+are unchanged; the profile remains opt-in and is not production evidence.
+Use known positive windows and wrong-offset or unrelated-video controls.
+Two natural-video windows corroborated the expected alignment under the
+research criterion while all 14 other reported offsets failed. Those
+selected diagnostics are not an exhaustive false-positive measurement.

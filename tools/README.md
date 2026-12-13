@@ -411,3 +411,20 @@ These are diagnostics only; alternate profiles do not change the production
 cascade. The known offset must lie inside the selected window. A fractional
 target start (e.g. 300.125 rather than 300.0) changes the scheduled sampling
 phase; it is not measured timestamp recovery.
+
+### Opt-in multi-baseline search
+
+Append `--multilag` to `spatial_search_bench` with 12–32 query samples.
+It runs strict exhaustive/ranked searches as before, then experimental
+strict-first exhaustive/ranked searches on the same decoded inputs.
+A strict hit always takes precedence at the same offset; fallback hits
+are labeled `verification=experimental_multilag` and retain their failed
+strict verdict plus all lag checks. Report exact evidence equality,
+missed/added starts, new starts and whether strict evidence is preserved.
+Only strict failures satisfying the adjacent and pixel prerequisites
+invoke the additional longer-baseline checks. The research thresholds
+are unchanged; the profile remains opt-in and is not production evidence.
+Use known positive windows and wrong-offset or unrelated-video controls.
+Two natural-video windows corroborated the expected alignment under the
+research criterion while all 14 other reported offsets failed. Those
+selected diagnostics are not an exhaustive false-positive measurement.

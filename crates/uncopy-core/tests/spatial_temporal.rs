@@ -440,11 +440,19 @@ fn multi_lag_diagnostics_tolerate_isolated_sample_errors_not_unrelated_motion() 
     let strict = discover_paged_excerpts(&query, &target).unwrap();
     let multi = discover_multilag_excerpts(&query, &target, None).unwrap();
     assert_eq!(
-        strict.matches.iter().map(|m| m.target_start_index).collect::<Vec<_>>(),
+        strict
+            .matches
+            .iter()
+            .map(|m| m.target_start_index)
+            .collect::<Vec<_>>(),
         vec![27]
     );
     assert_eq!(
-        multi.matches.iter().map(|m| m.target_start_index).collect::<Vec<_>>(),
+        multi
+            .matches
+            .iter()
+            .map(|m| m.target_start_index)
+            .collect::<Vec<_>>(),
         vec![7, 27]
     );
     assert!(!multi.matches[0].sequence.accepted);
