@@ -1,0 +1,16 @@
+name: Website checks
+on:
+  push:
+    paths: ['docs/**', 'tools/test_website.py', '.github/workflows/website.yml']
+  pull_request:
+    paths: ['docs/**', 'tools/test_website.py', '.github/workflows/website.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  website:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/test_website.py
+      - run: node --check docs/assets/site.js

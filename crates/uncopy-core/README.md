@@ -1,5 +1,9 @@
 # uncopy-core
 
+[![Crates.io](https://img.shields.io/crates/v/uncopy-core?style=flat-square&logo=rust)](https://crates.io/crates/uncopy-core) [![Downloads](https://img.shields.io/crates/d/uncopy-core?style=flat-square)](https://crates.io/crates/uncopy-core) [![GitHub stars](https://img.shields.io/github/stars/uberfap/uncopy?style=flat-square&logo=github)](https://github.com/uberfap/uncopy)
+
+[Project website](https://uberfap.github.io/uncopy/) · [GitHub](https://github.com/uberfap/uncopy) · [Rust API](https://docs.rs/uncopy-core/0.6.0-alpha.5/uncopy_core/)
+
 Reusable Rust engine for read-only media deduplication. Detect exact file duplicates,
 visually similar videos, shared excerpts, orthogonal rotations and reflections,
 and approximate edited timelines. Optional verification and sampled quality analysis
