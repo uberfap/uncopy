@@ -19,9 +19,7 @@ explicit source location and a fresh full digest check at opening.
 Playback uses original match direction, crop and transform, including
 swapped requested sides, with the existing side-by-side, wipe, overlay,
 blink, difference, linked zoom and high-resolution still controls. The
-viewer is torn down when changing candidate or sources. This is a
-point-in-time check, not continuous source integrity or a verified spatial
-similarity-model playback pipeline.
+viewer is torn down when changing candidate or sources. Source checks establish identity only at the time of each check.
 
 The Linux CLI contract workflow also checks the actual generated pair JSON
 with the desktop TypeScript consumer. This tests schema interoperability
@@ -41,8 +39,20 @@ replacing existing files and respect the review import size limit.
 
 The spatial inspector presents verified native timestamp assignments and
 similarity parameters in the original decoded raster coordinate system.
-It does not fabricate a full-resolution transform or merge sampled matches
-into ordinary coverage. The directional retention view lists observed,
+After both files have been explicitly located, **Load verified samples**
+checks each source before and after decoding. The Rust worker decodes the
+reported grayscale rasters again. It requires the exact PTS and time bases
+for both batches and a passing pixel and motion check on the assigned frames.
+A different FFmpeg build may prevent replay. One batch can load at a time.
+
+Originals, aligned pairs, overlays and differences use the left-to-right
+model and the actual raster dimensions. The canvas transform compensates
+for the half-pixel origin difference between pixel centres and image edges.
+The outline shows the projected query extent clipped to the target, not a
+per-pixel match mask. Playback steps through the recorded sample times.
+There is no full-resolution extrapolation or continuous coverage claim.
+
+The directional retention view lists observed,
 ambiguous and unconfirmed evidence and stream findings for the hypothetical
 source not retained. It is not a deletion decision or exact loss estimate.
 

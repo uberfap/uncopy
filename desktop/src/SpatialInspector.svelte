@@ -1,7 +1,9 @@
 <script lang="ts">
   import { clock } from "./report";
   import { geometry,type SpatialView } from "./pair-spatial";
-  let { spatial }: {spatial:SpatialView}=$props();
+  import SpatialPlayer from "./SpatialPlayer.svelte";
+  import type { PairView, PairSide } from "./pair-report";
+  let { spatial, view, located }: {spatial:SpatialView; view:PairView; located:Partial<Record<PairSide,string>>}=$props();
   let selected=$state(0);
   let attempt=$derived(spatial.attempts.find(a=>a.index===selected));
   $effect(()=>{selected=spatial.attempts.find(a=>a.best)?.index??0;});
@@ -29,6 +31,11 @@
         <div><small>Mean pixel correlation</small><b>{hit.correlation.toFixed(5)}</b></div>
         <div><small>Max timing residual</small><b>{(hit.maxError*1000).toFixed(3)} ms</b></div>
       </div>
+      {#key hit}
+        {#key located}
+          <SpatialPlayer {hit} {view} {located} />
+        {/key}
+      {/key}
       <div class="mapping">
         <div><b>{hit.samples.length} paired samples</b><small>{hit.span.toFixed(3)} s sampled span · {hit.agreeing} agreeing transitions</small></div>
         <svg viewBox="0 0 640 75" role="img" aria-label="Native timestamp assignments between query and target samples">

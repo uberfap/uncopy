@@ -242,7 +242,7 @@
       </div>
       <small class="note">Track metadata is not content equality. Equal decoded audio samples do not establish timing or metadata retention. No equal samples reported does not rule out edited or re-encoded audio.</small>
     </section>
-    <SpatialInspector spatial={view.spatial}/>
+    {#key view}<SpatialInspector spatial={view.spatial} {view} {located}/>{/key}
     <section class="panel">
       <div class="panel-heading"><h3>If retaining only one file</h3><span>Hypothetical evidence inventory</span></div>
       <div class="filters">

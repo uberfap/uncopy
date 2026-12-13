@@ -1,7 +1,9 @@
 // Native sampled evidence is separate from continuous visual coverage.
 export type SpatialModel = { a:number; b:number; tx:number; ty:number };
 export type SamplePair = { query:number; target:number; targetIndex:number; residual:number };
+type NativeTime = {pts:number; time_base_num:number; time_base_den:number};
 export type SpatialHit = {
+  replay:{edge:number; query_start:number; target_seek:number; query:NativeTime[]; target:NativeTime[]; indices:number[]};
   model:SpatialModel; offset:number; correlation:number; maxError:number;
   span:number; agreeing:number; contradictory:number; samples:SamplePair[];
 };
@@ -20,14 +22,15 @@ function array(v:unknown):unknown[] {if(!Array.isArray(v)) fail("array");return 
 function num(v:unknown):number {if(typeof v!=="number" || !Number.isFinite(v)) fail("number");return v;}
 function count(v:unknown):number {const n=num(v);if(!Number.isSafeInteger(n)||n<0) fail("count");return n;}
 function choice(v:unknown,choices:string[]):string {if(typeof v!=="string"||!choices.includes(v)) fail("status");return v;}
-function times(v:unknown):number[] {
-  const values=array(v).map(raw=>{
+function times(v:unknown) {
+  const native=array(v).map(raw=>{
     const t=obj(raw),pts=num(t.pts),n=count(t.time_base_num),d=count(t.time_base_den);
     if(!Number.isSafeInteger(pts)||!n||!d) fail("timestamp");
-    return pts*n/d;
+    return {pts,time_base_num:n,time_base_den:d};
   });
+  const values=native.map(t=>t.pts*t.time_base_num/t.time_base_den);
   if(values.some((t,i)=>!Number.isFinite(t)||(i>0&&t<=values[i-1]))) fail("timestamp order");
-  return values;
+  return {values,native};
 }
 export function geometry(m:SpatialModel) {
   return {scale:Math.hypot(m.a,m.b),clockwiseDegrees:Math.atan2(m.b,m.a)*180/Math.PI};
@@ -38,7 +41,9 @@ export function parseSpatial(raw:unknown):SpatialView {
   if(s.continuous_coverage!==false||s.query_side!=="left"||s.target_side!=="right"||s.time_origin!=="normalized_ffmpeg_filter_pts") fail("scope");
   const request=obj(s.request),edge=count(request.raster_long_edge),limit=count(request.target_frame_limit);
   if(![64,96,128].includes(edge)||limit<5||limit>256) fail("request");
-  const query=times(s.query_times);
+  const {values:query,native:queryTimes}=times(s.query_times);
+  const start=num(request.query_start_seconds), requested=count(request.query_samples);
+  if(start<0||requested<query.length||requested>32) fail("query budget");
   if(query.length<5||query.length>32) fail("query size");
   const stats:Record<string,number>={verified:0,rejected:0,unaligned:0,failed:0,skipped:0};
   const attempts=array(s.attempts).map((raw,i):SpatialAttempt=>{
@@ -50,7 +55,7 @@ export function parseSpatial(raw:unknown):SpatialView {
     const result:SpatialAttempt={index:i,approximateOffset:num(candidate.approximate_offset_seconds),status,modelCount:null,best:null,error:typeof outcome.error==="string"?outcome.error:null};
     if(!checked) return result;
     result.modelCount=count(outcome.tested_models);
-    const target=times(outcome.target_times);
+    const {values:target,native:targetTimes}=times(outcome.target_times);
     if(target.length>limit) fail("target budget");
     if((outcome.best!==null)!==(status==="verified")) fail("verdict");
     if(outcome.best===null) return result;
@@ -68,7 +73,10 @@ export function parseSpatial(raw:unknown):SpatialView {
     if(seq.accepted!==true||frames.length!==query.length||frames.some(f=>obj(f).accepted!==true)||transitions.length!==query.length-1||contradictory!==0||transitions.some(t=>obj(t).contradictory===true)||agreeing!==transitions.filter(t=>obj(t).accepted===true).length) fail("sequence");
     const span=num(seq.sampled_span_seconds);
     if(Math.abs(span-(query[query.length-1]-query[0]))>1e-6) fail("sampled span");
-    result.best={model,offset,correlation,maxError,span,agreeing,contradictory,samples};
+    const seek=num(outcome.seek_seconds);
+    if(seek<0) fail("target seek");
+    const replay={edge,query_start:start,target_seek:seek,query:queryTimes,target:targetTimes,indices};
+    result.best={model,offset,correlation,maxError,span,agreeing,contradictory,samples,replay};
     return result;
   });
   if(attempts.length>count(request.attempt_limit)||attempts.length>32) fail("attempt budget");
