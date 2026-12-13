@@ -23,6 +23,7 @@ mod photometric;
 mod rates;
 mod reverse;
 mod review;
+mod rotation;
 mod simd;
 pub use cache::{CacheValidation, FingerprintCacheStats};
 use decoder::DecodeContext;
@@ -36,6 +37,7 @@ pub use overlays::OverlayEvidence;
 pub use photometric::{PhotometricMatch, PhotometricReport};
 pub use reverse::ReverseReport;
 pub use review::AlignmentReview;
+pub use rotation::{RotationMatch, RotationReport};
 use simd::distance;
 
 const SIDE: usize = 16;
@@ -244,6 +246,7 @@ pub struct ExcerptReport {
     pub photometric: Option<PhotometricReport>,
     /// Independent reverse-playback evidence; not ordinary forward matches.
     pub reverse: Option<ReverseReport>,
+    pub rotation: Option<RotationReport>,
     /// Container durations of complete decodes and explicitly recovered
     /// prefixes, including files with no matching intervals.
     pub video_durations: BTreeMap<PathBuf, f64>,
@@ -713,6 +716,7 @@ pub fn scan_excerpts_with_photometric(
 pub struct VisualExperiments {
     pub photometric: bool,
     pub reverse: bool,
+    pub rotation: bool,
 }
 
 /// Run ordinary discovery and explicitly selected independent experiments.
@@ -1011,6 +1015,14 @@ pub fn scan_excerpts_with_experiments(
     }
     if experiments.reverse {
         report.reverse = Some(reverse::search(
+            &clips,
+            decoded_hz,
+            execution.progress,
+            &mut report.metrics,
+        ));
+    }
+    if experiments.rotation {
+        report.rotation = Some(rotation::search(
             &clips,
             decoded_hz,
             execution.progress,
