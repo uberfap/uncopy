@@ -39,6 +39,11 @@ pub struct LocalReport {
     pub bursty_lookups: usize,
     pub peak_index_keys: usize,
     pub peak_index_postings: usize,
+    pub view_elapsed: std::time::Duration,
+    pub feature_elapsed: std::time::Duration,
+    pub retrieval_elapsed: std::time::Duration,
+    pub screening_elapsed: std::time::Duration,
+    pub index_elapsed: std::time::Duration,
     pub elapsed: std::time::Duration,
 }
 
@@ -742,7 +747,9 @@ fn search_shard(
     let mut views: Vec<ClipView<'_>> = Vec::new();
     let mut index_postings = 0;
     for (current, clip) in clips.iter().enumerate().skip(range.start) {
+        let view_start = std::time::Instant::now();
         let query = ClipView::new(clip, HZ, hz);
+        report.view_elapsed += view_start.elapsed();
         let indexed = current < range.end;
         report.query_frames += query.samples.len();
         stage.start(query.path);
@@ -750,11 +757,16 @@ fn search_shard(
         // total ordering, so hashing does not affect evidence determinism.
         let mut votes = HashMap::<Fit, Votes>::new();
         let mut pending = Vec::new();
+        let retrieval_start = std::time::Instant::now();
+        let mut feature_elapsed = std::time::Duration::ZERO;
         for (i, s) in query.samples.iter().enumerate() {
             if !query.informative[i] {
                 continue;
             }
-            for (p, keys) in features(&s.frame) {
+            let feature_start = std::time::Instant::now();
+            let patches = features(&s.frame);
+            feature_elapsed += feature_start.elapsed();
+            for (p, keys) in patches {
                 for key in keys {
                     if indexed {
                         pending.push((index_key(key, p), i as u32, p));
@@ -791,6 +803,9 @@ fn search_shard(
                 }
             }
         }
+        report.feature_elapsed += feature_elapsed;
+        report.retrieval_elapsed += retrieval_start.elapsed().saturating_sub(feature_elapsed);
+        let screening_start = std::time::Instant::now();
         report.generated_bins += votes.len();
         let mut fits: Vec<_> = votes.into_iter().filter(|(_, s)| s.supported()).collect();
         prioritize(&mut fits);
@@ -820,6 +835,8 @@ fn search_shard(
         report.screened_fits += screened;
         report.verified_fits += verified;
         report.suppressed_fits += fits.len() - screened;
+        report.screening_elapsed += screening_start.elapsed();
+        let index_start = std::time::Instant::now();
         if indexed {
             let document = views.len() as u32;
             for (key, i, p) in pending {
@@ -831,6 +848,7 @@ fn search_shard(
         }
         report.peak_index_keys = report.peak_index_keys.max(index.len());
         report.peak_index_postings = report.peak_index_postings.max(index_postings);
+        report.index_elapsed += index_start.elapsed();
         stage.complete(query.path);
         if indexed {
             views.push(query);
