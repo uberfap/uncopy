@@ -20,12 +20,12 @@ INSETS = (
 )
 
 
-def fixtures(root, seed, distractors):
+def fixtures(root, seed, distractors, families=2):
     media = root / "media"
     media.mkdir()
     required = {}
     ancestry = {}
-    for family in range(2):
+    for family in range(families):
         source = media / f"source-{family}.mp4"
         encode_source(source, seed + family)
         ancestry[source.name] = family
@@ -152,7 +152,7 @@ def scan(exe, media, dest, required, ancestry, jobs):
     report = json.loads(dest.read_text(encoding="utf-8"))
     row = evaluate(report, required, ancestry)
     row["wall_seconds"] = time.monotonic() - start
-    return row, report["matches"]
+    return row, report["matches"], report["local"]["matches"]
 
 
 def main():
@@ -162,28 +162,55 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--distractors", type=int, default=8)
+    parser.add_argument("--families", type=int, default=2)
+    parser.add_argument("--repeat-jobs", type=int,
+                        help="rerun with this worker count and require identical local evidence")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--strict", action="store_true",
                         help="fail on missing intended relationships or negative alerts")
     args = parser.parse_args()
-    if args.seed < 0 or not 0 <= args.distractors <= 128 or args.jobs < 1:
-        parser.error("invalid seed, distractor count or job count")
+    if (args.seed < 0 or not 0 <= args.distractors <= 128
+            or not 1 <= args.families <= 16 or args.jobs < 1
+            or (args.repeat_jobs is not None and args.repeat_jobs < 1)):
+        parser.error("invalid seed, distractor count, family count or job count")
     if args.output.exists():
         parser.error("output already exists")
     with tempfile.TemporaryDirectory(prefix="uncopy-local-stress-") as directory:
         root = Path(directory)
-        media, required, ancestry = fixtures(root, args.seed, args.distractors)
+        media, required, ancestry = fixtures(root, args.seed, args.distractors, args.families)
         output = {"schema_version": 1, "seed": args.seed, "jobs": args.jobs,
-                  "distractors": args.distractors,
+                  "distractors": args.distractors, "families": args.families,
                   "note": "Synthetic mixed-library retrieval; not natural footage accuracy."}
-        output["candidate"], ordinary = scan(args.uncopy.resolve(), media,
-                                             root / "candidate.json", required,
-                                             ancestry, args.jobs)
+        output["candidate"], ordinary, local = scan(
+            args.uncopy.resolve(), media, root / "candidate.json", required,
+            ancestry, args.jobs)
         if args.baseline is not None:
-            output["baseline"], before = scan(args.baseline.resolve(), media,
-                                              root / "baseline.json", required,
-                                              ancestry, args.jobs)
+            output["baseline"], before, before_local = scan(
+                args.baseline.resolve(), media, root / "baseline.json", required,
+                ancestry, args.jobs)
             output["ordinary_evidence_equal"] = before == ordinary
+            output["local_evidence_equal"] = before_local == local
+            old = output["baseline"]
+            new = output["candidate"]
+            output["new_missed_pairs"] = sorted(
+                set(map(tuple, new["missed_pairs"])) - set(map(tuple, old["missed_pairs"])))
+            output["new_negative_pairs"] = sorted(
+                set(map(tuple, new["flagged_negative_pairs"]))
+                - set(map(tuple, old["flagged_negative_pairs"])))
+            counters = ("posting_visits", "generated_bins", "supported_fits",
+                        "screened_fits", "verified_fits", "suppressed_lookups",
+                        "suppressed_votes", "suppressed_fits", "elapsed_seconds")
+            output["diagnostic_delta"] = {
+                k: new["local_diagnostics"][k] - old["local_diagnostics"][k]
+                for k in counters if k in new["local_diagnostics"] and k in old["local_diagnostics"]
+            }
+        if args.repeat_jobs is not None:
+            output["repeat"], repeat_ordinary, repeat_local = scan(
+                args.uncopy.resolve(), media, root / "repeat.json", required,
+                ancestry, args.repeat_jobs)
+            output["repeat_jobs"] = args.repeat_jobs
+            output["worker_evidence_equal"] = (ordinary == repeat_ordinary
+                                               and local == repeat_local)
     with args.output.open("x", encoding="utf-8") as file:
         json.dump(output, file, indent=2, allow_nan=False)
         file.write("\n")
@@ -193,8 +220,13 @@ def main():
                                          "local_diagnostics", "wall_seconds")}, indent=2))
     if row["local_diagnostics"]["skipped_budget"]:
         return 1
-    if output.get("ordinary_evidence_equal") is False:
+    if (output.get("ordinary_evidence_equal") is False
+            or output.get("worker_evidence_equal") is False):
         return 1
+    if args.baseline is not None:
+        print(json.dumps({k: output[k] for k in (
+            "ordinary_evidence_equal", "local_evidence_equal", "new_missed_pairs",
+            "new_negative_pairs", "diagnostic_delta")}, indent=2))
     return int(args.strict and bool(row["missed_pairs"] or row["flagged_negative_pairs"]))
 
 
