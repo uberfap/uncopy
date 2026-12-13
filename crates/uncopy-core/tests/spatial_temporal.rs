@@ -525,9 +525,7 @@ fn native_pts_probe_preserves_fractional_seek_and_sparse_frames() {
 
 #[test]
 fn refine_native_identity_preserves_initial_gap_and_rejects_wrong_offset() {
-    use uncopy_core::spatial_features::timestamps::{
-        TimestampedFrame, refine_native_identity,
-    };
+    use uncopy_core::spatial_features::timestamps::{TimestampedFrame, refine_native_identity};
 
     let frame = |pts, seed| TimestampedFrame {
         pts,
@@ -545,12 +543,18 @@ fn refine_native_identity_preserves_initial_gap_and_rejects_wrong_offset() {
         target.push(frame(q.pts + 549_022, 1000 + i as u32 * 99));
         target.push(frame(q.pts + 549_022 + 33, 10000 + i as u32));
     }
-    let result = refine_native_identity(&query, &target, 549.0).unwrap().unwrap();
+    let result = refine_native_identity(&query, &target, 549.0)
+        .unwrap()
+        .unwrap();
     assert!((result.offset_seconds - 549.022).abs() < 1e-8);
     assert_eq!(result.supporting_queries, 8);
     assert_eq!(result.exact_pairs, 8);
     assert!(result.sequence.accepted);
-    assert!(refine_native_identity(&query, &target, 548.0).unwrap().is_none());
+    assert!(
+        refine_native_identity(&query, &target, 548.0)
+            .unwrap()
+            .is_none()
+    );
     let mut ambiguous = target.clone();
     for q in &query {
         ambiguous.push(TimestampedFrame {
@@ -561,5 +565,9 @@ fn refine_native_identity_preserves_initial_gap_and_rejects_wrong_offset() {
         });
     }
     ambiguous.sort_by_key(|f| f.pts);
-    assert!(refine_native_identity(&query, &ambiguous, 549.0).unwrap().is_none());
+    assert!(
+        refine_native_identity(&query, &ambiguous, 549.0)
+            .unwrap()
+            .is_none()
+    );
 }

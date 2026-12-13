@@ -294,3 +294,20 @@ or nonmonotonic PTS, or unexpected metadata counts are errors. No changes
 to strict or multilag discovery, persistent caches or production decoding.
 Generated controls include fractional seeks at 30 fps and sparse 2 fps
 input, which must not synthesize duplicate frames.
+
+### Bounded native identity refinement
+
+Run `spatial_pts_refine QUERY TARGET QUERY_START APPROX_OFFSET QUERY_COUNT TARGET_NATIVE_COUNT SIZE`
+to refine an already known approximate normal-rate identity alignment.
+The query uses native samples; the dense target seek is based on the first
+actual query PTS rather than the requested origin. Exact low-resolution
+rasters vote for a unique offset within ±125 ms (1 ms bins, five supporting
+query samples minimum). The chosen offset then pairs each query sample
+to the nearest target PTS, without target reuse or reordering, with at
+most 50 ms residual. Strict motion verification is reported separately.
+A result is not proof of byte-identical source footage, and no unique
+offset is inconclusive. The dense target must cover the entire local
+query span (up to 256 frames); reduce query count if high frame rate
+makes the target window too short. No production matching or caching
+changes. A generated initial-gap fixture tests offset recovery and
+rejection of wrong or ambiguous offsets.

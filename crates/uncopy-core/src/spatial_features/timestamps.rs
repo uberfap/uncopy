@@ -199,7 +199,6 @@ fn decode_native(
     parse_timestamps(&output.stderr, frames)
 }
 
-
 /// Local identity refinement only. Exact equality refers to the decoded
 /// low-resolution grayscale rasters, not the original compressed media.
 #[derive(Clone, Debug, PartialEq)]
@@ -218,10 +217,7 @@ fn same_raster(a: &SpatialFrame, b: &SpatialFrame) -> bool {
 
 fn valid_times(frames: &[TimestampedFrame]) -> bool {
     frames.iter().all(|f| {
-        f.time_base_num > 0
-            && f.time_base_den > 0
-            && f.seconds().is_finite()
-            && f.seconds() >= 0.0
+        f.time_base_num > 0 && f.time_base_den > 0 && f.seconds().is_finite() && f.seconds() >= 0.0
     }) && frames.windows(2).all(|w| w[0].seconds() < w[1].seconds())
 }
 
@@ -254,7 +250,9 @@ pub fn refine_native_identity(
             let offset = t.seconds() - q.seconds();
             let delta = offset - approximate_offset;
             if delta.abs() <= 0.125 && same_raster(&q.frame, &t.frame) {
-                per_query.entry((delta * 1000.0).round() as i64).or_insert(offset);
+                per_query
+                    .entry((delta * 1000.0).round() as i64)
+                    .or_insert(offset);
             }
         }
         for (bin, offset) in per_query {
@@ -266,7 +264,11 @@ pub fn refine_native_identity(
     let Some((_, best)) = ranked.first() else {
         return Ok(None);
     };
-    if best.len() < 5 || ranked.get(1).is_some_and(|(_, next)| next.len() == best.len()) {
+    if best.len() < 5
+        || ranked
+            .get(1)
+            .is_some_and(|(_, next)| next.len() == best.len())
+    {
         return Ok(None);
     }
     let mut offsets = best.clone();
