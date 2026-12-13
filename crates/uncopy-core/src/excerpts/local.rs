@@ -6,6 +6,7 @@ const HZ: u32 = STANDARD_HZ;
 // Bound each target index rather than the aggregate media library.
 const MAX_SAMPLES: usize = 32_000;
 const MAX_SHARDS: usize = 64;
+const PREFERRED_SHARD_FILES: usize = 16;
 const MAX_BINS: usize = 32_768;
 const RARE_BUCKET_POSTS: usize = 16;
 const RARE_BUCKET_DOCUMENTS: usize = 4;
@@ -30,6 +31,8 @@ pub struct LocalReport {
     pub target_shards: usize,
     pub sampled_frames: usize,
     pub max_shard_samples: usize,
+    pub max_shard_files: usize,
+    pub document_partition_relaxed: bool,
     pub query_frames: usize,
     pub posting_visits: usize,
     pub generated_bins: usize,
@@ -711,7 +714,11 @@ fn sampled_count(clip: &Clip, hz: u32) -> usize {
         .count()
 }
 
-fn target_shards(counts: &[usize], limit: usize) -> Option<Vec<std::ops::Range<usize>>> {
+fn partition_shards(
+    counts: &[usize],
+    limit: usize,
+    file_limit: usize,
+) -> Option<Vec<std::ops::Range<usize>>> {
     let mut result = Vec::new();
     let mut start = 0;
     let mut size = 0;
@@ -719,7 +726,7 @@ fn target_shards(counts: &[usize], limit: usize) -> Option<Vec<std::ops::Range<u
         if count > limit {
             return None;
         }
-        if size + count > limit {
+        if size + count > limit || i - start >= file_limit {
             result.push(start..i);
             start = i;
             size = 0;
@@ -730,6 +737,14 @@ fn target_shards(counts: &[usize], limit: usize) -> Option<Vec<std::ops::Range<u
         result.push(start..counts.len());
     }
     (result.len() <= MAX_SHARDS).then_some(result)
+}
+
+// Prefer document isolation even when short clips fit in one sample shard.
+// Fall back to the original sample partition if the additional split would
+// exhaust the shard budget; never omit a file merely to enforce this cap.
+fn target_shards(counts: &[usize], limit: usize) -> Option<Vec<std::ops::Range<usize>>> {
+    partition_shards(counts, limit, PREFERRED_SHARD_FILES)
+        .or_else(|| partition_shards(counts, limit, usize::MAX))
 }
 
 // Each pair belongs to the shard containing its earlier file. Later files
@@ -874,6 +889,8 @@ pub(super) fn search(
         for range in shards {
             let size = counts[range.clone()].iter().sum();
             report.max_shard_samples = report.max_shard_samples.max(size);
+            report.max_shard_files = report.max_shard_files.max(range.len());
+            report.document_partition_relaxed |= range.len() > PREFERRED_SHARD_FILES;
             search_shard(&full, range, hz, &stage, &mut report);
         }
         report.matches = coalesce(std::mem::take(&mut report.matches));
@@ -1204,6 +1221,18 @@ mod tests {
         assert!(target_shards(&[9, 1], 8).is_none());
         assert!(target_shards(&[8; MAX_SHARDS + 1], 8).is_none());
         assert!(target_shards(&[], 8).unwrap().is_empty());
+    }
+
+    #[test]
+    fn short_clip_libraries_prefer_document_isolation() {
+        let counts = [32; 50];
+        let shards = target_shards(&counts, MAX_SAMPLES).unwrap();
+        assert_eq!(shards, vec![0..16, 16..32, 32..48, 48..50]);
+        let counts = vec![1; MAX_SHARDS * PREFERRED_SHARD_FILES + 1];
+        assert_eq!(
+            target_shards(&counts, MAX_SAMPLES).unwrap(),
+            vec![0..counts.len()]
+        );
     }
 
     fn exact_inset_pair(seed: u32, source_path: &str, inset_path: &str) -> (Clip, Clip) {
