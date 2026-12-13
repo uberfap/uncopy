@@ -14,7 +14,15 @@ fingerprint caches remain unchanged.
   count, resolution and batch schedule; validate bounded records and checksums.
   Reject partial, changed-source and corrupt entries without replacing files.
   Expose cold/warm status and source hashing cost in the discovery example.
-  Native verification and candidate ranking remain unchanged. Validation pending.
+  Reuse overlapping ranges on a fixed grid with explicit seek boundaries.
+- Measure cold and warm cache stages on generated FFV1 fixtures and gate
+  exact raster, hybrid proposal and strict native report parity. Compare
+  ordinary CLI evidence against the immutable alpha.6 release.
+- Persist checksummed compact descriptor and centered luminance sketches.
+  Add experimental sharded retrieval with per-file and global budgets,
+  frequency suppression, repeat handling and worker determinism tests.
+  Shortlisted offsets require independent native verification. See the
+  [measurements and limitations](docs/spatial-library-roadmap.md).
 
 ## 0.6.0-alpha.6 — 2026-12-13
 

@@ -658,3 +658,35 @@ existing 30-second timeout. Strict verification, default batch limit,
 native decoder and production caches remain unchanged. The generated
 4 Hz fixture tests exact seam parity and rejection of over-budget or
 incomplete batches. No assumption of natural-media parity is made.
+
+## Generated spatial storage and shortlist benchmark (alpha.7)
+
+Run from the checkout with Python 3 and FFmpeg on PATH.
+
+```sh
+cargo build --release --locked -p uncopy-core --example spatial_cache_bench
+python3 tools/spatial_cache_bench.py target/release/examples/spatial_cache_bench > spatial-cache.csv
+```
+
+On Windows use `target/release/examples/spatial_cache_bench.exe`. The driver
+creates two deterministic FFV1 fixture families in temporary directories.
+CI includes the CSV in the Spatial research artifact. Check the exit status
+before using the file. A failed gate may leave partial output.
+
+Each seed and schedule has two rows. Cold and warm refer to the application's
+whole-window raster cache. Timing columns use microseconds. The direct decode
+and separate grid, compact page and index trials are measured once per case
+and repeated on both rows. Do not sum those repeated values. Grid and sketch
+sizes cover the target only. The overlapping requests are 0..64 and 52..136.
+The 256-sample batch already covers this entire short target on the first read.
+For smaller batches the second request decodes the remaining 72 samples.
+
+The timed pipeline includes cache access, raster equality checks, hybrid
+retrieval, native decoding, strict verification including an unrelated
+control, and comparison to the direct reports. Cache opening, generation,
+the direct reference and separate compact index trials are outside that timer.
+The compact trial compares one worker with fresh pages against three with
+the restored target, then checks the shortlisted outcomes with fresh native
+decodes. Peak postings include overflow markers and exclude allocation
+overhead. See [the spatial library notes](../docs/spatial-library-roadmap.md)
+for coverage and known limitations.
