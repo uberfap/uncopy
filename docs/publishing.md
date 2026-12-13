@@ -166,3 +166,17 @@ branches targeting 0.6.0-beta.1 (prospective version only). Publish beta
 only after the readiness gates in [beta-readiness.md](beta-readiness.md)
 are satisfied. Continue frequent focused commits and CI; a development
 checkpoint does not require a published crate version.
+
+## Alpha.9 release checkpoint — final alpha
+
+The [alpha.9 prerelease](https://github.com/uberfap/uncopy/releases/tag/v0.6.0-alpha.9)
+was published on 2026-12-13 at `f22ea9ba579471e66f27f65441a1d3b0c4d05590`.
+All nine [release jobs](https://github.com/uberfap/uncopy/actions/runs/49154075754)
+passed. Trusted Publishing completed for [core](https://github.com/uberfap/uncopy/actions/runs/49155480851)
+and then [CLI](https://github.com/uberfap/uncopy/actions/runs/49155491731).
+The [registry installation matrix](https://github.com/uberfap/uncopy/actions/runs/49155692000)
+downloaded both alpha.9 crates on Linux and Windows and passed the installed
+CLI version, help and exact-duplicate scan checks. Public installation
+examples now use the final alpha. Experimental geometric and full-sequence
+retrieval APIs are not production CLI defaults. Subsequent development is
+prospective 0.6.0-beta.1; see [beta readiness](beta-readiness.md).
