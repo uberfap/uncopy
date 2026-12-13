@@ -26,3 +26,12 @@ leaves the legacy review session intact. Import does not open source paths.
 Explicit source location now checks byte length and BLAKE3 before accepting
 a relocated file. Verification is point-in-time; playback and revalidation
 at use remain pending. No review or deletion action is exposed for unified reports yet.
+
+Unified visual candidates open the existing synchronized viewer after
+explicit source location and a fresh full digest check at opening.
+Playback uses original match direction, crop and transform, including
+swapped requested sides, with the existing side-by-side, wipe, overlay,
+blink, difference, linked zoom and high-resolution still controls. The
+viewer is torn down when changing candidate or sources. This is a
+point-in-time check, not continuous source integrity or a verified spatial
+similarity-model playback pipeline. Backend/UI execution remains a CI gate.

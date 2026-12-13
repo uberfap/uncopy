@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parsePairView } from "../src/pair-report.ts";
+import { parsePairView, bindPlayback } from "../src/pair-report.ts";
 
 function fixture() {
   const blank = {scope:"not_requested", duration_seconds:null, observed_seconds:0, ambiguous_seconds:0, unconfirmed_seconds:null, spans:[]};
@@ -10,7 +10,7 @@ function fixture() {
     format:"uncopy.pair-analysis",schema_version:1,paths_may_be_lossy:false,
     left:{path:"a",blake3:"0".repeat(64),size_bytes:12},right:{path:"b",blake3:"1".repeat(64),size_bytes:15},
     visual:{status:"incomplete",direct_records:[{index:0,swapped:true}],evidence:{matches:[
-      {left:"b",right:"a",left_interval:{start_seconds:5,end_seconds:7},right_interval:{start_seconds:1,end_seconds:3},rate:1,offset_seconds:-4,transform:"Rotate90Clockwise",spatial_match:"FullFrame",ambiguous:true}
+      {left:"b",right:"a",left_interval:{start_seconds:5,end_seconds:7,coverage:.2},right_interval:{start_seconds:1,end_seconds:3,coverage:.2},rate:1,offset_seconds:-4,transform:"Rotate90Clockwise",spatial_match:"FullFrame",ambiguous:true,relationship:"SharedMaterial",mean_rgb_error:2,sampling_hz:8,review:{score:1,pair_rank:1,higher_scored_overlap:false}}
     ]},review:{profile:"original_rank_partition_v1",coverage_uses_all_records:true,priority_indices:[0],competing_indices:[],unranked_indices:[]}},
     acoustic:{status:"not_requested"},exact:{status:"reported_profile"},spatial:{status:"not_requested"},
     track_inventory:{left:{status:"not_requested"},right:{status:"not_requested"}},
@@ -56,5 +56,20 @@ test("stream inventory and decoded audio findings remain separate", () => {
   assert.equal(view.tracks.left.streams[0].audio.status,"equal_samples");
   assert.equal(view.tracks.left.streams[1].metadata.status,"no_same_kind_stream_reported");
   f.decoded_audio_tracks.left[0].finding.counterparts[0].index=99;
+  assert.throws(()=>parsePairView(f), /Invalid pair report/);
+});
+
+test("playback binds located paths and preserves original crop and orientation", () => {
+  const f=fixture();
+  f.visual.evidence.matches[0].left_region={x:4,y:0,width:56,height:64};
+  const candidate=parsePairView(f).visual[0];
+  assert.equal(bindPlayback(candidate,{left:"located-a"}),null);
+  const match=bindPlayback(candidate,{left:"located-a",right:"located-b"});
+  assert.equal(match.left,"located-b");
+  assert.equal(match.right,"located-a");
+  assert.equal(match.offset_seconds,-4);
+  assert.equal(match.transform,"Rotate90Clockwise");
+  assert.deepEqual(match.left_region,{x:4,y:0,width:56,height:64});
+  f.visual.evidence.matches[0].left_region.width=65;
   assert.throws(()=>parsePairView(f), /Invalid pair report/);
 });

@@ -30,7 +30,11 @@ pub fn load(path: &Path) -> Result<Value, String> {
 
 /// Only called with a path explicitly chosen by the user. A returned path
 /// records verification at this instant, not an everlasting media lease.
-pub fn verify_source(path: &Path, expected_hash: &str, expected_bytes: u64) -> Result<String, String> {
+pub fn verify_source(
+    path: &Path,
+    expected_hash: &str,
+    expected_bytes: u64,
+) -> Result<String, String> {
     let digest = blake3::Hash::from_hex(expected_hash).map_err(|e| e.to_string())?;
     if !uncopy_review::frame::local_source(path) {
         return Err("Choose an available absolute local source file.".into());

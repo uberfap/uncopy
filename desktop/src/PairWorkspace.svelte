@@ -1,7 +1,9 @@
 <script lang="ts">
   import { ArrowLeft, FolderOpen, Sun, Moon, Film, Layers, Info, CheckCircle } from "@lucide/svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { nameOf, clock } from "./report";
+  import { nameOf, clock, type Match } from "./report";
+  import Frames from "./Frames.svelte";
+  import { bindPlayback } from "./pair-report";
   import type { PairView, PairCoverage, PairSide, VisualCandidate } from "./pair-report";
 
   let { view, dark, error, loading, onopen, onclose, ontheme }: {
@@ -11,8 +13,11 @@
   let located = $state<Partial<Record<PairSide,string>>>({});
   let locating = $state<PairSide | null>(null);
   let locateError = $state("");
+  let viewerMatch = $state.raw<Match>();
+  let checking = $state(false);
   async function locate(side: PairSide) {
-    if (locating !== null || loading) return;
+    if (locating !== null || loading || checking) return;
+    viewerMatch = undefined;
     locating = side;
     locateError = "";
     const expected = view[side];
@@ -33,6 +38,31 @@
   const pageSize = 50;
   let candidates = $derived(view.visual.filter(c => filter === "all" || c.priority === filter));
   let current = $derived(view.visual.find(c => c.index === selected));
+  async function startViewer() {
+    if (!current || !located.left || !located.right || checking || locating !== null || loading) return;
+    const candidate = current;
+    const paths = {left:located.left,right:located.right};
+    checking = true;
+    viewerMatch = undefined;
+    locateError = "";
+    try {
+      const confirmed = await Promise.allSettled((["left","right"] as const).map(side =>
+        invoke<string>("revalidate_pair_source", {
+          path:paths[side], expectedHash:view[side].blake3, expectedBytes:view[side].size_bytes
+        })
+      ));
+      if (confirmed[0].status !== "fulfilled" || confirmed[1].status !== "fulfilled") {
+        located = {};
+        throw Error("Source verification failed. Locate both source files again. " +
+          confirmed.map(result=>result.status==="rejected" ? String(result.reason) : "").join(" "));
+      }
+      viewerMatch = bindPlayback(candidate,{left:confirmed[0].value,right:confirmed[1].value}) ?? undefined;
+    } catch (e) {
+      locateError = String(e);
+    } finally {
+      checking = false;
+    }
+  }
   let pages = $derived(Math.max(1, Math.ceil(candidates.length / pageSize)));
   let visible = $derived(candidates.slice(page * pageSize, (page + 1) * pageSize));
   $effect(() => {
@@ -40,6 +70,7 @@
     const first = view.visual[0];
     selected = first?.index ?? null;
     located = {};
+    viewerMatch = undefined;
     locateError = "";
     filter = view.visual.some(c => c.priority === "priority") ? "priority" : "all";
     page = 0;
@@ -65,11 +96,11 @@
 
 <main class="pair-workspace">
   <header class="pair-toolbar">
-    <button onclick={onclose} disabled={loading || locating !== null}><ArrowLeft size={17}/> Library review</button>
+    <button onclick={onclose} disabled={loading || locating !== null || checking}><ArrowLeft size={17}/> Library review</button>
     <div class="spacer"></div>
     <span class="mode"><Layers size={15}/> Pair evidence</span>
     <div class="spacer"></div>
-    <button onclick={onopen} disabled={loading || locating !== null}><FolderOpen size={17}/> {loading ? "Opening…" : "Open pair"}</button>
+    <button onclick={onopen} disabled={loading || locating !== null || checking}><FolderOpen size={17}/> {loading ? "Opening…" : "Open pair"}</button>
     <button title="Toggle appearance" onclick={ontheme}>{#if dark}<Sun size={18}/>{:else}<Moon size={18}/>{/if}</button>
   </header>
   {#if error}<p role="alert">{error}</p>{/if}
@@ -89,7 +120,7 @@
             <small title={located[side] ?? source.path}>{located[side] ?? source.path}</small>
             {#if located[side]}<span class="verified"><CheckCircle size={13}/> Verified at selection</span>{/if}
           </div>
-          <div class="source-action"><span class="size">{bytes(source.size_bytes)}</span><button disabled={locating!==null || loading} onclick={() => locate(side)}>{locating===side ? "Verifying…" : located[side] ? "Relocate" : "Locate"}</button></div>
+          <div class="source-action"><span class="size">{bytes(source.size_bytes)}</span><button disabled={locating!==null || loading || checking} onclick={() => locate(side)}>{locating===side ? "Verifying…" : located[side] ? "Relocate" : "Locate"}</button></div>
         </section>
       {/each}
     </div>
@@ -135,11 +166,17 @@
           <div class="selection-times"><strong>{clock(current.left[0])} – {clock(current.left[1])}</strong><span>↔</span><strong>{clock(current.right[0])} – {clock(current.right[1])}</strong></div>
           <div class="subheading">{current.originalTransform} · {current.originalSpatialMatch} · {current.rate.toFixed(5)}× · {current.ambiguous ? "Ambiguous" : "Observed"}</div>
           {#if current.swapped}<small>Geometry shown in original report direction (right → left).</small>{/if}
+          <button class="primary" disabled={!located.left || !located.right || checking || locating!==null || loading} onclick={startViewer}>{checking ? "Revalidating sources…" : viewerMatch ? "Reload comparison" : "Compare synchronized media"}</button>
+          {#if !located.left || !located.right}<small>Locate both sources before opening playback.</small>{/if}
         </div>
+      {/if}
+      {#if viewerMatch}
+        <div class="viewer-heading"><small>Playback follows the original record direction. Source identities checked at opening; concurrent changes are not continuously checked.</small><button onclick={() => viewerMatch=undefined}>Close viewer</button></div>
+        {#key viewerMatch}<Frames match={viewerMatch}/>{/key}
       {/if}
       <div class="candidate-list">
         {#each visible as c (c.index)}
-          <button class="candidate" class:active={selected===c.index} aria-pressed={selected===c.index} onclick={() => selected=c.index}>
+          <button class="candidate" class:active={selected===c.index} aria-pressed={selected===c.index} disabled={checking} onclick={() => {viewerMatch=undefined;selected=c.index;}}>
             <span class="index">#{c.index}</span><span>{clock(c.left[0])} – {clock(c.left[1])}</span><span>↔</span><span>{clock(c.right[0])} – {clock(c.right[1])}</span><small>{c.originalTransform}</small>
           </button>
         {:else}<div class="no-extent">No alignments in this category.</div>{/each}
@@ -216,6 +253,8 @@
   .selection { background:var(--side); padding:14px; border-radius:11px; display:grid; gap:7px; }
   .selection-times { display:flex; flex-wrap:wrap; align-items:center; gap:12px; font-variant-numeric:tabular-nums; }
   .selection-times strong { font-size:18px; }
+  .viewer-heading { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .viewer-heading small { white-space:normal; }
   .candidate-list { display:flex; flex-direction:column; gap:3px; }
   .candidate { display:grid; grid-template-columns:65px minmax(0,1fr) 24px minmax(0,1fr) minmax(80px,.7fr); text-align:left; font-variant-numeric:tabular-nums; font-size:12px; gap:8px; }
   .index { color:var(--muted); }

@@ -112,6 +112,19 @@ async fn locate_pair_source(
 }
 
 #[tauri::command]
+async fn revalidate_pair_source(
+    path: String,
+    expected_hash: String,
+    expected_bytes: u64,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pair_import::verify_source(PathBuf::from(path).as_path(), &expected_hash, expected_bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn save_review_session(
     app: tauri::AppHandle,
     key: String,
@@ -304,6 +317,7 @@ fn main() {
             open_report,
             open_pair_report,
             locate_pair_source,
+            revalidate_pair_source,
             preview,
             stop_preview,
             still,

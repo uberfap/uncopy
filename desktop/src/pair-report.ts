@@ -1,5 +1,7 @@
 // First desktop consumer of the unified pair envelope. This module does
 // not open media or grant deletion authority. Keep legacy reviews separate.
+import type { Match, Region, Interval } from "./report";
+
 type Obj = Record<string, unknown>;
 export type PairScope = "not_requested" | "scope_unknown" | "incomplete" | "reported_profile";
 export type PairIdentity = { path: string; blake3: string; size_bytes: number };
@@ -21,6 +23,7 @@ export type VisualCandidate = {
   rate: number; offset: number;
   originalTransform: string; originalSpatialMatch: string;
   ambiguous: boolean;
+  playback: Omit<Match, "left" | "right">;
 };
 export type TrackFinding = {
   status: string;
@@ -243,6 +246,48 @@ function trackInventories(doc: Obj): { tracks: PairView["tracks"]; audioTrackSta
   return {tracks, audioTrackStatus};
 }
 
+function playbackRegion(value: unknown): Region | undefined {
+  if (value === undefined || value === null) return undefined;
+  const r = obj(value, "region");
+  const x = index(r.x, "region x"), y = index(r.y, "region y");
+  const width = index(r.width, "region width"), height = index(r.height, "region height");
+  if (!width || !height || x+width > 64 || y+height > 64) fail("region bounds");
+  return {x,y,width,height};
+}
+function playbackInterval(value: unknown): Interval {
+  const [start_seconds,end_seconds] = interval(value);
+  const coverage = number(obj(value,"interval").coverage,"interval coverage");
+  if (coverage < 0 || coverage > 1+1e-6) fail("interval coverage");
+  return {start_seconds,end_seconds,coverage};
+}
+function playbackRecord(record: Obj): VisualCandidate["playback"] {
+  const review = obj(record.review, "review");
+  const score = number(review.score, "review score");
+  const rate = number(record.rate, "rate");
+  const sampling_hz = index(record.sampling_hz, "sampling hz");
+  const error = number(record.mean_rgb_error, "RGB error");
+  if (rate <= 0 || sampling_hz === 0 || error < 0 || error > 255) fail("playback parameters");
+  return {
+    left_interval: playbackInterval(record.left_interval),
+    right_interval: playbackInterval(record.right_interval),
+    left_region: playbackRegion(record.left_region),
+    right_region: playbackRegion(record.right_region),
+    rate, offset_seconds:number(record.offset_seconds, "offset"),
+    relationship:text(record.relationship, "relationship"),
+    transform:allowed(record.transform, ["Identity","Rotate90Clockwise","Rotate180","Rotate270Clockwise","ReflectHorizontal","ReflectVertical","ReflectMainDiagonal","ReflectAntiDiagonal"], "transform"),
+    spatial_match:allowed(record.spatial_match, ["FullFrame","BlackBorder","Crop"], "spatial match"),
+    ambiguous:bool(record.ambiguous, "ambiguity"), mean_rgb_error:error, sampling_hz,
+    review:{score,pair_rank:index(review.pair_rank,"rank"),higher_scored_overlap:bool(review.higher_scored_overlap,"review overlap")}
+  };
+}
+
+// Preserve original transform and crop direction. Only explicitly located
+// paths may enter the media viewer.
+export function bindPlayback(candidate: VisualCandidate, located: Partial<Record<PairSide,string>>): Match | null {
+  if (!located.left || !located.right) return null;
+  return {...candidate.playback, left:candidate.swapped ? located.right : located.left, right:candidate.swapped ? located.left : located.right};
+}
+
 export function parsePairView(value: unknown): PairView {
   const doc = obj(value, "envelope");
   if (doc.format !== "uncopy.pair-analysis" || doc.schema_version !== 1 || doc.paths_may_be_lossy !== false) fail("format/version");
@@ -278,6 +323,7 @@ export function parsePairView(value: unknown): PairView {
       originalTransform:text(record.transform, "transform"),
       originalSpatialMatch:text(record.spatial_match, "spatial match"),
       ambiguous:bool(record.ambiguous, "ambiguity"),
+      playback:playbackRecord(record),
     };
   });
   const all = obj(doc.coverage, "coverage");
