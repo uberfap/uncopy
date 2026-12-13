@@ -18,7 +18,7 @@ pub fn load(path: &Path) -> Result<(Value, String), String> {
     if bytes.len() as u64 > MAX_REPORT_BYTES {
         return Err("Pair report exceeds the 64 MiB limit.".into());
     }
-    let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let value: Value = crate::strict_json::parse(&bytes)?;
     if value["format"] != "uncopy.pair-analysis"
         || value["schema_version"].as_u64() != Some(1)
         || value["paths_may_be_lossy"].as_bool() != Some(false)

@@ -6,6 +6,7 @@ mod decoder;
 mod inspection;
 mod pair_import;
 mod sessions;
+mod strict_json;
 
 use serde::Serialize;
 use serde_json::Value;
