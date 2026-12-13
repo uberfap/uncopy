@@ -3,7 +3,7 @@
 use super::{
     SpatialFrame,
     comparison::{FrameMatch, PreparedFrame, compare_prepared},
-    retrieval::rank_starts,
+    retrieval::{rank_coarse_starts, rank_starts},
     temporal::{
         AlignedPair, MAX_ALIGNED_PAIRS, MotionLag, SequenceCheck, eligible_for_multilag,
         motion_lags_from_strict, verify_aligned_sequence,
@@ -287,6 +287,7 @@ pub struct ProposalSearch {
     pub anchor_comparisons: usize,
     pub suppressed_posting_keys: usize,
     pub eligible_proposals: usize,
+    pub coarse_added_offsets: usize,
     pub proposals: Vec<OffsetProposal>,
 }
 
@@ -301,6 +302,25 @@ pub fn propose_sampled_offsets(
     target: &[TimedFrame<'_>],
     per_page: usize,
     limit: usize,
+) -> io::Result<ProposalSearch> {
+    propose_sampled_offsets_with_profile(query, target, per_page, limit, OffsetRetrieval::Descriptor)
+}
+
+/// Separate opt-in retrieval profile. Hybrid preserves the descriptor
+/// selections and unions up to per_page additional coarse-ranked starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OffsetRetrieval {
+    #[default]
+    Descriptor,
+    Hybrid,
+}
+
+pub fn propose_sampled_offsets_with_profile(
+    query: &[TimedFrame<'_>],
+    target: &[TimedFrame<'_>],
+    per_page: usize,
+    limit: usize,
+    profile: OffsetRetrieval,
 ) -> io::Result<ProposalSearch> {
     if !(5..=MAX_ALIGNED_PAIRS).contains(&query.len())
         || target.len() > MAX_PAGED_TARGET_SAMPLES
@@ -320,9 +340,17 @@ pub fn propose_sampled_offsets(
         let ranked = rank_starts(&left, &right, &anchors, per_page);
         report.pages += 1;
         report.eligible_offsets += page.len() - query.len() + 1;
-        report.selected_offsets += ranked.starts.len();
         report.suppressed_posting_keys += ranked.suppressed_keys;
-        for start in ranked.starts {
+        let mut starts = ranked.starts;
+        if profile == OffsetRetrieval::Hybrid && per_page < page.len() - query.len() + 1 {
+            let old = starts.len();
+            starts.extend(rank_coarse_starts(query, page, [0, query.len() / 2, query.len() - 1]).into_iter().take(per_page));
+            starts.sort_unstable();
+            starts.dedup();
+            report.coarse_added_offsets += starts.len() - old;
+        }
+        report.selected_offsets += starts.len();
+        for start in starts {
             report.anchor_comparisons += anchors.len();
             let best = evaluate_offset(query, page, &left, &right, &anchors, start, begin + start)?;
             if let Some(hit) = best {
@@ -386,6 +414,8 @@ pub struct OffsetAudit {
     pub selected_by_index: bool,
     /// One-based page-local descriptor rank; None when ranking was bypassed.
     pub page_rank: Option<usize>,
+    pub coarse_rank: Option<usize>,
+    pub selected_by_profile: bool,
     pub proposal: Option<OffsetProposal>,
 }
 
@@ -397,6 +427,16 @@ pub fn audit_sampled_offsets(
     target: &[TimedFrame<'_>],
     per_page: usize,
     starts: &[usize],
+) -> io::Result<Vec<OffsetAudit>> {
+    audit_sampled_offsets_with_profile(query, target, per_page, starts, OffsetRetrieval::Descriptor)
+}
+
+pub fn audit_sampled_offsets_with_profile(
+    query: &[TimedFrame<'_>],
+    target: &[TimedFrame<'_>],
+    per_page: usize,
+    starts: &[usize],
+    profile: OffsetRetrieval,
 ) -> io::Result<Vec<OffsetAudit>> {
     if !(5..=MAX_ALIGNED_PAIRS).contains(&query.len())
         || target.len() > MAX_PAGED_TARGET_SAMPLES
@@ -426,10 +466,19 @@ pub fn audit_sampled_offsets(
         let page = &target[begin..end];
         let right: Vec<_> = page.iter().map(|s| PreparedFrame::new(s.frame)).collect();
         let ranked = rank_starts(&left, &right, &anchors, per_page);
+        let coarse = if profile == OffsetRetrieval::Hybrid && per_page < page.len() - query.len() + 1 {
+            rank_coarse_starts(query, page, [0, query.len() / 2, query.len() - 1])
+        } else {
+            Vec::new()
+        };
         for i in watched {
+            let coarse_rank = coarse.iter().position(|&start| start == i - begin).map(|r| r + 1);
+            let selected_by_index = ranked.starts.contains(&(i - begin));
             result.push(OffsetAudit {
                 target_start_index: i,
-                selected_by_index: ranked.starts.contains(&(i - begin)),
+                selected_by_index,
+                coarse_rank,
+                selected_by_profile: selected_by_index || coarse_rank.is_some_and(|rank| rank <= per_page),
                 page_rank: ranked.ranks.as_ref().map(|ranks| ranks[i - begin]),
                 proposal: evaluate_offset(query, page, &left, &right, &anchors, i - begin, i)?,
             });

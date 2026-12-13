@@ -3,7 +3,7 @@ use std::{path::Path, time::Instant};
 use uncopy_core::spatial_features::{
     MAX_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame, decode_spatial_batch,
     discovery::{
-        MAX_PAGED_TARGET_SAMPLES, TimedFrame, audit_sampled_offsets, propose_sampled_offsets,
+        MAX_PAGED_TARGET_SAMPLES, OffsetRetrieval, TimedFrame, audit_sampled_offsets_with_profile, propose_sampled_offsets_with_profile,
     },
     native_refinement::refine_native_auto,
     timestamps::{MAX_NATIVE_FRAMES, decode_dense_spatial_batch, decode_timestamped_spatial_batch},
@@ -38,10 +38,22 @@ fn timed(frames: &[SpatialFrame], origin: f64) -> Vec<TimedFrame<'_>> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let audit = args.len() == 12 && args[10] == "--audit";
-    if args.len() != 10 && !audit {
-        return Err("usage: spatial_discover_refine QUERY TARGET QUERY_START QUERY_COUNT TARGET_START TARGET_COUNT SIZE PER_PAGE PROPOSALS DENSE_COUNT [--audit EXPECTED_OFFSET]".into());
+    if args.len() < 10 {
+        return Err("usage: spatial_discover_refine QUERY TARGET QUERY_START QUERY_COUNT TARGET_START TARGET_COUNT SIZE PER_PAGE PROPOSALS DENSE_COUNT [--audit EXPECTED_OFFSET] [--hybrid]".into());
     }
+    let mut expected = None;
+    let mut profile = OffsetRetrieval::Descriptor;
+    let mut flags = args[10..].iter();
+    while let Some(flag) = flags.next() {
+        if flag == "--audit" && expected.is_none() {
+            expected = Some(flags.next().ok_or("missing audit offset")?.to_string_lossy().parse::<f64>()?);
+        } else if flag == "--hybrid" && profile == OffsetRetrieval::Descriptor {
+            profile = OffsetRetrieval::Hybrid;
+        } else {
+            return Err("unknown or duplicate discovery option".into());
+        }
+    }
+    let audit = expected.is_some();
     let query = Path::new(&args[0]);
     let target = Path::new(&args[1]);
     let qs: f64 = args[2].to_string_lossy().parse()?;
@@ -68,8 +80,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "size={size} query_start={qs} query_count={qc} target_start={ts} target_count={tc} per_page={per_page} refinement_budget={limit} dense_count={dense}"
     );
-    let watched = if audit {
-        let expected: f64 = args[11].to_string_lossy().parse()?;
+    println!("retrieval_profile={profile:?}");
+    let watched = if let Some(expected) = expected {
         let center = (qs + expected - ts) * 4.0;
         if !center.is_finite() || center < 0.0 || center > (tc - qc) as f64 {
             return Err("audited offset outside search range".into());
@@ -89,9 +101,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let l = timed(&left, qs);
     let r = timed(&right, ts);
-    let mut proposals = propose_sampled_offsets(&l, &r, per_page, if audit { 256 } else { limit })?;
+    let mut proposals = propose_sampled_offsets_with_profile(&l, &r, per_page, if audit { 256 } else { limit }, profile)?;
     println!(
-        "retrieval_seconds={:.6} pages={} eligible={} selected={} anchors={} suppressed_keys={} eligible_proposals={} retained={}",
+        "retrieval_seconds={:.6} pages={} eligible={} selected={} anchors={} suppressed_keys={} eligible_proposals={} retained={} coarse_added={}",
         started.elapsed().as_secs_f64(),
         proposals.pages,
         proposals.eligible_offsets,
@@ -99,21 +111,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         proposals.anchor_comparisons,
         proposals.suppressed_posting_keys,
         proposals.eligible_proposals,
-        proposals.proposals.len().min(limit)
+        proposals.proposals.len().min(limit),
+        proposals.coarse_added_offsets
     );
     if audit {
-        for item in audit_sampled_offsets(&l, &r, per_page, &watched)? {
+        for item in audit_sampled_offsets_with_profile(&l, &r, per_page, &watched, profile)? {
             let rank = proposals
                 .proposals
                 .iter()
                 .position(|p| p.target_start_index == item.target_start_index)
                 .map(|i| i + 1);
             println!(
-                "audit_start={} scheduled_offset={:.6} index_selected={} page_rank={:?} spatial_proposal={} global_rank={rank:?} shortlisted={}",
+                "audit_start={} scheduled_offset={:.6} index_selected={} page_rank={:?} coarse_rank={:?} profile_selected={} spatial_proposal={} global_rank={rank:?} shortlisted={}",
                 item.target_start_index,
                 ts + item.target_start_index as f64 * 0.25 - qs,
                 item.selected_by_index,
                 item.page_rank,
+                item.coarse_rank,
+                item.selected_by_profile,
                 item.proposal.is_some(),
                 rank.is_some_and(|r| r <= limit)
             );
