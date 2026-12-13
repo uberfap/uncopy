@@ -918,3 +918,18 @@ are supplied. See the [evaluation tools guide](../tools/README.md).
 See [coverage and research roadmap](visual-roadmap.md) for current
 transformation limitations, the generated coverage matrix and priorities
 for photometric, geometric, composite, temporal and multimodal matching.
+
+### Normalized-luminance discovery (experimental)
+
+`uncopy find-excerpts --photometric-search --json-report evidence.json ./Videos`
+adds an independent search using per-frame standardized luminance. It retains
+the existing spatial and temporal variation requirements and a stricter
+normalized error limit. Low-luminance-contrast frames are excluded. It reuses
+decoded thumbnails and existing caches; at most 250,000 thumbnail samples
+are copied for this experiment, otherwise the pass is explicitly skipped.
+The additive JSON `photometric` object records normalized error separately
+from original RGB error. Ordinary matches, coverage, timeline reconstruction
+and detail-report indexing are unchanged; current reviewers do not yet
+display the independent collection. A match does not establish color,
+contrast or detail equality, and the experiment does not jointly search
+arbitrary crops or speed changes.

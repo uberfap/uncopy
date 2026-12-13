@@ -281,3 +281,7 @@ within 0.5 s, including the sign of the expected rate. Only basic identity
 and the independent negative are gates; more complex transformations are
 observational. Reports contain generated case IDs and counts, not source paths.
 CI uploads the matrix. See [visual research roadmap](../docs/visual-roadmap.md).
+
+The visual matrix also runs the independent normalized-luminance profile
+and records its aligned candidates separately from ordinary RGB matches.
+The negative gate includes both collections.

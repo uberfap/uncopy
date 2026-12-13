@@ -33,6 +33,7 @@ VARIANTS = (
 )
 PROFILES = {
     "dense": ["--sampling", "dense"],
+    "photometric": ["--sampling", "dense", "--photometric-search"],
     "extended": ["--sampling", "dense", "--crop-search", "--overlay-search", "--rate-search"],
 }
 
@@ -69,11 +70,19 @@ def check_pair(report, rate, offset, duration):
     source, target = paths["a.mp4"], paths["b.mp4"]
     _, truth = alignment(source, target, (0.0, DURATION), (0.0, duration), rate, offset)
     hits = 0
+    photo = report.get("photometric", {})
+    photo_hits = 0
+    for item in photo.get("matches", []):
+        key, (candidate, _) = predicted(item)
+        if key == tuple(sorted((source, target))) and compatible(candidate, truth, 0.5, 0.5):
+            photo_hits += 1
     for item in report["matches"]:
         key, (candidate, _) = predicted(item)
         if key == tuple(sorted((source, target))) and compatible(candidate, truth, 0.5, 0.5):
             hits += 1
-    return {"detected": hits > 0, "aligned_candidates": hits,
+    return {"detected": hits + photo_hits > 0, "aligned_candidates": hits,
+            "photometric_aligned_candidates": photo_hits,
+            "photometric_candidates": len(photo.get("matches", [])),
             "total_candidates": len(report["matches"]),
             "suppressed_lookups": report["suppressed_lookups"],
             "suppressed_rate_groups": report["suppressed_rate_groups"]}
@@ -110,7 +119,8 @@ def main():
                 report = json.loads(dest.read_text(encoding="utf-8"))
                 result = check_pair(report, rate, offset, duration)
                 if filters is None:
-                    result["negative_pair_flagged"] = result["total_candidates"] > 0
+                    result["negative_pair_flagged"] = (result["total_candidates"]
+                                                       + result["photometric_candidates"]) > 0
                     del result["detected"]
                     del result["aligned_candidates"]
                 profiles[profile] = result

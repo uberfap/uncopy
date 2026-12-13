@@ -19,6 +19,7 @@ mod descriptor;
 mod execution;
 mod matching;
 mod overlays;
+mod photometric;
 mod rates;
 mod review;
 mod simd;
@@ -31,6 +32,7 @@ pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, 
 use execution::{Stage, parallel_map};
 pub use matching::MatchingStats;
 pub use overlays::OverlayEvidence;
+pub use photometric::{PhotometricMatch, PhotometricReport};
 pub use review::AlignmentReview;
 use simd::distance;
 
@@ -236,6 +238,8 @@ pub struct ExcerptReport {
     pub sampling_hz: u32,
     pub metrics: ScanMetrics,
     pub matches: Vec<IntervalMatch>,
+    /// Independent normalized-luminance evidence, not ordinary RGB matches.
+    pub photometric: Option<PhotometricReport>,
     /// Container durations of complete decodes and explicitly recovered
     /// prefixes, including files with no matching intervals.
     pub video_durations: BTreeMap<PathBuf, f64>,
@@ -651,6 +655,22 @@ pub fn scan_excerpts_with_decoder(
     execution: ScanExecution<'_>,
     decoder: DecodeOptions,
 ) -> ExcerptReport {
+    scan_excerpts_with_photometric(
+        roots, options, cache_dir, validation, execution, decoder, false,
+    )
+}
+
+/// Optionally add an independent, bounded normalized-luminance search.
+/// Existing ordinary evidence and timeline/reviewer semantics are unchanged.
+pub fn scan_excerpts_with_photometric(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    options: ExcerptOptions,
+    cache_dir: Option<&Path>,
+    validation: CacheValidation,
+    execution: ScanExecution<'_>,
+    decoder: DecodeOptions,
+    photometric_search: bool,
+) -> ExcerptReport {
     let started = std::time::Instant::now();
     let jobs = execution.jobs.clamp(1, 32);
     let discovery_stage = Stage::new("Discovery", 0, execution.progress);
@@ -915,6 +935,15 @@ pub fn scan_excerpts_with_decoder(
             crops::search(&crop_sources, &clips, hz, decoded_hz, &mut report, &stage);
             report.metrics.stages.push(stage.finish());
         }
+    }
+    if photometric_search {
+        report.photometric = Some(photometric::search(
+            &clips,
+            decoded_hz,
+            jobs,
+            execution.progress,
+            &mut report.metrics,
+        ));
     }
     let stage = Stage::new("Consolidate matches", 0, execution.progress);
     report.matches = coalesce(std::mem::take(&mut report.matches));

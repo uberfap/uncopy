@@ -45,6 +45,9 @@ enum Command {
         /// Control the target visual sampling rate across the scan.
         #[arg(long, value_enum, default_value = "adaptive")]
         sampling: SamplingArg,
+        /// Independently search normalized luminance (experimental).
+        #[arg(long)]
+        photometric_search: bool,
         /// Search moderate asymmetric crops (slower, experimental).
         #[arg(long)]
         crop_search: bool,
@@ -307,6 +310,7 @@ fn main() -> ExitCode {
         Command::FindExcerpts {
             paths,
             sampling,
+            photometric_search,
             crop_search,
             overlay_search,
             rate_search,
@@ -326,6 +330,7 @@ fn main() -> ExitCode {
             fast_cache,
             execution,
             output,
+            photometric_search,
         ),
         Command::CompareTimelines {
             paths,
@@ -676,6 +681,7 @@ fn find_excerpts(
     fast_cache: bool,
     execution: ExecutionArgs,
     output: OutputArgs,
+    photometric_search: bool,
 ) -> ExitCode {
     if let Err(error) = reporting::preflight_outputs([
         output.json_report.as_deref(),
@@ -695,13 +701,14 @@ fn find_excerpts(
     };
     let decoder = execution.decoder();
     let report = execution.run(|execution| {
-        uncopy_core::scan_excerpts_with_decoder(
+        uncopy_core::scan_excerpts_with_photometric(
             paths,
             options,
             cache_dir.as_deref(),
             validation,
             execution,
             decoder,
+            photometric_search,
         )
     });
     println!("Target visual sampling: {} Hz", report.sampling_hz);
@@ -711,7 +718,29 @@ fn find_excerpts(
         print_intervals(&report);
     }
     if report.matches.is_empty() {
-        println!("No visual intervals found.");
+        println!("No ordinary visual intervals found.");
+    }
+    if let Some(photo) = &report.photometric {
+        println!(
+            "{} independent photometric candidates; {} samples; budget skipped: {}; {} suppressed lookups",
+            photo.matches.len(), photo.samples, photo.skipped_budget, photo.suppressed_lookups
+        );
+        for p in &photo.matches {
+            let m = &p.alignment;
+            println!(
+                "  {:?} and {:?}: {:.3}-{:.3}s / {:.3}-{:.3}s; {:?}; normalized error {:.2}, original RGB error {:.2}",
+                m.left,
+                m.right,
+                m.left_interval.start_seconds,
+                m.left_interval.end_seconds,
+                m.right_interval.start_seconds,
+                m.right_interval.end_seconds,
+                m.transform,
+                m.mean_rgb_error,
+                p.original_mean_rgb_error
+            );
+        }
+        println!("Photometric evidence is separate from ordinary matches, coverage and detail export.");
     }
     let status = report_excerpt_diagnostics(&report);
     let report_digest = if let Some(path) = output.json_report {

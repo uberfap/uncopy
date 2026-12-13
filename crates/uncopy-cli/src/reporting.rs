@@ -399,7 +399,51 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
         }
         write!(out, "]}}")?;
     }
-    writeln!(out, "],\"review_groups\":[")?;
+    write!(out, "]")?;
+    if let Some(photo) = &report.photometric {
+        write!(
+            out,
+            ",\"photometric\":{{\"profile\":\"normalized_luminance_v1\",\"samples\":{},\"normalized_bytes\":{},\"skipped_budget\":{},\"suppressed_lookups\":{},\"elapsed_seconds\":{},\"matches\":[",
+            photo.samples,
+            photo.normalized_bytes,
+            photo.skipped_budget,
+            photo.suppressed_lookups,
+            number(photo.elapsed.as_secs_f64())
+        )?;
+        for (i, p) in photo.matches.iter().enumerate() {
+            if i > 0 {
+                write!(out, ",")?;
+            }
+            let m = &p.alignment;
+            write!(
+                out,
+                "{{\"left\":{},\"right\":{},\"transform\":{},\"spatial_match\":{},\"sampling_hz\":{},\"rate\":{},\"offset_seconds\":{},\"left_interval\":{},\"right_interval\":{},\"left_region\":{},\"right_region\":{},\"normalized_mean_error\":{},\"original_mean_rgb_error\":{},\"review\":{{\"score\":{}}},\"aligned_positions\":[",
+                json_path(&m.left),
+                json_path(&m.right),
+                quoted(&format!("{:?}", m.transform)),
+                quoted(&format!("{:?}", m.spatial_match)),
+                m.sampling_hz,
+                number(m.temporal.rate),
+                number(m.temporal.offset_seconds),
+                interval(m.left_interval),
+                interval(m.right_interval),
+                region(m.left_region),
+                region(m.right_region),
+                number(m.mean_rgb_error),
+                number(p.original_mean_rgb_error),
+                number(m.review.score)
+            )?;
+            for (j, &(a, b)) in m.aligned_positions.iter().enumerate() {
+                if j > 0 {
+                    write!(out, ",")?;
+                }
+                write!(out, "[{},{}]", number(a), number(b))?;
+            }
+            write!(out, "]}}")?;
+        }
+        write!(out, "]}}")?;
+    }
+    writeln!(out, ",\"review_groups\":[")?;
     let mut first_group = true;
     for indices in groups::pairs(report).into_values() {
         for group in groups::for_pair(report, &indices) {
