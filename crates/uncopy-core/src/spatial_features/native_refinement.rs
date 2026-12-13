@@ -93,7 +93,14 @@ pub fn refine_native_auto(
 ) -> io::Result<AutoNativeReport> {
     let mut report = AutoNativeReport::default();
     // The identity refinement also validates the input contract.
-    consider(&mut report, query, target, approximate_offset, IDENTITY, None)?;
+    consider(
+        &mut report,
+        query,
+        target,
+        approximate_offset,
+        IDENTITY,
+        None,
+    )?;
 
     let mut proposals = Vec::new();
     for index in [query.len() / 2, 0, query.len() - 1] {
@@ -135,9 +142,10 @@ pub fn refine_native_auto(
     let mut tested = vec![IDENTITY];
     for anchor in proposals {
         let model = anchor.geometry.transform;
-        if tested.iter().any(|&old| {
-            similar_model(model, old, query[0].frame.width(), query[0].frame.height())
-        }) {
+        if tested
+            .iter()
+            .any(|&old| similar_model(model, old, query[0].frame.width(), query[0].frame.height()))
+        {
             report.similar_proposals_skipped += 1;
             continue;
         }

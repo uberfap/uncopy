@@ -62,7 +62,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             hit.refinement.max_time_error_seconds * 1000.0,
             hit.refinement.mean_pixel_correlation,
             hit.refinement.sequence.accepted,
-            hit.refinement.sequence.frames.iter().filter(|f| f.accepted).count(),
+            hit.refinement
+                .sequence
+                .frames
+                .iter()
+                .filter(|f| f.accepted)
+                .count(),
             count,
             hit.refinement.sequence.agreeing_transitions,
             hit.refinement.sequence.transitions.len(),

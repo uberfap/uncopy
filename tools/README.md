@@ -489,3 +489,25 @@ Use `--similarity 1 0 0 0` for unchanged geometry after re-encoding.
 Synthetic translated/brightness-adjusted changing rasters, frozen
 controls, wrong offset and incorrect geometry are covered by regression
 tests. No private media or paths are stored in the repository.
+
+### Automatic local geometry refinement
+
+A CRF 28 re-encoded natural-video excerpt passed fixed-identity native
+refinement: 20/20 frame checks, 19/19 motion checks, mean correlation
+0.999895796, maximum timing residual 1.667 ms. Five of 59 distinct
+assignments passed strict verification, so this is not unique alignment.
+
+Append `--auto` to `spatial_pts_refine` instead of supplying coefficients.
+It tests identity plus up to eight feature-derived similarities from
+three query anchors, with at most nine native target samples nearest each
+anchor's approximate time. Both descriptor profiles propose geometry;
+anchor pixel checks, correlation and inlier count guide proposal order.
+Models within 0.25 raster pixels at all four corners of an already
+tested model are skipped. These are heuristic budgets; counters report
+skipped proposals and compared versus eligible anchor pairs. All tested
+models use the unchanged strict native refinement. The winning model
+is ranked by mean pixel correlation and timing residual, not calibrated
+confidence, and different overlaps or multiple passing models can be
+ambiguous. No global offset search, rate changes, library integration or
+production decoder/cache changes. A generated translated/brightness
+positive and frozen/wrong-offset controls exercise automatic geometry.

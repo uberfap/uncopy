@@ -648,9 +648,15 @@ fn automatic_native_refinement_recovers_geometry_and_offset() {
         .collect();
     let mut target = Vec::new();
     for (i, q) in query.iter().enumerate() {
-        target.push(frame(q.pts + 549_022 - 33, shifted(&texture(9000 + i as u32))));
+        target.push(frame(
+            q.pts + 549_022 - 33,
+            shifted(&texture(9000 + i as u32)),
+        ));
         target.push(frame(q.pts + 549_022, shifted(&q.frame)));
-        target.push(frame(q.pts + 549_022 + 33, shifted(&texture(10000 + i as u32))));
+        target.push(frame(
+            q.pts + 549_022 + 33,
+            shifted(&texture(10000 + i as u32)),
+        ));
     }
     let report = refine_native_auto(&query, &target, 549.0).unwrap();
     let best = report.best.unwrap();
@@ -661,9 +667,25 @@ fn automatic_native_refinement_recovers_geometry_and_offset() {
     assert!((best.model.ty - MODEL.ty).abs() < 0.5);
     assert!(report.tested_models <= 9);
     assert!(report.compared_anchor_pairs <= 27);
-    assert!(refine_native_auto(&query, &target, 548.0).unwrap().best.is_none());
+    assert!(
+        refine_native_auto(&query, &target, 548.0)
+            .unwrap()
+            .best
+            .is_none()
+    );
 
-    let frozen_query: Vec<_> = query.iter().map(|q| frame(q.pts, query[0].frame.clone())).collect();
-    let frozen_target: Vec<_> = target.iter().map(|t| frame(t.pts, shifted(&query[0].frame))).collect();
-    assert!(refine_native_auto(&frozen_query, &frozen_target, 549.0).unwrap().best.is_none());
+    let frozen_query: Vec<_> = query
+        .iter()
+        .map(|q| frame(q.pts, query[0].frame.clone()))
+        .collect();
+    let frozen_target: Vec<_> = target
+        .iter()
+        .map(|t| frame(t.pts, shifted(&query[0].frame)))
+        .collect();
+    assert!(
+        refine_native_auto(&frozen_query, &frozen_target, 549.0)
+            .unwrap()
+            .best
+            .is_none()
+    );
 }
