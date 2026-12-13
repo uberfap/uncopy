@@ -194,7 +194,13 @@ fn decode_native(
         ]);
     let output = media_process::capture(&mut command, count * (long_edge * long_edge + 128))?;
     if !output.status.success() {
-        return Err(io::Error::other("timestamped spatial batch decode failed"));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let tail: Vec<_> = stderr.lines().rev().take(6).collect();
+        return Err(io::Error::other(format!(
+            "timestamped spatial batch decode failed ({}): {}",
+            output.status,
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        )));
     }
     let frames = parse_pgm_batch(&output.stdout, count, long_edge)?;
     parse_timestamps(&output.stderr, frames)
@@ -335,9 +341,14 @@ pub struct SimilarityRefinement {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SimilarityRefinementReport {
     pub distinct_alignments: usize,
+    /// Largest number of consecutive passing frame checks from the start.
+    pub max_passing_prefix: usize,
     pub pixel_passing_alignments: usize,
+    pub invalid_timing_alignments: usize,
     pub strict_passing_alignments: usize,
     pub best: Option<SimilarityRefinement>,
+    /// Diagnostic only: a pixel-passing but motion-rejected alignment.
+    pub best_rejected: Option<SimilarityRefinement>,
 }
 
 /// Bounded local 1 ms offset sweep within ±125 ms. Pair by nearest native
@@ -407,7 +418,7 @@ pub fn refine_native_similarity(
     let mut pixel_cache = BTreeMap::new();
     for (indices, (offset, max_error)) in assignments {
         let mut sum = 0.0;
-        let mut all_pass = true;
+        let mut passing_prefix = 0;
         for (i, &j) in indices.iter().enumerate() {
             let pixel = match pixel_cache.entry((i, j)) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -416,12 +427,13 @@ pub fn refine_native_similarity(
                 }
             };
             if !pixel.accepted {
-                all_pass = false;
                 break;
             }
+            passing_prefix += 1;
             sum += pixel.correlation.unwrap_or(0.0);
         }
-        if !all_pass {
+        report.max_passing_prefix = report.max_passing_prefix.max(passing_prefix);
+        if passing_prefix != query.len() {
             continue;
         }
         report.pixel_passing_alignments += 1;
@@ -443,13 +455,10 @@ pub fn refine_native_similarity(
         }) || pairs.last().unwrap().left_seconds - pairs[0].left_seconds < 1.0
             || pairs.last().unwrap().right_seconds - pairs[0].right_seconds < 1.0
         {
+            report.invalid_timing_alignments += 1;
             continue;
         }
         let sequence = verify_aligned_sequence(&pairs, model)?;
-        if !sequence.accepted {
-            continue;
-        }
-        report.strict_passing_alignments += 1;
         let candidate = SimilarityRefinement {
             offset_seconds: offset,
             paired_target_indices: indices,
@@ -457,6 +466,24 @@ pub fn refine_native_similarity(
             mean_pixel_correlation: sum / query.len() as f64,
             sequence,
         };
+        if !candidate.sequence.accepted {
+            let better = report.best_rejected.as_ref().is_none_or(|best| {
+                let quality = |c: &SimilarityRefinement| {
+                    (
+                        c.sequence.agreeing_transitions,
+                        std::cmp::Reverse(c.sequence.contradictory_transitions),
+                    )
+                };
+                quality(&candidate) > quality(best)
+                    || (quality(&candidate) == quality(best)
+                        && candidate.mean_pixel_correlation > best.mean_pixel_correlation)
+            });
+            if better {
+                report.best_rejected = Some(candidate);
+            }
+            continue;
+        }
+        report.strict_passing_alignments += 1;
         let better = report.best.as_ref().is_none_or(|best| {
             candidate.mean_pixel_correlation > best.mean_pixel_correlation
                 || (candidate.mean_pixel_correlation == best.mean_pixel_correlation

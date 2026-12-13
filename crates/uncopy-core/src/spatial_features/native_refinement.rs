@@ -2,7 +2,9 @@
 use super::{
     comparison::{FrameMatch, diagnose_frames},
     correspondence::Similarity,
-    timestamps::{SimilarityRefinement, TimestampedFrame, refine_native_similarity},
+    timestamps::{
+        SimilarityRefinement, SimilarityRefinementReport, TimestampedFrame, refine_native_similarity,
+    },
     verification::verify_similarity,
 };
 use std::io;
@@ -27,6 +29,12 @@ pub struct AutoNativeMatch {
     pub refinement: SimilarityRefinement,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelDiagnostic {
+    pub model: Similarity,
+    pub report: SimilarityRefinementReport,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AutoNativeReport {
     pub eligible_anchor_pairs: usize,
@@ -38,6 +46,7 @@ pub struct AutoNativeReport {
     pub strict_passing_models: usize,
     pub consensus_candidates: usize,
     pub polished_models: usize,
+    pub models: Vec<ModelDiagnostic>,
     pub best: Option<AutoNativeMatch>,
 }
 
@@ -61,7 +70,7 @@ fn consider(
 ) -> io::Result<()> {
     let result = refine_native_similarity(query, target, approximate_offset, model)?;
     report.tested_models += 1;
-    if let Some(refinement) = result.best {
+    if let Some(refinement) = result.best.clone() {
         report.strict_passing_models += 1;
         let candidate = AutoNativeMatch {
             model,
@@ -80,8 +89,12 @@ fn consider(
             report.best = Some(candidate);
         }
     }
+    report.models.push(ModelDiagnostic { model, report: result });
     Ok(())
 }
+
+type AnchorPairs = Vec<(usize, usize)>;
+type AnchorConsensus = (f64, AnchorPairs);
 
 // Proposal-only score: choose the best pixel-passing native frame at each
 // anchor. Independent choices are deliberately NOT used as sequence evidence.
@@ -91,7 +104,7 @@ fn anchor_consensus(
     target: &[TimestampedFrame],
     anchors: &[(usize, Vec<usize>)],
     model: Similarity,
-) -> io::Result<Option<(f64, Vec<(usize, usize)>)>> {
+) -> io::Result<Option<AnchorConsensus>> {
     let mut pairs = Vec::new();
     let mut sum = 0.0;
     for (i, candidates) in anchors {

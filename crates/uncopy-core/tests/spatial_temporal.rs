@@ -629,7 +629,11 @@ fn refine_native_similarity_recovers_translated_nonidentical_rasters() {
         .collect();
     let negative = refine_native_similarity(&frozen_query, &frozen_target, 549.0, MODEL).unwrap();
     assert!(negative.pixel_passing_alignments > 0);
+    assert_eq!(negative.max_passing_prefix, frozen_query.len());
     assert!(negative.best.is_none());
+    let rejected = negative.best_rejected.unwrap();
+    assert!(!rejected.sequence.accepted);
+    assert_eq!(rejected.sequence.agreeing_transitions, 0);
 }
 
 #[test]
@@ -666,6 +670,7 @@ fn automatic_native_refinement_recovers_geometry_and_offset() {
     assert!((best.model.tx - MODEL.tx).abs() < 0.5);
     assert!((best.model.ty - MODEL.ty).abs() < 0.5);
     assert!(report.tested_models <= 9);
+    assert_eq!(report.models.len(), report.tested_models);
     assert!(report.compared_anchor_pairs <= 27);
     assert!(
         refine_native_auto(&query, &target, 548.0)
