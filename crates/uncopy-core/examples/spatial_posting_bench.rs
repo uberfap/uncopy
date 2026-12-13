@@ -1,9 +1,10 @@
 //! Retrieval-only scale test; no media decoding or verification claims.
-use std::{io, path::Path, time::Instant};
+use std::{io, time::Instant};
 use uncopy_core::spatial_features::{
     SpatialFrame,
     library::{Limits, PostingCache, TargetPage, shortlist_fixed},
     sketches::SketchPage,
+    storage::{Namespace, inspect},
 };
 
 fn texture(mut seed: u32) -> SpatialFrame {
@@ -14,17 +15,6 @@ fn texture(mut seed: u32) -> SpatialFrame {
         })
         .collect();
     SpatialFrame::new(32, 32, pixels).unwrap()
-}
-
-fn disk_bytes(dir: &Path) -> io::Result<u64> {
-    let mut total = 0u64;
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        if entry.file_type()?.is_file() {
-            total = total.saturating_add(entry.metadata()?.len());
-        }
-    }
-    Ok(total)
 }
 
 fn main() -> io::Result<()> {
@@ -48,7 +38,7 @@ fn main() -> io::Result<()> {
         keys.push((u64::from(file), page.key()));
     }
     let prepare = started.elapsed();
-    let sketch_bytes = disk_bytes(&root.path().join("spatial-sketches-v1"))?;
+    let sketch_bytes = inspect(root.path())?[Namespace::Sketches as usize].record_bytes;
     println!(
         "files,query_samples,profile,eligible,supported,retained,known_retained,shards,posting_hits,posting_misses,prepare_us,index_us,vote_us,wall_us,sketch_bytes,posting_bytes"
     );
@@ -100,12 +90,8 @@ fn main() -> io::Result<()> {
                 .count();
             // Report retrieval recall rather than treating missing offsets as
             // verified negatives. The dedicated seam tests gate exact recovery.
-            let posting_dir = root.path().join("spatial-postings-v1");
-            let posting_bytes = if posting_dir.exists() {
-                disk_bytes(&posting_dir)?
-            } else {
-                0
-            };
+            let usage = inspect(root.path())?;
+            let posting_bytes = usage[Namespace::Postings as usize].record_bytes;
             println!(
                 "{files},{n},{profile},{},{},{},{known},{},{},{},{},{},{},{},{sketch_bytes},{posting_bytes}",
                 report.eligible_starts,

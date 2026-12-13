@@ -79,3 +79,16 @@ wrapper additionally measures peak RSS and wall time in a separate process
 for each library size. These inexpensive retrieval-only fixtures are not
 encoded or natural footage; known offsets are not independent native
 verification results. No speedup is assumed before measurement.
+
+### Read-only cache accounting
+
+`storage::inspect` counts logical bytes and record counts in the four
+versioned spatial namespaces. It checks canonical hex filenames, regular
+file types and matching magic/key headers. Unknown names, directories,
+links and malformed headers are counted separately; linked or redirected
+namespace directories are refused. This is header-level accounting, not
+full payload validation, allocated disk blocks, authentication, a quota or
+proof that a file may safely be deleted. Cache roots must still be private
+and trusted; concurrent mutation can invalidate a snapshot. No deletion,
+renaming, eviction or repair is performed. The scale benchmark uses these
+counts instead of assuming that every file in a cache directory is owned.

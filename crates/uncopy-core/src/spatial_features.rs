@@ -10,6 +10,7 @@ pub mod library_verification;
 pub mod native_refinement;
 mod retrieval;
 pub mod sketches;
+pub mod storage;
 pub mod temporal;
 pub mod timestamps;
 pub mod verification;
