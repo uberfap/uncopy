@@ -142,3 +142,17 @@ downloaded both alpha.7 crates on Linux and Windows and passed the installed
 CLI version, help and exact-duplicate scan checks. The published installation
 examples now use alpha.7. Experimental spatial storage and library retrieval
 remain Rust APIs and repository examples, not production CLI defaults.
+
+## Alpha.8 release checkpoint
+
+The [alpha.8 prerelease](https://github.com/uberfap/uncopy/releases/tag/v0.6.0-alpha.8)
+was published on 2026-12-13 at `d19dccca2b750a4739808c871a7b4d774851d83c`.
+All nine [release jobs](https://github.com/uberfap/uncopy/actions/runs/49147083353)
+passed. Trusted Publishing completed for [core](https://github.com/uberfap/uncopy/actions/runs/49150440047)
+and then [CLI](https://github.com/uberfap/uncopy/actions/runs/49150458121).
+The [registry installation matrix](https://github.com/uberfap/uncopy/actions/runs/49150644360)
+downloaded both alpha.8 crates on Linux and Windows and passed the installed
+CLI version, help and exact-duplicate scan checks. Public installation
+examples now use alpha.8. Persistent spatial inventory, compact-only
+preparation and bounded index reuse remain experimental Rust APIs and
+repository research examples, not production CLI defaults.
