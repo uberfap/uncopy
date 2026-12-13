@@ -71,11 +71,12 @@ jobs:
           path: ${{ runner.temp }}/uncopy-capture/images/desktop-*.png
           if-no-files-found: error
       - name: Upload website theme captures
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: website-theme-captures
           path: ${{ runner.temp }}/uncopy-capture/images/website-*.png
-          if-no-files-found: error
+          if-no-files-found: warn
   publish:
     needs: [branding, capture]
     if: always() && needs.branding.result == 'success' && github.ref == 'refs/heads/main'

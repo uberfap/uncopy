@@ -84,8 +84,7 @@ impl Preview {
                         egui::vec2(width, width * 9.0 / 16.0),
                         egui::Sense::hover(),
                     );
-                    ui.painter()
-                        .rect_filled(rect, 8.0, egui::Color32::BLACK);
+                    ui.painter().rect_filled(rect, 8.0, egui::Color32::BLACK);
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
