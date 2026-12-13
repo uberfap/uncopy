@@ -209,10 +209,67 @@ fn describe(frame: &SpatialFrame, x: usize, y: usize, radius: usize) -> Option<[
     Some(centered.map(|c| (f64::from(c) * 127.0 / norm).round() as i8))
 }
 
+// Estimate a dominant directed gradient on a circular neighborhood and
+// resample a patch in that orientation. The descriptor is deliberately a
+// separate research profile; near-symmetric gradients can be unstable.
+fn describe_oriented(frame: &SpatialFrame, x: usize, y: usize, radius: usize) -> Option<[i8; 64]> {
+    let (mut gx, mut gy) = (0.0, 0.0);
+    let r = radius as isize;
+    for v in -r + 1..r {
+        for u in -r + 1..r {
+            let weight = r * r - u * u - v * v;
+            if weight <= 0 {
+                continue;
+            }
+            let i = (x as isize + u) as usize;
+            let j = (y as isize + v) as usize;
+            gx += weight as f64 * f64::from(frame.at(i + 1, j) - frame.at(i - 1, j));
+            gy += weight as f64 * f64::from(frame.at(i, j + 1) - frame.at(i, j - 1));
+        }
+    }
+    let norm = gx.hypot(gy);
+    if norm < 1.0 {
+        return None;
+    }
+    let (a, b) = (gx / norm, gy / norm);
+    let step = radius as f64 / 4.0;
+    let mut cells = [0.0; 64];
+    for (i, cell) in cells.iter_mut().enumerate() {
+        for dy in [-0.25, 0.25] {
+            for dx in [-0.25, 0.25] {
+                let u = ((i % 8) as f64 - 3.5 + dx) * step;
+                let v = ((i / 8) as f64 - 3.5 + dy) * step;
+                *cell += verification::bilinear(
+                    frame,
+                    x as f64 + a * u - b * v,
+                    y as f64 + b * u + a * v,
+                )?;
+            }
+        }
+    }
+    let mean = cells.iter().sum::<f64>() / 64.0;
+    let centered = cells.map(|c| c - mean);
+    let norm = centered.iter().map(|c| c * c).sum::<f64>().sqrt();
+    if norm < 1.0 {
+        return None;
+    }
+    Some(centered.map(|c| (c * 127.0 / norm).round() as i8))
+}
+
 /// Extract at most 192 features: 64 per patch scale, with deterministic
 /// spatial suppression and ordering. The bounded input needs no index or
 /// persistent cache. Very narrow rasters may legitimately yield no features.
 pub fn extract_spatial_features(frame: &SpatialFrame) -> Vec<SpatialFeature> {
+    extract(frame, false)
+}
+
+/// Experimental gradient-oriented descriptor profile. Keep the original
+/// upright extraction available; compare repeatability before adoption.
+pub fn extract_oriented_spatial_features(frame: &SpatialFrame) -> Vec<SpatialFeature> {
+    extract(frame, true)
+}
+
+fn extract(frame: &SpatialFrame, oriented: bool) -> Vec<SpatialFeature> {
     let mut result = Vec::new();
     for radius in RADII {
         if frame.width <= 2 * radius || frame.height <= 2 * radius {
@@ -236,7 +293,12 @@ pub fn extract_spatial_features(frame: &SpatialFrame) -> Vec<SpatialFeature> {
             {
                 continue;
             }
-            if let Some(descriptor) = describe(frame, x, y, radius) {
+            let descriptor = if oriented {
+                describe_oriented(frame, x, y, radius)
+            } else {
+                describe(frame, x, y, radius)
+            };
+            if let Some(descriptor) = descriptor {
                 selected.push((x, y));
                 result.push(SpatialFeature {
                     x: x as u16,
@@ -318,6 +380,32 @@ mod tests {
                 describe(&frame, 40, 30, radius),
                 describe(&shifted, 45, 33, radius)
             );
+        }
+    }
+
+    #[test]
+    fn oriented_descriptor_exact_quarter_turn() {
+        let source = pattern();
+        let mut pixels = vec![0; source.width() * source.height()];
+        for y in 0..source.height() {
+            for x in 0..source.width() {
+                pixels[x * source.height() + source.height() - 1 - y] =
+                    source.pixels()[y * source.width() + x];
+            }
+        }
+        let target = SpatialFrame::new(source.height(), source.width(), pixels).unwrap();
+        for radius in RADII {
+            let a = describe_oriented(&source, 40, 30, radius).unwrap();
+            let b = describe_oriented(&target, 33, 40, radius).unwrap();
+            let error: i32 = a
+                .iter()
+                .zip(b)
+                .map(|(&u, v)| {
+                    let d = i32::from(u) - i32::from(v);
+                    d * d
+                })
+                .sum();
+            assert!(error <= 4, "{radius}: {error}");
         }
     }
 
