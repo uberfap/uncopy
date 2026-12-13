@@ -404,3 +404,31 @@ and best motion-rejected alignment with transition correlations.
 FFmpeg failure reports include a bounded stderr tail and the decoder side.
 These diagnostics are not accepted evidence. Multi-resolution search
 increases the number of hypotheses and needs negative-control validation.
+
+### Bounded retrieval-to-native verification bridge
+
+The adaptive crop and combined-transform positives both passed (64 and
+128 px respectively), while both presumed negative windows returned no
+match at all three resolutions. The high-resolution crop had 18/19
+agreeing motion checks under near-correct geometry; its single veto
+remains unresolved. Rejection output now exposes contradictory transition
+indices and agreeing/informative tile counts. No thresholds changed.
+
+Use `spatial_discover_refine QUERY TARGET QUERY_START QUERY_COUNT TARGET_START TARGET_COUNT SIZE PER_PAGE PROPOSALS DENSE_COUNT`.
+The supplied target range is a search domain, not a known offset. Decode
+scheduled 4 Hz rasters in bounded batches, rank page-local descriptor
+postings, evaluate up to three geometries per selected start and keep
+proposals with at least half the frames passing spatial checks. Retain
+up to PROPOSALS (1–32 in the example) globally by frame count and mean
+passing correlation. These are proposals, not accepted matches.
+Decode the query native samples once and dense target samples per
+retained offset, then require unchanged automatic strict native
+verification at the same raster size. Report all retained starts,
+verified hypotheses and decode errors; multiple neighboring proposals
+may describe the same occurrence. No silent partial success on decode
+errors. Explicit bounded search (up to 8192 scheduled target samples);
+no persistent index, library integration, adaptive cross-resolution
+retrieval, rate changes, automatic EOF handling or guaranteed recall.
+Scheduled sample origins can differ from native PTS and the local
+±125 ms refinement radius can miss offsets. A generated regression
+exercises a scheduled motion failure rescued by native verification.
