@@ -6,7 +6,7 @@ const MAX_POSTING_FRAMES: usize = 64;
 const BANDS: usize = 4;
 const BITS: usize = 12;
 
-fn keys(frame: &PreparedFrame<'_>) -> BTreeSet<u32> {
+pub(super) fn keys(frame: &PreparedFrame<'_>) -> BTreeSet<u32> {
     let mut keys = BTreeSet::new();
     for (profile_index, profile) in [FrameProfile::Upright, FrameProfile::GradientOriented]
         .into_iter()
@@ -106,7 +106,12 @@ use super::{
 const GRID: usize = 8;
 type Sketch = [f64; GRID * GRID];
 
-fn sketch(frame: &SpatialFrame, width: usize, height: usize, model: Similarity) -> Option<Sketch> {
+pub(super) fn sketch(
+    frame: &SpatialFrame,
+    width: usize,
+    height: usize,
+    model: Similarity,
+) -> Option<Sketch> {
     let mut values = [0.0; GRID * GRID];
     for (i, value) in values.iter_mut().enumerate() {
         for dy in [0.25, 0.75] {
@@ -124,7 +129,7 @@ fn sketch(frame: &SpatialFrame, width: usize, height: usize, model: Similarity) 
     Some(values)
 }
 
-fn normalized(mut values: Sketch) -> Option<Sketch> {
+pub(super) fn normalized(mut values: Sketch) -> Option<Sketch> {
     let mean = values.iter().sum::<f64>() / values.len() as f64;
     for x in &mut values {
         *x -= mean;

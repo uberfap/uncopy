@@ -68,8 +68,8 @@ jobs:
         if: runner.os == 'Linux'
         uses: actions/checkout@v4
         with:
-          # Immutable commit behind v0.6.0-alpha.5.
-          ref: d623d4fe1dada2bbf3d4b0876b2cfc589e6b731d
+          # Immutable commit behind v0.6.0-alpha.6.
+          ref: 76d0887d1bdd643ba255618be88793da906448a5
           path: release-reference
           persist-credentials: false
       - name: Generated visual transformation coverage matrix

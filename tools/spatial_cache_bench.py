@@ -1,0 +1,77 @@
+"""Generate private temporary fixtures and stream validated cache measurements as CSV."""
+
+import argparse
+from pathlib import Path
+import random
+import subprocess
+import tempfile
+
+
+def texture(rng):
+    # Independent 4x4 blocks keep distributed motion at all three raster sizes.
+    rows = []
+    for _ in range(32):
+        row = bytes(pixel for _ in range(32) for pixel in [rng.randrange(32, 208)] * 4)
+        rows.append(row * 4)
+    return b"".join(rows)
+
+
+def encode(path, frames):
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo", "-pixel_format",
+         "gray", "-video_size", "128x128", "-framerate", "4", "-i", "pipe:0",
+         "-threads", "1", "-c:v", "ffv1", str(path)],
+        input=b"".join(frames), check=True, timeout=30,
+    )
+
+
+def check_library(example, root):
+    command = [str(example.resolve()), str(root / "library-cache"), "64", "12",
+               str(root / "query.mkv"), "0", "20",
+               str(root / "target.mkv"), "0", "136",
+               str(root / "control.mkv"), "0", "20"]
+    results = []
+    for warm in (False, True):
+        run = subprocess.run(command, check=True, stdout=subprocess.PIPE,
+                             text=True, timeout=120)
+        lines = run.stdout.splitlines()
+        expected = "sketch_hits=3 frames_decoded=0" if warm else "sketch_hits=0 frames_decoded=176"
+        if expected not in lines[0]:
+            raise RuntimeError(f"unexpected library cache counters: {lines[0]}")
+        verified = [line for line in lines if " Verified " in line]
+        if (len(verified) != 2 or any(not line.startswith("file=1 ") for line in verified)
+                or sorted(line.split()[1] for line in verified)
+                != ["target_s=23.250000", "target_s=6.750000"]):
+            raise RuntimeError("expected only the two brightness-adjusted occurrences")
+        results.append(lines[1:-1])  # Exclude timing-bearing summaries.
+    if results[0] != results[1]:
+        raise RuntimeError("cold/warm library candidate or native evidence changed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    parser.add_argument("--library-example", type=Path)
+    args = parser.parse_args()
+    for seed in (42, 173):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            rng = random.Random(seed)
+            query = [texture(rng) for _ in range(20)]
+            controls = random.Random(seed + 1000)
+            target = [texture(controls) for _ in range(152)]
+            encode(root / "control.mkv", target[:24])
+            for start in (27, 93):
+                target[start:start + len(query)] = [
+                    bytes(value + 12 for value in frame) for frame in query
+                ]
+            encode(root / "query.mkv", query)
+            encode(root / "target.mkv", target)
+            if args.library_example:
+                check_library(args.library_example, root)
+            subprocess.run([str(args.executable.resolve()), str(root), str(seed)],
+                           check=True, timeout=300)
+
+
+if __name__ == "__main__":
+    main()

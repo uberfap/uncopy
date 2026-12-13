@@ -242,7 +242,7 @@ fn inspect_source(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct ContentIdentity {
+pub(crate) struct ContentIdentity {
     hash: blake3::Hash,
     len: u64,
     modified: std::time::SystemTime,
@@ -250,11 +250,15 @@ pub(super) struct ContentIdentity {
 }
 
 impl ContentIdentity {
-    pub(super) fn hash_key(self) -> [u8; 32] {
+    pub(crate) fn hash_key(self) -> [u8; 32] {
         *self.hash.as_bytes()
     }
 
-    fn check(self, path: &Path) -> io::Result<()> {
+    pub(crate) fn byte_len(self) -> u64 {
+        self.len
+    }
+
+    pub(crate) fn check(self, path: &Path) -> io::Result<()> {
         let metadata = path.metadata()?;
         if metadata.len() != self.len
             || metadata.modified()? != self.modified
@@ -266,7 +270,7 @@ impl ContentIdentity {
     }
 }
 
-pub(super) fn content_identity(path: &Path) -> io::Result<ContentIdentity> {
+pub(crate) fn content_identity(path: &Path) -> io::Result<ContentIdentity> {
     let mut file = File::open(path)?;
     let before = file.metadata()?;
     let mut hash = blake3::Hasher::new();

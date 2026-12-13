@@ -4,6 +4,41 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.0-alpha.7 — Unreleased
+
+Experimental spatial library storage, sharded candidate retrieval and
+native verification. The production CLI, reviewer, ordinary matching and
+existing fingerprint formats remain unchanged.
+
+- Add an opt-in, independently versioned scheduled spatial raster cache.
+  Bind complete windows to source content, decoder version, sample origin,
+  count, resolution and batch schedule; validate bounded records and checksums.
+  Reject partial, changed-source and corrupt entries without replacing files.
+  Expose cold/warm status and source hashing cost in the discovery example.
+  Reuse overlapping ranges on a fixed grid with explicit seek boundaries.
+- Measure cold and warm cache stages on generated FFV1 fixtures and gate
+  exact raster, hybrid proposal and strict native report parity. Compare
+  ordinary CLI evidence against the immutable alpha.6 release.
+- Persist checksummed compact descriptor and centered luminance sketches.
+  Add experimental sharded retrieval with per-file and global budgets,
+  frequency suppression, repeat handling and worker determinism tests.
+  Shortlisted offsets require independent native verification. See the
+  [measurements and limitations](docs/spatial-library-roadmap.md).
+- Verify shortlisted library offsets on the native timestamp timeline.
+  Preserve exact filter PTS, similarity parameters and assignment counts.
+  Distinguish rejected offsets, incomplete alignment, failed attempts and
+  skipped work. Accept shorter dense windows only when the entire query
+  can still be verified. Preserve the existing strict thresholds.
+- Add a repository example for searching several explicitly selected video
+  windows. Revalidate source content before emitting results. The example
+  uses private local caches and produces diagnostic text.
+- On two generated FFV1 libraries of 32 files each, the two-offset file cap
+  retained five of seven occurrences. A four-offset cap and whole-query
+  ordering recovered all seven in twelve verification attempts per library.
+  Five other starts were rejected and 100 were skipped. These fixtures
+  do not measure natural-library recall. The five known combined-transform
+  misses in the older MPEG-4 cascade remain outside the required recoveries.
+
 ## 0.6.0-alpha.6 — 2026-12-13
 
 Experimental higher-resolution spatial correspondence and native timestamp

@@ -26,6 +26,7 @@ mod reverse;
 mod review;
 mod rotation;
 mod simd;
+pub(crate) use cache::content_identity;
 pub use cache::{CacheValidation, FingerprintCacheStats};
 use decoder::DecodeContext;
 pub use decoder::{DecodeOptions, HardwareAcceleration, PartialDecode};
