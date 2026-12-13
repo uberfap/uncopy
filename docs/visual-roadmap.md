@@ -9,11 +9,11 @@ foundation, not exhaustive transformation invariance.
 | --- | --- | --- |
 | Photometric | RGB, local detail and experimental luminance normalization | Chroma normalization, contrast/gamma changes, grayscale, channel shifts; retain original-pixel corroboration |
 | Geometric | Eight orthogonal transforms, stable black borders, bounded fixed crop with padding, experimental fixed center rotation and translated overlaps | Unequal-scale independent crops, off-center angles, perspective, moving crop and stabilization |
-| Composite edits | Localized overlay tolerance, joint crop/rate search and half-size insets | Joint crop/overlay/rate, split screen, arbitrary inset scales and moving regions |
+| Composite edits | Localized overlay tolerance, joint crop/rate search and fixed half/three-quarter insets | Joint crop/overlay/rate, split screen, continuous inset scales and moving regions |
 | Temporal | Constant positive rate 0.5–2x, disjoint edit intervals, experimental reverse playback | Piecewise time maps, variable rate, dropped/duplicated frames and freeze frames |
 | Sparse visual evidence | Dense/micro sampling and informative-frame gates | Static slides, very short clips, low-detail sequences; separate evidence type and stricter independent verification |
 | Source fidelity | Native detail, local motion and quality review | Content-loss maps, track inventory, subtitle and alternate-audio evidence |
-| Discovery at scale | Hierarchical postings, bounded lookups, caches | Rare local features, staged candidate retrieval, incremental indexes, measurable resource budgets |
+| Discovery at scale | Hierarchical postings, bounded lookups, caches, local target shards and frequency-aware shortlist | Rare-first candidate admission, persistent local features, incremental indexes and natural-library resource measurements |
 | Audiovisual | Separate evidence reports | Explicit stream-time origin mapping, cross-modal candidate proposal, independent verification |
 
 ## Proposed order
