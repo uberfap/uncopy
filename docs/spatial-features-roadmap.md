@@ -383,3 +383,24 @@ model counts; preserve the original feature proposal as provenance.
 A generated smooth-texture crop fixture tests improvement over perturbed
 geometry and strict local verification. This still assumes a similarity,
 not an affine or moving transform; raster aspect rounding can limit fit.
+
+### Adaptive resolution and failure diagnostics
+
+The same centered-crop natural-video sample passed strict local refinement
+at 64 px (20/20 frame, 19/19 motion checks) but failed at 96 and 128 px.
+This does not prove that affine geometry is needed or that low resolution
+is generally superior. The combined variant was an unreadable MP4
+(container metadata missing), so it is excluded from accuracy counts.
+
+Use `spatial_pts_refine ... SIZE --adaptive` to try the requested size
+and then lower supported sizes (128, 96, 64 in descending order).
+Stop at the first strict acceptance, label the accepted resolution and
+retain prior failed attempts. Each size is decoded independently; never
+mix raster geometry across sizes, silently accept decode errors or
+change strict thresholds. The existing `--auto` remains single-size.
+Failed automatic models now report eligible assignments, the largest
+passing pixel prefix, all-frame pixel pass counts, invalid timing counts,
+and best motion-rejected alignment with transition correlations.
+FFmpeg failure reports include a bounded stderr tail and the decoder side.
+These diagnostics are not accepted evidence. Multi-resolution search
+increases the number of hypotheses and needs negative-control validation.
