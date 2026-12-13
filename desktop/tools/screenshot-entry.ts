@@ -8,8 +8,9 @@ mockWindows("main");
 mockIPC(async (command, args) => {
   const started = performance.now();
   const result = await bridge(command, args);
-  if (command === "open_report") {
-    performance.measure("uncopy-test-open-report", { start: started, end: performance.now() });
+  if (command === "open_report" || command === "compress_library_report") {
+    const name = "uncopy-test-" + command.replaceAll("_", "-");
+    performance.measure(name, { start: started, end: performance.now() });
   }
   if (result.binary !== undefined) {
     return Uint8Array.from(atob(result.binary), (c) => c.charCodeAt(0)).buffer;

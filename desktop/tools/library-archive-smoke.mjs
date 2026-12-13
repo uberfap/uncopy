@@ -90,8 +90,13 @@ try {
   const heapBefore = await page.evaluate(()=>performance.memory?.usedJSHeapSize??null);
   const openButton = page.getByRole("button",{name:"Open report",exact:true});
   async function openGallery() {
+    const before = await page.evaluate(()=>performance.getEntriesByName("uncopy-test-open-report").length);
     await openButton.evaluate(el=>el.addEventListener("click",()=>performance.mark("archive-smoke-click"),{once:true,capture:true}));
     await openButton.click();
+    await page.waitForFunction(n=>performance.getEntriesByName("uncopy-test-open-report").length>n,before);
+    // The old gallery stays mounted during a reopen. Wait for the new
+    // bridge response AND the loading state to finish before measuring.
+    await openButton.waitFor();
     await page.getByRole("heading",{name:"Media library",exact:true}).waitFor();
     await page.locator("button.asset").first().waitFor();
     assert.equal(await page.locator("button.asset").count(),80);
@@ -130,13 +135,15 @@ try {
   await page.getByRole("button",{name:"Media library",exact:true}).click();
 
   const archiveButton = page.getByRole("button",{name:"Save compressed copy…",exact:true});
+  const beforeCancel = await page.evaluate(()=>performance.getEntriesByName("uncopy-test-compress-library-report").length);
   await archiveButton.click();
+  await page.waitForFunction(n=>performance.getEntriesByName("uncopy-test-compress-library-report").length>n,beforeCancel);
   await archiveButton.waitFor();
   assert.equal(archiveCalls,1);
   assert.ok(!(await status.textContent()).includes("Verified compressed copy saved"));
   mode = "save";
   await archiveButton.click();
-  await page.getByText(/Verified compressed copy saved/).waitFor();
+  await status.filter({hasText:"Verified compressed copy saved"}).waitFor();
   const before = sha256(await readFile(archive));
   assert.ok((await stat(archive)).size>0);
   await archiveButton.click();

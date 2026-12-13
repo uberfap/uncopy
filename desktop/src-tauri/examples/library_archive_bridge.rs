@@ -67,8 +67,9 @@ fn run() -> Result<(), String> {
         (Some("compress"), 4) => {
             let expected = args[3].to_str().ok_or("Invalid digest argument.")?;
             let started = Instant::now();
-            let size =
-                library_input::compress(Path::new(&args[1]), Path::new(&args[2]), expected)?;
+            let source = Path::new(&args[1]);
+            let destination = Path::new(&args[2]);
+            let size = library_input::compress(source, destination, expected)?;
             eprintln!(
                 "{}",
                 json!({"compress_ms": started.elapsed().as_secs_f64() * 1000.0})
@@ -94,7 +95,7 @@ fn run() -> Result<(), String> {
             let revision = sessions::save(Path::new(&args[1]), key, revision, data)?;
             println!("{revision}");
         }
-        _ => return Err("Usage: open REPORT SESSIONS | compress SOURCE DEST DIGEST | save SESSIONS KEY REVISION".into()),
+        _ => return Err("Invalid archive bridge command or argument count.".into()),
     }
     Ok(())
 }
