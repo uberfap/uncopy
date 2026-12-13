@@ -1,0 +1,20 @@
+# Beta.2 desktop preparation
+
+Beta.1 remains the engine release gate. This branch is stacked on the
+beta.1 evidence branch and must not be merged into it. No version bump or
+release until the beta.1 release is closed.
+
+The first desktop-only slice is a typed read-only pair view adapter with
+stable original evidence indices, directional timeline mapping, priority
+and competing groups, and explicit unknown or incomplete coverage.
+Original asymmetric transforms remain in their reported direction.
+
+Next slices: integrate bounded import in the Tauri backend, bind source
+identities before opening media, build a distinct pair workspace,
+synchronize high-quality playback and transforms, then add track and
+retention inspection and durable review decisions. Existing legacy
+library report sessions must continue to work. A pair view is not proof
+of match correctness or permission to delete either source.
+
+The initial adapter is not yet wired to the UI or a complete schema
+validator. Rust/Python contract checks remain authoritative for beta.1.
