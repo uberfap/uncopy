@@ -13,10 +13,12 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - run: cargo +stable test --release --locked -p uncopy-core --test spatial_correspondence
       - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix > spatial-matrix.csv
+      - run: cargo +stable test --release --locked -p uncopy-core --test spatial_verification
+      - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --oriented > spatial-oriented.csv
       - run: python3 tools/check_spatial_matrix.py spatial-matrix.csv
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: spatial-raster-matrix
-          path: spatial-matrix.csv
+          path: spatial-*.csv
           if-no-files-found: error

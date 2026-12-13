@@ -5,7 +5,8 @@ use std::time::Instant;
 use uncopy_core::spatial_features::{
     SPATIAL_FRAME_SIZES, SpatialFrame,
     correspondence::{DescriptorProfile, Similarity, correspond_profile, estimate_similarity},
-    extract_spatial_features,
+    extract_oriented_spatial_features, extract_spatial_features,
+    verification::verify_similarity,
 };
 
 fn texture(size: usize, seed: u32) -> SpatialFrame {
@@ -103,14 +104,30 @@ fn mapping_error(size: usize, expected: Similarity, actual: Similarity) -> f64 {
 }
 
 fn main() {
+    let oriented = std::env::args().any(|arg| arg == "--oriented");
+    let extract = if oriented {
+        extract_oriented_spatial_features
+    } else {
+        extract_spatial_features
+    };
+    let profiles = [
+        ("upright", DescriptorProfile::Upright),
+        ("quarter_turns", DescriptorProfile::QuarterTurns),
+    ];
+    let oriented_profiles = [("oriented", DescriptorProfile::Upright)];
+    let profiles = if oriented {
+        &oriented_profiles[..]
+    } else {
+        &profiles[..]
+    };
     println!(
-        "seed,size,case,profile,left_features,right_features,correspondences,inliers,scale,rotation_deg,max_grid_error_px,correct,extract_us,retrieve_us,geometry_us"
+        "seed,size,case,profile,left_features,right_features,correspondences,inliers,scale,rotation_deg,max_grid_error_px,correct,extract_us,retrieve_us,geometry_us,pixel_accepted,pixel_correlation,pixel_tiles,pixel_agreeing,pixel_us"
     );
     for seed in [42, 91, 173] {
         for size in SPATIAL_FRAME_SIZES {
             let source = texture(size, seed);
             let start = Instant::now();
-            let left = extract_spatial_features(&source);
+            let left = extract(&source);
             let left_time = start.elapsed();
             for (name, scale, angle, dx, dy, brightness) in [
                 ("identity", 1.0, 0.0, 0.0, 0.0, 0.0),
@@ -130,12 +147,9 @@ fn main() {
                     warp(&source, truth, brightness)
                 };
                 let start = Instant::now();
-                let right = extract_spatial_features(&target);
+                let right = extract(&target);
                 let extraction = left_time + start.elapsed();
-                for (profile_name, profile) in [
-                    ("upright", DescriptorProfile::Upright),
-                    ("quarter_turns", DescriptorProfile::QuarterTurns),
-                ] {
+                for &(profile_name, profile) in profiles {
                     let start = Instant::now();
                     let matches = correspond_profile(&left, &right, profile).unwrap();
                     let retrieve = start.elapsed();
@@ -150,6 +164,20 @@ fn main() {
                     } else {
                         error.is_some_and(|e| e <= 3.0)
                     };
+                    let start = Instant::now();
+                    let pixels = fit
+                        .as_ref()
+                        .map(|f| verify_similarity(&source, &target, f.transform).unwrap());
+                    let pixel_time = start.elapsed();
+                    let (accepted, correlation, tiles, agreeing) =
+                        pixels.map_or((false, String::new(), 0, 0), |p| {
+                            (
+                                p.accepted,
+                                p.correlation.map_or(String::new(), |c| format!("{c:.5}")),
+                                p.informative_tiles,
+                                p.agreeing_tiles,
+                            )
+                        });
                     let (inliers, scale, angle, error) =
                         fit.map_or((0, String::new(), String::new(), String::new()), |f| {
                             (
@@ -160,13 +188,14 @@ fn main() {
                             )
                         });
                     println!(
-                        "{seed},{size},{name},{profile_name},{},{},{},{inliers},{scale},{angle},{error},{correct},{},{},{}",
+                        "{seed},{size},{name},{profile_name},{},{},{},{inliers},{scale},{angle},{error},{correct},{},{},{},{accepted},{correlation},{tiles},{agreeing},{}",
                         left.len(),
                         right.len(),
                         matches.len(),
                         extraction.as_micros(),
                         retrieve.as_micros(),
-                        geometry.as_micros()
+                        geometry.as_micros(),
+                        pixel_time.as_micros()
                     );
                 }
             }
