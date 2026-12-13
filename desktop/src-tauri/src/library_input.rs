@@ -28,7 +28,12 @@ fn read_file<T>(
         .map_err(|e| e.to_string())?
         .starts_with(&[0x1f, 0x8b]);
     if !gzip {
-        return read(&mut buffer);
+        let mut stream = buffer.take(limit + 1);
+        let result = read(&mut stream);
+        if stream.limit() == 0 {
+            return Err("Library report exceeds the import limit (512 MiB).".into());
+        }
+        return result;
     }
     // Ask for one extra byte. A truncated prefix ending in valid JSON
     // must not be accepted as the complete contents of a larger archive.
@@ -129,6 +134,33 @@ mod tests {
         compress(&archive, &dest, &digest).unwrap();
         assert_eq!(load(&dest).unwrap().1, key);
     }
+    #[test]
+    fn plain_report_enforces_the_same_expanded_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.json");
+        fs::write(&path, JSON).unwrap();
+        assert!(
+            read_file(&path, JSON.len() as u64, |r| model::load_reader(
+                BufReader::new(r)
+            ))
+            .is_ok()
+        );
+        assert!(
+            read_file(&path, JSON.len() as u64 - 1, |r| model::load_reader(
+                BufReader::new(r)
+            ))
+            .is_err()
+        );
+        // Even valid JSON followed by excess whitespace must be rejected.
+        fs::write(&path, [JSON, b"   "].concat()).unwrap();
+        assert!(
+            read_file(&path, JSON.len() as u64, |r| model::load_reader(
+                BufReader::new(r)
+            ))
+            .is_err()
+        );
+    }
+
     #[test]
     fn gzip_rejects_bad_crc_truncation_trailing_bytes_and_overflow() {
         let dir = tempfile::tempdir().unwrap();

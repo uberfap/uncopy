@@ -154,9 +154,9 @@
     let dispose: (() => void) | undefined;
     let stopped = false;
     getCurrentWindow().onCloseRequested(event => {
-      if (saving || dirty || loading || discardPending || pairSaving || pairDirty) {
+      if (saving || dirty || loading || archiving || discardPending || pairSaving || pairDirty) {
         event.preventDefault();
-        error = saving || loading ? "Finish the current operation before closing." : "Unsaved review changes. Retry saving or export them before closing.";
+        error = saving || loading || archiving ? "Finish the current operation before closing." : "Unsaved review changes. Retry saving or export them before closing.";
       }
     }).then(unlisten => {
       if (stopped) unlisten();
@@ -274,7 +274,7 @@
     closePair();
   }
   async function openPair() {
-    if (loading || saving || dirty || importPending || discardPending || pairSaving || pairDirty || pairImportPending) return;
+    if (loading || archiving || saving || dirty || importPending || discardPending || pairSaving || pairDirty || pairImportPending) return;
     loading = true;
     error = "";
     try {
@@ -294,7 +294,7 @@
     }
   }
   async function open() {
-    if (loading || saving || dirty || importPending) return;
+    if (loading || archiving || saving || dirty || importPending || discardPending) return;
     loading = true;
     error = "";
     try {
@@ -473,10 +473,10 @@
       <button title="Toggle queue" disabled={libraryMode} onclick={() => (sidebar = !sidebar)}>
         <PanelLeft size={18} />
       </button>
-      <button disabled={loading || saving || dirty || !!importPending} onclick={open}>
+      <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={open}>
         <FolderOpen size={18} />{loading ? "Opening…" : "Open report"}
       </button>
-      <button disabled={loading || saving || dirty || !!importPending || discardPending} onclick={openPair}>Open pair report</button>
+      <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={openPair}>Open pair report</button>
       <button disabled={!report?.matches.length || loading || !!importPending || discardPending} class:active={!libraryMode} onclick={() => libraryMode=!libraryMode}>{libraryMode?"Review alignments":"Media library"}</button>
       <button disabled={!report || loading || saving || dirty || !!importPending} onclick={importFile}>Import reviews</button>
       <button disabled={!report || loading || !!importPending} onclick={exportFile}>Export reviews</button>
