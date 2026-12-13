@@ -4,7 +4,7 @@ use super::{
     MAX_EXTENDED_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame, decode_spatial_extended_batch,
     discovery::MAX_PAGED_TARGET_SAMPLES,
 };
-use crate::excerpts::content_identity;
+use crate::excerpts::{ContentIdentity, content_identity};
 use std::{
     fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Write},
@@ -23,8 +23,8 @@ const TRAILER: usize = 32;
 /// separate FFmpeg seeks can produce different rasters.
 #[derive(Clone, Copy, Debug)]
 pub struct ScheduledWindow {
-    start: f64,
-    count: usize,
+    pub(super) start: f64,
+    pub(super) count: usize,
     size: usize,
     batch_size: usize,
 }
@@ -98,7 +98,7 @@ pub struct CacheTimings {
 /// Content identity observed by the raster cache. Recheck after a separate
 /// native pass before reporting any evidence for the original source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SourceDigest([u8; 32]);
+pub struct SourceDigest(pub(super) [u8; 32]);
 
 impl SourceDigest {
     pub fn revalidate(self, path: &Path) -> io::Result<()> {
@@ -151,6 +151,22 @@ impl ScheduledSpatialCache {
         })
     }
 
+    pub(super) fn window_key(
+        &self,
+        request: ScheduledWindow,
+        source: SourceDigest,
+    ) -> blake3::Hash {
+        request.key(self.decoder, source.0.into())
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_with_decoder(root: &Path, decoder: blake3::Hash) -> Self {
+        Self {
+            dir: root.join("spatial-scheduled-v1"),
+            decoder,
+        }
+    }
+
     pub fn get(&self, path: &Path, request: ScheduledWindow) -> io::Result<CachedSpatialWindow> {
         self.get_with(path, request, || request.decode(path))
     }
@@ -166,6 +182,63 @@ impl ScheduledSpatialCache {
         grid: ScheduledWindow,
         range: Range<usize>,
     ) -> io::Result<CachedSpatialWindow> {
+        self.get_range_inner(path, grid, range, None)
+    }
+
+    pub(super) fn get_grid_identified(
+        &self,
+        path: &Path,
+        grid: ScheduledWindow,
+        source: ContentIdentity,
+        hashing: Duration,
+    ) -> io::Result<CachedSpatialWindow> {
+        self.get_range_inner(path, grid, 0..grid.count, Some((source, hashing)))
+    }
+
+    // Identical seek schedule, without reading or persisting downsampled
+    // source images. Full source identity is checked before and after.
+    pub(super) fn decode_grid_identified(
+        path: &Path,
+        grid: ScheduledWindow,
+        source: ContentIdentity,
+        hashing: Duration,
+    ) -> io::Result<CachedSpatialWindow> {
+        source.check(path)?;
+        let started = Instant::now();
+        let frames = grid.decode(path)?;
+        grid.validate(&frames)?;
+        let decoding = started.elapsed();
+        let started = Instant::now();
+        if content_identity(path)? != source {
+            return Err(io::Error::other(
+                "source changed during spatial window decoding",
+            ));
+        }
+        let timings = CacheTimings {
+            hashing: hashing + started.elapsed(),
+            decoding,
+            ..Default::default()
+        };
+        source.check(path)?;
+        Ok(CachedSpatialWindow {
+            source: SourceDigest(source.hash_key()),
+            frames,
+            hit: false,
+            entries_read: 0,
+            entries_decoded: 0,
+            frames_decoded: grid.count,
+            source_bytes_hashed: source.byte_len().saturating_mul(2),
+            timings,
+        })
+    }
+
+    fn get_range_inner(
+        &self,
+        path: &Path,
+        grid: ScheduledWindow,
+        range: Range<usize>,
+        identified: Option<(ContentIdentity, Duration)>,
+    ) -> io::Result<CachedSpatialWindow> {
         if range.is_empty() || range.end > grid.count {
             return Err(io::Error::other("invalid spatial grid range"));
         }
@@ -177,7 +250,12 @@ impl ScheduledSpatialCache {
                 count: grid.batch_size.min(grid.count - offset),
                 ..grid
             });
-        let mut result = self.load(path, batches, |batch| batch.decode(path))?;
+        let mut result = match identified {
+            Some((source, hashing)) => {
+                self.load_identified(path, batches, |batch| batch.decode(path), source, hashing)?
+            }
+            None => self.load(path, batches, |batch| batch.decode(path))?,
+        };
         let skip = range.start - first;
         result.frames.truncate(skip + range.len());
         result.frames.drain(..skip);
@@ -197,15 +275,27 @@ impl ScheduledSpatialCache {
         &self,
         path: &Path,
         requests: impl IntoIterator<Item = ScheduledWindow>,
-        mut decode: impl FnMut(ScheduledWindow) -> io::Result<Vec<SpatialFrame>>,
+        decode: impl FnMut(ScheduledWindow) -> io::Result<Vec<SpatialFrame>>,
     ) -> io::Result<CachedSpatialWindow> {
         let started = Instant::now();
         if !path.metadata()?.is_file() {
             return Err(io::Error::other("expected regular spatial source"));
         }
         let source = content_identity(path)?;
+        self.load_identified(path, requests, decode, source, started.elapsed())
+    }
+
+    fn load_identified(
+        &self,
+        path: &Path,
+        requests: impl IntoIterator<Item = ScheduledWindow>,
+        mut decode: impl FnMut(ScheduledWindow) -> io::Result<Vec<SpatialFrame>>,
+        source: ContentIdentity,
+        hashing: Duration,
+    ) -> io::Result<CachedSpatialWindow> {
+        source.check(path)?;
         let mut timings = CacheTimings {
-            hashing: started.elapsed(),
+            hashing,
             ..Default::default()
         };
         let mut frames = Vec::new();

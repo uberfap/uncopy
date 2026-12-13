@@ -4,6 +4,21 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.0-alpha.8 — Unreleased
+
+Experimental persistent spatial source inventory and reusable retrieval research.
+Ordinary CLI matching, evidence formats and reviewer behavior remain unchanged.
+
+- Add an experimental content-addressed source-to-sketch inventory for explicit
+  schedules and query lengths. Strictly hash source content on every access;
+  validate compact page records and reuse them without reading scheduled rasters.
+  The library search example reports inventory hits and preparation hashing.
+- Reuse fixed-overlap target pages and bounded persisted posting shards across
+  query lengths, preserving separate candidate verification and the legacy
+  query-specific retrieval API.
+- Optional posting-byte admission limit with in-memory fallback, serialized
+  publication, and stable file-ID shard grouping for incremental retrieval.
+
 ## 0.6.0-alpha.7 — 2026-12-13
 
 Experimental spatial library storage, sharded candidate retrieval and
@@ -171,3 +186,19 @@ Experimental discovery prerelease. The independent acoustic and transformed-visu
 
 - Add opt-in micro sampling for short-support excerpts.
 - Preserve earlier alignment grouping, fingerprint caching, timestamp recovery and deterministic matching optimizations.
+
+### Optional compact-only preparation
+
+`SpatialInventory::prepare_fixed_sketch_only` decodes the same full
+scheduled grid on a cold inventory miss but does not read or publish
+scheduled raster entries. It retains sketches and inventory records, sharing
+the exact inventory identity with ordinary preparation. It checks full
+source identity before and after decoding. Warm inventories behave the
+same in both modes. Existing cache files are untouched; this is a write
+policy, not eviction or a total disk quota. A missing inventory cannot
+reuse an already cached raster batch in this mode. Cold preparation still
+buffers the requested raster window in memory. The experimental search
+example exposes `UNCOPY_SPATIAL_SKETCH_ONLY=1` and
+`UNCOPY_SPATIAL_POSTING_MAX_BYTES` for controlled measurements. Generated
+fixture CI compares exact native evidence across ordinary, zero-capacity,
+and compact-only preparation and reports storage and timing separately.

@@ -1,7 +1,7 @@
 name: Spatial research
 on:
   pull_request:
-    paths: ['tools/spatial_cache_bench.py', 'crates/uncopy-core/src/spatial_features.rs', 'crates/uncopy-core/src/spatial_features/**', 'crates/uncopy-core/tests/spatial_*.rs', 'crates/uncopy-core/examples/spatial_*.rs', 'crates/uncopy-core/examples/spatial_library_bench/**', 'tools/check_spatial_matrix.py', 'tools/test_spatial_matrix.py', 'tools/check_spatial_cascade.py', 'tools/test_spatial_cascade.py', '.github/workflows/spatial-research.yml']
+    paths: ['tools/spatial_cache_bench.py', 'tools/spatial_transformed_library.py', 'crates/uncopy-core/src/spatial_features.rs', 'crates/uncopy-core/src/spatial_features/**', 'crates/uncopy-core/tests/spatial_*.rs', 'crates/uncopy-core/examples/spatial_*.rs', 'crates/uncopy-core/examples/spatial_library_bench/**', 'tools/check_spatial_matrix.py', 'tools/test_spatial_matrix.py', 'tools/check_spatial_cascade.py', 'tools/test_spatial_cascade.py', '.github/workflows/spatial-research.yml']
   workflow_dispatch:
   workflow_call:
 permissions:
@@ -26,23 +26,40 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::cache::tests
       - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::sketches::tests
+      - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::inventory::tests
+      - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::storage::tests
       - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::library::tests
+      - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::library::postings::tests
       - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::library_verification::tests
       - run: cargo +stable test --release --locked -p uncopy-core --test spatial_features -- --ignored --nocapture
       - run: cargo +stable test --release --locked -p uncopy-core --test spatial_temporal -- --ignored --nocapture
       - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --cascade --encoded > spatial-encoded.csv
       - run: python3 tools/check_spatial_cascade.py spatial-cascade.csv
       - run: python3 tools/check_spatial_cascade.py spatial-encoded.csv --encoded
+      - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --encoded-diagnostics > spatial-encoded-diagnostics.csv
       - name: Exercise library budgets, shard boundaries and worker parity
         shell: bash
         run: |
           cargo +stable build --release --locked -p uncopy-core --example spatial_library_bench
           /usr/bin/time -f 'peak_rss_kib,wall_s\n%M,%e' -o spatial-library-process.csv target/release/examples/spatial_library_bench | tee spatial-library.csv
           target/release/examples/spatial_library_bench --native | tee spatial-native-library.csv
+      - name: Measure fixed posting reuse at increasing library sizes
+        shell: bash
+        run: |
+          set -eu
+          cargo +stable build --release --locked -p uncopy-core --example spatial_posting_bench
+          for files in 32 128 512 1024; do
+            /usr/bin/time -f 'peak_rss_kib,wall_s\n%M,%e' -o "spatial-posting-process-$files.csv" \
+              target/release/examples/spatial_posting_bench "$files" > "spatial-posting-$files.csv"
+          done
+      - name: Exercise transformed encoded library search
+        run: |
+          cargo +stable build --release --locked -p uncopy-core --example spatial_library_search
+          python3 tools/spatial_transformed_library.py target/release/examples/spatial_library_search > spatial-transformed-library.csv
       - name: Compare scheduled rasters, hybrid proposals and strict native reports
         run: |
           cargo +stable build --release --locked -p uncopy-core --example spatial_cache_bench --example spatial_library_search
-          python3 tools/spatial_cache_bench.py target/release/examples/spatial_cache_bench --library-example target/release/examples/spatial_library_search | tee spatial-cache.csv
+          python3 tools/spatial_cache_bench.py target/release/examples/spatial_cache_bench --library-example target/release/examples/spatial_library_search --library-metrics spatial-inventory.csv | tee spatial-cache.csv
         shell: bash
       - uses: actions/upload-artifact@v4
         if: always()

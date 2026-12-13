@@ -1,13 +1,13 @@
 //! Experimental one-query library search. No production report or deletion verdict.
 use std::{
-    env, io,
+    env,
     path::{Path, PathBuf},
     time::Instant,
 };
 use uncopy_core::spatial_features::{
-    SpatialFrame,
-    cache::{ScheduledSpatialCache, ScheduledWindow},
-    library::{Candidate, Limits, TargetPage, shortlist},
+    cache::ScheduledWindow,
+    inventory::SpatialInventory,
+    library::{Candidate, Limits, PostingCache, TargetPage, shortlist_fixed},
     library_verification::{NativeQuery, Outcome, VerificationLimits},
     sketches::SketchPage,
 };
@@ -16,27 +16,6 @@ struct Input {
     path: PathBuf,
     origin: f64,
     count: usize,
-}
-
-fn prepare(
-    root: &Path,
-    origin: f64,
-    frames: &[SpatialFrame],
-    hits: &mut usize,
-) -> io::Result<SketchPage> {
-    let key = SketchPage::identify(origin, frames)?;
-    match SketchPage::load(root, key) {
-        Ok(page) => {
-            *hits += 1;
-            Ok(page)
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let page = SketchPage::extract(origin, frames)?;
-            page.save(root)?;
-            Ok(page)
-        }
-        Err(error) => Err(error),
-    }
 }
 
 fn describe(candidate: &Candidate, result: Outcome) -> String {
@@ -112,25 +91,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("invalid query, target length or attempt budget".into());
     }
-    let cache = ScheduledSpatialCache::open(root)?;
+    let inventory = SpatialInventory::open(root)?;
+    let sketch_only = env::var_os("UNCOPY_SPATIAL_SKETCH_ONLY").is_some_and(|v| v == "1");
     let started = Instant::now();
     let mut digests = Vec::new();
     let mut hits = 0;
     let mut decoded = 0;
+    let mut inventory_hits = 0;
+    let mut bytes_hashed = 0u64;
     let mut keys = Vec::new();
     for (id, input) in inputs.iter().enumerate() {
         let grid = ScheduledWindow::new(input.origin, input.count, size, 64)?;
-        let data = cache.get_range(&input.path, grid, 0..input.count)?;
+        let data = if sketch_only {
+            inventory.prepare_fixed_sketch_only(&input.path, grid)?
+        } else {
+            inventory.prepare_fixed(&input.path, grid)?
+        };
         digests.push(data.source);
         decoded += data.frames_decoded;
-        let mut start = 0;
-        while start + q.count <= input.count {
-            let end = (start + 256).min(input.count);
-            let origin = input.origin + start as f64 * 0.25;
-            let page = prepare(root, origin, &data.frames[start..end], &mut hits)?;
-            keys.push((id as u64, page.key()));
-            start = end - q.count + 1;
-        }
+        hits += data.sketch_hits;
+        inventory_hits += usize::from(data.hit);
+        bytes_hashed = bytes_hashed.saturating_add(data.source_bytes_hashed);
+        keys.extend(data.pages.into_iter().map(|key| (id as u64, key)));
     }
     let query = SketchPage::load(root, keys[0].1)?;
     let preparation = started.elapsed();
@@ -147,7 +129,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         workers: 1,
     };
     let started = Instant::now();
-    let (mut list, _) = shortlist(&query, pages, limits)?;
+    let cache = match env::var("UNCOPY_SPATIAL_POSTING_MAX_BYTES") {
+        Ok(cap) => PostingCache::bounded(root, cap.parse()?),
+        Err(env::VarError::NotPresent) => PostingCache::open(root),
+        Err(error) => return Err(error.into()),
+    };
+    let (mut list, times) = shortlist_fixed(&query, pages, limits, Some(&cache))?;
     list.prioritize(&query, |key| SketchPage::load(root, key))?;
     let retrieval = started.elapsed();
     let native = NativeQuery::decode(&q.path, &query, size)?;
@@ -167,10 +154,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         digest.revalidate(&input.path)?;
     }
     println!(
-        "pages={} sketch_hits={hits} frames_decoded={decoded} preparation_s={:.6} retrieval_s={:.6}",
+        "pages={} sketch_hits={hits} frames_decoded={decoded} inventory_hits={inventory_hits} preparation_hash_bytes={bytes_hashed} preparation_s={:.6} retrieval_s={:.6} index_s={:.6} vote_s={:.6} posting_hits={} posting_misses={} posting_writes={} posting_skipped={}",
         keys.len(),
         preparation.as_secs_f64(),
-        retrieval.as_secs_f64()
+        retrieval.as_secs_f64(),
+        times.index.as_secs_f64(),
+        times.retrieval.as_secs_f64(),
+        times.posting_cache_hits,
+        times.posting_cache_misses,
+        times.posting_cache_writes,
+        times.posting_cache_skipped
     );
     println!(
         "approximate=true eligible={} supported={} omitted_per_file={} omitted_global={} suppressed_buckets={} query_pts={:?}",

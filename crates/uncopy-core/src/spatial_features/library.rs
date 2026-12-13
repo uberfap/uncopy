@@ -1,5 +1,8 @@
 //! Streaming shortlist of scheduled offsets. These cues cannot accept a match.
+mod postings;
+
 use super::sketches::{PageKey, Sample, SketchPage};
+pub use postings::PostingCache;
 use std::{
     cmp::Ordering,
     collections::BTreeSet,
@@ -63,6 +66,10 @@ pub struct Shortlist {
 pub struct SearchTimings {
     pub index: Duration,
     pub retrieval: Duration,
+    pub posting_cache_hits: usize,
+    pub posting_cache_misses: usize,
+    pub posting_cache_writes: usize,
+    pub posting_cache_skipped: usize,
 }
 
 fn rotate(bits: u64) -> u64 {
@@ -172,13 +179,18 @@ fn admit(file: &mut Vec<Candidate>, report: &mut Shortlist, limit: usize) {
 fn search_shard(
     query: &SketchPage,
     pages: &[TargetPage],
+    layout: (&[usize], Option<&PostingCache>),
     limits: Limits,
     file: &mut Vec<Candidate>,
     report: &mut Shortlist,
     timings: &mut SearchTimings,
 ) -> io::Result<()> {
+    let (owned_starts, cache) = layout;
     let started = Instant::now();
-    let index = build(pages, report);
+    let index = match cache {
+        Some(cache) => cache.get(pages, report, timings)?,
+        None => build(pages, report),
+    };
     timings.index += started.elapsed();
     let started = Instant::now();
     let anchors = [0, query.sample_count() / 2, query.sample_count() - 1];
@@ -207,7 +219,7 @@ fn search_shard(
         if file.first().is_some_and(|c| c.file != target.file) {
             admit(file, report, limits.global);
         }
-        let starts = votes[0][p].len();
+        let starts = owned_starts[p];
         report.eligible_starts += starts;
         for start in 0..starts {
             let channel = |i: usize| {
@@ -246,7 +258,7 @@ fn search_shard(
     Ok(())
 }
 
-/// Consume at most one shard at a time. Pages may come directly from disk.
+/// Consume at most one shard plus a lookahead page. Pages may come from disk.
 /// Input errors abort the search. Absence of a candidate is inconclusive.
 /// Results are deterministic for a fixed shard partition and input order.
 pub fn shortlist(
@@ -254,6 +266,50 @@ pub fn shortlist(
     targets: impl IntoIterator<Item = io::Result<TargetPage>>,
     limits: Limits,
 ) -> io::Result<(Shortlist, SearchTimings)> {
+    shortlist_inner(query, targets, limits, Layout::Legacy, None)
+}
+
+/// Query-independent pages overlap by 31 samples. Each nonfinal page
+/// owns exactly 225 starts; a final page owns every remaining valid start.
+/// Optional persisted shards reuse postings across query lengths, not votes
+/// or verification. Ranking can differ from the query-specific layout.
+pub fn shortlist_fixed(
+    query: &SketchPage,
+    targets: impl IntoIterator<Item = io::Result<TargetPage>>,
+    limits: Limits,
+    cache: Option<&PostingCache>,
+) -> io::Result<(Shortlist, SearchTimings)> {
+    shortlist_inner(query, targets, limits, Layout::Fixed, cache)
+}
+
+/// Stable file-ID buckets confine insertion/removal churn to one bucket.
+/// IDs must be persistent, sorted, and unique per source (not renumbered
+/// after edits). Ranking is deterministic within this layout, not across
+/// layouts: shard-local frequency weights depend on the page grouping.
+pub fn shortlist_incremental(
+    query: &SketchPage,
+    targets: impl IntoIterator<Item = io::Result<TargetPage>>,
+    limits: Limits,
+    cache: Option<&PostingCache>,
+) -> io::Result<(Shortlist, SearchTimings)> {
+    shortlist_inner(query, targets, limits, Layout::Stable, cache)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Legacy,
+    Fixed,
+    Stable,
+}
+
+fn shortlist_inner(
+    query: &SketchPage,
+    targets: impl IntoIterator<Item = io::Result<TargetPage>>,
+    limits: Limits,
+    layout: Layout,
+    cache: Option<&PostingCache>,
+) -> io::Result<(Shortlist, SearchTimings)> {
+    let fixed = layout != Layout::Legacy;
     let n = query.sample_count();
     if !(5..=32).contains(&n)
         || !(1..=8).contains(&limits.shard_pages)
@@ -270,35 +326,91 @@ pub fn shortlist(
     let mut timings = SearchTimings::default();
     let mut file = Vec::new();
     let mut pages = Vec::new();
-    let mut previous: Option<(u64, f64)> = None;
+    let mut owned = Vec::new();
+    let mut previous: Option<(u64, f64, bool)> = None;
     let mut overlap = Vec::new();
-    for target in targets {
+    let mut targets = targets.into_iter().peekable();
+    while let Some(target) = targets.next() {
         let target = target?;
         let origin = target.page.origin_seconds();
-        if target.page.sample_count() < n
-            || previous.is_some_and(|(id, next)| {
-                let wrong_time = (origin - next).abs() > 1e-6;
-                let changed = wrong_time || target.page.samples[..n - 1] != overlap;
-                target.file < id || (target.file == id && changed)
+        let count = target.page.sample_count();
+        let seam = if fixed { 31 } else { n - 1 };
+        if count < n
+            || previous.is_some_and(|(id, next, full)| {
+                target.file < id
+                    || (target.file == id
+                        && (!full
+                            || (origin - next).abs() > 1e-6
+                            || count <= seam
+                            || target.page.samples[..seam] != overlap))
             })
         {
             return Err(io::Error::other("invalid spatial page order or overlap"));
         }
-        let next = origin + (target.page.sample_count() - n + 1) as f64 * 0.25;
-        if next <= origin {
+        let followed = targets
+            .peek()
+            .and_then(|next| next.as_ref().ok())
+            .is_some_and(|next| next.file == target.file);
+        if fixed && followed && count != 256 {
+            return Err(io::Error::other("nonfinal fixed spatial page is short"));
+        }
+        let tail = count.saturating_sub(seam);
+        let starts = if fixed && followed {
+            tail
+        } else {
+            count - n + 1
+        };
+        let next = origin + tail as f64 * 0.25;
+        if (!fixed || followed) && next <= origin {
             return Err(io::Error::other("unrepresentable spatial page timing"));
         }
-        let tail = target.page.sample_count() - n + 1;
         overlap = target.page.samples[tail..].to_vec();
-        previous = Some((target.file, next));
-        pages.push(target);
-        if pages.len() == limits.shard_pages {
-            search_shard(query, &pages, limits, &mut file, &mut report, &mut timings)?;
+        previous = Some((target.file, next, !fixed || count == 256));
+        // Stable buckets never mix file IDs across a bucket boundary.
+        // Changes inside a bucket may repartition only that bucket.
+        if layout == Layout::Stable
+            && pages.first().is_some_and(|first: &TargetPage| {
+                first.file / limits.shard_pages as u64 != target.file / limits.shard_pages as u64
+            })
+        {
+            search_shard(
+                query,
+                &pages,
+                (&owned, cache),
+                limits,
+                &mut file,
+                &mut report,
+                &mut timings,
+            )?;
             pages.clear();
+            owned.clear();
+        }
+        pages.push(target);
+        owned.push(starts);
+        if pages.len() == limits.shard_pages {
+            search_shard(
+                query,
+                &pages,
+                (&owned, cache),
+                limits,
+                &mut file,
+                &mut report,
+                &mut timings,
+            )?;
+            pages.clear();
+            owned.clear();
         }
     }
     if !pages.is_empty() {
-        search_shard(query, &pages, limits, &mut file, &mut report, &mut timings)?;
+        search_shard(
+            query,
+            &pages,
+            (&owned, cache),
+            limits,
+            &mut file,
+            &mut report,
+            &mut timings,
+        )?;
     }
     admit(&mut file, &mut report, limits.global);
     Ok((report, timings))
@@ -544,5 +656,133 @@ mod tests {
         let (report, _) = shortlist(&q, pages, LIMITS).unwrap();
         assert_eq!(report.candidates[0].target_seconds, 2.25);
         assert!(report.candidates[0].coarse_score > 0);
+    }
+
+    #[test]
+    fn fixed_pages_and_postings_reuse_across_query_lengths() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = PostingCache::open(dir.path());
+        let frames: Vec<_> = (0..32).map(frame).collect();
+        let mut target_frames = vec![SpatialFrame::new(64, 64, vec![17; 4096]).unwrap(); 280];
+        target_frames[224..256].clone_from_slice(&frames);
+        let pages = [
+            target(1, 0, &target_frames[..256]).unwrap(),
+            target(1, 225, &target_frames[225..]).unwrap(),
+        ];
+        for (i, n) in [5, 12, 32].into_iter().enumerate() {
+            let query = SketchPage::extract(0.0, &frames[..n]).unwrap();
+            let limits = Limits {
+                shard_pages: 1,
+                per_file: 256,
+                global: 4096,
+                workers: 1,
+            };
+            let run = |cache, workers| {
+                shortlist_fixed(
+                    &query,
+                    pages.iter().cloned().map(Ok),
+                    Limits { workers, ..limits },
+                    cache,
+                )
+                .unwrap()
+            };
+            let (reference, _) = run(None, 1);
+            let (cached, times) = run(Some(&cache), 3);
+            assert_eq!(cached, reference);
+            assert_eq!(times.posting_cache_hits, if i == 0 { 0 } else { 2 });
+            assert_eq!(times.posting_cache_misses, if i == 0 { 2 } else { 0 });
+            assert_eq!(cached.eligible_starts, 280 - n + 1);
+            assert!(cached.candidates.iter().any(|c| c.target_seconds == 56.0));
+            let starts: BTreeSet<_> = cached
+                .candidates
+                .iter()
+                .map(|c| (c.file, c.target_seconds.to_bits()))
+                .collect();
+            assert_eq!(starts.len(), cached.candidates.len());
+            assert_eq!(
+                cached.supported_starts,
+                cached.candidates.len() + cached.omitted_per_file + cached.omitted_global
+            );
+        }
+        let query = SketchPage::extract(0.0, &frames[..5]).unwrap();
+        let wrong = [Ok(pages[0].clone()), target(1, 226, &target_frames[225..])];
+        assert!(shortlist_fixed(&query, wrong, LIMITS, None).is_err());
+        let shard = std::fs::read_dir(dir.path().join("spatial-postings-v1"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "ucpi"))
+            .unwrap();
+        let mut bytes = std::fs::read(&shard).unwrap();
+        bytes[40] ^= 1;
+        std::fs::write(&shard, &bytes).unwrap();
+        assert!(
+            shortlist_fixed(&query, pages.iter().cloned().map(Ok), LIMITS, Some(&cache),).is_err()
+        );
+        assert_eq!(std::fs::read(shard).unwrap(), bytes);
+    }
+
+    #[test]
+    fn stable_buckets_isolate_insert_remove_replace_and_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = PostingCache::open(dir.path());
+        let frames: Vec<_> = (0..5).map(frame).collect();
+        let query = SketchPage::extract(0.0, &frames).unwrap();
+        let mut pages: Vec<_> = (0..24)
+            .filter(|&file| file != 9)
+            .map(|file| target(file, 0, &frames).unwrap())
+            .collect();
+        let limits = Limits {
+            shard_pages: 8,
+            per_file: 2,
+            global: 64,
+            workers: 1,
+        };
+        let run = |pages: &[TargetPage], cache| {
+            shortlist_incremental(&query, pages.iter().cloned().map(Ok), limits, cache).unwrap()
+        };
+        let (initial, times) = run(&pages, Some(&cache));
+        assert_eq!(initial, run(&pages, None).0);
+        // All pages above are content-identical, so two full 8-page
+        // buckets intentionally share a posting record.
+        assert_eq!(times.posting_cache_misses, 2);
+        assert_eq!(times.posting_cache_hits, 1);
+        // Replace fixture pages with distinct content to measure bucket
+        // locality without accidental deduplication of equal shards.
+        for page in &mut pages {
+            let distinct: Vec<_> = (0..5).map(|i| frame(page.file as u32 * 10 + i)).collect();
+            *page = target(page.file, 0, &distinct).unwrap();
+        }
+        let (initial, times) = run(&pages, Some(&cache));
+        assert_eq!(initial, run(&pages, None).0);
+        assert_eq!(times.posting_cache_misses, 3);
+        let inserted: Vec<_> = (90..95).map(frame).collect();
+        pages.insert(9, target(9, 0, &inserted).unwrap());
+        let (report, times) = run(&pages, Some(&cache));
+        assert_eq!(report, run(&pages, None).0);
+        assert_eq!(
+            (times.posting_cache_hits, times.posting_cache_misses),
+            (2, 1)
+        );
+        pages.remove(9);
+        let (report, times) = run(&pages, Some(&cache));
+        assert_eq!(report, initial);
+        assert_eq!(
+            (times.posting_cache_hits, times.posting_cache_misses),
+            (3, 0)
+        );
+        pages[9] = target(10, 0, &inserted).unwrap();
+        let (report, times) = run(&pages, Some(&cache));
+        assert_eq!(report, run(&pages, None).0);
+        assert_eq!(
+            (times.posting_cache_hits, times.posting_cache_misses),
+            (2, 1)
+        );
+        // A path rename does not change the supplied persistent ID or page.
+        let (again, times) = run(&pages, Some(&cache));
+        assert_eq!(again, report);
+        assert_eq!(
+            (times.posting_cache_hits, times.posting_cache_misses),
+            (3, 0)
+        );
     }
 }
