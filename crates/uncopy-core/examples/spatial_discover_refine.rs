@@ -1,7 +1,8 @@
 //! Bounded pairwise retrieval followed by independent native-frame verification.
 use std::{path::Path, time::Instant};
 use uncopy_core::spatial_features::{
-    MAX_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame, decode_spatial_batch,
+    MAX_EXTENDED_SPATIAL_BATCH, MAX_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame,
+    decode_spatial_extended_batch,
     discovery::{
         MAX_PAGED_TARGET_SAMPLES, OffsetRetrieval, TimedFrame, audit_sampled_offsets_with_profile,
         propose_sampled_offsets_with_profile,
@@ -10,12 +11,18 @@ use uncopy_core::spatial_features::{
     timestamps::{MAX_NATIVE_FRAMES, decode_dense_spatial_batch, decode_timestamped_spatial_batch},
 };
 
-fn load(path: &Path, start: f64, count: usize, size: usize) -> std::io::Result<Vec<SpatialFrame>> {
+fn load(
+    path: &Path,
+    start: f64,
+    count: usize,
+    size: usize,
+    batch_size: usize,
+) -> std::io::Result<Vec<SpatialFrame>> {
     let mut frames = Vec::with_capacity(count);
     while frames.len() < count {
         let offset = frames.len();
-        let batch = (count - offset).min(MAX_SPATIAL_BATCH);
-        frames.extend(decode_spatial_batch(
+        let batch = (count - offset).min(batch_size);
+        frames.extend(decode_spatial_extended_batch(
             path,
             start + offset as f64 * 0.25,
             batch,
@@ -40,10 +47,12 @@ fn timed(frames: &[SpatialFrame], origin: f64) -> Vec<TimedFrame<'_>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() < 10 {
-        return Err("usage: spatial_discover_refine QUERY TARGET QUERY_START QUERY_COUNT TARGET_START TARGET_COUNT SIZE PER_PAGE PROPOSALS DENSE_COUNT [--audit EXPECTED_OFFSET] [--hybrid]".into());
+        return Err("usage: spatial_discover_refine QUERY TARGET QUERY_START QUERY_COUNT TARGET_START TARGET_COUNT SIZE PER_PAGE PROPOSALS DENSE_COUNT [--audit EXPECTED_OFFSET] [--hybrid] [--batch-size N] [--compare-batches]".into());
     }
     let mut expected = None;
     let mut profile = OffsetRetrieval::Descriptor;
+    let mut batch_size = None;
+    let mut compare_batches = false;
     let mut flags = args[10..].iter();
     while let Some(flag) = flags.next() {
         if flag == "--audit" && expected.is_none() {
@@ -56,10 +65,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         } else if flag == "--hybrid" && profile == OffsetRetrieval::Descriptor {
             profile = OffsetRetrieval::Hybrid;
+        } else if flag == "--batch-size" && batch_size.is_none() {
+            batch_size = Some(
+                flags
+                    .next()
+                    .ok_or("missing batch size")?
+                    .to_string_lossy()
+                    .parse::<usize>()?,
+            );
+        } else if flag == "--compare-batches" && !compare_batches {
+            compare_batches = true;
         } else {
             return Err("unknown or duplicate discovery option".into());
         }
     }
+    let batch_size = batch_size.unwrap_or(MAX_SPATIAL_BATCH);
     let audit = expected.is_some();
     let query = Path::new(&args[0]);
     let target = Path::new(&args[1]);
@@ -81,13 +101,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || !(1..=256).contains(&per_page)
         || !(1..=32).contains(&limit)
         || !(1..=MAX_NATIVE_FRAMES).contains(&dense)
+        || !(1..=MAX_EXTENDED_SPATIAL_BATCH).contains(&batch_size)
+        || (compare_batches && batch_size == MAX_SPATIAL_BATCH)
     {
         return Err("invalid discovery arguments".into());
     }
     println!(
         "size={size} query_start={qs} query_count={qc} target_start={ts} target_count={tc} per_page={per_page} refinement_budget={limit} dense_count={dense}"
     );
-    println!("retrieval_profile={profile:?}");
+    println!("retrieval_profile={profile:?} batch_size={batch_size}");
     let watched = if let Some(expected) = expected {
         let center = (qs + expected - ts) * 4.0;
         if !center.is_finite() || center < 0.0 || center > (tc - qc) as f64 {
@@ -99,12 +121,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Vec::new()
     };
     let started = Instant::now();
-    let left = load(query, qs, qc, size)?;
-    let right = load(target, ts, tc, size)?;
+    let left = load(query, qs, qc, size, batch_size)?;
+    let right = load(target, ts, tc, size, batch_size)?;
     println!(
         "scheduled_decode_seconds={:.6}",
         started.elapsed().as_secs_f64()
     );
+    if compare_batches {
+        let started = Instant::now();
+        let reference_left = load(query, qs, qc, size, MAX_SPATIAL_BATCH)?;
+        let reference_right = load(target, ts, tc, size, MAX_SPATIAL_BATCH)?;
+        println!("reference_decode_seconds={:.6}", started.elapsed().as_secs_f64());
+        let different = |a: &[SpatialFrame], b: &[SpatialFrame]| {
+            a.iter().zip(b).enumerate().filter_map(|(i, (x, y))| {
+                (x.width() != y.width() || x.height() != y.height() || x.pixels() != y.pixels()).then_some(i)
+            }).collect::<Vec<_>>()
+        };
+        let q_diff = different(&left, &reference_left);
+        let t_diff = different(&right, &reference_right);
+        println!("batch_raster_parity={} query_different={} target_different={} first_target_differences={:?}",
+            q_diff.is_empty() && t_diff.is_empty(), q_diff.len(), t_diff.len(), &t_diff[..t_diff.len().min(20)]);
+        if !q_diff.is_empty() || !t_diff.is_empty() {
+            let started = Instant::now();
+            let reference = propose_sampled_offsets_with_profile(
+                &timed(&reference_left, qs),
+                &timed(&reference_right, ts),
+                per_page, limit, profile,
+            )?;
+            let candidate = propose_sampled_offsets_with_profile(
+                &timed(&left, qs), &timed(&right, ts), per_page, limit, profile,
+            )?;
+            println!("batch_proposal_comparison_seconds={:.6} batch_proposal_parity={} reference_starts={:?} candidate_starts={:?}",
+                started.elapsed().as_secs_f64(), reference.proposals == candidate.proposals,
+                reference.proposals.iter().map(|p| p.target_start_index).collect::<Vec<_>>(),
+                candidate.proposals.iter().map(|p| p.target_start_index).collect::<Vec<_>>());
+        } else {
+            println!("batch_proposal_parity=true (identical raster inputs)");
+        }
+    }
     let started = Instant::now();
     let l = timed(&left, qs);
     let r = timed(&right, ts);

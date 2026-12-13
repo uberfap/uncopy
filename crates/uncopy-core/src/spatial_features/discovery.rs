@@ -476,12 +476,11 @@ pub fn audit_sampled_offsets_with_profile(
         let page = &target[begin..end];
         let right: Vec<_> = page.iter().map(|s| PreparedFrame::new(s.frame)).collect();
         let ranked = rank_starts(&left, &right, &anchors, per_page);
-        let coarse =
-            if profile == OffsetRetrieval::Hybrid && per_page <= page.len() - query.len() {
-                rank_coarse_starts(query, page, [0, query.len() / 2, query.len() - 1])
-            } else {
-                Vec::new()
-            };
+        let coarse = if profile == OffsetRetrieval::Hybrid && per_page <= page.len() - query.len() {
+            rank_coarse_starts(query, page, [0, query.len() / 2, query.len() - 1])
+        } else {
+            Vec::new()
+        };
         for i in watched {
             let coarse_rank = coarse
                 .iter()

@@ -156,9 +156,28 @@ pub fn decode_spatial_batch(
     count: usize,
     long_edge: usize,
 ) -> io::Result<Vec<SpatialFrame>> {
+    if count > MAX_SPATIAL_BATCH {
+        return Err(io::Error::other("invalid spatial batch request"));
+    }
+    decode_spatial_extended_batch(path, seek_seconds, count, long_edge)
+}
+
+/// Explicit experimental limit for longer scheduled decodes.
+/// Native timestamp decoding retains its original independent limits.
+pub const MAX_EXTENDED_SPATIAL_BATCH: usize = 256;
+
+/// Same raster filter and 30-second subprocess timeout as the reference
+/// decoder, with a larger output cap. Separate seeks can change frame
+/// selection at batch boundaries; compare evidence before changing defaults.
+pub fn decode_spatial_extended_batch(
+    path: &Path,
+    seek_seconds: f64,
+    count: usize,
+    long_edge: usize,
+) -> io::Result<Vec<SpatialFrame>> {
     if !seek_seconds.is_finite()
         || seek_seconds < 0.0
-        || !(1..=MAX_SPATIAL_BATCH).contains(&count)
+        || !(1..=MAX_EXTENDED_SPATIAL_BATCH).contains(&count)
         || !SPATIAL_FRAME_SIZES.contains(&long_edge)
     {
         return Err(io::Error::other("invalid spatial batch request"));

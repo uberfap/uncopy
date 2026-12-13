@@ -741,3 +741,33 @@ fn scheduled_proposals_feed_native_verification_without_motion_gate() {
     assert!(result.best.unwrap().refinement.sequence.accepted);
     assert!(propose_sampled_offsets(&q, &t, 0, 8).is_err());
 }
+
+#[test]
+#[ignore = "requires FFmpeg"]
+fn extended_scheduled_batches_match_reference_on_four_hz_fixture() {
+    use std::process::Command;
+    use uncopy_core::spatial_features::{decode_spatial_batch, decode_spatial_extended_batch};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("batch-seams.mp4");
+    let output = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=128x96:rate=4:duration=40",
+            "-c:v", "mpeg4", "-threads", "1"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let large = decode_spatial_extended_batch(&path, 0.0, 144, 64).unwrap();
+    let mut reference = Vec::new();
+    for (seek, count) in [(0.0, 64), (16.0, 64), (32.0, 16)] {
+        reference.extend(decode_spatial_batch(&path, seek, count, 64).unwrap());
+    }
+    assert_eq!(large.len(), reference.len());
+    for (a, b) in large.iter().zip(&reference) {
+        assert_eq!((a.width(), a.height(), a.pixels()), (b.width(), b.height(), b.pixels()));
+    }
+    assert!(decode_spatial_batch(&path, 0.0, 65, 64).is_err());
+    assert!(decode_spatial_extended_batch(&path, 0.0, 257, 64).is_err());
+    assert!(decode_spatial_extended_batch(&path, 0.0, 200, 64).is_err());
+}
