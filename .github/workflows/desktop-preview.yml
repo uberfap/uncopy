@@ -25,4 +25,12 @@ jobs:
         working-directory: desktop
       - run: cargo +stable clippy --locked --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml
+      - name: Exercise generated gallery and spatial playback fixtures
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml -- --ignored gallery::tests::generated_ spatial_replay::tests::generated_
       - run: cargo +stable test --locked --manifest-path gui/Cargo.toml
