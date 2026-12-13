@@ -8,6 +8,71 @@ pub(super) struct CropSource {
     pub(super) duration: f64,
     pub(super) times: Vec<f64>,
     pub(super) raw: tempfile::TempPath,
+    pub(super) inset: Option<Clip>,
+}
+
+// Chroma bleed can make the strict detector stop one or two grid cells
+// before the actual picture. Keep the original geometry. A second target
+// is eligible only inside an already established pair of black bars.
+pub(super) struct Fringe {
+    rows: [usize; GRID],
+    cols: [usize; GRID],
+    frames: usize,
+}
+
+impl Fringe {
+    pub(super) fn new() -> Self {
+        Self {
+            rows: [0; GRID],
+            cols: [0; GRID],
+            frames: 0,
+        }
+    }
+
+    pub(super) fn observe(&mut self, frame: &GridFrame) {
+        self.frames += 1;
+        for (i, pixel) in frame.as_chunks::<3>().0.iter().enumerate() {
+            let peak = *pixel.iter().max().unwrap();
+            if peak <= 24 {
+                continue;
+            }
+            // One bright outlier vetoes the line. Mild outliers must be
+            // sparse across the full sequence, not merely dark on average.
+            let weight = if peak > 40 { usize::MAX } else { 1 };
+            let row = &mut self.rows[i / GRID];
+            let col = &mut self.cols[i % GRID];
+            *row = row.saturating_add(weight);
+            *col = col.saturating_add(weight);
+        }
+    }
+
+    pub(super) fn inset(&self, strict: VisualRegion) -> Option<VisualRegion> {
+        let extend = |lines: &[usize; GRID], depth: u8, reverse: bool| {
+            if depth == 0 {
+                return 0;
+            }
+            let mut n = usize::from(depth);
+            while n < usize::from(depth) + 2 && n < 24 {
+                let i = if reverse { GRID - 1 - n } else { n };
+                if lines[i] > self.frames {
+                    break;
+                }
+                n += 1;
+            }
+            n as u8
+        };
+        let [l, t, r, b] = edges(strict);
+        let e = [
+            extend(&self.cols, l, false),
+            extend(&self.rows, t, false),
+            extend(&self.cols, r, true),
+            extend(&self.rows, b, true),
+        ];
+        if e[0].abs_diff(e[2]) > 2 || e[1].abs_diff(e[3]) > 2 {
+            return None;
+        }
+        region_from_edges(e).filter(|r| *r != strict)
+    }
 }
 
 fn region_from_edges([left, top, right, bottom]: [u8; 4]) -> Option<VisualRegion> {
@@ -120,32 +185,33 @@ pub(super) fn search(
     }
     let index = build_index(&views);
     let border_index = build_index(&borders);
-    let border_regions = border_hypotheses(&borders);
+    let border_regions = regions(&borders);
+    let full_regions = hypotheses();
+    // Separate postings keep the extra targets from suppressing either
+    // existing index. Only try the bounded measured geometries here.
+    let inset_views: Vec<_> = sources
+        .iter()
+        .filter_map(|s| s.inset.as_ref())
+        .map(|clip| ClipView::new(clip, hz, decoded_hz))
+        .collect();
+    let inset_index = build_index(&inset_views);
+    let inset_regions = border_hypotheses(&inset_views);
     for source in sources {
         stage.start(&source.path);
-        match search_source(
-            source,
-            &views,
-            &index,
-            hz,
-            &[],
-            &mut report.suppressed_lookups,
-        ) {
-            Ok(matches) => report.matches.extend(matches),
-            Err(error) => report.issues.push(ScanIssue {
-                path: source.path.clone(),
-                error,
-            }),
-        }
-        // No same-path match is eligible, so skip the second search if
-        // there are no border-normalized targets from another file.
-        if borders.iter().any(|clip| clip.path != source.path) {
+        for (targets, postings, candidates) in [
+            (&views, &index, &full_regions),
+            (&borders, &border_index, &border_regions),
+            (&inset_views, &inset_index, &inset_regions),
+        ] {
+            if candidates.is_empty() || !targets.iter().any(|clip| clip.path != source.path) {
+                continue;
+            }
             match search_source(
                 source,
-                &borders,
-                &border_index,
+                targets,
+                postings,
                 hz,
-                &border_regions,
+                candidates,
                 &mut report.suppressed_lookups,
             ) {
                 Ok(matches) => report.matches.extend(matches),
@@ -208,6 +274,16 @@ fn border_hypotheses(views: &[ClipView<'_>]) -> Vec<VisualRegion> {
     result
 }
 
+fn regions(views: &[ClipView<'_>]) -> Vec<VisualRegion> {
+    let mut regions = border_hypotheses(views);
+    for region in hypotheses() {
+        if !regions.contains(&region) {
+            regions.push(region);
+        }
+    }
+    regions
+}
+
 fn build_index(views: &[ClipView<'_>]) -> HashMap<u16, Vec<Posting>> {
     let mut index: HashMap<u16, Vec<Posting>> = HashMap::new();
     for (other, clip) in views.iter().enumerate() {
@@ -230,19 +306,13 @@ fn search_source(
     views: &[ClipView<'_>],
     index: &HashMap<u16, Vec<Posting>>,
     hz: u32,
-    extra_regions: &[VisualRegion],
+    regions: &[VisualRegion],
     suppressed: &mut usize,
 ) -> io::Result<Vec<IntervalMatch>> {
     let mut reader = BufReader::new(File::open(&source.raw)?);
     let indices = selected_indices(&source.times, hz);
     if indices.len() < 8 {
         return Ok(Vec::new());
-    }
-    let mut regions = extra_regions.to_vec();
-    for region in hypotheses() {
-        if !regions.contains(&region) {
-            regions.push(region);
-        }
     }
     let step = 1.0 / f64::from(hz);
     // Keep only offset votes per region, not a complete fingerprint library
@@ -263,7 +333,7 @@ fn search_source(
         }
     }
     let mut matches = Vec::new();
-    for (region, votes) in regions.into_iter().zip(votes) {
+    for (region, votes) in regions.iter().copied().zip(votes) {
         if !votes.values().any(|&n| n >= 6) {
             continue;
         }
@@ -405,6 +475,34 @@ fn refine_match(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inset_only_extends_established_bars_across_sparse_dark_noise() {
+        let strict = region_from_edges([7, 6, 7, 6]).unwrap();
+        let mut frame = [0; GRID_BYTES];
+        for y in 8..56 {
+            for x in 8..56 {
+                frame[(y * GRID + x) * 3] = 180;
+            }
+        }
+        let mut fringe = Fringe::new();
+        for n in 0..16 {
+            if n == 0 {
+                frame[(6 * GRID + 7) * 3] = 31;
+            }
+            fringe.observe(&frame);
+            frame[(6 * GRID + 7) * 3] = 0;
+        }
+        assert_eq!(fringe.inset(strict), region_from_edges([8; 4]));
+        assert_eq!(fringe.inset(VisualRegion::FULL), None);
+        // Frequent dark content and even a single bright pixel are protected.
+        frame[(6 * GRID + 7) * 3] = 41;
+        fringe.observe(&frame);
+        assert_eq!(edges(fringe.inset(strict).unwrap()), [7, 6, 8, 8]);
+        let mut dark = Fringe::new();
+        dark.observe(&[30; GRID_BYTES]);
+        assert_eq!(dark.inset(strict), None);
+    }
 
     #[test]
     fn bounded_hypotheses_include_asymmetric_rectangles() {

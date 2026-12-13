@@ -466,11 +466,15 @@ fn decode_attempt(
     let mut reader = BufReader::new(spool);
     reader.seek(SeekFrom::Start(0))?;
     let mut detector = BorderDetector::new();
+    let mut fringe = crop_search.then(crops::Fringe::new);
     let mut grid = [0; GRID_BYTES];
     let mut samples = Vec::with_capacity(times.len());
     for &time in &times {
         reader.read_exact(&mut grid)?;
         detector.observe(&grid);
+        if let Some(fringe) = &mut fringe {
+            fringe.observe(&grid);
+        }
         samples.push(Sample {
             time,
             frame: thumbnail(&grid, VisualRegion::FULL),
@@ -485,11 +489,25 @@ fn decode_attempt(
         is_crop: false,
         samples,
     }];
+    let mut inset = None;
     if let Some(region) = detector.region() {
+        inset = fringe.and_then(|f| f.inset(region)).map(|region| Clip {
+            path: path.clone(),
+            duration,
+            region,
+            is_crop: true,
+            samples: Vec::with_capacity(times.len()),
+        });
         reader.seek(SeekFrom::Start(0))?;
         let mut samples = Vec::with_capacity(times.len());
         for &time in &times {
             reader.read_exact(&mut grid)?;
+            if let Some(c) = &mut inset {
+                c.samples.push(Sample {
+                    time,
+                    frame: thumbnail(&grid, c.region),
+                });
+            }
             samples.push(Sample {
                 time,
                 frame: thumbnail(&grid, region),
@@ -509,6 +527,7 @@ fn decode_attempt(
         duration,
         times,
         raw: file.into_temp_path(),
+        inset,
     });
     Ok(Decoded {
         timeline_recovered: preserve_timeline && partial.is_none(),
@@ -883,9 +902,11 @@ pub fn scan_excerpts_with_experiments(
         report.metrics.decoded_samples,
     ) = fingerprints.decode_work();
     report.metrics.stages.push(fingerprints.finish());
-    report.metrics.fingerprint_samples = clips.iter().map(|clip| clip.samples.len()).sum();
-    report.metrics.fingerprint_bytes = clips
+    let buffers = clips
         .iter()
+        .chain(crop_sources.iter().filter_map(|s| s.inset.as_ref()));
+    report.metrics.fingerprint_samples = buffers.clone().map(|clip| clip.samples.len()).sum();
+    report.metrics.fingerprint_bytes = buffers
         .map(|clip| clip.samples.capacity() * std::mem::size_of::<Sample>())
         .sum();
 
