@@ -85,7 +85,7 @@ impl Preview {
                         egui::Sense::hover(),
                     );
                     ui.painter()
-                        .rect_filled(rect, 8.0, egui::Color32::from_rgb(12, 16, 23));
+                        .rect_filled(rect, 8.0, egui::Color32::BLACK);
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
@@ -94,7 +94,7 @@ impl Preview {
                         egui::Color32::GRAY,
                     );
                     if let Some(Err(error)) = result {
-                        ui.colored_label(egui::Color32::from_rgb(238, 166, 87), error);
+                        ui.colored_label(crate::theme::warning(ui.visuals().dark_mode), error);
                     }
                 }
             }

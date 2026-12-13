@@ -31,8 +31,10 @@ repository settings require an owner to upload the selected image.
 
 Synthetic screenshot captures use the real desktop frontend with an
 explicitly identified test bridge, rather than a native-window screenshot.
-The legacy egui reviewer is a separate earlier experimental UI; do not
-assume it shares all Svelte component styles.
+The legacy egui reviewer mirrors the desktop's selected light/dark palette
+in its native Rust theme, with independent layout and controls. The desktop
+is still the canonical product UI. The native play icon retains its blue
+and white colors.
 
 The two 1280×640 social-preview SVG sources use the desktop colors.
 The Documentation captures workflow renders PNG versions and refreshes the

@@ -72,6 +72,31 @@ async function invoke(command, args) {
 const browser = await chromium.launch({ headless: true });
 try {
   for (const theme of ["light", "dark"]) {
+    const site = await browser.newPage({ viewport: { width: 1440, height: 1000 },
+      deviceScaleFactor: 1, colorScheme: theme });
+    await site.goto("http://127.0.0.1:4174/", { waitUntil: "domcontentloaded" });
+    const themeSelect = site.getByRole("combobox", { name: "Appearance" });
+    const currentTheme = () => site.locator("html").getAttribute("data-theme");
+    const palette = () => site.locator("html").evaluate(el =>
+      getComputedStyle(el).getPropertyValue("--bg").trim());
+    const expected = theme === "dark" ? "#18191c" : "#ffffff";
+    if (await currentTheme() !== theme || await palette() !== expected)
+      throw Error("wrong initial website palette");
+    const other = theme === "dark" ? "light" : "dark";
+    await themeSelect.selectOption(other);
+    await site.reload({ waitUntil: "domcontentloaded" });
+    if (await currentTheme() !== other) throw Error("website appearance was not persisted");
+    await themeSelect.selectOption("system");
+    if (await currentTheme() !== theme || await palette() !== expected)
+      throw Error("website system appearance was not restored");
+    await site.screenshot({ path: resolve(output, `website-${theme}.png`), animations: "disabled" });
+    await site.setViewportSize({ width: 390, height: 844 });
+    if (!await site.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+      throw Error("mobile website overflows viewport");
+    await site.screenshot({ path: resolve(output, `website-mobile-${theme}.png`), animations: "disabled" });
+    await site.close();
+  }
+  for (const theme of ["light", "dark"]) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 },
       deviceScaleFactor: 1, colorScheme: theme });
     const errors = [];

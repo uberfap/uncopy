@@ -94,7 +94,7 @@ impl eframe::App for App {
         }
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("uncopy").size(26.0).strong().color(egui::Color32::from_rgb(104, 210, 218)));
+                ui.label(egui::RichText::new("uncopy").size(26.0).strong().color(crate::theme::accent(ui.visuals().dark_mode)));
                 ui.separator();
                 if ui
                     .add_enabled(self.loading.is_none(), egui::Button::new("Open report…"))
@@ -170,7 +170,7 @@ impl eframe::App for App {
                     || e.suppressed_rate_groups > 0
                 {
                     ui.colored_label(
-                        egui::Color32::from_rgb(220, 150, 45),
+                        crate::theme::warning(ui.visuals().dark_mode),
                         format!(
                             "Incomplete evidence: {} affected inputs; {} suppressed lookups; {} suppressed rate groups",
                             e.incomplete.len(),
@@ -337,7 +337,7 @@ impl eframe::App for App {
                     ui.label(path);
                     if e.incomplete.contains(path) {
                         ui.colored_label(
-                            egui::Color32::from_rgb(220, 150, 45),
+                            crate::theme::warning(ui.visuals().dark_mode),
                             "Incomplete input — coverage is not conclusive",
                         );
                     }

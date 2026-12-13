@@ -16,7 +16,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/branding"
           for theme in light dark; do
-            cairosvg "docs/assets/social-preview-$theme.svg" -o "$RUNNER_TEMP/branding/social-preview-$theme.png"
+            /usr/bin/python3 -m cairosvg "docs/assets/social-preview-$theme.svg" -o "$RUNNER_TEMP/branding/social-preview-$theme.png"
           done
       - uses: actions/upload-artifact@v4
         with:
@@ -56,7 +56,9 @@ jobs:
           set -eu
           npm run dev -- --host 127.0.0.1 --port 4173 --strictPort > "$RUNNER_TEMP/vite-capture.log" 2>&1 &
           server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
+          python3 -m http.server 4174 --bind 127.0.0.1 --directory ../docs > "$RUNNER_TEMP/website-capture.log" 2>&1 &
+          website=$!
+          trap 'kill "$server" "$website" 2>/dev/null || true' EXIT
           for i in $(seq 1 50); do
             if curl -fsS http://127.0.0.1:4173/screenshot.html > /dev/null; then break; fi
             sleep 1
@@ -66,7 +68,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: desktop-documentation-captures
-          path: ${{ runner.temp }}/uncopy-capture/images/*.png
+          path: ${{ runner.temp }}/uncopy-capture/images/desktop-*.png
+          if-no-files-found: error
+      - name: Upload website theme captures
+        uses: actions/upload-artifact@v4
+        with:
+          name: website-theme-captures
+          path: ${{ runner.temp }}/uncopy-capture/images/website-*.png
           if-no-files-found: error
   publish:
     needs: [branding, capture]
