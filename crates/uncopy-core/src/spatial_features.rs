@@ -1,6 +1,7 @@
 //! Independent, bounded spatial feature extraction experiments.
 //! These are frame-level proposals, not verified shared-footage evidence.
 pub mod correspondence;
+pub mod verification;
 
 use crate::media_process;
 use std::{io, path::Path, process::Command};
