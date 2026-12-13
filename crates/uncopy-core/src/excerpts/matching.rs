@@ -33,6 +33,10 @@ pub struct MatchingStats {
     pub lower_bound_rejections: u64,
     pub offset_candidates: u64,
     pub suppressed_lookups: usize,
+    /// Number of oriented sample queries losing 0, 1, 2, 3 or 4 bands to the cap.
+    pub suppressed_band_histogram: [u64; 5],
+    /// Informative sample positions for which every orientation lost all bands.
+    pub fully_suppressed_samples: u64,
 }
 
 impl MatchingStats {
@@ -51,6 +55,14 @@ impl MatchingStats {
         self.lower_bound_rejections += other.lower_bound_rejections;
         self.offset_candidates += other.offset_candidates;
         self.suppressed_lookups += other.suppressed_lookups;
+        for (total, count) in self
+            .suppressed_band_histogram
+            .iter_mut()
+            .zip(other.suppressed_band_histogram)
+        {
+            *total += count;
+        }
+        self.fully_suppressed_samples += other.fully_suppressed_samples;
     }
 }
 
@@ -131,10 +143,15 @@ fn votes_for_sample(
     let mut voted = BTreeSet::new();
     let sample = clips[current].samples[pos];
     let blocks = clips[current].blocks[pos];
+    let mut all_suppressed = true;
     for transform in VisualTransform::ALL {
         let blocks = blocks.oriented(transform);
         let mut frame = None;
+        let before = stats.suppressed_lookups;
         let lists = blocks.keys().map(|key| query.lookup(key, stats));
+        let lost = stats.suppressed_lookups - before;
+        stats.suppressed_band_histogram[lost] += 1;
+        all_suppressed &= lost == lists.len();
         unique_postings(lists, |(other, pos)| {
             if !query.eligible[other] {
                 return;
@@ -153,6 +170,7 @@ fn votes_for_sample(
             }
         });
     }
+    stats.fully_suppressed_samples += u64::from(all_suppressed);
     voted
 }
 
@@ -302,6 +320,57 @@ mod tests {
         let first = QueryIndex::new(&index, &views, 0);
         assert!(first.lookup(0x3fff, &mut stats).is_empty());
         assert_eq!(stats.suppressed_lookups, 1);
+    }
+
+    #[test]
+    fn saturated_bands_are_distinct_from_missing_votes() {
+        let make = |path: &str| Clip {
+            path: path.into(),
+            duration: 1.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: vec![Sample {
+                time: 0.0,
+                frame: std::array::from_fn(|i| (i * 37) as u8),
+            }],
+        };
+        let clips = [make("a"), make("b")];
+        let views: Vec<_> = clips.iter().map(|c| ClipView::new(c, 4, 4)).collect();
+        let mut index = Index::new();
+        let mut total = MatchingStats::default();
+        for transform in VisualTransform::ALL {
+            for key in views[1].blocks[0].oriented(transform).keys() {
+                index.insert(key, vec![(0, 0); MAX_POSTINGS + 1]);
+            }
+        }
+        // Model a true correspondence in every overfull bucket. The cap
+        // removes its vote until one identity band becomes available.
+        let query = QueryIndex::new(&index, &views, 1);
+        assert!(votes_for_sample(0, 1, &views, &query, 0.25, &mut total).is_empty());
+        assert_eq!(total.fully_suppressed_samples, 1);
+        assert_eq!(
+            total.suppressed_band_histogram[4],
+            VisualTransform::ALL.len() as u64
+        );
+        index.insert(views[1].blocks[0].keys()[0], vec![(0, 0)]);
+        let query = QueryIndex::new(&index, &views, 1);
+        let mut next = MatchingStats::default();
+        assert!(!votes_for_sample(0, 1, &views, &query, 0.25, &mut next).is_empty());
+        assert_eq!(next.fully_suppressed_samples, 0);
+        total.merge(next);
+        assert_eq!(
+            total.suppressed_band_histogram.iter().sum::<u64>(),
+            2 * VisualTransform::ALL.len() as u64
+        );
+        assert_eq!(
+            total
+                .suppressed_band_histogram
+                .iter()
+                .enumerate()
+                .map(|(i, &n)| i * n as usize)
+                .sum::<usize>(),
+            total.suppressed_lookups
+        );
     }
 
     #[test]
