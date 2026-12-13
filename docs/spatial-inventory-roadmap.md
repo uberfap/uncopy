@@ -166,3 +166,18 @@ pixel checks, including a diagnostic check at the *known* transformation.
 The oracle is available only in the generated fixture and never feeds
 matching. Unrelated controls are included. Results are observational; the
 original cascade acceptance gates are unchanged.
+
+### Encoded transformed library controls
+
+`tools/spatial_transformed_library.py` generates 5-second queries and
+8-second targets with known planted starts, two independently seeded
+libraries, lossless identity, rotated/downscaled MPEG-4, centered crop plus
+rotation, and heavily compressed combinations. Two hard negatives share
+three anchor frames or a common static border. Each target is searched
+separately so candidates from a large decoy library cannot obscure the
+stage at which it fails. CSV distinguishes expected-start retrieval,
+verification of the planted native offset, total accepted windows, and
+elapsed time. It gates exact lossless identity, rejects accepted controls
+and wrong positive offsets, and observes difficult positive recall without
+relaxing any strict verification gate. Generated grayscale textures are
+not representative natural footage.
