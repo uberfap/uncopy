@@ -21,10 +21,11 @@ records and conflicting concurrent records fail closed. No record is
 published until all pages are available and the source identity is checked.
 Records and sketches are private cache data; checksums are not authentication.
 
-The first version deliberately keeps full hashing. A cold inventory miss
-adds an identity hash to the existing one or two scheduled-cache hashes.
-A warm inventory hit hashes once during preparation, plus the example's
-independent final source revalidation. There is no metadata-only mode,
+The inventory deliberately keeps full hashing. Its initial strict identity
+is reused by the scheduled cache on a miss, so preparation hashes the
+source once when all scheduled entries exist and twice when decoding new
+entries. A warm inventory hit hashes once during preparation, plus the
+example's independent final source revalidation. There is no metadata-only mode,
 global file enumeration, eviction, automatic corruption repair, disk budget
 or persistent postings index. Query-dependent page boundaries still require
 separate inventories for different query lengths. The full raster window is
@@ -40,7 +41,6 @@ measured CI results are available.
 
 - Measure preparation and actual RSS with larger independently seeded
   libraries. Separate hashing, page validation, index build and retrieval.
-- Reduce duplicate cold source reads without weakening source checks.
 - Investigate query-independent page layouts and reusable posting shards.
 - Add safely owned cache accounting and explicit reclamation policy.
 - Broaden transformed and negative controls before changing retrieval

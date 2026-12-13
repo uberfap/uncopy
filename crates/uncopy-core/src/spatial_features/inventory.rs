@@ -4,12 +4,13 @@ use super::{
     cache::{CachedSpatialWindow, ScheduledSpatialCache, ScheduledWindow, SourceDigest},
     sketches::{self, PageKey, SketchPage},
 };
-use crate::excerpts::content_identity;
+use crate::excerpts::{ContentIdentity, content_identity};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
     ops::Range,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 const MAGIC: &[u8; 8] = b"UNCPSI01";
@@ -151,8 +152,8 @@ impl SpatialInventory {
         grid: ScheduledWindow,
         query_count: usize,
     ) -> io::Result<InventoryEntry> {
-        self.prepare_with(path, grid, query_count, || {
-            self.cache.get_range(path, grid, 0..grid.count)
+        self.prepare_with(path, grid, query_count, |source, hashing| {
+            self.cache.get_grid_identified(path, grid, source, hashing)
         })
     }
 
@@ -161,13 +162,15 @@ impl SpatialInventory {
         path: &Path,
         grid: ScheduledWindow,
         query_count: usize,
-        load: impl FnOnce() -> io::Result<CachedSpatialWindow>,
+        load: impl FnOnce(ContentIdentity, Duration) -> io::Result<CachedSpatialWindow>,
     ) -> io::Result<InventoryEntry> {
         let ranges = ranges(grid, query_count)?;
         if !path.metadata()?.is_file() {
             return Err(io::Error::other("expected regular spatial source"));
         }
+        let started = Instant::now();
         let identity = content_identity(path)?;
+        let hashing = started.elapsed();
         let source = SourceDigest(identity.hash_key());
         let hash = key(&self.cache, grid, source, query_count);
         let record = location(&self.root, hash);
@@ -190,7 +193,7 @@ impl SpatialInventory {
             Err(error) => return Err(error),
         }
 
-        let data = load()?;
+        let data = load(identity, hashing)?;
         if data.source != source || data.frames.len() != grid.count {
             return Err(io::Error::other(
                 "spatial inventory source or extent changed",
@@ -227,7 +230,7 @@ impl SpatialInventory {
             hit: false,
             sketch_hits,
             frames_decoded: data.frames_decoded,
-            source_bytes_hashed: identity.byte_len().saturating_add(data.source_bytes_hashed),
+            source_bytes_hashed: data.source_bytes_hashed,
         })
     }
 }
@@ -283,14 +286,14 @@ mod tests {
         let grid = ScheduledWindow::new(0.125, 260, 64, 16).unwrap();
         let inventory = store(&root, b"decoder A");
         let cold = inventory
-            .prepare_with(&path, grid, 20, || fake(&path, 260, 7))
+            .prepare_with(&path, grid, 20, |_, _| fake(&path, 260, 7))
             .unwrap();
         assert!(!cold.hit);
         assert_eq!(cold.pages.len(), 2);
         drop(inventory);
         let inventory = store(&root, b"decoder A");
         let warm = inventory
-            .prepare_with(&path, grid, 20, || panic!("warm raster load"))
+            .prepare_with(&path, grid, 20, |_, _| panic!("warm raster load"))
             .unwrap();
         assert!(warm.hit);
         assert_eq!(warm.pages, cold.pages);
@@ -300,26 +303,26 @@ mod tests {
         fs::copy(&renamed, &path).unwrap();
         for source in [&path, &renamed] {
             let entry = inventory
-                .prepare_with(source, grid, 20, || panic!("duplicate raster load"))
+                .prepare_with(source, grid, 20, |_, _| panic!("duplicate raster load"))
                 .unwrap();
             assert_eq!(entry.pages, cold.pages);
         }
         let other = store(&root, b"decoder B");
         assert!(
             !other
-                .prepare_with(&path, grid, 20, || fake(&path, 260, 7))
+                .prepare_with(&path, grid, 20, |_, _| fake(&path, 260, 7))
                 .unwrap()
                 .hit
         );
         assert!(
             !inventory
-                .prepare_with(&path, grid, 21, || fake(&path, 260, 7))
+                .prepare_with(&path, grid, 21, |_, _| fake(&path, 260, 7))
                 .unwrap()
                 .hit
         );
         fs::write(&path, b"source B").unwrap();
         let changed = inventory
-            .prepare_with(&path, grid, 20, || fake(&path, 260, 8))
+            .prepare_with(&path, grid, 20, |_, _| fake(&path, 260, 8))
             .unwrap();
         assert!(!changed.hit);
         assert_ne!(changed.source, cold.source);
@@ -327,7 +330,7 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert!(
             inventory
-                .prepare_with(&path, grid, 20, || panic!("missing source"))
+                .prepare_with(&path, grid, 20, |_, _| panic!("missing source"))
                 .is_err()
         );
     }
@@ -341,11 +344,11 @@ mod tests {
         let grid = ScheduledWindow::new(0.0, 5, 64, 16).unwrap();
         assert!(
             inventory
-                .prepare_with(&path, grid, 5, || fake(&path, 4, 7))
+                .prepare_with(&path, grid, 5, |_, _| fake(&path, 4, 7))
                 .is_err()
         );
         let entry = inventory
-            .prepare_with(&path, grid, 5, || fake(&path, 5, 7))
+            .prepare_with(&path, grid, 5, |_, _| fake(&path, 5, 7))
             .unwrap();
         let hash = key(&inventory.cache, grid, entry.source, 5);
         let record = location(dir.path(), hash);
@@ -353,7 +356,7 @@ mod tests {
         fs::write(&record, &original[..original.len() - 1]).unwrap();
         assert!(
             inventory
-                .prepare_with(&path, grid, 5, || panic!("corrupt record"))
+                .prepare_with(&path, grid, 5, |_, _| panic!("corrupt record"))
                 .is_err()
         );
         assert_eq!(fs::read(&record).unwrap(), original[..original.len() - 1]);
@@ -361,7 +364,7 @@ mod tests {
         fs::remove_dir_all(dir.path().join("spatial-sketches-v1")).unwrap();
         assert!(
             inventory
-                .prepare_with(&path, grid, 5, || panic!("missing page"))
+                .prepare_with(&path, grid, 5, |_, _| panic!("missing page"))
                 .is_err()
         );
     }
@@ -376,7 +379,7 @@ mod tests {
         let old = SourceDigest(content_identity(&path).unwrap().hash_key());
         assert!(
             inventory
-                .prepare_with(&path, grid, 5, || {
+                .prepare_with(&path, grid, 5, |_, _| {
                     let data = fake(&path, 5, 7)?;
                     fs::write(&path, b"changed source")?;
                     Ok(data)
@@ -385,4 +388,35 @@ mod tests {
         );
         assert!(!location(dir.path(), key(&inventory.cache, grid, old, 5)).exists());
     }
+
+    #[test]
+    fn concurrent_publishers_agree_on_complete_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source");
+        fs::write(&path, b"source").unwrap();
+        let inventory = store(dir.path(), b"decoder");
+        let grid = ScheduledWindow::new(0.0, 5, 64, 16).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let prepare = || {
+            inventory
+                .prepare_with(&path, grid, 5, |_, _| {
+                    barrier.wait();
+                    fake(&path, 5, 7)
+                })
+                .unwrap()
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let first = scope.spawn(prepare);
+            let second = scope.spawn(prepare);
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert!(!a.hit);
+        assert!(!b.hit);
+        assert_eq!(a.pages, b.pages);
+        let warm = inventory
+            .prepare_with(&path, grid, 5, |_, _| panic!("warm raster load"))
+            .unwrap();
+        assert_eq!(warm.pages, a.pages);
+    }
+
 }

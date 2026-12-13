@@ -1,11 +1,13 @@
 """Generate private temporary fixtures and stream validated cache measurements as CSV."""
 
 import argparse
+import csv
 from pathlib import Path
 import random
 import shutil
 import subprocess
 import tempfile
+import time
 
 
 def texture(rng):
@@ -26,24 +28,40 @@ def encode(path, frames):
     )
 
 
-def check_library(example, root):
+def check_library(example, root, seed):
     command = [str(example.resolve()), str(root / "library-cache"), "64", "12",
                str(root / "query.mkv"), "0", "20",
                str(root / "target.mkv"), "0", "136",
                str(root / "control.mkv"), "0", "20"]
     results = []
+    metrics = []
+    source_bytes = sum((root / name).stat().st_size
+                       for name in ("query.mkv", "target.mkv", "control.mkv"))
     for warm in (False, True):
         if warm:
             # This directory belongs exclusively to this temporary fixture.
             # A warm inventory must not need any scheduled raster entries.
             shutil.rmtree(root / "library-cache" / "spatial-scheduled-v1")
+        started = time.monotonic()
         run = subprocess.run(command, check=True, stdout=subprocess.PIPE,
                              text=True, timeout=120)
+        wall = time.monotonic() - started
         lines = run.stdout.splitlines()
         expected = ("sketch_hits=3 frames_decoded=0 inventory_hits=3" if warm
                     else "sketch_hits=0 frames_decoded=176 inventory_hits=0")
         if expected not in lines[0]:
             raise RuntimeError(f"unexpected library cache counters: {lines[0]}")
+        counters = dict(field.split("=", 1) for field in lines[0].split())
+        expected_bytes = source_bytes if warm else source_bytes * 2
+        if int(counters["preparation_hash_bytes"]) != expected_bytes:
+            raise RuntimeError(f"unexpected source hash cost: {lines[0]}")
+        cache = root / "library-cache"
+        metrics.append({
+            "seed": seed, "warm": int(warm), **counters,
+            "source_bytes": source_bytes,
+            "cache_bytes": sum(p.stat().st_size for p in cache.rglob("*") if p.is_file()),
+            "wall_s": f"{wall:.6f}",
+        })
         verified = [line for line in lines if " Verified " in line]
         if (len(verified) != 2 or any(not line.startswith("file=1 ") for line in verified)
                 or sorted(line.split()[1] for line in verified)
@@ -52,13 +70,18 @@ def check_library(example, root):
         results.append(lines[1:-1])  # Exclude timing-bearing summaries.
     if results[0] != results[1]:
         raise RuntimeError("cold/warm library candidate or native evidence changed")
+    return metrics
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     parser.add_argument("--library-example", type=Path)
+    parser.add_argument("--library-metrics", type=Path)
     args = parser.parse_args()
+    if args.library_metrics and not args.library_example:
+        parser.error("--library-metrics requires --library-example")
+    metrics = []
     for seed in (42, 173):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -74,9 +97,14 @@ def main():
             encode(root / "query.mkv", query)
             encode(root / "target.mkv", target)
             if args.library_example:
-                check_library(args.library_example, root)
+                metrics.extend(check_library(args.library_example, root, seed))
             subprocess.run([str(args.executable.resolve()), str(root), str(seed)],
                            check=True, timeout=300)
+    if args.library_metrics:
+        with args.library_metrics.open("x", encoding="utf-8", newline="") as output:
+            writer = csv.DictWriter(output, fieldnames=list(metrics[0]))
+            writer.writeheader()
+            writer.writerows(metrics)
 
 
 if __name__ == "__main__":
