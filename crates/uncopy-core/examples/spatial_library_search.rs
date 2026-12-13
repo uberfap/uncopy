@@ -37,10 +37,12 @@ fn describe(candidate: &Candidate, result: Outcome) -> String {
     let verdict = window.verdict();
     let report = window.refinement;
     let summary = format!(
-        "{prefix} {verdict:?} decoded={} tested_models={} passing_models={}",
+        "{prefix} {verdict:?} decoded={} tested_models={} passing_models={} dense_anchor_pairs={} dense_models={}",
         window.target_times.len(),
         report.tested_models,
-        report.strict_passing_models
+        report.strict_passing_models,
+        report.dense_anchor_pairs,
+        report.dense_tested_models
     );
     let Some(hit) = report.best else {
         return summary;
@@ -143,12 +145,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         attempts,
         target_frames: 256,
     };
-    let stats = native.verify(
-        &list,
-        budget,
-        |file| Ok(inputs[file as usize].path.clone()),
-        |c, outcome| lines.push(describe(c, outcome)),
-    )?;
+    let dense = env::var_os("UNCOPY_SPATIAL_DENSE").is_some_and(|v| v == "1");
+    let stats = if dense {
+        native.verify_with_dense(
+            &list,
+            budget,
+            |file| Ok(inputs[file as usize].path.clone()),
+            |c, outcome| lines.push(describe(c, outcome)),
+        )?
+    } else {
+        native.verify(
+            &list,
+            budget,
+            |file| Ok(inputs[file as usize].path.clone()),
+            |c, outcome| lines.push(describe(c, outcome)),
+        )?
+    };
     // Do not emit positive evidence if the input inventory changed.
     for (input, digest) in inputs.iter().zip(digests) {
         digest.revalidate(&input.path)?;

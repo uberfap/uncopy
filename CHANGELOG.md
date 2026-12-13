@@ -9,6 +9,10 @@ and [the technical reference](docs/README.md) for algorithm history.
 Experimental geometric proposal and transformed-excerpt recall research.
 Ordinary CLI matching and accepted evidence formats remain unchanged.
 
+- Add an experimental bounded dense raster registration proposal search,
+  with optional native fallback after descriptor-based refinement fails.
+  The existing strict native alignment, pixel and motion checks remain.
+
 ## 0.6.0-alpha.8 — 2026-12-13
 
 Experimental persistent spatial source inventory and reusable retrieval research.

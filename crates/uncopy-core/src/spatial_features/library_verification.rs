@@ -2,7 +2,7 @@
 //! Resolve file IDs against the same source inventory used to build the pages.
 use super::{
     library::{Candidate, Shortlist},
-    native_refinement::{AutoNativeReport, refine_native_auto},
+    native_refinement::{AutoNativeReport, refine_native_auto, refine_native_auto_with_dense},
     sketches::{PageKey, SketchPage},
     timestamps::{
         MAX_NATIVE_FRAMES, TimestampedFrame, decode_target_window, decode_timestamped_spatial_batch,
@@ -135,8 +135,31 @@ impl NativeQuery {
         &self,
         shortlist: &Shortlist,
         limits: VerificationLimits,
+        resolve: impl FnMut(u64) -> io::Result<PathBuf>,
+        observe: impl FnMut(&Candidate, Outcome),
+    ) -> io::Result<VerificationStats> {
+        self.verify_inner(shortlist, limits, resolve, observe, false)
+    }
+
+    /// Experimental direct-registration fallback. Identical successful
+    /// baseline outcomes are preserved. The fallback runs only on misses.
+    pub fn verify_with_dense(
+        &self,
+        shortlist: &Shortlist,
+        limits: VerificationLimits,
+        resolve: impl FnMut(u64) -> io::Result<PathBuf>,
+        observe: impl FnMut(&Candidate, Outcome),
+    ) -> io::Result<VerificationStats> {
+        self.verify_inner(shortlist, limits, resolve, observe, true)
+    }
+
+    fn verify_inner(
+        &self,
+        shortlist: &Shortlist,
+        limits: VerificationLimits,
         mut resolve: impl FnMut(u64) -> io::Result<PathBuf>,
         mut observe: impl FnMut(&Candidate, Outcome),
+        dense: bool,
     ) -> io::Result<VerificationStats> {
         if shortlist.query_key != Some(self.key)
             || limits.attempts > 256
@@ -156,7 +179,7 @@ impl NativeQuery {
                 Outcome::BudgetSkipped
             } else {
                 match resolve(candidate.file) {
-                    Ok(path) => self.check(&path, candidate, limits.target_frames, &mut stats),
+                    Ok(path) => self.check(&path, candidate, limits.target_frames, &mut stats, dense),
                     Err(error) => Outcome::Unavailable(error),
                 }
             };
@@ -180,6 +203,7 @@ impl NativeQuery {
         candidate: &Candidate,
         limit: usize,
         stats: &mut VerificationStats,
+        dense: bool,
     ) -> Outcome {
         let offset = candidate.approximate_offset_seconds;
         let seek = (self.frames[0].seconds() + offset - 0.125).max(0.0);
@@ -193,7 +217,11 @@ impl NativeQuery {
         stats.target_frames += target.len();
         stats.shorter_windows += usize::from(target.len() < limit);
         let started = Instant::now();
-        let result = refine_native_auto(&self.frames, &target, offset);
+        let result = if dense {
+            refine_native_auto_with_dense(&self.frames, &target, offset)
+        } else {
+            refine_native_auto(&self.frames, &target, offset)
+        };
         stats.refinement += started.elapsed();
         match result {
             Ok(refinement) => Outcome::Checked(Box::new(WindowEvidence {

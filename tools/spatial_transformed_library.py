@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import os
 from pathlib import Path
 import random
 import re
@@ -64,6 +65,7 @@ def trial(example, root, seed, name, query, target, filters, quality, positive):
         raise RuntimeError(f"identity regression {seed}: {run.stdout}")
     return {
         "seed": seed, "case": name, "positive": int(positive),
+        "dense": int(os.environ.get("UNCOPY_SPATIAL_DENSE") == "1"),
         "candidates": len(candidates), "expected_start_retained": int(shortlisted and positive),
         "expected_native_verified": int(verified and positive),
         "accepted_windows": len(accepted),

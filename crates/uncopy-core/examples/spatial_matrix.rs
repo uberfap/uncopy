@@ -6,7 +6,9 @@ use uncopy_core::spatial_features::{
     SPATIAL_FRAME_SIZES, SpatialFrame,
     comparison::{FrameProfile, compare_frames},
     correspondence::{DescriptorProfile, Similarity, correspond_profile, estimate_similarity},
-    decode_spatial_frame, extract_oriented_spatial_features, extract_spatial_features,
+    decode_spatial_frame,
+    dense_geometry::propose_dense,
+    extract_oriented_spatial_features, extract_spatial_features,
     verification::verify_similarity,
 };
 
@@ -289,7 +291,64 @@ fn run_encoded_diagnostics() {
     }
 }
 
+// Compare the optional direct registration proposal with alpha.8's
+// original cascade, with the same independent pixel verification.
+fn run_dense() {
+    let root = tempfile::tempdir().unwrap();
+    println!(
+        "seed,size,case,baseline_correct,dense_correct,dense_wrong,proposals,coarse_evals,refine_evals,best_error_px,elapsed_us"
+    );
+    for seed in [42, 91, 173] {
+        for size in SPATIAL_FRAME_SIZES {
+            let original = texture(size, seed);
+            let source = encode_decode(&original, root.path(), "source", "3");
+            for (name, scale, angle, dx, dy, brightness) in CASES {
+                let truth = transform(size, scale, angle, dx, dy);
+                let target = if name == "unrelated" {
+                    texture(size, seed + 1000)
+                } else {
+                    warp(&original, truth, brightness)
+                };
+                let target = encode_decode(&target, root.path(), "target", "6");
+                let baseline = compare_frames(&source, &target).unwrap();
+                let baseline_correct = name != "unrelated"
+                    && baseline.result.is_some_and(|hit| {
+                        mapping_error(size, truth, hit.geometry.transform) <= 3.0
+                    });
+                let started = Instant::now();
+                let dense = propose_dense(&source, &target);
+                let elapsed = started.elapsed().as_micros();
+                let mut correct = false;
+                let mut wrong = false;
+                let mut best_error = f64::INFINITY;
+                for proposal in &dense.proposals {
+                    let check = verify_similarity(&source, &target, proposal.model).unwrap();
+                    let error = mapping_error(size, truth, proposal.model);
+                    best_error = best_error.min(error);
+                    if check.accepted {
+                        if name != "unrelated" && error <= 3.0 {
+                            correct = true;
+                        } else {
+                            wrong = true;
+                        }
+                    }
+                }
+                println!(
+                    "{seed},{size},{name},{baseline_correct},{correct},{wrong},{},{},{},{best_error:.3},{elapsed}",
+                    dense.proposals.len(),
+                    dense.coarse_evaluations,
+                    dense.refinement_evaluations
+                );
+            }
+        }
+    }
+}
+
 fn main() {
+    if std::env::args().any(|arg| arg == "--dense") {
+        run_dense();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--encoded-diagnostics") {
         run_encoded_diagnostics();
         return;
