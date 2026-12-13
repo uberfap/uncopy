@@ -35,3 +35,9 @@ blink, difference, linked zoom and high-resolution still controls. The
 viewer is torn down when changing candidate or sources. This is a
 point-in-time check, not continuous source integrity or a verified spatial
 similarity-model playback pipeline. Backend/UI execution remains a CI gate.
+
+The Linux CLI contract workflow also checks the actual generated pair JSON
+with the desktop TypeScript consumer. This tests schema interoperability
+rather than relying only on hand-built mock objects. Directional coverage
+references must account for each full original record, not merely point
+to a valid index.

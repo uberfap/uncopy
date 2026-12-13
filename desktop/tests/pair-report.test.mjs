@@ -39,6 +39,8 @@ test("rejects unsupported versions, wrong direction and dangling review or cover
     f=>f.visual.review.competing_indices=[0],
     f=>f.coverage.left.visual.spans[0].evidence_indices=[99],
     f=>f.coverage.left.visual.observed_seconds=3,
+    f=>f.coverage.left.visual.spans[0].start_seconds=0,
+    f=>{f.coverage.left.visual.spans[0].end_seconds=2;f.coverage.left.visual.observed_seconds=1;f.coverage.left.visual.ambiguous_seconds=1;},
     f=>f.spatial.continuous_coverage=true,
   ]) {
     const f=fixture(); mutate(f);

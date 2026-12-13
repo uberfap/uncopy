@@ -112,7 +112,12 @@ function direct(section: Obj, a: string, b: string): Map<number, { record: Obj; 
   });
   return result;
 }
-function coverage(v: unknown, records: Set<number>): PairCoverage {
+function coverage(
+  v: unknown,
+  records: Map<number,{record:Obj;swapped:boolean}>,
+  side: PairSide,
+  modality: "visual" | "acoustic"
+): PairCoverage {
   const o = obj(v, "coverage");
   const duration = o.duration_seconds === null ? null : number(o.duration_seconds, "duration");
   const observed = number(o.observed_seconds, "observed");
@@ -120,6 +125,15 @@ function coverage(v: unknown, records: Set<number>): PairCoverage {
   const unconfirmed = o.unconfirmed_seconds === null ? null : number(o.unconfirmed_seconds, "unconfirmed");
   const s = scope(o.scope);
   let previous = 0, observedSum = 0, ambiguousSum = 0, gapSum = 0;
+  const referenceLengths = new Map<number,number>();
+  const recordInterval = (entry: {record:Obj;swapped:boolean}): [number,number] => {
+    const original = (side === "left") !== entry.swapped ? "left" : "right";
+    if (modality === "visual") return interval(entry.record[original+"_interval"]);
+    const start = number(entry.record[original+"_start_seconds"],"acoustic start");
+    const length = number(entry.record.duration_seconds,"acoustic duration");
+    if (start < 0 || length <= 0 || !Number.isFinite(start+length)) fail("acoustic interval");
+    return [start,start+length];
+  };
   const spans: PairSpan[] = list(o.spans, "spans").map(v => {
     const span = obj(v, "span");
     const [start, end] = interval(span);
@@ -129,6 +143,16 @@ function coverage(v: unknown, records: Set<number>): PairCoverage {
     if (status !== "unconfirmed" && status !== "observed" && status !== "ambiguous") fail("span status");
     const indices = list(span.evidence_indices, "span indices").map(i => index(i, "span index"));
     if (new Set(indices).size !== indices.length || indices.some(i => !records.has(i))) fail("span references");
+    let expectedAmbiguous = indices.length > 1;
+    for (const i of indices) {
+      const entry = records.get(i)!;
+      const [a,b] = recordInterval(entry);
+      if (start < a-1e-6 || end > b+1e-6) fail("coverage outside record");
+      referenceLengths.set(i,(referenceLengths.get(i) ?? 0)+end-start);
+      if (modality === "visual") expectedAmbiguous ||= bool(entry.record.ambiguous,"ambiguity");
+    }
+    const expectedStatus = !indices.length ? "unconfirmed" : expectedAmbiguous ? "ambiguous" : "observed";
+    if (status !== expectedStatus) fail("coverage status disagrees with records");
     if (status === "unconfirmed") {
       if (indices.length || duration === null) fail("unconfirmed span");
       gapSum += end - start;
@@ -140,6 +164,10 @@ function coverage(v: unknown, records: Set<number>): PairCoverage {
     return {start, end, status, indices};
   });
   const close = (a: number, b: number) => Math.abs(a-b) <= 1e-6 + Math.abs(b)*1e-8;
+  for (const [i,entry] of records) {
+    const [a,b] = recordInterval(entry);
+    if (!referenceLengths.has(i) || !close(referenceLengths.get(i)!,b-a)) fail("incomplete record coverage");
+  }
   if (!close(observed, observedSum) || !close(ambiguous, ambiguousSum)) fail("coverage totals");
   if (duration === null ? unconfirmed !== null : duration <= 0 || !close(previous, duration) || unconfirmed === null || !close(unconfirmed, gapSum)) fail("coverage extent");
   if (s === "not_requested" && (spans.length || duration !== null || records.size)) fail("unexpected coverage");
@@ -329,7 +357,7 @@ export function parsePairView(value: unknown): PairView {
   const all = obj(doc.coverage, "coverage");
   const readSide = (side: PairSide) => {
     const s = obj(all[side], side);
-    return {visual:coverage(s.visual, new Set(visuals.keys())), acoustic:coverage(s.acoustic, new Set(acoustics.keys()))};
+    return {visual:coverage(s.visual, visuals, side, "visual"), acoustic:coverage(s.acoustic, acoustics, side, "acoustic")};
   };
   const spatial = obj(doc.spatial, "spatial");
   if (spatial.continuous_coverage !== undefined && spatial.continuous_coverage !== false) fail("spatial coverage");
