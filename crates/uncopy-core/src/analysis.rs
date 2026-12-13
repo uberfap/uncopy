@@ -1,12 +1,12 @@
 //! One explicit pair, independent analysis stages and original provenance.
 //! No automatic deletion, exhaustive-match guarantee or new legacy format.
 use crate::{
-    AudioSearchReport, ExcerptOptions, ExcerptReport, ScanReport, audio_tracks,
+    AudioProgress, AudioSearchOptions, AudioSearchReport, CacheValidation, ExcerptOptions,
+    ExcerptReport, ScanExecution, ScanProgress, ScanReport, audio_tracks,
     excerpts::content_identity,
     pair_analysis::{self, PairAnalysis},
     scan_audio_intervals, scan_audio_intervals_with_progress, scan_exact,
-    scan_excerpts_with_execution, scan_excerpts_with_options, AudioProgress, AudioSearchOptions,
-    CacheValidation, ScanExecution, ScanProgress,
+    scan_excerpts_with_execution, scan_excerpts_with_options,
     spatial_features::pair_search::{self, PairSearch},
     track_analysis, tracks,
 };
@@ -257,15 +257,13 @@ fn analyze_inner(
         stage("Inspect right tracks");
         tracks::inspect(&right)
     });
-    let audio_tracks = options
-        .audio_track_limit
-        .map(|limit| {
-            stage("Compare decoded audio tracks");
-            match (&left_tracks, &right_tracks) {
-                (Some(Ok(a)), Some(Ok(b))) => audio_tracks::compare(a, b, limit),
-                _ => Err(io::Error::other("audio track inventory unavailable")),
-            }
-        });
+    let audio_tracks = options.audio_track_limit.map(|limit| {
+        stage("Compare decoded audio tracks");
+        match (&left_tracks, &right_tracks) {
+            (Some(Ok(a)), Some(Ok(b))) => audio_tracks::compare(a, b, limit),
+            _ => Err(io::Error::other("audio track inventory unavailable")),
+        }
+    });
     let spatial = options.spatial.map(|config| {
         stage("Experimental spatial search");
         pair_search::search(&left, &right, config.cache, config.request)
@@ -332,7 +330,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             stages.into_inner().unwrap(),
-            ["Hash source files", "Exact comparison", "Revalidate source files"]
+            [
+                "Hash source files",
+                "Exact comparison",
+                "Revalidate source files"
+            ]
         );
         let pair = report.pair().unwrap();
         assert!(matches!(pair.bytes, ByteEvidence::IdenticalGroup { .. }));
