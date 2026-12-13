@@ -161,6 +161,12 @@ It opens a CLI evidence report and provides:
 - Sampled source-quality and edge-detail diagnostics.
 - Matching verification evidence, notes, verdicts and automatic review restoration.
 
+![Desktop reviewer with synthetic comparison footage](docs/assets/screenshots/desktop-dark.png)
+
+*Actual Svelte reviewer rendered in a browser test harness, with CLI-generated synthetic evidence and FFmpeg-decoded fixture frames. Not a native-window screenshot.*
+
+[Light appearance](docs/assets/screenshots/desktop-light.png) · [Wipe comparison](docs/assets/screenshots/desktop-wipe.png)
+
 From a repository checkout, with Node.js 22.12+, Rust, FFmpeg and the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) installed:
 
