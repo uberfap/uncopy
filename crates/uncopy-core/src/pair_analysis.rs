@@ -86,7 +86,10 @@ fn visual_scope(path: &Path, report: Option<&ExcerptReport>) -> Scope {
         return Scope::NotAnalyzed;
     };
     if report.partial_videos.contains_key(path)
-        || report.issues.iter().any(|issue| issue.path.as_path() == path)
+        || report
+            .issues
+            .iter()
+            .any(|issue| issue.path.as_path() == path)
         || report.suppressed_lookups != 0
         || report.suppressed_rate_groups != 0
     {
@@ -102,7 +105,10 @@ fn audio_scope(path: &Path, report: Option<&AudioSearchReport>) -> Scope {
     let Some(report) = report else {
         return Scope::NotAnalyzed;
     };
-    if report.issues.iter().any(|issue| issue.path.as_path() == path)
+    if report
+        .issues
+        .iter()
+        .any(|issue| issue.path.as_path() == path)
         || report.suppressed_lookups != 0
         || report.suppressed_offsets != 0
         || report.suppressed_hypotheses != 0
@@ -159,9 +165,11 @@ pub fn analyze_pair<'a>(
                 }
             }
             found.unwrap_or_else(|| {
-                if report.issues.iter().any(|issue| {
-                    issue.path.as_path() == left || issue.path.as_path() == right
-                }) {
+                if report
+                    .issues
+                    .iter()
+                    .any(|issue| issue.path.as_path() == left || issue.path.as_path() == right)
+                {
                     ByteEvidence::Incomplete
                 } else {
                     ByteEvidence::NoGroupReported
