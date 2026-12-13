@@ -1,0 +1,328 @@
+//! Independent, bounded spatial feature extraction experiments.
+//! These are frame-level proposals, not verified shared-footage evidence.
+use crate::media_process;
+use std::{io, path::Path, process::Command};
+
+/// Supported long-edge sizes for the first extraction prototype.
+pub const SPATIAL_FRAME_SIZES: [usize; 3] = [64, 96, 128];
+const RADII: [usize; 3] = [4, 8, 12];
+const PER_SCALE: usize = 64;
+
+/// An aspect-preserving grayscale raster in decoded pixel coordinates.
+#[derive(Clone, Debug)]
+pub struct SpatialFrame {
+    width: usize,
+    height: usize,
+    pixels: Vec<u8>,
+}
+
+impl SpatialFrame {
+    /// Validate dimensions and exact raster length before feature extraction.
+    pub fn new(width: usize, height: usize, pixels: Vec<u8>) -> io::Result<Self> {
+        if width == 0
+            || height == 0
+            || width.max(height) > 128
+            || width.checked_mul(height) != Some(pixels.len())
+        {
+            return Err(io::Error::other("invalid spatial frame dimensions"));
+        }
+        Ok(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    fn at(&self, x: usize, y: usize) -> i32 {
+        i32::from(self.pixels[y * self.width + x])
+    }
+}
+
+fn parse_pgm(bytes: &[u8]) -> io::Result<SpatialFrame> {
+    let bad = || io::Error::other("invalid spatial PGM frame");
+    let mut fields = bytes.splitn(4, |&b| b == b'\n');
+    if fields.next() != Some(&b"P5"[..]) {
+        return Err(bad());
+    }
+    let size = std::str::from_utf8(fields.next().ok_or_else(bad)?).map_err(|_| bad())?;
+    let mut dims = size.split_whitespace();
+    let width = dims
+        .next()
+        .ok_or_else(bad)?
+        .parse::<usize>()
+        .map_err(|_| bad())?;
+    let height = dims
+        .next()
+        .ok_or_else(bad)?
+        .parse::<usize>()
+        .map_err(|_| bad())?;
+    if dims.next().is_some() || fields.next() != Some(&b"255"[..]) {
+        return Err(bad());
+    }
+    SpatialFrame::new(width, height, fields.next().ok_or_else(bad)?.to_vec())
+}
+
+/// Decode one frame near a requested nonnegative seek position.
+/// FFmpeg applies its normal display rotation. The raster preserves coded
+/// pixel aspect ratio after rotation; sample aspect ratio is not corrected.
+/// The requested seek time is NOT a measured presentation timestamp.
+pub fn decode_spatial_frame(
+    path: &Path,
+    seek_seconds: f64,
+    long_edge: usize,
+) -> io::Result<SpatialFrame> {
+    if !seek_seconds.is_finite()
+        || seek_seconds < 0.0
+        || !SPATIAL_FRAME_SIZES.contains(&long_edge)
+    {
+        return Err(io::Error::other("invalid spatial frame request"));
+    }
+    let mut command = Command::new("ffmpeg");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let seek = format!("{seek_seconds:.6}");
+    let filter = format!(
+        "scale={long_edge}:{long_edge}:force_original_aspect_ratio=decrease:flags=area,format=gray"
+    );
+    command
+        .args(["-nostdin", "-v", "error", "-protocol_whitelist", "file"])
+        .args(["-ss", &seek, "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-frames:v",
+            "1",
+            "-filter_threads",
+            "1",
+            "-threads",
+            "1",
+            "-vf",
+            &filter,
+            "-c:v",
+            "pgm",
+            "-f",
+            "image2pipe",
+            "pipe:1",
+        ]);
+    let output = media_process::capture(&mut command, long_edge * long_edge + 128)?;
+    if !output.status.success() {
+        return Err(io::Error::other("spatial frame decode failed"));
+    }
+    let frame = parse_pgm(&output.stdout)?;
+    if frame.width.max(frame.height) > long_edge {
+        return Err(io::Error::other("spatial frame exceeds requested resolution"));
+    }
+    Ok(frame)
+}
+
+/// A scale-labelled corner and normalized luminance patch descriptor.
+/// Coordinates are pixel centers in the decoded raster, not source pixels.
+/// The descriptor is contrast-normalized, not rotation invariant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpatialFeature {
+    pub x: u16,
+    pub y: u16,
+    pub radius: u8,
+    pub response: u64,
+    pub descriptor: [i8; 64],
+}
+
+impl SpatialFeature {
+    /// Squared Euclidean descriptor distance; lower is more similar.
+    /// This is a retrieval cue, not a calibrated confidence or match verdict.
+    pub fn distance(&self, other: &Self) -> u32 {
+        self.descriptor
+            .iter()
+            .zip(other.descriptor)
+            .map(|(&a, b)| {
+                let d = i32::from(a) - i32::from(b);
+                (d * d) as u32
+            })
+            .sum()
+    }
+}
+
+// A scaled second-moment response: det / trace rejects straight edges and
+// flat regions. The bounded 3x3 sampling window fits inside each patch.
+fn response(frame: &SpatialFrame, x: usize, y: usize, radius: usize) -> u64 {
+    let step = radius / 4;
+    let (mut xx, mut yy, mut xy) = (0i64, 0i64, 0i64);
+    for v in [y - step, y, y + step] {
+        for u in [x - step, x, x + step] {
+            let dx = i64::from(frame.at(u + step, v) - frame.at(u - step, v));
+            let dy = i64::from(frame.at(u, v + step) - frame.at(u, v - step));
+            xx += dx * dx;
+            yy += dy * dy;
+            xy += dx * dy;
+        }
+    }
+    ((xx * yy - xy * xy).max(0) / (xx + yy + 1)) as u64
+}
+
+// Eight by eight area-averaged cells, each covering radius/4 pixels.
+// Removing the mean and normalizing the vector suppresses linear
+// luminance changes; clipping, nonlinear changes and rotation may differ.
+fn describe(frame: &SpatialFrame, x: usize, y: usize, radius: usize) -> Option<[i8; 64]> {
+    let step = radius / 4;
+    let mut cells = [0i32; 64];
+    for (i, cell) in cells.iter_mut().enumerate() {
+        let u = x - radius + (i % 8) * step;
+        let v = y - radius + (i / 8) * step;
+        for row in v..v + step {
+            for col in u..u + step {
+                *cell += frame.at(col, row);
+            }
+        }
+    }
+    let sum: i32 = cells.iter().sum();
+    let centered = cells.map(|c| 64 * c - sum);
+    let norm = centered
+        .iter()
+        .map(|&c| f64::from(c).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    if norm == 0.0 {
+        return None;
+    }
+    Some(centered.map(|c| (f64::from(c) * 127.0 / norm).round() as i8))
+}
+
+/// Extract at most 192 features: 64 per patch scale, with deterministic
+/// spatial suppression and ordering. The bounded input needs no index or
+/// persistent cache. Very narrow rasters may legitimately yield no features.
+pub fn extract_spatial_features(frame: &SpatialFrame) -> Vec<SpatialFeature> {
+    let mut result = Vec::new();
+    for radius in RADII {
+        if frame.width <= 2 * radius || frame.height <= 2 * radius {
+            continue;
+        }
+        let mut candidates = Vec::new();
+        for y in radius..frame.height - radius {
+            for x in radius..frame.width - radius {
+                let score = response(frame, x, y, radius);
+                if score >= 256 {
+                    candidates.push((std::cmp::Reverse(score), y, x));
+                }
+            }
+        }
+        candidates.sort_unstable();
+        let mut selected: Vec<(usize, usize)> = Vec::new();
+        for (std::cmp::Reverse(score), y, x) in candidates {
+            if selected
+                .iter()
+                .any(|&(u, v)| x.abs_diff(u) < radius && y.abs_diff(v) < radius)
+            {
+                continue;
+            }
+            if let Some(descriptor) = describe(frame, x, y, radius) {
+                selected.push((x, y));
+                result.push(SpatialFeature {
+                    x: x as u16,
+                    y: y as u16,
+                    radius: radius as u8,
+                    response: score,
+                    descriptor,
+                });
+                if selected.len() == PER_SCALE {
+                    break;
+                }
+            }
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pattern() -> SpatialFrame {
+        let mut state = 1234567u32;
+        let pixels = (0..96 * 64)
+            .map(|_| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                (state >> 25) as u8 + 32
+            })
+            .collect();
+        SpatialFrame::new(96, 64, pixels).unwrap()
+    }
+
+    #[test]
+    fn raster_validation_and_binary_pgm() {
+        assert!(SpatialFrame::new(129, 1, vec![0; 129]).is_err());
+        assert!(SpatialFrame::new(0, 4, vec![]).is_err());
+        assert!(SpatialFrame::new(2, 2, vec![0; 3]).is_err());
+        let frame = parse_pgm(b"P5\n2 2\n255\n\x00\n\xff\x20").unwrap();
+        assert_eq!(frame.pixels(), &[0, 10, 255, 32]);
+        assert!(parse_pgm(b"P5\n2 2\n255\nabc").is_err());
+    }
+
+    #[test]
+    fn flat_and_narrow_frames_have_no_features() {
+        for (width, height) in [(96, 64), (128, 3)] {
+            let frame = SpatialFrame::new(width, height, vec![100; width * height]).unwrap();
+            assert!(extract_spatial_features(&frame).is_empty());
+        }
+    }
+
+    #[test]
+    fn feature_extraction_is_bounded_and_deterministic() {
+        let frame = pattern();
+        let features = extract_spatial_features(&frame);
+        assert!(!features.is_empty());
+        assert!(features.len() <= PER_SCALE * RADII.len());
+        assert_eq!(features, extract_spatial_features(&frame));
+        for feature in &features {
+            let radius = usize::from(feature.radius);
+            let (x, y) = (usize::from(feature.x), usize::from(feature.y));
+            assert!(x >= radius && y >= radius);
+            assert!(x + radius < frame.width() && y + radius < frame.height());
+            assert_eq!(feature.distance(feature), 0);
+        }
+    }
+
+    #[test]
+    fn exact_translation_and_linear_brightness_preserve_patch_descriptor() {
+        let frame = pattern();
+        let mut pixels = vec![0; 96 * 64];
+        for y in 0..61 {
+            for x in 0..91 {
+                pixels[(y + 3) * 96 + x + 5] = frame.pixels()[y * 96 + x] + 30;
+            }
+        }
+        let shifted = SpatialFrame::new(96, 64, pixels).unwrap();
+        for radius in RADII {
+            assert_eq!(
+                describe(&frame, 40, 30, radius),
+                describe(&shifted, 45, 33, radius)
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_decode_requests_do_not_spawn_ffmpeg() {
+        let path = Path::new("not-a-video");
+        assert!(decode_spatial_frame(path, f64::NAN, 96).is_err());
+        assert!(decode_spatial_frame(path, -1.0, 96).is_err());
+        assert!(decode_spatial_frame(path, 0.0, 512).is_err());
+    }
+}

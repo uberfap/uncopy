@@ -7,7 +7,7 @@ and [the technical reference](docs/README.md) for algorithm history.
 ## 0.6.0-alpha.6 — Unreleased
 
 Research branch for a dedicated higher-resolution spatial feature engine.
-No new spatial matching capability is claimed by this version checkpoint.
+- Add a separate bounded grayscale frame probe at 64/96/128 pixels and deterministic multiscale corner/normalized patch descriptors. These are frame-level proposals only; no spatial interval matching, persistent feature cache or verified presentation timestamps yet.
 
 ## 0.6.0-alpha.5 — 2026-12-13
 
