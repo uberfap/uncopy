@@ -69,7 +69,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           # Immutable commit behind v0.6.0-alpha.7.
-          ref: d19dccca2b750a4739808c871a7b4d774851d83c
+          ref: f22ea9ba579471e66f27f65441a1d3b0c4d05590
           path: release-reference
           persist-credentials: false
       - name: Generated visual transformation coverage matrix
