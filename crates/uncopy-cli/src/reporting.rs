@@ -558,7 +558,7 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
     if let Some(r) = &report.local {
         write!(
             out,
-            ",\"local\":{{\"profile\":\"local_regions_v1\",\"sampling_hz\":4,\"skipped_budget\":{},\"suppressed_lookups\":{},\"suppressed_votes\":{},\"suppressed_fits\":{},\"supported_fits\":{},\"screened_fits\":{},\"rejected_anchors\":{},\"verified_fits\":{},\"target_shards\":{},\"sampled_frames\":{},\"max_shard_samples\":{},\"query_frames\":{},\"posting_visits\":{},\"generated_bins\":{},\"peak_index_keys\":{},\"peak_index_postings\":{},\"elapsed_seconds\":{},\"matches\":[",
+            ",\"local\":{{\"profile\":\"local_regions_v1\",\"sampling_hz\":4,\"skipped_budget\":{},\"suppressed_lookups\":{},\"suppressed_votes\":{},\"suppressed_fits\":{},\"supported_fits\":{},\"screened_fits\":{},\"rejected_anchors\":{},\"verified_fits\":{},\"target_shards\":{},\"sampled_frames\":{},\"max_shard_samples\":{},\"query_frames\":{},\"posting_visits\":{},\"generated_bins\":{},\"rare_admissions\":{},\"common_admissions\":{},\"reserved_rejections\":{},\"bursty_lookups\":{},\"peak_index_keys\":{},\"peak_index_postings\":{},\"elapsed_seconds\":{},\"matches\":[",
             r.skipped_budget,
             r.suppressed_lookups,
             r.suppressed_votes,
@@ -573,6 +573,10 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
             r.query_frames,
             r.posting_visits,
             r.generated_bins,
+            r.rare_admissions,
+            r.common_admissions,
+            r.reserved_rejections,
+            r.bursty_lookups,
             r.peak_index_keys,
             r.peak_index_postings,
             number(r.elapsed.as_secs_f64())
