@@ -1014,12 +1014,16 @@ during the reported intervals. Even if the intervals cover both timelines,
 the surrounding images, tracks and quality may differ. The desktop viewer
 and ordinary review groups do not yet include this evidence.
 
-The pass uses cached full-frame thumbnails at 4 Hz. High-contrast patches
-at two scales vote for a common translation and time offset. At equal scale
-the overlap must span at least half of each axis on both frames. A half-size
-inset must fit inside the canvas. Refinement moves each coordinate by up to
-three grid units. Cells crossing an inset boundary are excluded on both
-sides. Reported coordinates are estimates at thumbnail resolution.
+The pass uses cached 16×16 full-frame thumbnails at 4 Hz. High-contrast
+patches vote for a common spatial mapping and time offset. At equal scale
+the overlap must span at least half of each axis on both frames. The
+half-size and experimental three-quarter-size inset models require the
+complete inset to fit inside the canvas. The latter uses an isolated
+coarser descriptor family and area-resampled verification. Refinement
+moves each coordinate by up to three grid units. Cells crossing an inset
+boundary are excluded on both sides, with conservative integer source
+bounds for the three-quarter scale. Reported coordinates are estimates at
+thumbnail resolution, not native-pixel precision.
 
 At least five distinct increasing frame pairs and multiple patch positions
 must support a proposal. RGB sequence verification and signed motion checks
@@ -1028,12 +1032,28 @@ requires at least eight transitions at each of three time scales, mean
 change of at least 6 and relative error at most 0.15 at each scale. Inspect
 `motion`, `review` and `ambiguous` when comparing competing locations.
 
-The pass sets `local.skipped_budget` if more than 32,000 full-frame samples
-were decoded before cadence reduction. Per frame it selects up to 48
-patches with three keys each. Buckets exceeding 128 postings are skipped.
-Each query retains up to 32,768 geometry and offset combinations and tries
-up to 32 fits. The report counts suppressed lookups, votes and fits.
-Repetitive footage can exhaust these limits even in small scans. Missing
-matches are inconclusive. The search assumes constant normal speed, fixed
-placement and matching orientation. It does not fit arbitrary scale,
-perspective, moving windows or joint rotation and inset edits.
+The target index is split deterministically into shards of at most 32,000
+actual 4 Hz samples. A file queries all earlier target shards, so sharding
+does not exclude cross-shard file pairs. The pass is explicitly skipped
+if a single file exceeds the per-shard limit or more than 64 shards are
+required. Index memory is bounded per shard; query work and the total
+number of possible fits can grow with the number of shards. Sharding does
+not guarantee complete retrieval when posting or candidate limits bind.
+
+Each frame supplies up to 66 patches with three keys each. Buckets over
+128 postings are skipped. Within each query/shard, document and posting
+frequency weight distinct temporal support; the strongest 16 supported
+hypotheses retain priority, followed by opportunities for other targets.
+At most 32,768 distinct geometry/offset combinations accumulate. Up to
+128 coarse anchor screens can select up to 32 expensive refinement fits,
+without changing the original anchor rejection threshold.
+
+The JSON report distinguishes `supported_fits`, `screened_fits`,
+`rejected_anchors`, `verified_fits` (submitted to refinement, not accepted
+matches), and `suppressed_fits` (supported but not screened). It also
+reports target shards, sampled and repeatedly queried frames, peak index
+keys/postings, posting visits and generated bins. Repetitive footage can
+still exhaust limits; missing matches are inconclusive. The search assumes
+constant normal speed, fixed placement and matching orientation. It does
+not fit continuous scale, perspective, moving windows or joint rotation
+and inset edits.
