@@ -443,6 +443,47 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
         }
         write!(out, "]}}")?;
     }
+    if let Some(reverse) = &report.reverse {
+        write!(
+            out,
+            ",\"reverse\":{{\"profile\":\"reverse_fixed_v1\",\"skipped_queries\":{},\"suppressed_lookups\":{},\"suppressed_votes\":{},\"suppressed_hypotheses\":{},\"elapsed_seconds\":{},\"matches\":[",
+            reverse.skipped_queries,
+            reverse.suppressed_lookups,
+            reverse.suppressed_votes,
+            reverse.suppressed_hypotheses,
+            number(reverse.elapsed.as_secs_f64())
+        )?;
+        for (i, m) in reverse.matches.iter().enumerate() {
+            if i > 0 {
+                write!(out, ",")?;
+            }
+            write!(
+                out,
+                "{{\"left\":{},\"right\":{},\"transform\":{},\"spatial_match\":{},\"sampling_hz\":{},\"rate\":{},\"offset_seconds\":{},\"left_interval\":{},\"right_interval\":{},\"left_region\":{},\"right_region\":{},\"mean_rgb_error\":{},\"review\":{{\"score\":{}}},\"aligned_positions\":[",
+                json_path(&m.left),
+                json_path(&m.right),
+                quoted(&format!("{:?}", m.transform)),
+                quoted(&format!("{:?}", m.spatial_match)),
+                m.sampling_hz,
+                number(m.temporal.rate),
+                number(m.temporal.offset_seconds),
+                interval(m.left_interval),
+                interval(m.right_interval),
+                region(m.left_region),
+                region(m.right_region),
+                number(m.mean_rgb_error),
+                number(m.review.score)
+            )?;
+            for (j, &(a, b)) in m.aligned_positions.iter().enumerate() {
+                if j > 0 {
+                    write!(out, ",")?;
+                }
+                write!(out, "[{},{}]", number(a), number(b))?;
+            }
+            write!(out, "]}}")?;
+        }
+        write!(out, "]}}")?;
+    }
     writeln!(out, ",\"review_groups\":[")?;
     let mut first_group = true;
     for indices in groups::pairs(report).into_values() {

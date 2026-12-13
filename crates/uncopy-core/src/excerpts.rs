@@ -21,6 +21,7 @@ mod matching;
 mod overlays;
 mod photometric;
 mod rates;
+mod reverse;
 mod review;
 mod simd;
 pub use cache::{CacheValidation, FingerprintCacheStats};
@@ -33,6 +34,7 @@ use execution::{Stage, parallel_map};
 pub use matching::MatchingStats;
 pub use overlays::OverlayEvidence;
 pub use photometric::{PhotometricMatch, PhotometricReport};
+pub use reverse::ReverseReport;
 pub use review::AlignmentReview;
 use simd::distance;
 
@@ -240,6 +242,8 @@ pub struct ExcerptReport {
     pub matches: Vec<IntervalMatch>,
     /// Independent normalized-luminance evidence, not ordinary RGB matches.
     pub photometric: Option<PhotometricReport>,
+    /// Independent reverse-playback evidence; not ordinary forward matches.
+    pub reverse: Option<ReverseReport>,
     /// Container durations of complete decodes and explicitly recovered
     /// prefixes, including files with no matching intervals.
     pub video_durations: BTreeMap<PathBuf, f64>,
@@ -671,6 +675,37 @@ pub fn scan_excerpts_with_photometric(
     decoder: DecodeOptions,
     photometric_search: bool,
 ) -> ExcerptReport {
+    scan_excerpts_with_experiments(
+        roots,
+        options,
+        cache_dir,
+        validation,
+        execution,
+        decoder,
+        VisualExperiments {
+            photometric: photometric_search,
+            ..Default::default()
+        },
+    )
+}
+
+/// Independent experimental passes, excluded from ordinary coverage and review.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VisualExperiments {
+    pub photometric: bool,
+    pub reverse: bool,
+}
+
+/// Run ordinary discovery and explicitly selected independent experiments.
+pub fn scan_excerpts_with_experiments(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    options: ExcerptOptions,
+    cache_dir: Option<&Path>,
+    validation: CacheValidation,
+    execution: ScanExecution<'_>,
+    decoder: DecodeOptions,
+    experiments: VisualExperiments,
+) -> ExcerptReport {
     let started = std::time::Instant::now();
     let jobs = execution.jobs.clamp(1, 32);
     let discovery_stage = Stage::new("Discovery", 0, execution.progress);
@@ -936,11 +971,19 @@ pub fn scan_excerpts_with_photometric(
             report.metrics.stages.push(stage.finish());
         }
     }
-    if photometric_search {
+    if experiments.photometric {
         report.photometric = Some(photometric::search(
             &clips,
             decoded_hz,
             jobs,
+            execution.progress,
+            &mut report.metrics,
+        ));
+    }
+    if experiments.reverse {
+        report.reverse = Some(reverse::search(
+            &clips,
+            decoded_hz,
             execution.progress,
             &mut report.metrics,
         ));

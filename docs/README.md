@@ -935,3 +935,16 @@ and detail-report indexing are unchanged; current reviewers do not yet
 display the independent collection. A match does not establish color,
 contrast or detail equality, and the experiment does not jointly search
 arbitrary crops or speed changes.
+
+### Reverse playback (experimental)
+
+`uncopy find-excerpts --reverse-search --json-report evidence.json ./Videos`
+queries reversed sample order against an index of earlier original clips.
+Only the query is copied, one clip at a time; each cadence caps queries
+at 250,000 samples, 100,000 distinct votes and 4,096 verified hypotheses.
+Suppression and skips are reported separately. Verification uses the usual
+RGB, orientation, contrast and temporal-variation tests. The independent
+`reverse` report contains original decoded timestamps and a signed time
+map (rate -1). It does not enter ordinary timeline reconstruction or
+desktop/detail report indexing. This searches fixed-speed reversal, not
+reversed variable speed, arbitrary geometry or combined photometric edits.

@@ -290,3 +290,7 @@ The photometric profile also gates exact ordinary-match parity against dense
 scanning on every generated pair, and reports total and photometric elapsed
 time plus copied thumbnail capacity. The independent evidence must never
 silently replace the original RGB results.
+
+The visual matrix also evaluates fixed-rate reverse playback with signed
+time maps. Reverse evidence is scored independently, ordinary RGB match
+parity is a gate, and the negative gate includes all independent results.

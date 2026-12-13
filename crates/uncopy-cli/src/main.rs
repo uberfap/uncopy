@@ -48,6 +48,9 @@ enum Command {
         /// Independently search normalized luminance (experimental).
         #[arg(long)]
         photometric_search: bool,
+        /// Independently search fixed-rate reverse playback (experimental).
+        #[arg(long)]
+        reverse_search: bool,
         /// Search moderate asymmetric crops (slower, experimental).
         #[arg(long)]
         crop_search: bool,
@@ -311,6 +314,7 @@ fn main() -> ExitCode {
             paths,
             sampling,
             photometric_search,
+            reverse_search,
             crop_search,
             overlay_search,
             rate_search,
@@ -330,7 +334,10 @@ fn main() -> ExitCode {
             fast_cache,
             execution,
             output,
-            photometric_search,
+            uncopy_core::VisualExperiments {
+                photometric: photometric_search,
+                reverse: reverse_search,
+            },
         ),
         Command::CompareTimelines {
             paths,
@@ -681,7 +688,7 @@ fn find_excerpts(
     fast_cache: bool,
     execution: ExecutionArgs,
     output: OutputArgs,
-    photometric_search: bool,
+    experiments: uncopy_core::VisualExperiments,
 ) -> ExitCode {
     if let Err(error) = reporting::preflight_outputs([
         output.json_report.as_deref(),
@@ -701,14 +708,14 @@ fn find_excerpts(
     };
     let decoder = execution.decoder();
     let report = execution.run(|execution| {
-        uncopy_core::scan_excerpts_with_photometric(
+        uncopy_core::scan_excerpts_with_experiments(
             paths,
             options,
             cache_dir.as_deref(),
             validation,
             execution,
             decoder,
-            photometric_search,
+            experiments,
         )
     });
     println!("Target visual sampling: {} Hz", report.sampling_hz);
@@ -746,6 +753,31 @@ fn find_excerpts(
         println!(
             "Photometric evidence is separate from ordinary matches, coverage and detail export."
         );
+    }
+    if let Some(reverse) = &report.reverse {
+        println!(
+            "{} independent reverse-playback candidates; {} skipped queries; {} suppressed lookups; {} suppressed votes; {} suppressed hypotheses",
+            reverse.matches.len(),
+            reverse.skipped_queries,
+            reverse.suppressed_lookups,
+            reverse.suppressed_votes,
+            reverse.suppressed_hypotheses
+        );
+        for m in &reverse.matches {
+            println!(
+                "  {:?} and {:?}: {:.3}-{:.3}s / {:.3}-{:.3}s; {:?}; right = -left {:+.3}s; RGB error {:.2}",
+                m.left,
+                m.right,
+                m.left_interval.start_seconds,
+                m.left_interval.end_seconds,
+                m.right_interval.start_seconds,
+                m.right_interval.end_seconds,
+                m.transform,
+                m.temporal.offset_seconds,
+                m.mean_rgb_error
+            );
+        }
+        println!("Reverse evidence is separate from ordinary matches, coverage and detail export.");
     }
     let status = report_excerpt_diagnostics(&report);
     let report_digest = if let Some(path) = output.json_report {

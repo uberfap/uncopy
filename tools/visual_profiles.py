@@ -34,6 +34,7 @@ VARIANTS = (
 PROFILES = {
     "dense": ["--sampling", "dense"],
     "photometric": ["--sampling", "dense", "--photometric-search"],
+    "reverse": ["--sampling", "dense", "--reverse-search"],
     "extended": ["--sampling", "dense", "--crop-search", "--overlay-search", "--rate-search"],
 }
 
@@ -72,6 +73,12 @@ def check_pair(report, rate, offset, duration):
     hits = 0
     photo = report.get("photometric", {})
     photo_hits = 0
+    reverse = report.get("reverse", {})
+    reverse_hits = 0
+    for item in reverse.get("matches", []):
+        key, (candidate, _) = predicted(item)
+        if key == tuple(sorted((source, target))) and compatible(candidate, truth, 0.5, 0.5):
+            reverse_hits += 1
     for item in photo.get("matches", []):
         key, (candidate, _) = predicted(item)
         if key == tuple(sorted((source, target))) and compatible(candidate, truth, 0.5, 0.5):
@@ -80,7 +87,9 @@ def check_pair(report, rate, offset, duration):
         key, (candidate, _) = predicted(item)
         if key == tuple(sorted((source, target))) and compatible(candidate, truth, 0.5, 0.5):
             hits += 1
-    return {"detected": hits + photo_hits > 0, "aligned_candidates": hits,
+    return {"detected": hits + photo_hits + reverse_hits > 0, "aligned_candidates": hits,
+            "reverse_aligned_candidates": reverse_hits,
+            "reverse_candidates": len(reverse.get("matches", [])),
             "photometric_aligned_candidates": photo_hits,
             "photometric_candidates": len(photo.get("matches", [])),
             "total_candidates": len(report["matches"]),
@@ -130,10 +139,19 @@ def main():
                         raise RuntimeError("unexpected generated photometric budget skip")
                     result["photometric_elapsed_seconds"] = photo["elapsed_seconds"]
                     result["photometric_normalized_bytes"] = photo["normalized_bytes"]
+                elif profile == "reverse":
+                    if ordinary != report["matches"]:
+                        raise RuntimeError("reverse pass changed ordinary visual evidence")
+                    result["ordinary_evidence_equal"] = True
+                    reverse = report["reverse"]
+                    if reverse["skipped_queries"]:
+                        raise RuntimeError("unexpected generated reverse budget skip")
+                    result["reverse_elapsed_seconds"] = reverse["elapsed_seconds"]
                 result["scan_elapsed_seconds"] = report["metrics"]["elapsed_seconds"]
                 if filters is None:
                     result["negative_pair_flagged"] = (result["total_candidates"]
-                                                       + result["photometric_candidates"]) > 0
+                                                       + result["photometric_candidates"]
+                                                       + result["reverse_candidates"]) > 0
                     del result["detected"]
                     del result["aligned_candidates"]
                 profiles[profile] = result
