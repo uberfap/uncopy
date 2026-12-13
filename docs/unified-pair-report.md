@@ -105,3 +105,11 @@ that budget (5–256, at least the query sample count). Shorten the query
 for high-rate targets when 256 frames cannot cover its time extent.
 An unaligned result is inconclusive; inspect native target timestamps
 and shortlisted offsets before interpreting a missed occurrence.
+
+Native alignment offsets are relative to the actual query frame timestamps,
+not necessarily the requested query start. A query may start at nonzero
+normalized PTS even when its requested window starts at zero. Inspect
+`query_times` and `target_times` together when interpreting an occurrence.
+The high-rate regression compares the former 128-frame budget (unaligned)
+with the new default 256-frame budget (verified at the planted offset),
+without altering pixel or motion acceptance criteria.

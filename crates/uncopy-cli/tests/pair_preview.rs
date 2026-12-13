@@ -130,12 +130,44 @@ fn spatial_json_keeps_native_assignments_and_explicit_scope() {
                 "-i",
             ])
             .arg(input)
-            .args(["-vf", &format!("fps={fps}"), "-threads", "1", "-c:v", "ffv1"])
+            .args([
+                "-vf",
+                &format!("fps={fps}"),
+                "-threads",
+                "1",
+                "-c:v",
+                "ffv1",
+            ])
             .arg(output)
             .output()
             .unwrap();
         assert!(result.status.success(), "{result:?}");
     }
+    // Reproduce the former frame-cap failure before checking the fix.
+    let capped_destination = dir.path().join("capped.json");
+    let capped_output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .arg("analyze-pair")
+        .args([&left, &right])
+        .arg("--spatial-cache")
+        .arg(dir.path().join("cache"))
+        .args([
+            "--spatial-target-samples",
+            "32",
+            "--spatial-target-frames",
+            "128",
+            "--json-report",
+        ])
+        .arg(&capped_destination)
+        .output()
+        .unwrap();
+    assert!(capped_output.status.success(), "{capped_output:?}");
+    let capped: serde_json::Value =
+        serde_json::from_slice(&fs::read(capped_destination).unwrap()).unwrap();
+    assert_eq!(capped["spatial"]["request"]["target_frame_limit"], 128);
+    assert_eq!(capped["spatial"]["stats"]["verified"], 0);
+    assert!(capped["spatial"]["stats"]["unaligned"].as_u64().unwrap() > 0);
+    assert_eq!(capped["spatial"]["stats"]["failed"], 0);
+
     let destination = dir.path().join("pair.json");
     let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
         .arg("analyze-pair")
