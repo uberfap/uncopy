@@ -69,7 +69,9 @@ pub fn discover_sampled_excerpts(
     target: &[TimedFrame<'_>],
 ) -> io::Result<ExcerptSearch> {
     if !(5..=MAX_ALIGNED_PAIRS).contains(&query.len()) || target.len() > MAX_TARGET_SAMPLES {
-        return Err(io::Error::other("sampled excerpt search budget exceeded or query too short"));
+        return Err(io::Error::other(
+            "sampled excerpt search budget exceeded or query too short",
+        ));
     }
     validate(query)?;
     validate(target)?;

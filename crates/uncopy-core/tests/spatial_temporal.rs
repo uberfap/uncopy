@@ -174,12 +174,15 @@ fn encoded_changing_frames_preserve_temporal_support() {
     let embedded = encode(&embedded, &dir.path().join("embedded"), "5");
     let search = discover_sampled_excerpts(&timed(&left, 0.0), &timed(&embedded, 0.0)).unwrap();
     assert_eq!(
-        search.matches.iter().map(|m| m.target_start_index).collect::<Vec<_>>(),
+        search
+            .matches
+            .iter()
+            .map(|m| m.target_start_index)
+            .collect::<Vec<_>>(),
         vec![3],
         "{search:?}"
     );
 }
-
 
 fn timed(frames: &[SpatialFrame], origin: f64) -> Vec<TimedFrame<'_>> {
     frames
@@ -202,15 +205,25 @@ fn discover_five_second_query_twice_and_reject_single_frame_decoy() {
     // This visually identical middle anchor has no supporting sequence.
     target[43] = transformed[10].clone();
     let report = discover_sampled_excerpts(&timed(&query, 0.0), &timed(&target, 100.0)).unwrap();
-    let starts: Vec<_> = report.matches.iter().map(|m| m.target_start_index).collect();
+    let starts: Vec<_> = report
+        .matches
+        .iter()
+        .map(|m| m.target_start_index)
+        .collect();
     assert_eq!(starts, vec![7, 58]);
     assert_eq!(report.candidate_offsets, 62);
     assert!(report.anchor_comparisons <= 3 * report.candidate_offsets);
     assert!(report.frame_proposals >= 3);
     for hit in &report.matches {
         assert_eq!(hit.query_last_sample_seconds, 5.0);
-        assert_eq!(hit.target_start_seconds, 100.0 + hit.target_start_index as f64 * 0.25);
-        assert_eq!(hit.target_last_sample_seconds - hit.target_start_seconds, 5.0);
+        assert_eq!(
+            hit.target_start_seconds,
+            100.0 + hit.target_start_index as f64 * 0.25
+        );
+        assert_eq!(
+            hit.target_last_sample_seconds - hit.target_start_seconds,
+            5.0
+        );
         assert!(hit.sequence.accepted);
     }
     println!(
@@ -228,9 +241,16 @@ fn discover_rejects_bad_sample_contract_and_frozen_target() {
     let frames = vec![texture(2); 5];
     let left = timed(&frames, 0.0);
     let mut right = timed(&frames, 10.0);
-    assert!(discover_sampled_excerpts(&left, &right).unwrap().matches.is_empty());
+    assert!(
+        discover_sampled_excerpts(&left, &right)
+            .unwrap()
+            .matches
+            .is_empty()
+    );
     assert_eq!(
-        discover_sampled_excerpts(&left, &right[..4]).unwrap().candidate_offsets,
+        discover_sampled_excerpts(&left, &right[..4])
+            .unwrap()
+            .candidate_offsets,
         0
     );
     assert!(discover_sampled_excerpts(&left[..4], &right).is_err());
@@ -249,7 +269,11 @@ fn discover_accepts_first_and_last_possible_start() {
     target.extend(transformed);
     let result = discover_sampled_excerpts(&timed(&query, 20.0), &timed(&target, 0.0)).unwrap();
     assert_eq!(
-        result.matches.iter().map(|m| m.target_start_index).collect::<Vec<_>>(),
+        result
+            .matches
+            .iter()
+            .map(|m| m.target_start_index)
+            .collect::<Vec<_>>(),
         vec![0, 8]
     );
     assert_eq!(result.matches[0].sequence.offset_seconds, -20.0);

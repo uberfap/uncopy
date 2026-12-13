@@ -48,7 +48,9 @@ impl<'a> PreparedFrame<'a> {
 
     fn features(&self, profile: FrameProfile) -> &[SpatialFeature] {
         match profile {
-            FrameProfile::Upright => self.upright.get_or_init(|| extract_spatial_features(self.frame)),
+            FrameProfile::Upright => self
+                .upright
+                .get_or_init(|| extract_spatial_features(self.frame)),
             FrameProfile::GradientOriented => self
                 .oriented
                 .get_or_init(|| extract_oriented_spatial_features(self.frame)),
