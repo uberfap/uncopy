@@ -33,3 +33,8 @@ Synthetic screenshot captures use the real desktop frontend with an
 explicitly identified test bridge, rather than a native-window screenshot.
 The legacy egui reviewer is a separate earlier experimental UI; do not
 assume it shares all Svelte component styles.
+
+The two 1280×640 social-preview SVG sources use the desktop colors.
+The Documentation captures workflow renders PNG versions and refreshes the
+actual Svelte screenshots on a pinned Ubuntu 24.04 runner. The PNG and
+screenshot publish step checks that main has not moved before committing.

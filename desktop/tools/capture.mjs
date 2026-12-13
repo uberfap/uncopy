@@ -78,6 +78,15 @@ try {
     page.on("pageerror", e => errors.push(String(e)));
     await page.exposeBinding("captureIPC", (_source, command, args) => invoke(command, args));
     await page.goto("http://127.0.0.1:4173/screenshot.html", { waitUntil: "networkidle" });
+    const expected = theme === "dark" ? "#18191c" : "#ffffff";
+    await page.locator(".window").waitFor();
+    const palette = () => page.locator(".window").evaluate(el =>
+      getComputedStyle(el).getPropertyValue("--bg").trim());
+    if (await palette() !== expected) throw Error("wrong initial desktop palette");
+    await page.getByRole("button", { name: "Toggle appearance" }).click();
+    if (await palette() === expected) throw Error("manual theme toggle did not apply");
+    await page.getByRole("button", { name: "Follow system appearance" }).click();
+    if (await palette() !== expected) throw Error("system theme was not restored");
     await page.getByRole("button", { name: "Open report", exact: true }).click();
     await page.getByRole("button", { name: "Load frames", exact: true }).click();
     await page.waitForFunction(() => {
@@ -85,7 +94,7 @@ try {
       return canvases.length === 2 && canvases.every(c => !c.hidden &&
         c.width > 0 && c.getContext("2d").getImageData(0, 0, c.width, c.height).data
           .some((value, i) => i % 4 !== 3 && value > 32));
-    }, { timeout: 60000 });
+    }, undefined, { timeout: 60000 });
     await page.getByRole("button", { name: "Inspect alignment" }).click();
     await page.waitForTimeout(600);
     if (errors.length || await page.getByRole("alert").count())
