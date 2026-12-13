@@ -71,7 +71,9 @@ impl Store {
         signature.update(FINGERPRINT_VERSION);
         decoder.signature(&mut signature);
         for program in ["ffmpeg", "ffprobe"] {
-            let output = Command::new(program).arg("-version").output()?;
+            // Cache setup must not hang before the decoder watchdog starts.
+            let output =
+                crate::media_process::capture(Command::new(program).arg("-version"), 256 * 1024)?;
             if !output.status.success() {
                 return Err(io::Error::other(format!("{program} -version failed")));
             }
