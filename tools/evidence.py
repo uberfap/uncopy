@@ -82,7 +82,7 @@ def independent_pass(report, key):
     require(isinstance(matches, list) and all(isinstance(m, dict) for m in matches),
             f"invalid {key} matches")
     metadata = {k: v for k, v in data.items()
-                if k not in ("matches", "elapsed_seconds", "normalized_bytes")}
+                if k not in ("matches", "elapsed_seconds", "normalized_bytes", "timings")}
     return metadata, matches
 
 
