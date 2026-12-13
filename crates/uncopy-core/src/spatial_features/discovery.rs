@@ -4,11 +4,11 @@ use super::{
     SpatialFrame,
     comparison::{FrameMatch, PreparedFrame, compare_prepared},
     retrieval::rank_starts,
-    verification::verify_similarity,
     temporal::{
         AlignedPair, MAX_ALIGNED_PAIRS, MotionLag, SequenceCheck, eligible_for_multilag,
         motion_lags_from_strict, verify_aligned_sequence,
     },
+    verification::verify_similarity,
 };
 use std::io;
 
@@ -268,7 +268,6 @@ fn discover_paged(
     Ok(report)
 }
 
-
 /// Scheduled-grid proposal only. Pixel evidence guides native refinement;
 /// it is not sufficient to accept a video match.
 #[derive(Clone, Debug, PartialEq)]
@@ -327,8 +326,7 @@ pub fn propose_sampled_offsets(
             let mut best: Option<OffsetProposal> = None;
             for index in anchors {
                 report.anchor_comparisons += 1;
-                let Some(anchor) =
-                    compare_prepared(&left[index], &right[start + index])?.result
+                let Some(anchor) = compare_prepared(&left[index], &right[start + index])?.result
                 else {
                     continue;
                 };
@@ -351,7 +349,10 @@ pub fn propose_sampled_offsets(
                     mean_passing_correlation: sum / passing as f64,
                     anchor,
                 };
-                if best.as_ref().is_none_or(|old| proposal_order(&candidate, old).is_lt()) {
+                if best
+                    .as_ref()
+                    .is_none_or(|old| proposal_order(&candidate, old).is_lt())
+                {
                     best = Some(candidate);
                 }
             }
@@ -369,7 +370,10 @@ pub fn propose_sampled_offsets(
 fn proposal_order(a: &OffsetProposal, b: &OffsetProposal) -> std::cmp::Ordering {
     b.passing_frames
         .cmp(&a.passing_frames)
-        .then(b.mean_passing_correlation.total_cmp(&a.mean_passing_correlation))
+        .then(
+            b.mean_passing_correlation
+                .total_cmp(&a.mean_passing_correlation),
+        )
         .then(a.target_start_index.cmp(&b.target_start_index))
 }
 

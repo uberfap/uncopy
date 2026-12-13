@@ -198,11 +198,17 @@ fn run_auto(
                     .iter()
                     .map(|t| t.correlation.map(|c| (c * 1000.0).round() as i32))
                     .collect();
-                let contradictory_tiles: Vec<_> = rejected.sequence.transitions.iter().enumerate()
+                let contradictory_tiles: Vec<_> = rejected
+                    .sequence
+                    .transitions
+                    .iter()
+                    .enumerate()
                     .filter(|(_, t)| t.contradictory)
                     .map(|(i, t)| (i, t.agreeing_tiles, t.informative_tiles))
                     .collect();
-                println!("  contradictory_transition_tiles_index_agreeing_informative={contradictory_tiles:?}");
+                println!(
+                    "  contradictory_transition_tiles_index_agreeing_informative={contradictory_tiles:?}"
+                );
                 println!(
                     "  best_rejected_offset={:.9} mean_pixel_corr={:.9} motion={}/{} contradictory={} motion_corr_x1000={correlations:?}",
                     rejected.offset_seconds,

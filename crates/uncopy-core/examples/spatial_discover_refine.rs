@@ -24,10 +24,14 @@ fn load(path: &Path, start: f64, count: usize, size: usize) -> std::io::Result<V
 }
 
 fn timed(frames: &[SpatialFrame], origin: f64) -> Vec<TimedFrame<'_>> {
-    frames.iter().enumerate().map(|(i, frame)| TimedFrame {
-        seconds: origin + i as f64 * 0.25,
-        frame,
-    }).collect()
+    frames
+        .iter()
+        .enumerate()
+        .map(|(i, frame)| TimedFrame {
+            seconds: origin + i as f64 * 0.25,
+            frame,
+        })
+        .collect()
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -45,7 +49,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let per_page: usize = args[7].to_string_lossy().parse()?;
     let limit: usize = args[8].to_string_lossy().parse()?;
     let dense: usize = args[9].to_string_lossy().parse()?;
-    if !qs.is_finite() || qs < 0.0 || !ts.is_finite() || ts < 0.0
+    if !qs.is_finite()
+        || qs < 0.0
+        || !ts.is_finite()
+        || ts < 0.0
         || !(5..=32).contains(&qc)
         || !(qc..=MAX_PAGED_TARGET_SAMPLES).contains(&tc)
         || !SPATIAL_FRAME_SIZES.contains(&size)
@@ -55,18 +62,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("invalid discovery arguments".into());
     }
-    println!("size={size} query_start={qs} query_count={qc} target_start={ts} target_count={tc} per_page={per_page} refinement_budget={limit} dense_count={dense}");
+    println!(
+        "size={size} query_start={qs} query_count={qc} target_start={ts} target_count={tc} per_page={per_page} refinement_budget={limit} dense_count={dense}"
+    );
     let started = Instant::now();
     let left = load(query, qs, qc, size)?;
     let right = load(target, ts, tc, size)?;
-    println!("scheduled_decode_seconds={:.6}", started.elapsed().as_secs_f64());
+    println!(
+        "scheduled_decode_seconds={:.6}",
+        started.elapsed().as_secs_f64()
+    );
     let started = Instant::now();
-    let proposals = propose_sampled_offsets(&timed(&left, qs), &timed(&right, ts), per_page, limit)?;
+    let proposals =
+        propose_sampled_offsets(&timed(&left, qs), &timed(&right, ts), per_page, limit)?;
     println!(
         "retrieval_seconds={:.6} pages={} eligible={} selected={} anchors={} suppressed_keys={} eligible_proposals={} retained={}",
-        started.elapsed().as_secs_f64(), proposals.pages, proposals.eligible_offsets,
-        proposals.selected_offsets, proposals.anchor_comparisons, proposals.suppressed_posting_keys,
-        proposals.eligible_proposals, proposals.proposals.len()
+        started.elapsed().as_secs_f64(),
+        proposals.pages,
+        proposals.eligible_offsets,
+        proposals.selected_offsets,
+        proposals.anchor_comparisons,
+        proposals.suppressed_posting_keys,
+        proposals.eligible_proposals,
+        proposals.proposals.len()
     );
     drop(left);
     drop(right);
@@ -95,18 +113,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let evidence = hit.refinement;
             println!(
                 "verified_proposal={i} offset={:.9} scale={:.6} rotation_deg={:.6} tx={:.6} ty={:.6} mean_pixel_corr={:.9} timing_error_ms={:.6} motion={}/{} contradictory={} strict_passing_models={} strict_passing_alignments={}",
-                evidence.offset_seconds, hit.model.scale(), hit.model.rotation_radians().to_degrees(),
-                hit.model.tx, hit.model.ty, evidence.mean_pixel_correlation,
+                evidence.offset_seconds,
+                hit.model.scale(),
+                hit.model.rotation_radians().to_degrees(),
+                hit.model.tx,
+                hit.model.ty,
+                evidence.mean_pixel_correlation,
                 evidence.max_time_error_seconds * 1000.0,
-                evidence.sequence.agreeing_transitions, evidence.sequence.transitions.len(),
-                evidence.sequence.contradictory_transitions, report.strict_passing_models,
+                evidence.sequence.agreeing_transitions,
+                evidence.sequence.transitions.len(),
+                evidence.sequence.contradictory_transitions,
+                report.strict_passing_models,
                 hit.strict_passing_alignments
             );
         } else {
-            println!("proposal={i} strict_native_match=false models_tested={}", report.tested_models);
+            println!(
+                "proposal={i} strict_native_match=false models_tested={}",
+                report.tested_models
+            );
         }
     }
-    println!("refinement_seconds={:.6} verified_proposals={hits} decode_errors={errors}", started.elapsed().as_secs_f64());
+    println!(
+        "refinement_seconds={:.6} verified_proposals={hits} decode_errors={errors}",
+        started.elapsed().as_secs_f64()
+    );
     if errors > 0 {
         return Err("one or more candidate windows could not be decoded".into());
     }

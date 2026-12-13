@@ -698,8 +698,7 @@ fn automatic_native_refinement_recovers_geometry_and_offset() {
 #[test]
 fn scheduled_proposals_feed_native_verification_without_motion_gate() {
     use uncopy_core::spatial_features::{
-        discovery::propose_sampled_offsets,
-        native_refinement::refine_native_auto,
+        discovery::propose_sampled_offsets, native_refinement::refine_native_auto,
         timestamps::TimestampedFrame,
     };
 
@@ -724,10 +723,14 @@ fn scheduled_proposals_feed_native_verification_without_motion_gate() {
         time_base_den: 1000,
         frame,
     };
-    let left: Vec<_> = query.iter().enumerate()
+    let left: Vec<_> = query
+        .iter()
+        .enumerate()
         .map(|(i, f)| native(i as i64 * 250, f.clone()))
         .collect();
-    let right: Vec<_> = query.iter().enumerate()
+    let right: Vec<_> = query
+        .iter()
+        .enumerate()
         .map(|(i, f)| native(i as i64 * 250 + 11772, shifted(f)))
         .collect();
     let result = refine_native_auto(&left, &right, best.approximate_offset_seconds).unwrap();
