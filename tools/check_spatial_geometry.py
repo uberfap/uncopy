@@ -35,6 +35,8 @@ def read(path, profile):
                 raise ValueError(f"{profile}: wrong fixture label {key}")
             if not expected_positive and int(row["accepted_windows"]):
                 raise ValueError(f"{profile}: accepted control {key}")
+            if profile == "dense" and row["case"] == "crop_rotate" and row["expected_native_verified"] != "1":
+                raise ValueError(f"{profile}: lost confirmed crop/rotation recovery {key}")
             starts = split(row["candidate_starts"])
             if len(starts) != int(row["candidates"]) or len(set(starts)) != len(starts):
                 raise ValueError(f"{profile}: candidate count mismatch {key}")

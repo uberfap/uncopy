@@ -60,3 +60,25 @@ candidate order and preservation of each successful baseline model for
 geometry-only fallbacks. It writes stage-specific positive recovery,
 false-acceptance and cost summaries, without treating a different
 retrieval profile as evidence-equivalent.
+
+## First measured dense-registration gains
+
+The [complete spatial workflow 49150983140](https://github.com/uberfap/uncopy/actions/runs/49150983140)
+passed on the initial dense fallback implementation (`56e2b5c`). The
+[artifact](https://github.com/uberfap/uncopy/actions/runs/49150983140/artifacts/16692006513)
+contains all 81 encoded raster rows and both 12-case video profiles.
+
+- Baseline correct geometries: 67/72 positives. Dense alone: 66/72.
+  Union: 70/72. Newly recovered combined-transform cases are (seed,size)
+  (42,64), (42,128), (173,96), with maximum grid errors 0.179, 0.453,
+  and 0.128 pixels. Zero incorrect accepted dense geometries across all
+  81 rows, including nine unrelated controls. Median dense proposal time
+  10.447 ms on the CI runner (single raster-pair search, not video scan).
+- Original encoded library: 6/8 positives shortlisted, 4/8 verified.
+  Dense fallback: same 6/8 shortlisted, 6/8 verified. Both crop+rotation
+  excerpts recovered at exactly 2 seconds. Four negative controls
+  rejected in both profiles. Heavy combined transforms still fail shortlist.
+
+Retain the dense fallback as opt-in. The confirmed new raster and native
+crop/rotation recoveries are now regression gates. Additional pooled and
+full-sequence profiles and rectangular fixtures require separate validation.
