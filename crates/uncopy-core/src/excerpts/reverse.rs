@@ -72,8 +72,17 @@ fn restore(
     Some(m)
 }
 
-fn search_cadence(clips: &[Clip], hz: u32, decoded_hz: u32, stage: &Stage<'_>, report: &mut ReverseReport) {
-    let views: Vec<_> = clips.iter().map(|clip| ClipView::new(clip, hz, decoded_hz)).collect();
+fn search_cadence(
+    clips: &[Clip],
+    hz: u32,
+    decoded_hz: u32,
+    stage: &Stage<'_>,
+    report: &mut ReverseReport,
+) {
+    let views: Vec<_> = clips
+        .iter()
+        .map(|clip| ClipView::new(clip, hz, decoded_hz))
+        .collect();
     let mut index: HashMap<u16, Vec<Posting>> = HashMap::new();
     let step = 1.0 / f64::from(hz);
     for (current, clip) in views.iter().enumerate() {
@@ -141,7 +150,11 @@ pub(super) fn search(
             continue;
         }
         let stage = Stage::new(
-            if cadence == STANDARD_HZ { "Reverse 4 Hz" } else { "Reverse 8 Hz" },
+            if cadence == STANDARD_HZ {
+                "Reverse 4 Hz"
+            } else {
+                "Reverse 8 Hz"
+            },
             clips.len(),
             progress,
         );
@@ -164,10 +177,12 @@ mod tests {
     fn fixture(path: &str, reversed: bool, seed: u32) -> Clip {
         let mut state = seed;
         let mut frames: Vec<Frame> = (0..24)
-            .map(|_| std::array::from_fn(|_| {
-                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (state >> 24) as u8
-            }))
+            .map(|_| {
+                std::array::from_fn(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state >> 24) as u8
+                })
+            })
             .collect();
         if reversed {
             frames.reverse();
@@ -177,16 +192,24 @@ mod tests {
             duration: 6.0,
             region: VisualRegion::FULL,
             is_crop: false,
-            samples: frames.into_iter().enumerate().map(|(i, frame)| Sample {
-                time: i as f64 / 4.0,
-                frame,
-            }).collect(),
+            samples: frames
+                .into_iter()
+                .enumerate()
+                .map(|(i, frame)| Sample {
+                    time: i as f64 / 4.0,
+                    frame,
+                })
+                .collect(),
         }
     }
 
     #[test]
     fn reversed_evidence_uses_original_coordinates_and_rejects_unrelated() {
-        let clips = [fixture("a", false, 42), fixture("b", true, 42), fixture("c", false, 733)];
+        let clips = [
+            fixture("a", false, 42),
+            fixture("b", true, 42),
+            fixture("c", false, 733),
+        ];
         let report = search(&clips, 4, None, &mut ScanMetrics::default());
         assert_eq!(report.matches.len(), 1);
         let m = &report.matches[0];
