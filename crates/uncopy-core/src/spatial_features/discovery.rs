@@ -4,6 +4,7 @@ use super::{
     SpatialFrame,
     comparison::{FrameMatch, PreparedFrame, compare_prepared},
     retrieval::rank_starts,
+    verification::verify_similarity,
     temporal::{
         AlignedPair, MAX_ALIGNED_PAIRS, MotionLag, SequenceCheck, eligible_for_multilag,
         motion_lags_from_strict, verify_aligned_sequence,
@@ -265,6 +266,111 @@ fn discover_paged(
     }
     report.matches.sort_by_key(|hit| hit.target_start_index);
     Ok(report)
+}
+
+
+/// Scheduled-grid proposal only. Pixel evidence guides native refinement;
+/// it is not sufficient to accept a video match.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OffsetProposal {
+    pub target_start_index: usize,
+    pub approximate_offset_seconds: f64,
+    pub passing_frames: usize,
+    pub mean_passing_correlation: f64,
+    pub anchor: FrameMatch,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProposalSearch {
+    pub pages: usize,
+    pub eligible_offsets: usize,
+    pub selected_offsets: usize,
+    pub anchor_comparisons: usize,
+    pub suppressed_posting_keys: usize,
+    pub eligible_proposals: usize,
+    pub proposals: Vec<OffsetProposal>,
+}
+
+/// Retrieve a bounded list of approximate offsets without requiring motion
+/// agreement on the synthetic grid. Require at least half the query frames
+/// to pass under one anchor's fixed geometry. Rank by passing frame count,
+/// then mean passing correlation, then earlier offset. Keep at most one
+/// proposal per offset. The per-page and global limits can miss matches;
+/// these proposals require independent native timestamp verification.
+pub fn propose_sampled_offsets(
+    query: &[TimedFrame<'_>],
+    target: &[TimedFrame<'_>],
+    per_page: usize,
+    limit: usize,
+) -> io::Result<ProposalSearch> {
+    if !(5..=MAX_ALIGNED_PAIRS).contains(&query.len())
+        || target.len() > MAX_PAGED_TARGET_SAMPLES
+        || !(1..=MAX_TARGET_SAMPLES).contains(&per_page)
+        || !(1..=256).contains(&limit)
+    {
+        return Err(io::Error::other("invalid offset proposal budget"));
+    }
+    validate(query)?;
+    validate(target)?;
+    let left: Vec<_> = query.iter().map(|s| PreparedFrame::new(s.frame)).collect();
+    let anchors = [query.len() / 2, 0, query.len() - 1];
+    let mut report = ProposalSearch::default();
+    for (begin, end) in pages(query.len(), target.len()) {
+        let page = &target[begin..end];
+        let right: Vec<_> = page.iter().map(|s| PreparedFrame::new(s.frame)).collect();
+        let ranked = rank_starts(&left, &right, &anchors, per_page);
+        report.pages += 1;
+        report.eligible_offsets += page.len() - query.len() + 1;
+        report.selected_offsets += ranked.starts.len();
+        report.suppressed_posting_keys += ranked.suppressed_keys;
+        for start in ranked.starts {
+            let mut best: Option<OffsetProposal> = None;
+            for index in anchors {
+                report.anchor_comparisons += 1;
+                let Some(anchor) =
+                    compare_prepared(&left[index], &right[start + index])?.result
+                else {
+                    continue;
+                };
+                let mut passing = 0;
+                let mut sum = 0.0;
+                for (q, t) in query.iter().zip(&page[start..start + query.len()]) {
+                    let check = verify_similarity(q.frame, t.frame, anchor.geometry.transform)?;
+                    if check.accepted {
+                        passing += 1;
+                        sum += check.correlation.unwrap_or(0.0);
+                    }
+                }
+                if passing * 2 < query.len() {
+                    continue;
+                }
+                let candidate = OffsetProposal {
+                    target_start_index: begin + start,
+                    approximate_offset_seconds: page[start].seconds - query[0].seconds,
+                    passing_frames: passing,
+                    mean_passing_correlation: sum / passing as f64,
+                    anchor,
+                };
+                if best.as_ref().is_none_or(|old| proposal_order(&candidate, old).is_lt()) {
+                    best = Some(candidate);
+                }
+            }
+            if let Some(hit) = best {
+                report.eligible_proposals += 1;
+                report.proposals.push(hit);
+            }
+        }
+        report.proposals.sort_by(proposal_order);
+        report.proposals.truncate(limit);
+    }
+    Ok(report)
+}
+
+fn proposal_order(a: &OffsetProposal, b: &OffsetProposal) -> std::cmp::Ordering {
+    b.passing_frames
+        .cmp(&a.passing_frames)
+        .then(b.mean_passing_correlation.total_cmp(&a.mean_passing_correlation))
+        .then(a.target_start_index.cmp(&b.target_start_index))
 }
 
 #[cfg(test)]

@@ -694,3 +694,43 @@ fn automatic_native_refinement_recovers_geometry_and_offset() {
             .is_none()
     );
 }
+
+#[test]
+fn scheduled_proposals_feed_native_verification_without_motion_gate() {
+    use uncopy_core::spatial_features::{
+        discovery::propose_sampled_offsets,
+        native_refinement::refine_native_auto,
+        timestamps::TimestampedFrame,
+    };
+
+    let query: Vec<_> = (0..8).map(|i| texture(1000 + i * 99)).collect();
+    let mut scheduled = vec![texture(444); 7];
+    scheduled.extend(query.iter().map(shifted));
+    scheduled.extend(vec![texture(555); 7]);
+    // Repeat a sample: strict scheduled motion must reject this alignment.
+    scheduled[10] = scheduled[9].clone();
+    let q = timed(&query, 0.0);
+    let t = timed(&scheduled, 10.0);
+    let proposals = propose_sampled_offsets(&q, &t, 256, 8).unwrap();
+    let best = &proposals.proposals[0];
+    assert_eq!(best.target_start_index, 7);
+    assert_eq!(best.passing_frames, 7);
+    assert_eq!(best.approximate_offset_seconds, 11.75);
+    assert!(discover_paged_excerpts(&q, &t).unwrap().matches.is_empty());
+
+    let native = |pts, frame| TimestampedFrame {
+        pts,
+        time_base_num: 1,
+        time_base_den: 1000,
+        frame,
+    };
+    let left: Vec<_> = query.iter().enumerate()
+        .map(|(i, f)| native(i as i64 * 250, f.clone()))
+        .collect();
+    let right: Vec<_> = query.iter().enumerate()
+        .map(|(i, f)| native(i as i64 * 250 + 11772, shifted(f)))
+        .collect();
+    let result = refine_native_auto(&left, &right, best.approximate_offset_seconds).unwrap();
+    assert!(result.best.unwrap().refinement.sequence.accepted);
+    assert!(propose_sampled_offsets(&q, &t, 0, 8).is_err());
+}
