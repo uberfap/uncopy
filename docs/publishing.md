@@ -110,9 +110,9 @@ prerelease. The existing CLI remains unchanged.
 - [x] Summarize the validated natural and generated experiments in the
       unreleased changelog, including misses and ambiguity.
 - [x] Require the spatial research suite in the publication workflow.
-- [ ] Verify the exact candidate's full CI, including ordinary evidence
+- [x] Verify the exact candidate's full CI, including ordinary evidence
       parity against the immutable alpha.5 release commit.
-- [ ] Accept scope, date the changelog, and merge the reviewed candidate.
+- [x] Accept scope, date the changelog, and merge the reviewed candidate.
 - [ ] Verify the GitHub prerelease and tag from the release workflow.
 - [ ] Dispatch Trusted Publishing for core, then CLI; verify both versions
       and run the registry installation workflow.
@@ -120,5 +120,6 @@ prerelease. The existing CLI remains unchanged.
 - [ ] Start alpha.7 with synchronized prospective versions and an Unreleased
       changelog entry; preserve the alpha.6 tag.
 
-Do not date or publish alpha.6 merely because its version appears in the
-development manifests. The current changelog intentionally remains Unreleased.
+The alpha.6 candidate passed all six CI workflows and was merged. The dated
+changelog triggers release validation on main; publication is not assumed
+until the release workflow and registry steps have succeeded.

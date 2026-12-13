@@ -4,7 +4,7 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
-## 0.6.0-alpha.6 — Unreleased
+## 0.6.0-alpha.6 — 2026-12-13
 
 Experimental higher-resolution spatial correspondence and native timestamp
 refinement. The new research APIs and repository examples are independent of
