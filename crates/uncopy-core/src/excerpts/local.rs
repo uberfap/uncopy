@@ -1188,22 +1188,21 @@ mod tests {
         assert!(target_shards(&[], 8).unwrap().is_empty());
     }
 
-    #[test]
-    fn exact_inset_is_recovered_across_target_shards() {
-        let mut state = 0x1234_5678u32;
+    fn exact_inset_pair(seed: u32, source_path: &str, inset_path: &str) -> (Clip, Clip) {
+        let mut state = seed;
         let mut next = || {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (state >> 24) as u8
         };
         let mut source = Clip {
-            path: PathBuf::from("a.mp4"),
+            path: PathBuf::from(source_path),
             duration: 5.,
             region: VisualRegion::FULL,
             is_crop: false,
             samples: Vec::new(),
         };
         let mut inset = Clip {
-            path: PathBuf::from("b.mp4"),
+            path: PathBuf::from(inset_path),
             duration: 5.,
             region: VisualRegion::FULL,
             is_crop: false,
@@ -1229,6 +1228,12 @@ mod tests {
             source.samples.push(Sample { time, frame: large });
             inset.samples.push(Sample { time, frame: small });
         }
+        (source, inset)
+    }
+
+    #[test]
+    fn exact_inset_is_recovered_across_target_shards() {
+        let (source, inset) = exact_inset_pair(0x1234_5678, "a.mp4", "b.mp4");
         let clips = [&source, &inset];
         let shards = target_shards(&[20, 20], 20).unwrap();
         assert_eq!(shards, vec![0..1, 1..2]);
@@ -1249,6 +1254,63 @@ mod tests {
                 || m.right_region == region && m.left_region == VisualRegion::FULL)
                 && m.mean_rgb_error == 0.
         }));
+    }
+
+    // Exercise several target shards without decoding hours of synthetic
+    // media. All inputs are independent except the four exact inset pairs.
+    #[test]
+    fn mixed_library_recovers_insets_in_both_shard_orders() {
+        let mut sources = Vec::new();
+        let mut insets = Vec::new();
+        for family in 0..4 {
+            let (source, inset) = exact_inset_pair(
+                0x1234_5678 + family * 123_457,
+                &format!("source-{family}.mp4"),
+                &format!("inset-{family}.mp4"),
+            );
+            sources.push(source);
+            insets.push(inset);
+        }
+        let region = VisualRegion {
+            x: 24,
+            y: 8,
+            width: 32,
+            height: 32,
+        };
+        for reverse in [false, true] {
+            let mut clips: Vec<_> = sources.iter().chain(&insets).collect();
+            if reverse {
+                clips.reverse();
+            }
+            let shards = target_shards(&[20; 8], 40).unwrap();
+            assert_eq!(shards.len(), 4);
+            let work = shards.iter().map(|range| clips.len() - range.start).sum();
+            let stage = Stage::new("mixed local shard regression", work, None);
+            let mut report = LocalReport::default();
+            for range in shards {
+                search_shard(&clips, range, HZ, &stage, &mut report);
+            }
+            assert_eq!(report.query_frames, 400);
+            for (source, inset) in sources.iter().zip(&insets) {
+                assert!(report.matches.iter().any(|m| {
+                    ((m.left == source.path
+                        && m.right == inset.path
+                        && m.left_region == VisualRegion::FULL
+                        && m.right_region == region)
+                        || (m.right == source.path
+                            && m.left == inset.path
+                            && m.right_region == VisualRegion::FULL
+                            && m.left_region == region))
+                        && m.mean_rgb_error == 0.
+                }));
+            }
+            assert!(report.matches.iter().all(|m| {
+                sources.iter().zip(&insets).any(|(source, inset)| {
+                    (m.left == source.path && m.right == inset.path)
+                        || (m.right == source.path && m.left == inset.path)
+                })
+            }));
+        }
     }
 
     #[test]
