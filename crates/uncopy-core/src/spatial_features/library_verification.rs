@@ -240,6 +240,9 @@ mod tests {
         };
         let candidate = Candidate {
             file: 7,
+            page_key: query.key,
+            page_start_index: 0,
+            consistency_score: None,
             target_seconds: 0.5,
             approximate_offset_seconds: -0.5,
             descriptor_score: 1,

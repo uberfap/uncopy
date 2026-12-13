@@ -34,6 +34,10 @@ pub struct Limits {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
     pub file: u64,
+    pub page_key: PageKey,
+    pub page_start_index: usize,
+    /// Set only by the optional whole-query verification ordering pass.
+    pub consistency_score: Option<i32>,
     pub target_seconds: f64,
     pub approximate_offset_seconds: f64,
     pub descriptor_score: u32,
@@ -222,6 +226,9 @@ fn search_shard(
             let target_seconds = target.page.origin_seconds() + start as f64 * 0.25;
             file.push(Candidate {
                 file: target.file,
+                page_key: target.page.key(),
+                page_start_index: start,
+                consistency_score: None,
                 target_seconds,
                 approximate_offset_seconds: target_seconds - query.origin_seconds(),
                 descriptor_score,
@@ -295,6 +302,91 @@ pub fn shortlist(
     }
     admit(&mut file, &mut report, limits.global);
     Ok((report, timings))
+}
+
+/// A fixed rotation and centered crop must explain the whole query. Reward
+/// agreement above chance (32 of 64 bits) in appearance and successive
+/// change masks. Missing texture contributes zero. This is only a sort key.
+fn consistency(query: &[[u64; 4]], target: &[Sample]) -> i32 {
+    let mut best = i32::MIN;
+    for turn in 0..4 {
+        for scale in 0..4 {
+            let mut score = 0;
+            let mut last = None;
+            for (q, t) in query.iter().zip(target) {
+                let (a, b) = (q[turn], t.coarse[scale]);
+                if a == 0 || b == 0 {
+                    last = None;
+                    continue;
+                }
+                score += 32 - (a ^ b).count_ones() as i32;
+                if let Some((prev_a, prev_b)) = last {
+                    let da: u64 = a ^ prev_a;
+                    let db: u64 = b ^ prev_b;
+                    if da != 0 && db != 0 {
+                        score += 32 - (da ^ db).count_ones() as i32;
+                    }
+                }
+                last = Some((a, b));
+            }
+            best = best.max(score);
+        }
+    }
+    best
+}
+
+impl Shortlist {
+    /// Optionally reorder the existing candidates before spending a limited
+    /// native budget. Load each referenced compact page once. Equal scores
+    /// keep the original file-diverse priority. On error the list is unchanged.
+    pub fn prioritize(
+        &mut self,
+        query: &SketchPage,
+        mut load: impl FnMut(PageKey) -> io::Result<SketchPage>,
+    ) -> io::Result<()> {
+        if self.query_key != Some(query.key()) || self.candidates.len() > 4096 {
+            return Err(io::Error::other("invalid query for shortlist"));
+        }
+        let turns: Vec<_> = query
+            .samples
+            .iter()
+            .map(|s| {
+                let a = s.coarse[0];
+                let b = rotate(a);
+                let c = rotate(b);
+                [a, b, c, rotate(c)]
+            })
+            .collect();
+        let mut order: Vec<_> = (0..self.candidates.len()).collect();
+        order.sort_unstable_by_key(|&i| self.candidates[i].page_key.to_bytes());
+        let mut scores = vec![0; order.len()];
+        let mut current: Option<SketchPage> = None;
+        for i in order {
+            let c = &self.candidates[i];
+            if current.as_ref().is_none_or(|p| p.key() != c.page_key) {
+                let page = load(c.page_key)?;
+                if page.key() != c.page_key {
+                    return Err(io::Error::other("unexpected shortlist page"));
+                }
+                current = Some(page);
+            }
+            let page = current.as_ref().unwrap();
+            let start = c.page_start_index;
+            if start > page.sample_count().saturating_sub(turns.len())
+                || page.sample_count() < turns.len()
+                || page.origin_seconds() + start as f64 * 0.25 != c.target_seconds
+            {
+                return Err(io::Error::other("invalid shortlist page location"));
+            }
+            scores[i] = consistency(&turns, &page.samples[start..start + turns.len()]);
+        }
+        for (c, score) in self.candidates.iter_mut().zip(scores) {
+            c.consistency_score = Some(score);
+        }
+        self.candidates
+            .sort_by_key(|c| std::cmp::Reverse(c.consistency_score));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -395,6 +487,33 @@ mod tests {
         assert!(report.suppressed_buckets > 0);
         assert!(report.peak_stored_postings <= KEY_COUNT * (MAX_POSTINGS + 1));
         assert!(report.candidates.is_empty());
+    }
+
+    #[test]
+    fn verification_order_uses_whole_query_and_validates_pages_atomically() {
+        let frames: Vec<_> = (0..12).map(frame).collect();
+        let query = SketchPage::extract(0.0, &frames).unwrap();
+        let mut decoy = frames.clone();
+        decoy[1..6].reverse();
+        decoy[7..11].reverse();
+        let pages = [target(1, 0, &decoy).unwrap(), target(2, 0, &frames).unwrap()];
+        let mut list = shortlist(&query, pages.iter().cloned().map(Ok), LIMITS)
+            .unwrap()
+            .0;
+        assert_eq!(list.candidates[0].file, 1);
+        let before = list.candidates.clone();
+        assert!(list.prioritize(&query, |_| Ok(query.clone())).is_err());
+        assert_eq!(list.candidates, before);
+        let mut loads = 0;
+        list.prioritize(&query, |key| {
+            loads += 1;
+            let page = pages.iter().find(|p| p.page.key() == key).unwrap();
+            Ok(page.page.clone())
+        })
+        .unwrap();
+        assert_eq!(loads, 2);
+        assert_eq!(list.candidates[0].file, 2);
+        assert_eq!(list.candidates[1].file, 1);
     }
 
     #[test]

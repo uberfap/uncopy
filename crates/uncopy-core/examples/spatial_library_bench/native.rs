@@ -170,8 +170,13 @@ pub(super) fn run() -> io::Result<()> {
         assert_eq!(native.query_times().len(), 20);
         let baseline = search(root, &keys, &query, 2, 36)?;
         measure(root, seed, &native, &baseline, "baseline", 36, 5)?;
-        let wide = search(root, &keys, &query, 4, 112)?;
+        let mut wide = search(root, &keys, &query, 4, 112)?;
         measure(root, seed, &native, &wide, "wide", 112, 7)?;
+        let started = Instant::now();
+        wide.prioritize(&query, |key| SketchPage::load(root, key))?;
+        let reorder = started.elapsed();
+        eprintln!("seed={seed} reorder_us={}", reorder.as_micros());
+        measure(root, seed, &native, &wide, "prioritized", 12, 7)?;
     }
     Ok(())
 }
