@@ -16,7 +16,7 @@
 [![uncopy-core on crates.io](https://img.shields.io/crates/v/uncopy-core?style=flat-square&logo=rust&label=uncopy-core)](https://crates.io/crates/uncopy-core)
 [![CLI downloads](https://img.shields.io/crates/d/uncopy?style=flat-square&label=CLI%20downloads)](https://crates.io/crates/uncopy)
 [![Core downloads](https://img.shields.io/crates/d/uncopy-core?style=flat-square&label=Core%20downloads)](https://crates.io/crates/uncopy-core)
-[![Rust API](https://img.shields.io/docsrs/uncopy-core/0.6.0-alpha.9?style=flat-square&label=Rust%20API)](https://docs.rs/uncopy-core/0.6.0-alpha.9/uncopy_core/)
+[![Rust API](https://img.shields.io/docsrs/uncopy-core/0.6.0-beta.1?style=flat-square&label=Rust%20API)](https://docs.rs/uncopy-core/0.6.0-beta.1/uncopy_core/)
 
 **[Website](https://uberfap.github.io/uncopy/) · [Quick start](#quick-start) · [Features](#features) · [Desktop](#desktop-reviewer) · [Rust API](#rust-api) · [Documentation](#documentation)**
 
@@ -84,7 +84,7 @@ Install current stable [Rust](https://rustup.rs/). Install
 `ffprobe` are on PATH for media analysis. Exact file scanning does not require FFmpeg.
 
 ```sh
-cargo install --locked uncopy --version 0.6.0-alpha.9
+cargo install --locked uncopy --version 0.6.0-beta.1
 uncopy --help
 ```
 
@@ -134,9 +134,8 @@ See the [technical guide](docs/README.md) for all scan modes and limitations.
 
 ### Unified evidence in 0.6.0-beta.1
 
-Build the beta source to use `analyze-pair`. The registry installation
-example above stays on the last verified package until beta installation
-checks pass. Exact comparison works without FFmpeg. For visual intervals,
+The verified beta.1 registry release includes `analyze-pair`.
+Exact comparison works without FFmpeg. For visual intervals,
 first-stream acoustic evidence and up to four decoded audio tracks per side, run
 
 ```sh
@@ -149,9 +148,9 @@ source digests and separate directional timelines. A nonzero exit can still
 leave a valid report describing incomplete analysis. Review its scope and
 issues before interpreting any gaps. Existing scan formats are unchanged.
 
-### Experimental discovery (alpha.9)
+### Experimental discovery (beta.1)
 
-The following commands are available in the alpha.9 registry release shown
+The following commands are available in the beta.1 registry release shown
 above. All experimental matching passes are opt-in.
 
 ```sh
@@ -202,7 +201,7 @@ Add the [core crate](https://crates.io/crates/uncopy-core) from crates.io:
 
 ```toml
 [dependencies]
-uncopy-core = "=0.6.0-alpha.9"
+uncopy-core = "=0.6.0-beta.1"
 ```
 
 ```rust
@@ -224,7 +223,7 @@ fn main() {
 
 The core also exposes visual interval matching, timeline reconstruction,
 cache configuration, progress observers, audio comparison, quality analysis
-and optional detail verification. See the [API documentation](https://docs.rs/uncopy-core/0.6.0-alpha.9/uncopy_core/),
+and optional detail verification. See the [API documentation](https://docs.rs/uncopy-core/0.6.0-beta.1/uncopy_core/),
 or generate it locally:
 
 ```sh

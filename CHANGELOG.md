@@ -4,6 +4,18 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.0-beta.2 — Unreleased
+
+- Add a dedicated pair review workspace with independent evidence timelines,
+  explicit local source binding, retention observations and portable reviews.
+- Add a responsive media library with direct relationship navigation,
+  cancellable thumbnails and content-bound local thumbnail caching.
+- Replay verified spatial assignments with registered, overlay and difference
+  views; keep sampled evidence distinct from continuous playback.
+- Stream lossless gzip visual library reports with unchanged review identity.
+- Add optional complete-link alignment grouping without merging evidence or
+  review decisions, plus a synthetic archive and navigation regression harness.
+
 ## 0.6.0-beta.1 — 2026-12-13
 
 Analyze two files together while keeping visual, audio, track and sampled spatial evidence separate. Existing matching commands remain available.

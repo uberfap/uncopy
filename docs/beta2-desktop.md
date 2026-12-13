@@ -1,9 +1,9 @@
 # Beta.2 desktop preparation
 
 Beta.1 has been published on GitHub. This draft development branch now
-includes the exact production release commit and targets main. Registry
-publication and clean installation remain separate gates; keep public
-installation examples on the last verified registry version. Do not
+includes the exact production release commit and targets main. Beta.1 registry
+publication and clean Linux/Windows installation are verified. Public
+installation examples remain on beta.1. Do not
 publish beta.2 before its desktop readiness gates are met.
 
 ## Unified pair workspace
