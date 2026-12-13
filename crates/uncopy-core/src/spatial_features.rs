@@ -1,5 +1,6 @@
 //! Independent, bounded spatial feature extraction experiments.
 //! These are frame-level proposals, not verified shared-footage evidence.
+pub mod comparison;
 pub mod correspondence;
 pub mod verification;
 

@@ -1,13 +1,27 @@
 //! Observational, reproducible raster-level descriptor and geometry benchmark.
 //! All transforms are known; a fitted model is not counted as a correct hit
 //! unless its mapping agrees with ground truth on an independent point grid.
-use std::time::Instant;
+use std::{path::Path, process::Command, time::Instant};
 use uncopy_core::spatial_features::{
     SPATIAL_FRAME_SIZES, SpatialFrame,
+    comparison::{FrameProfile, compare_frames},
+    decode_spatial_frame,
     correspondence::{DescriptorProfile, Similarity, correspond_profile, estimate_similarity},
     extract_oriented_spatial_features, extract_spatial_features,
     verification::verify_similarity,
 };
+
+const CASES: [(&str, f64, f64, f64, f64, f64); 9] = [
+    ("identity", 1.0, 0.0, 0.0, 0.0, 0.0),
+    ("brightness", 1.0, 0.0, 0.0, 0.0, 25.0),
+    ("translation", 1.0, 0.0, 7.0, -5.0, 0.0),
+    ("scale_075", 0.75, 0.0, 3.0, -2.0, 0.0),
+    ("scale_125_crop", 1.25, 0.0, 0.0, 0.0, 0.0),
+    ("rotation_12", 1.0, 12.0, 0.0, 0.0, 0.0),
+    ("rotation_90", 1.0, 90.0, 0.0, 0.0, 0.0),
+    ("combined", 0.82, 15.0, 4.0, -3.0, 15.0),
+    ("unrelated", 1.0, 0.0, 0.0, 0.0, 0.0),
+];
 
 fn texture(size: usize, seed: u32) -> SpatialFrame {
     let mut state = seed;
@@ -103,7 +117,96 @@ fn mapping_error(size: usize, expected: Similarity, actual: Similarity) -> f64 {
     max_error
 }
 
+// Encode a generated raster as a one-second constant-frame video, then
+// decode through the actual spatial decoder. This measures codec and decode
+// effects, not temporal repeatability or PTS accuracy.
+fn encode_decode(frame: &SpatialFrame, root: &Path, name: &str, quality: &str) -> SpatialFrame {
+    let image = root.join(format!("{name}.pgm"));
+    let video = root.join(format!("{name}.mp4"));
+    let mut pgm = format!("P5\n{} {}\n255\n", frame.width(), frame.height()).into_bytes();
+    pgm.extend_from_slice(frame.pixels());
+    std::fs::write(&image, pgm).unwrap();
+    let result = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y", "-loop", "1", "-framerate", "8", "-i"])
+        .arg(image)
+        .args([
+            "-t", "1", "-c:v", "mpeg4", "-q:v", quality, "-pix_fmt", "yuv420p",
+            "-threads", "1",
+        ])
+        .arg(&video)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    decode_spatial_frame(&video, 0.5, frame.width()).unwrap()
+}
+
+fn run_cascade(encoded: bool) {
+    let root = tempfile::tempdir().unwrap();
+    println!(
+        "seed,size,case,encoded,attempts,profile,inliers,max_grid_error_px,correct,pixel_correlation,elapsed_us"
+    );
+    for seed in [42, 91, 173] {
+        for size in SPATIAL_FRAME_SIZES {
+            let original = texture(size, seed);
+            let source = if encoded {
+                encode_decode(&original, root.path(), "source", "3")
+            } else {
+                original.clone()
+            };
+            for (name, scale, angle, dx, dy, brightness) in CASES {
+                let truth = transform(size, scale, angle, dx, dy);
+                let target = if name == "unrelated" {
+                    texture(size, seed + 1000)
+                } else {
+                    warp(&original, truth, brightness)
+                };
+                let target = if encoded {
+                    encode_decode(&target, root.path(), "target", "6")
+                } else {
+                    target
+                };
+                let start = Instant::now();
+                let result = compare_frames(&source, &target).unwrap();
+                let elapsed = start.elapsed().as_micros();
+                let error = result
+                    .result
+                    .as_ref()
+                    .map(|m| mapping_error(size, truth, m.geometry.transform));
+                let correct = if name == "unrelated" {
+                    result.result.is_none()
+                } else {
+                    error.is_some_and(|e| e <= 3.0)
+                };
+                let (profile, inliers, error, correlation) =
+                    result.result.map_or(("", 0, String::new(), String::new()), |m| {
+                        (
+                            match m.profile {
+                                FrameProfile::Upright => "upright",
+                                FrameProfile::GradientOriented => "oriented",
+                            },
+                            m.geometry.inliers.len(),
+                            format!("{:.3}", error.unwrap()),
+                            m.pixels.correlation.map_or(String::new(), |c| format!("{c:.5}")),
+                        )
+                    });
+                println!(
+                    "{seed},{size},{name},{encoded},{},{profile},{inliers},{error},{correct},{correlation},{elapsed}",
+                    result.attempts
+                );
+            }
+        }
+    }
+}
+
 fn main() {
+    if std::env::args().any(|arg| arg == "--cascade") {
+        run_cascade(std::env::args().any(|arg| arg == "--encoded"));
+        return;
+    }
     let oriented = std::env::args().any(|arg| arg == "--oriented");
     let extract = if oriented {
         extract_oriented_spatial_features
@@ -129,17 +232,7 @@ fn main() {
             let start = Instant::now();
             let left = extract(&source);
             let left_time = start.elapsed();
-            for (name, scale, angle, dx, dy, brightness) in [
-                ("identity", 1.0, 0.0, 0.0, 0.0, 0.0),
-                ("brightness", 1.0, 0.0, 0.0, 0.0, 25.0),
-                ("translation", 1.0, 0.0, 7.0, -5.0, 0.0),
-                ("scale_075", 0.75, 0.0, 3.0, -2.0, 0.0),
-                ("scale_125_crop", 1.25, 0.0, 0.0, 0.0, 0.0),
-                ("rotation_12", 1.0, 12.0, 0.0, 0.0, 0.0),
-                ("rotation_90", 1.0, 90.0, 0.0, 0.0, 0.0),
-                ("combined", 0.82, 15.0, 4.0, -3.0, 15.0),
-                ("unrelated", 1.0, 0.0, 0.0, 0.0, 0.0),
-            ] {
+            for (name, scale, angle, dx, dy, brightness) in CASES {
                 let truth = transform(size, scale, angle, dx, dy);
                 let target = if name == "unrelated" {
                     texture(size, seed + 1000)
