@@ -1,8 +1,8 @@
 //! Independent content-addressed cache for complete scheduled spatial rasters.
 //! This is not a native-PTS cache, a descriptor index or accepted evidence.
 use super::{
-    MAX_EXTENDED_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame,
-    decode_spatial_extended_batch, discovery::MAX_PAGED_TARGET_SAMPLES,
+    MAX_EXTENDED_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame, decode_spatial_extended_batch,
+    discovery::MAX_PAGED_TARGET_SAMPLES,
 };
 use std::{
     fs::{self, File},
@@ -96,7 +96,9 @@ impl SourceIdentity {
             || metadata.len() != self.len
             || metadata.modified()? != self.modified
         {
-            return Err(io::Error::other("source changed during spatial cache access"));
+            return Err(io::Error::other(
+                "source changed during spatial cache access",
+            ));
         }
         Ok(())
     }
@@ -106,12 +108,16 @@ fn source_identity(path: &Path) -> io::Result<SourceIdentity> {
     let mut file = File::open(path)?;
     let before = file.metadata()?;
     if !before.is_file() {
-        return Err(io::Error::other("spatial cache requires a regular source file"));
+        return Err(io::Error::other(
+            "spatial cache requires a regular source file",
+        ));
     }
     let mut hash = blake3::Hasher::new();
     let bytes = io::copy(&mut file, &mut hash)?;
     if bytes != before.len() {
-        return Err(io::Error::other("source changed during spatial cache hashing"));
+        return Err(io::Error::other(
+            "source changed during spatial cache hashing",
+        ));
     }
     let identity = SourceIdentity {
         hash: hash.finalize(),
@@ -185,7 +191,9 @@ impl ScheduledSpatialCache {
         let frames = decode()?;
         request.validate(&frames)?;
         if source_identity(path)? != source {
-            return Err(io::Error::other("source changed during spatial window decoding"));
+            return Err(io::Error::other(
+                "source changed during spatial window decoding",
+            ));
         }
         match write_entry(&self.dir, &entry, key, request, &frames) {
             Ok(()) => {}
@@ -207,7 +215,10 @@ impl ScheduledSpatialCache {
 }
 
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "invalid scheduled spatial cache entry")
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid scheduled spatial cache entry",
+    )
 }
 
 fn read_entry(

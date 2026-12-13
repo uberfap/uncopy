@@ -133,7 +133,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "scheduled_cache_query_hit={} scheduled_cache_target_hit={} source_bytes_hashed={}",
             left.hit,
             right.hit,
-            left.source_bytes_hashed.saturating_add(right.source_bytes_hashed)
+            left.source_bytes_hashed
+                .saturating_add(right.source_bytes_hashed)
         );
         (left.frames, right.frames)
     } else {
