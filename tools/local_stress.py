@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Measure local retrieval in a mixed library, not just isolated pairs."""
+import argparse
+from collections import Counter
+import itertools
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+from evidence import alignment, compatible, predicted
+from visual_profiles import encode_source, run
+
+# Expected source/target geometry in the report's 64-unit coordinates.
+INSETS = (
+    ("aligned", "36:8", (0, 0, 64, 64), (24, 8, 32, 32)),
+    ("shifted", "34:10", (2, 4, 56, 56), (24, 12, 28, 28)),
+)
+
+
+def fixtures(root, seed, distractors):
+    media = root / "media"
+    media.mkdir()
+    required = {}
+    ancestry = {}
+    for family in range(2):
+        source = media / f"source-{family}.mp4"
+        encode_source(source, seed + family)
+        ancestry[source.name] = family
+        for index, (name, position, source_rect, inset_rect) in enumerate(INSETS):
+            # Distinct backgrounds: do not accidentally generate true matches
+            # between the inset videos because of reused background footage.
+            background = root / f"background-{family}-{index}.mp4"
+            encode_source(background, seed + 100 + family * 10 + index)
+            target = media / f"inset-{family}-{name}.mp4"
+            run(["ffmpeg", "-nostdin", "-v", "error", "-filter_complex_threads", "1",
+                 "-i", background, "-i", source, "-filter_complex",
+                 "[1:v]trim=start=1.5:end=6.5,setpts=PTS-STARTPTS,scale=48:32[in];"
+                 f"[0:v][in]overlay={position}:shortest=1",
+                 "-c:v", "mpeg4", "-q:v", "5", target])
+            required[(source.name, target.name)] = (source_rect, inset_rect)
+            ancestry[target.name] = family
+    for i in range(distractors):
+        raw = root / f"raw-{i}.mp4"
+        encode_source(raw, seed + 1000 + i)
+        dest = media / f"distractor-{i:03}.mp4"
+        # Common static logo plus independently generated motion.
+        run(["ffmpeg", "-nostdin", "-v", "error", "-filter_threads", "1",
+             "-i", raw, "-vf", "drawbox=x=0:y=0:w=24:h=16:color=white:t=fill",
+             "-c:v", "mpeg4", "-q:v", "5", dest])
+        ancestry[dest.name] = None
+    for i, mode in enumerate(("frozen", "shared-patch")):
+        background = root / f"control-background-{i}.mp4"
+        encode_source(background, seed + 2000 + i)
+        dest = media / f"control-{mode}.mp4"
+        transform = ("trim=end_frame=1,scale=48:32" if mode == "frozen"
+                     else "crop=24:16:36:24")
+        run(["ffmpeg", "-nostdin", "-v", "error", "-filter_complex_threads", "1",
+             "-i", background, "-i", media / "source-0.mp4", "-filter_complex",
+             f"[1:v]{transform}[patch];[0:v][patch]overlay=36:24",
+             "-c:v", "mpeg4", "-q:v", "5", dest])
+        # These controls have no designed sustained large-region match.
+        ancestry[dest.name] = None
+    return media, required, ancestry
+
+
+def evaluate(report, required, ancestry):
+    if (report.get("schema_version") != 1
+            or report.get("visual_evidence_only") is not True):
+        raise ValueError("unexpected visual schema")
+    paths = {Path(v["path"]).name: v["path"] for v in report["videos"]}
+    if set(paths) != set(ancestry) or report["issues"] or report["partial_videos"]:
+        raise RuntimeError("stress library was not fully decoded")
+    local = report["local"]
+    rows = []
+    hits = set()
+    false_pairs = set()
+    related_alternatives = 0
+    per_file = Counter()
+    lookup = {frozenset(pair): pair for pair in required}
+    for item in local["matches"]:
+        names = [Path(item[side]).name for side in ("left", "right")]
+        pair = frozenset(names)
+        for name in names:
+            per_file[name] += 1
+        expected = lookup.get(pair)
+        if expected is not None:
+            source, target = expected
+            _, truth = alignment(paths[source], paths[target], (1.5, 6.5),
+                                 (0.0, 5.0), 1.0, -1.5, "Identity", "Crop")
+            _, (candidate, _) = predicted(item)
+            geometry_error = max(
+                abs(item[side + "_region"][k] - v)
+                for side, name in zip(("left", "right"), names)
+                for k, v in zip(("x", "y", "width", "height"),
+                                required[expected][int(name == target)]))
+            time_error = max(abs((candidate[2] - truth[2]) * t
+                                 + candidate[3] - truth[3])
+                             for t in (max(candidate[0][0], truth[0][0]),
+                                       min(candidate[0][1], truth[0][1])))
+            correct = (geometry_error <= 2
+                       and compatible(candidate, truth, 0.5, 0.5))
+            rows.append({"pair": list(expected), "aligned": correct,
+                         "geometry_error_64": geometry_error,
+                         "time_map_error_seconds": time_error})
+            if correct:
+                hits.add(expected)
+            else:
+                related_alternatives += 1
+        elif (ancestry[names[0]] is not None
+              and ancestry[names[0]] == ancestry[names[1]]):
+            # Two insets from one source really do share footage. They are
+            # not required by the current full-to-inset model, nor negatives.
+            related_alternatives += 1
+        else:
+            false_pairs.add(tuple(sorted(names)))
+    negative_pairs = sum(
+        ancestry[a] is None or ancestry[b] is None or ancestry[a] != ancestry[b]
+        for a, b in itertools.combinations(ancestry, 2))
+    return {
+        "files": len(paths), "required_pairs": len(required),
+        "aligned_pairs": len(hits), "recall": len(hits) / len(required),
+        "missed_pairs": [list(pair) for pair in sorted(set(required) - hits)],
+        "negative_pairs": negative_pairs,
+        "flagged_negative_pairs": [list(pair) for pair in sorted(false_pairs)],
+        "related_alternatives": related_alternatives,
+        "per_file_retained_matches": dict(sorted(per_file.items())),
+        "candidate_details": rows,
+        "local_diagnostics": {k: v for k, v in local.items() if k != "matches"},
+        "local_matches": len(local["matches"]),
+        "scan_metrics": report["metrics"],
+    }
+
+
+def scan(exe, media, dest, required, ancestry, jobs):
+    start = time.monotonic()
+    result = subprocess.run(
+        [str(exe), "find-excerpts", "--sampling", "dense", "--local-search",
+         "--no-progress", "--summary", "--jobs", str(jobs), "--json-report",
+         str(dest), str(media)], capture_output=True, timeout=600)
+    if result.returncode:
+        raise RuntimeError(result.stderr.decode(errors="replace")[-4000:])
+    report = json.loads(dest.read_text(encoding="utf-8"))
+    row = evaluate(report, required, ancestry)
+    row["wall_seconds"] = time.monotonic() - start
+    return row, report["matches"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--uncopy", required=True, type=Path)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--distractors", type=int, default=8)
+    parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--strict", action="store_true",
+                        help="fail on missing intended relationships or negative alerts")
+    args = parser.parse_args()
+    if args.seed < 0 or not 0 <= args.distractors <= 128 or args.jobs < 1:
+        parser.error("invalid seed, distractor count or job count")
+    if args.output.exists():
+        parser.error("output already exists")
+    with tempfile.TemporaryDirectory(prefix="uncopy-local-stress-") as directory:
+        root = Path(directory)
+        media, required, ancestry = fixtures(root, args.seed, args.distractors)
+        output = {"schema_version": 1, "seed": args.seed, "jobs": args.jobs,
+                  "distractors": args.distractors,
+                  "note": "Synthetic mixed-library retrieval; not natural footage accuracy."}
+        output["candidate"], ordinary = scan(args.uncopy.resolve(), media,
+                                             root / "candidate.json", required,
+                                             ancestry, args.jobs)
+        if args.baseline is not None:
+            output["baseline"], before = scan(args.baseline.resolve(), media,
+                                              root / "baseline.json", required,
+                                              ancestry, args.jobs)
+            output["ordinary_evidence_equal"] = before == ordinary
+    with args.output.open("x", encoding="utf-8") as file:
+        json.dump(output, file, indent=2, allow_nan=False)
+        file.write("\n")
+    row = output["candidate"]
+    print(json.dumps({k: row[k] for k in ("files", "recall", "missed_pairs",
+                                         "flagged_negative_pairs",
+                                         "local_diagnostics", "wall_seconds")}, indent=2))
+    if row["local_diagnostics"]["skipped_budget"]:
+        return 1
+    if output.get("ordinary_evidence_equal") is False:
+        return 1
+    return int(args.strict and bool(row["missed_pairs"] or row["flagged_negative_pairs"]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
