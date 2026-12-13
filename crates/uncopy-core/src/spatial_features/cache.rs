@@ -195,6 +195,43 @@ impl ScheduledSpatialCache {
         self.get_range_inner(path, grid, 0..grid.count, Some((source, hashing)))
     }
 
+    // Identical seek schedule, without reading or persisting downsampled
+    // source images. Full source identity is checked before and after.
+    pub(super) fn decode_grid_identified(
+        path: &Path,
+        grid: ScheduledWindow,
+        source: ContentIdentity,
+        hashing: Duration,
+    ) -> io::Result<CachedSpatialWindow> {
+        source.check(path)?;
+        let started = Instant::now();
+        let frames = grid.decode(path)?;
+        grid.validate(&frames)?;
+        let decoding = started.elapsed();
+        let started = Instant::now();
+        if content_identity(path)? != source {
+            return Err(io::Error::other(
+                "source changed during spatial window decoding",
+            ));
+        }
+        let timings = CacheTimings {
+            hashing: hashing + started.elapsed(),
+            decoding,
+            ..Default::default()
+        };
+        source.check(path)?;
+        Ok(CachedSpatialWindow {
+            source: SourceDigest(source.hash_key()),
+            frames,
+            hit: false,
+            entries_read: 0,
+            entries_decoded: 0,
+            frames_decoded: grid.count,
+            source_bytes_hashed: source.byte_len().saturating_mul(2),
+            timings,
+        })
+    }
+
     fn get_range_inner(
         &self,
         path: &Path,

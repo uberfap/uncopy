@@ -163,6 +163,19 @@ impl SpatialInventory {
         self.prepare(path, grid, grid.count.min(32))
     }
 
+    /// Persist only sketches and the inventory on a miss, not source rasters.
+    /// Both modes share the same inventory identity and seek schedule.
+    /// A missing inventory must decode again rather than reuse raster entries.
+    pub fn prepare_fixed_sketch_only(
+        &self,
+        path: &Path,
+        grid: ScheduledWindow,
+    ) -> io::Result<InventoryEntry> {
+        self.prepare_with(path, grid, grid.count.min(32), |source, hashing| {
+            ScheduledSpatialCache::decode_grid_identified(path, grid, source, hashing)
+        })
+    }
+
     fn prepare_with(
         &self,
         path: &Path,

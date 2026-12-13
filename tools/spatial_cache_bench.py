@@ -61,7 +61,7 @@ def check_library(example, root, seed):
             raise RuntimeError(f"unexpected source hash cost: {lines[0]}")
         cache = root / "library-cache"
         metrics.append({
-            "seed": seed, "warm": int(warm), **counters,
+            "seed": seed, "mode": "raster_cache", "warm": int(warm), **counters,
             "source_bytes": source_bytes,
             "cache_bytes": sum(p.stat().st_size for p in cache.rglob("*") if p.is_file()),
             "wall_s": f"{wall:.6f}",
@@ -101,6 +101,33 @@ def check_library(example, root, seed):
         raise RuntimeError("zero-cap cache wrote a posting record")
     if lines[1:-1] != results[0]:
         raise RuntimeError("capacity admission changed native evidence")
+    # Fresh compact-only store must produce the same result without retaining
+    # any scheduled pixels. Both inventory modes share the decoder profile.
+    compact = command.copy()
+    compact[1] = str(root / "compact-cache")
+    env = dict(os.environ, UNCOPY_SPATIAL_SKETCH_ONLY="1")
+    for warm in (False, True):
+        started = time.monotonic()
+        run = subprocess.run(compact, check=True, stdout=subprocess.PIPE,
+                             text=True, timeout=120, env=env)
+        wall = time.monotonic() - started
+        lines = run.stdout.splitlines()
+        counters = dict(field.split("=", 1) for field in lines[0].split())
+        if (int(counters["inventory_hits"]), int(counters["frames_decoded"]),
+                int(counters["preparation_hash_bytes"])) != (
+                    (3, 0, source_bytes) if warm else (0, 176, source_bytes * 2)):
+            raise RuntimeError(f"compact-only counters: {counters}")
+        cache = root / "compact-cache"
+        if list(cache.rglob("*.ucsr")):
+            raise RuntimeError("compact-only mode retained scheduled rasters")
+        if lines[1:-1] != results[0]:
+            raise RuntimeError("compact-only mode changed native evidence")
+        metrics.append({
+            "seed": seed, "mode": "sketch_only", "warm": int(warm), **counters,
+            "source_bytes": source_bytes,
+            "cache_bytes": sum(p.stat().st_size for p in cache.rglob("*") if p.is_file()),
+            "wall_s": f"{wall:.6f}",
+        })
     return metrics
 
 

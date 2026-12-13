@@ -92,6 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("invalid query, target length or attempt budget".into());
     }
     let inventory = SpatialInventory::open(root)?;
+    let sketch_only = env::var_os("UNCOPY_SPATIAL_SKETCH_ONLY").is_some_and(|v| v == "1");
     let started = Instant::now();
     let mut digests = Vec::new();
     let mut hits = 0;
@@ -101,7 +102,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut keys = Vec::new();
     for (id, input) in inputs.iter().enumerate() {
         let grid = ScheduledWindow::new(input.origin, input.count, size, 64)?;
-        let data = inventory.prepare_fixed(&input.path, grid)?;
+        let data = if sketch_only {
+            inventory.prepare_fixed_sketch_only(&input.path, grid)?
+        } else {
+            inventory.prepare_fixed(&input.path, grid)?
+        };
         digests.push(data.source);
         decoded += data.frames_decoded;
         hits += data.sketch_hits;

@@ -186,3 +186,19 @@ Experimental discovery prerelease. The independent acoustic and transformed-visu
 
 - Add opt-in micro sampling for short-support excerpts.
 - Preserve earlier alignment grouping, fingerprint caching, timestamp recovery and deterministic matching optimizations.
+
+### Optional compact-only preparation
+
+`SpatialInventory::prepare_fixed_sketch_only` decodes the same full
+scheduled grid on a cold inventory miss but does not read or publish
+scheduled raster entries. It retains sketches and inventory records, sharing
+the exact inventory identity with ordinary preparation. It checks full
+source identity before and after decoding. Warm inventories behave the
+same in both modes. Existing cache files are untouched; this is a write
+policy, not eviction or a total disk quota. A missing inventory cannot
+reuse an already cached raster batch in this mode. Cold preparation still
+buffers the requested raster window in memory. The experimental search
+example exposes `UNCOPY_SPATIAL_SKETCH_ONLY=1` and
+`UNCOPY_SPATIAL_POSTING_MAX_BYTES` for controlled measurements. Generated
+fixture CI compares exact native evidence across ordinary, zero-capacity,
+and compact-only preparation and reports storage and timing separately.
