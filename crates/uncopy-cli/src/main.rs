@@ -15,6 +15,7 @@ macro_rules! eprintln {
     ($($arg:tt)*) => { crate::logging::line(true, format_args!($($arg)*)) };
 }
 mod logging;
+mod pair_preview;
 mod progress;
 mod reporting;
 use uncopy_core::{
@@ -32,6 +33,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Preview unified evidence for two files; no deletion advice (beta).
+    AnalyzePair(pair_preview::PairArgs),
     /// Inspect native detail and repeated frames over a video interval (seconds).
     Quality {
         path: PathBuf,
@@ -289,6 +292,7 @@ impl From<SamplingArg> for ExcerptSampling {
 
 fn main() -> ExitCode {
     let status = match Cli::parse().command {
+        Command::AnalyzePair(args) => pair_preview::run(args),
         Command::Quality { path, start, end } => {
             match uncopy_core::inspect_quality(&path, start, end) {
                 Ok(q) => {
