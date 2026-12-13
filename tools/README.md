@@ -330,6 +330,13 @@ families and 32 distractors, then checks evidence parity at four workers:
 python tools/local_stress.py --uncopy target/release/uncopy --families 4 --distractors 32 --seed 173 --repeat-jobs 4 --output local-stress-173.json
 ```
 
-The larger library's recall is observational, not a hard gate. No
+An additional seed 211 library includes 12 repetitive static checkerboard
+backgrounds with independently changing centers (`--patterned-distractors
+12`). Use `--diagnose-misses` to rerun each missed required relationship
+in isolation on both candidate and reference. Recovery in isolation
+suggests a library-context retrieval or ranking issue; a second miss
+requires pair-level descriptor/geometry/verification investigation.
+
+The larger libraries' recall is observational, not a hard gate. No
 absolute timing gate is imposed. Small synthetic fixtures do not
 establish natural-media accuracy or large-library performance.
