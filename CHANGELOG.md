@@ -31,6 +31,12 @@ Prospective integration milestone. Existing matching commands and evidence forma
   expose decoding failures, missing metadata and budget skips separately.
   Equality does not establish packet, timestamp or metadata preservation.
 
+- Add `analyze-pair` human-readable beta CLI preview, exact-only by default,
+  with opt-in dense visual intervals, acoustic intervals, track inventory
+  and bounded per-stream audio comparisons. Directional audio findings
+  distinguish equal samples, no equality reported and incomplete analysis.
+  This is not a persistent unified JSON format yet.
+
 ## 0.6.0-alpha.9 — 2026-12-13
 
 Experimental geometric proposal and transformed-excerpt recall research.

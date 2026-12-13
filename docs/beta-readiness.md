@@ -119,3 +119,12 @@ hash match does not establish unrelated audio or prove loss. The legacy
 first-stream mono 48 kHz comparison retains its original arguments.
 Generated remux fixtures exercise reordered equal streams, an extra
 unmatched stream, budget omissions and stale source rejection.
+
+The first additive CLI preview is `uncopy analyze-pair LEFT RIGHT`.
+Exact-only comparison needs no FFmpeg; explicitly request `--visual`,
+`--audio`, `--tracks` and/or `--audio-tracks N` (1–16). Visual uses dense
+sampling. The text is intended for human review, not a stable report
+contract. The spatial research stage is available via the Rust API only
+at this checkpoint. See [proposed unified report contract](unified-pair-report.md)
+for the next implementation milestone. No production default changes or
+existing report migration are made by this preview.

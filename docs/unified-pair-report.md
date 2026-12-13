@@ -1,0 +1,71 @@
+# Unified pair report — proposed beta.1 contract
+
+Status: design checkpoint, not a shipped or frozen schema. The existing
+visual and acoustic JSON formats remain separate and unchanged. The new
+`analyze-pair` text preview is not a parser contract. This document guides
+the next additive machine-readable export and its CLI/desktop consumers.
+
+## Identity and scope
+
+Use a distinct top-level format discriminator (proposed
+`uncopy.pair-analysis`) and integer schema version. Include Uncopy version,
+the explicitly selected left/right canonical paths and their content
+digests, byte length where available, and requested stage profiles and
+budgets. Require lossless path serialization or reject unsupported path
+encoding before publication. Bind evidence to these source versions,
+not simply to matching path text. Revalidation detects current changed
+content but is not a guarantee against transient concurrent edits.
+
+Every stage should distinguish not requested, unavailable/error,
+completed within profile, and incomplete due to reported limits/issues.
+A successful invocation is not an exhaustive search guarantee. Keep
+unknown numeric fields null rather than zero, and distinguish an empty
+successful stream inventory from an unavailable inventory. Record issues
+and suppressed searches; do not silently discard failures.
+
+## Evidence namespaces
+
+| Section | Required content and restrictions |
+| --- | --- |
+| Exact | Byte-identity evidence and original group provenance. No storage-reclamation claim. |
+| Ordinary visual | Original record index, orientation/direction, two interval extents, paired PTS, transform, rate, crop/region, motion/error/review and ambiguity. Existing match semantics unchanged. |
+| Acoustic intervals | Original record index and direction, decoded PCM intervals and verification counters. Not per-track identification or native video PTS. |
+| Spatial | Explicit experimental profile and budgets; ranked proposals separate from checked outcomes. Verified assignments retain query and target integer PTS/time base, similarity model, native offset, raster profile and strict checks. Rejected, unaligned, failed and skipped candidates remain distinct. Sparse samples do not certify continuous coverage. |
+| Stream inventories | Absolute container stream index, kind, codec, optional reported duration, attached-picture role, optional rate/channels/layout. No metadata equality implies content equality. |
+| Decoded audio streams | Per-stream decode result and decoded f64 PCM SHA-256, rate, channel count, layout evidence, and all directly equal counterpart indices. No timestamp, packet or metadata preservation claim. |
+| Directional assessments | Observed/unconfirmed/ambiguous extents per modality and potential track counterparts with explicit unknowns. No transitive inference, or proof of uniqueness from a missing candidate. |
+
+Indices in a coverage span must resolve within its own evidence namespace;
+do not conflate visual indices, acoustic indices, stream indices or
+spatial candidate indices. Preserve the original direction rather than
+silently inverting an asymmetric transform. Never add visual and audio
+seconds together. Unknown duration means no coverage fraction.
+
+## Track conclusions
+
+The first stream-content profile is decoded audio sample equality;
+layout unknown is a separate weaker observation. Include direction-specific
+no-equality-reported and incomplete states. A different sample hash may
+still represent re-encoded, trimmed, shifted or modified shared audio.
+A missing same-kind stream is a metadata observation, not proof that its
+content cannot appear elsewhere. Whole-file byte equality is a separate
+case. Subtitle, attachment, additional video and data content comparisons
+are not implemented by this profile and must remain unverified.
+
+## Publication and tests
+
+- Use an explicit new output option/format, never reinterpret old reports.
+- Preflight destination before expensive work; never overwrite existing
+  files or source media. Use same-directory temporary output and atomic
+  no-clobber publication where supported. Fail closed on invalid evidence.
+- Check current source identity before export; document race limitations.
+- Deterministic serialization and finite numeric validation, including
+  paths with quotes, Unicode and control characters.
+- Round-trip or independent parser tests for exact-only, embedded visual
+  and spatial excerpts, reordered audio tracks, missing track inventory,
+  incomplete analysis, invalid indices, and stale source identity.
+- Require strict preservation of alpha.9 ordinary evidence on Linux and
+  Windows. No promotion of experimental profiles without measured positive
+  and hard-negative controls. No automatic deletion or keep-one verdict.
+- Treat schema stability as an RC.1 freeze gate, not a promise about this
+  draft. Beta.2 may add the desktop view after the contract is implemented.
