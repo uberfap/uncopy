@@ -7,6 +7,9 @@ const MAX_SAMPLES: usize = 32_000;
 const MAX_BINS: usize = 32_768;
 const MAX_FITS: usize = 32;
 const MAX_BUCKET: usize = 128;
+// Screening a coarse projection is cheaper than refining and verifying it.
+// Bound this separately so a noisy library cannot make screening exhaustive.
+const MAX_SCREENED: usize = 4 * MAX_FITS;
 
 #[derive(Default, Debug)]
 pub struct LocalReport {
@@ -15,6 +18,10 @@ pub struct LocalReport {
     pub suppressed_lookups: usize,
     pub suppressed_votes: usize,
     pub suppressed_fits: usize,
+    pub supported_fits: usize,
+    pub screened_fits: usize,
+    pub rejected_anchors: usize,
+    pub verified_fits: usize,
     pub elapsed: std::time::Duration,
 }
 
@@ -257,30 +264,36 @@ fn render(frame: &Frame, r: VisualRegion, inset: bool) -> Frame {
     out
 }
 
+fn anchor_error(
+    query: &ClipView<'_>,
+    target: &ClipView<'_>,
+    fit: Fit,
+    votes: &Votes,
+    (a, b): (VisualRegion, VisualRegion),
+) -> u32 {
+    votes
+        .anchors
+        .iter()
+        .map(|&(i, j)| {
+            distance(
+                &render(&query.samples[i].frame, a, fit.left.w != fit.right.w),
+                &render(&target.samples[j].frame, b, fit.left.w != fit.right.w),
+            )
+        })
+        .sum()
+}
+
 fn refine(
     query: &ClipView<'_>,
     target: &ClipView<'_>,
     fit: Fit,
     votes: &Votes,
+    initial_error: u32,
 ) -> Option<(VisualRegion, VisualRegion)> {
-    let error = |(a, b)| {
-        votes
-            .anchors
-            .iter()
-            .map(|&(i, j)| {
-                distance(
-                    &render(&query.samples[i].frame, a, fit.left.w != fit.right.w),
-                    &render(&target.samples[j].frame, b, fit.left.w != fit.right.w),
-                )
-            })
-            .sum::<u32>()
-    };
+    let error = |pair| anchor_error(query, target, fit, votes, pair);
     let original = shifted(fit, 0, 0)?;
     // Two bounded refinements move the mapping by at most 3/64 per axis.
-    let mut best = (error(original), original, 0, 0);
-    if best.0 > 3 * BYTES as u32 * 32 {
-        return None;
-    }
+    let mut best = (initial_error, original, 0, 0);
     if best.0 > 3 * BYTES as u32 * 5 {
         for step in [2, 1] {
             let (cx, cy) = (best.2, best.3);
@@ -335,12 +348,15 @@ struct Votes {
     last: Option<(usize, usize)>,
     x: u16,
     y: u16,
+    rarity: u64,
+    last_weight: u32,
 }
 impl Votes {
-    fn add(&mut self, i: usize, j: usize, p: Patch) {
+    fn add(&mut self, i: usize, j: usize, p: Patch, weight: u32) {
         if self.last.is_none_or(|(a, b)| i > a && j > b) {
             self.last = Some((i, j));
             self.frames += 1;
+            self.last_weight = 0;
             if self.frames == 1 {
                 self.anchors[0] = (i, j);
             }
@@ -350,6 +366,12 @@ impl Votes {
             self.anchors[2] = (i, j);
         }
         if self.last == Some((i, j)) {
+            // Multiple descriptor bands and repeated patches cannot inflate
+            // the weight of a single temporal correspondence.
+            if weight > self.last_weight {
+                self.rarity += u64::from(weight - self.last_weight);
+                self.last_weight = weight;
+            }
             self.x |= 1 << p.x;
             self.y |= 1 << p.y;
         }
@@ -392,10 +414,11 @@ fn check(
     target: &ClipView<'_>,
     fit: Fit,
     votes: &Votes,
+    initial_error: u32,
     report: &mut LocalReport,
 ) {
     let offset = fit.bin as f64 / f64::from(HZ);
-    let Some((left, right)) = refine(query, target, fit, votes) else {
+    let Some((left, right)) = refine(query, target, fit, votes, initial_error) else {
         return;
     };
     let a = project(
@@ -423,8 +446,65 @@ fn check(
     }
 }
 
+#[derive(Default)]
+struct Bucket {
+    posts: Vec<(u32, u32, Patch)>,
+    documents: usize,
+    last_document: Option<u32>,
+}
+
+impl Bucket {
+    fn insert(&mut self, document: u32, frame: u32, patch: Patch) {
+        if self.last_document != Some(document) {
+            self.documents += 1;
+            self.last_document = Some(document);
+        }
+        // Keep the overflow sentinel instead of treating a truncated posting
+        // list as complete.
+        if self.posts.len() <= MAX_BUCKET {
+            self.posts.push((document, frame, patch));
+        }
+    }
+
+    fn weight(&self) -> u32 {
+        // Integer log-frequency weights distinguish repeated patches within
+        // one video from descriptors occurring across many videos.
+        1 + (MAX_BUCKET / self.posts.len().max(1)).max(1).ilog2()
+            + (MAX_BUCKET / self.documents.max(1)).max(1).ilog2()
+    }
+}
+
+// Preserve the strongest global candidates, then give other target files
+// a first opportunity before spending the rest of the budget on alternatives.
+fn prioritize(fits: &mut [(Fit, Votes)]) {
+    fits.sort_unstable_by_key(|(fit, s)| {
+        (
+            std::cmp::Reverse(s.frames),
+            std::cmp::Reverse(s.rarity),
+            *fit,
+        )
+    });
+    let reserved = fits.len().min(MAX_FITS / 2);
+    let mut seen = std::collections::BTreeSet::new();
+    for (fit, _) in &fits[..reserved] {
+        seen.insert(fit.other);
+    }
+    let mut next = reserved;
+    for i in reserved..fits.len() {
+        if seen.insert(fits[i].0.other) {
+            // Rotate instead of swapping to preserve the original ordering
+            // of the candidates not promoted.
+            fits[next..=i].rotate_right(1);
+            next += 1;
+            if next == MAX_FITS {
+                break;
+            }
+        }
+    }
+}
+
 fn search_views(views: &[ClipView<'_>], stage: &Stage<'_>, report: &mut LocalReport) {
-    let mut index: HashMap<u32, Vec<(u32, u32, Patch)>> = HashMap::new();
+    let mut index: HashMap<u32, Bucket> = HashMap::new();
     for (current, query) in views.iter().enumerate() {
         stage.start(query.path);
         let mut votes = BTreeMap::<Fit, Votes>::new();
@@ -436,14 +516,15 @@ fn search_views(views: &[ClipView<'_>], stage: &Stage<'_>, report: &mut LocalRep
             for (p, keys) in features(&s.frame) {
                 for key in keys {
                     pending.push((key, i as u32, p));
-                    let Some(posts) = index.get(&key) else {
+                    let Some(bucket) = index.get(&key) else {
                         continue;
                     };
-                    if posts.len() > MAX_BUCKET {
+                    if bucket.posts.len() > MAX_BUCKET {
                         report.suppressed_lookups += 1;
                         continue;
                     }
-                    for &(other, j, q) in posts {
+                    let weight = bucket.weight();
+                    for &(other, j, q) in &bucket.posts {
                         let Some((left, right)) = p.regions(q) else {
                             continue;
                         };
@@ -461,22 +542,41 @@ fn search_views(views: &[ClipView<'_>], stage: &Stage<'_>, report: &mut LocalRep
                             report.suppressed_votes += 1;
                             continue;
                         }
-                        votes.entry(fit).or_default().add(i, j, p);
+                        votes.entry(fit).or_default().add(i, j, p, weight);
                     }
                 }
             }
         }
         let mut fits: Vec<_> = votes.into_iter().filter(|(_, s)| s.supported()).collect();
-        fits.sort_unstable_by_key(|(fit, s)| (std::cmp::Reverse(s.frames), *fit));
-        report.suppressed_fits += fits.len().saturating_sub(MAX_FITS);
-        for (fit, support) in fits.into_iter().take(MAX_FITS) {
-            check(query, &views[fit.other], fit, &support, report);
-        }
-        for (key, i, p) in pending {
-            let bucket = index.entry(key).or_default();
-            if bucket.len() <= MAX_BUCKET {
-                bucket.push((current as u32, i, p));
+        prioritize(&mut fits);
+        report.supported_fits += fits.len();
+        let mut screened = 0;
+        let mut verified = 0;
+        for (fit, support) in fits.iter().take(MAX_SCREENED) {
+            if verified == MAX_FITS {
+                break;
             }
+            screened += 1;
+            let target = &views[fit.other];
+            let Some(pair) = shifted(*fit, 0, 0) else {
+                report.rejected_anchors += 1;
+                continue;
+            };
+            let error = anchor_error(query, target, *fit, support, pair);
+            // This is the original refinement rejection threshold, moved
+            // ahead of the expensive verification budget without relaxing it.
+            if error > 3 * BYTES as u32 * 32 {
+                report.rejected_anchors += 1;
+                continue;
+            }
+            verified += 1;
+            check(query, target, *fit, support, error, report);
+        }
+        report.screened_fits += screened;
+        report.verified_fits += verified;
+        report.suppressed_fits += fits.len() - screened;
+        for (key, i, p) in pending {
+            index.entry(key).or_default().insert(current as u32, i, p);
         }
         stage.complete(query.path);
     }
@@ -561,14 +661,77 @@ mod tests {
     fn repeated_patch_collisions_cannot_supply_temporal_support() {
         let mut v = Votes::default();
         for i in 0..10 {
-            v.add(0, 0, patch(i, i, 1));
+            v.add(0, 0, patch(i, i, 1), 2);
         }
         assert!(!v.supported());
         for i in 1..5 {
-            v.add(i, i, patch(i as u8, i as u8, 1));
+            v.add(i, i, patch(i as u8, i as u8, 1), 2);
         }
         assert!(v.supported());
         assert!(features(&[128; BYTES]).is_empty());
+    }
+
+    #[test]
+    fn rarity_is_bounded_per_temporal_pair() {
+        let mut v = Votes::default();
+        for _ in 0..10 {
+            v.add(0, 0, patch(1, 1, 1), 3);
+        }
+        v.add(0, 0, patch(2, 2, 1), 7);
+        assert_eq!(v.rarity, 7);
+        v.add(1, 1, patch(2, 2, 1), 4);
+        assert_eq!(v.rarity, 11);
+    }
+
+    #[test]
+    fn document_frequency_penalizes_cross_file_collisions() {
+        let mut repeated = Bucket::default();
+        let mut widespread = Bucket::default();
+        for i in 0..16 {
+            repeated.insert(0, i, patch(0, 0, 1));
+            widespread.insert(i, 0, patch(0, 0, 1));
+        }
+        assert_eq!(repeated.posts.len(), widespread.posts.len());
+        assert_eq!(repeated.documents, 1);
+        assert_eq!(widespread.documents, 16);
+        assert!(repeated.weight() > widespread.weight());
+    }
+
+    #[test]
+    fn shortlist_reserves_room_for_other_targets() {
+        let (left, right) = patch(4, 4, 1).regions(patch(0, 0, 1)).unwrap();
+        let mut fits: Vec<_> = (0..40)
+            .map(|bin| {
+                (
+                    Fit {
+                        other: 0,
+                        bin,
+                        left,
+                        right,
+                    },
+                    Votes {
+                        frames: 20,
+                        ..Votes::default()
+                    },
+                )
+            })
+            .collect();
+        fits.push((
+            Fit {
+                other: 1,
+                bin: 0,
+                left,
+                right,
+            },
+            Votes {
+                frames: 5,
+                ..Votes::default()
+            },
+        ));
+        prioritize(&mut fits);
+        assert_eq!(fits[MAX_FITS / 2].0.other, 1);
+        assert_eq!(fits[0].0.bin, 0);
+        assert_eq!(fits[31].0.bin, 30);
     }
 
     #[test]
