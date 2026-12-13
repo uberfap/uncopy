@@ -66,3 +66,41 @@ with 64-component mean-centered, L2-normalized luminance descriptors.
 The descriptor is not rotation invariant. No persistent cache or spatial
 interval evidence is emitted. Generated landscape/portrait/flat decoding
 controls and exact patch translation tests precede retrieval research.
+
+## Pairwise geometry checkpoint
+
+The bounded frame-pair matcher compares at most 192 × 192 descriptors.
+Both nearest-neighbor directions require a unique match (squared distance
+at most 8,000 and a strict 0.8 distance-ratio test). The optional
+`QuarterTurns` profile evaluates four descriptor orientations while
+keeping geometry continuous. It is not arbitrary-angle invariance.
+
+The similarity estimator uses deterministic exhaustive two-point consensus
+(up to 18,336 minimal hypotheses), bidirectional raster residual bounds,
+at least six spatially separated inliers, at least 35% correspondence
+support, and nondegenerate 2D spread in both rasters. Least-squares
+refinement is rechecked against the same constraints. Scale is bounded
+from 0.25 to 4.0 in decoded coordinates. No affine, reflected or temporal
+fit is claimed. These thresholds are experimental, not calibrated.
+
+Run the observational benchmark with:
+
+```sh
+cargo run --release --locked -p uncopy-core --example spatial_matrix > spatial-matrix.csv
+```
+
+Three independently seeded multiscale textures, three square raster sizes
+and eight transformations give 72 positive cases per profile; nine
+unrelated pairs are negative controls. A positive requires the estimated
+mapping to agree with the known transform within three pixels on a separate
+nine-point grid. Report extraction, retrieval and geometry time separately.
+This matrix has no real video decode or compression; use the existing
+FFmpeg extraction tests and future decoded-video repeatability controls for
+that layer. The initial upright result was 57/72 positive cases, zero of
+nine unrelated proposals, with quarter turns and combined transforms the
+primary weaknesses. The dedicated Spatial research workflow uploads CSV.
+
+Next: improve descriptor repeatability, add encoded-video and independent
+pixel/temporal verification, and design bounded library retrieval. This
+pairwise implementation must not be applied naively to every frame pair
+in a media library.

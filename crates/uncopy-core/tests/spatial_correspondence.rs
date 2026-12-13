@@ -1,6 +1,8 @@
 use uncopy_core::spatial_features::{
     SpatialFeature, SpatialFrame,
-    correspondence::{Correspondence, DescriptorProfile, correspond, correspond_profile, estimate_similarity},
+    correspondence::{
+        Correspondence, DescriptorProfile, correspond, correspond_profile, estimate_similarity,
+    },
     extract_spatial_features,
 };
 

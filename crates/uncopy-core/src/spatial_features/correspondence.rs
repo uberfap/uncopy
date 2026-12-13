@@ -107,9 +107,7 @@ pub fn correspond_profile(
     let rotated: Vec<_> = if profile == DescriptorProfile::QuarterTurns {
         right
             .iter()
-            .map(|r| {
-                std::array::from_fn::<_, 4, _>(|turn| rotated_descriptor(&r.descriptor, turn))
-            })
+            .map(|r| std::array::from_fn::<_, 4, _>(|turn| rotated_descriptor(&r.descriptor, turn)))
             .collect()
     } else {
         Vec::new()

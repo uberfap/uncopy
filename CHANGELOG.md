@@ -9,6 +9,9 @@ and [the technical reference](docs/README.md) for algorithm history.
 Research branch for a dedicated higher-resolution spatial feature engine.
 - Add a separate bounded grayscale frame probe at 64/96/128 pixels and deterministic multiscale corner/normalized patch descriptors. These are frame-level proposals only; no spatial interval matching, persistent feature cache or verified presentation timestamps yet.
 
+- Add bounded mutual nearest-neighbor spatial descriptor retrieval with ambiguity rejection, optional orthogonal descriptor comparison, and deterministic two-point similarity consensus with outlier rejection and least-squares refinement. Require spatially distributed support in both rasters; reject duplicate-position support. No temporal matching or verified shared-footage verdict is emitted.
+- Add a dedicated generated raster benchmark measuring estimated geometry against known scale, rotation and translation at 64/96/128 pixels. The initial upright profile recovered 57/72 intended transformations and produced no fit for nine unrelated controls. The results are synthetic frame-level measurements, not library recall.
+
 ## 0.6.0-alpha.5 — 2026-12-13
 
 Experimental discovery prerelease. The independent acoustic and transformed-visual passes are opt-in.
