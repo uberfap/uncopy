@@ -197,3 +197,36 @@ example exposes `UNCOPY_SPATIAL_SKETCH_ONLY=1` and
 `UNCOPY_SPATIAL_POSTING_MAX_BYTES` for controlled measurements. Generated
 fixture CI compares exact native evidence across ordinary, zero-capacity,
 and compact-only preparation and reports storage and timing separately.
+
+## Alpha.8 release acceptance
+
+The six workflows at `2795237b6d1ae4baf453979366f2dccc6eb1ab28`
+passed. The [spatial artifact](https://github.com/uberfap/uncopy/actions/runs/49145560828/artifacts/16689483157)
+records the final measurements below.
+
+| Seed | Regular cold bytes | Compact cold bytes | Regular cold wall | Compact cold wall |
+| --- | ---: | ---: | ---: | ---: |
+| 42 | 1280682 | 559054 | 1.127916 s | 1.126590 s |
+| 173 | 1281266 | 559638 | 1.112678 s | 1.107314 s |
+
+Both warm modes decode zero scheduled frames and have identical native
+evidence; compact-only never writes scheduled raster records. Regular warm
+runs deliberately remove their generated raster cache before restart. A
+zero-byte posting cap also preserves native evidence. No global cache quota
+or eviction is claimed.
+
+| Encoded library case | Expected start retained | Native verified |
+| --- | ---: | ---: |
+| Identity | 2/2 | 2/2 |
+| Rotate and resize | 2/2 | 2/2 |
+| Crop and rotate | 2/2 | 0/2 |
+| Heavy combined | 0/2 | 0/2 |
+
+All four hard negative files produced candidates; none was accepted. All
+accepted positive offsets were exactly 2 seconds. The five known quality-6
+combined raster misses have 4/4/4/4/4 maximum truth-consistent matches
+across the two profiles, below the six-inlier minimum; oracle pixel
+correlation ranges from 0.97638 to 0.98707 and all five oracle checks pass.
+The oracle is fixture-only. The next research milestone should improve
+proposal generation and shortlist recall separately, not relax strict
+pixel/motion verification. The existing production pipeline remains unchanged.

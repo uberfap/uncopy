@@ -4,20 +4,34 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
-## 0.6.0-alpha.8 — Unreleased
+## 0.6.0-alpha.8 — 2026-12-13
 
 Experimental persistent spatial source inventory and reusable retrieval research.
 Ordinary CLI matching, evidence formats and reviewer behavior remain unchanged.
 
 - Add an experimental content-addressed source-to-sketch inventory for explicit
-  schedules and query lengths. Strictly hash source content on every access;
-  validate compact page records and reuse them without reading scheduled rasters.
-  The library search example reports inventory hits and preparation hashing.
+  schedules. Strictly hash source content on every access; validate compact
+  records and reuse them without reading scheduled rasters.
 - Reuse fixed-overlap target pages and bounded persisted posting shards across
   query lengths, preserving separate candidate verification and the legacy
   query-specific retrieval API.
-- Optional posting-byte admission limit with in-memory fallback, serialized
-  publication, and stable file-ID shard grouping for incremental retrieval.
+- Add optional posting-byte admission limits with in-memory fallback,
+  serialized publication, and stable file-ID shard grouping for incremental
+  retrieval. IDs remain caller-managed; no automatic deletion or global quota.
+- Add read-only cache accounting and optional compact-only preparation that
+  does not persist sampled source pixels on new inventory misses.
+- Generated retrieval tests cover 32, 128, 512 and 1,024 short synthetic files
+  with exact cached/uncached report parity and all planted offsets retained.
+  In two lossless encoded fixtures, compact-only preparation reduced cold
+  cache bytes by about 56% with identical native evidence; warm restarts
+  decoded no scheduled frames. These are not natural-library speed estimates.
+- Two-seed encoded excerpt experiments verified identity and rotation plus
+  resizing (2/2 each). Crop plus rotation was shortlisted but not verified
+  (2/2 retrieved, 0/2 verified); heavily combined transforms were missed.
+  No hard negative was accepted. Diagnostics show the five known combined
+  raster misses lack sufficient correct descriptor correspondences despite
+  passing the pixel check at the known geometry. Strict thresholds are unchanged.
+  See [research measurements and limitations](docs/spatial-inventory-roadmap.md).
 
 ## 0.6.0-alpha.7 — 2026-12-13
 
