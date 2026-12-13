@@ -4,8 +4,8 @@ use uncopy_core::spatial_features::{
     correspondence::Similarity,
     native_refinement::refine_native_auto,
     timestamps::{
-        TimestampedFrame, decode_dense_spatial_batch, decode_timestamped_spatial_batch, refine_native_identity,
-        refine_native_similarity,
+        TimestampedFrame, decode_dense_spatial_batch, decode_timestamped_spatial_batch,
+        refine_native_identity, refine_native_similarity,
     },
 };
 
@@ -135,7 +135,13 @@ fn load(
     let target_seek = (left[0].seconds() + offset - 0.125).max(0.0);
     let right = decode_dense_spatial_batch(target, target_seek, dense, size)
         .map_err(|error| format!("target decode at size {size}: {error}"))?;
-    println!("raster_size={size} query={}x{} target={}x{}", left[0].frame.width(), left[0].frame.height(), right[0].frame.width(), right[0].frame.height());
+    println!(
+        "raster_size={size} query={}x{} target={}x{}",
+        left[0].frame.width(),
+        left[0].frame.height(),
+        right[0].frame.width(),
+        right[0].frame.height()
+    );
     println!(
         "query_native_span={:.9}..{:.9} target_native_span={:.9}..{:.9} approximate_offset={offset:.9}",
         left[0].seconds(),
@@ -175,16 +181,29 @@ fn run_auto(
             let r = &model.report;
             println!(
                 "model_rejected={i} a={:.9} b={:.9} tx={:.9} ty={:.9} distinct={} max_pixel_prefix={}/{} pixel_passing={} invalid_timing={}",
-                model.model.a, model.model.b, model.model.tx, model.model.ty,
-                r.distinct_alignments, r.max_passing_prefix, count,
-                r.pixel_passing_alignments, r.invalid_timing_alignments
+                model.model.a,
+                model.model.b,
+                model.model.tx,
+                model.model.ty,
+                r.distinct_alignments,
+                r.max_passing_prefix,
+                count,
+                r.pixel_passing_alignments,
+                r.invalid_timing_alignments
             );
             if let Some(rejected) = &r.best_rejected {
-                let correlations: Vec<_> = rejected.sequence.transitions.iter().map(|t| t.correlation.map(|c| (c * 1000.0).round() as i32)).collect();
+                let correlations: Vec<_> = rejected
+                    .sequence
+                    .transitions
+                    .iter()
+                    .map(|t| t.correlation.map(|c| (c * 1000.0).round() as i32))
+                    .collect();
                 println!(
                     "  best_rejected_offset={:.9} mean_pixel_corr={:.9} motion={}/{} contradictory={} motion_corr_x1000={correlations:?}",
-                    rejected.offset_seconds, rejected.mean_pixel_correlation,
-                    rejected.sequence.agreeing_transitions, rejected.sequence.transitions.len(),
+                    rejected.offset_seconds,
+                    rejected.mean_pixel_correlation,
+                    rejected.sequence.agreeing_transitions,
+                    rejected.sequence.transitions.len(),
                     rejected.sequence.contradictory_transitions
                 );
             }

@@ -3,7 +3,8 @@ use super::{
     comparison::{FrameMatch, diagnose_frames},
     correspondence::Similarity,
     timestamps::{
-        SimilarityRefinement, SimilarityRefinementReport, TimestampedFrame, refine_native_similarity,
+        SimilarityRefinement, SimilarityRefinementReport, TimestampedFrame,
+        refine_native_similarity,
     },
     verification::verify_similarity,
 };
@@ -89,7 +90,10 @@ fn consider(
             report.best = Some(candidate);
         }
     }
-    report.models.push(ModelDiagnostic { model, report: result });
+    report.models.push(ModelDiagnostic {
+        model,
+        report: result,
+    });
     Ok(())
 }
 
