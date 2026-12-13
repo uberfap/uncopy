@@ -1,6 +1,6 @@
 use uncopy_core::spatial_features::{
     SpatialFeature, SpatialFrame,
-    correspondence::{Correspondence, correspond, estimate_similarity},
+    correspondence::{Correspondence, DescriptorProfile, correspond, correspond_profile, estimate_similarity},
     extract_spatial_features,
 };
 
@@ -166,4 +166,27 @@ fn extracted_features_recover_brightness_and_translation() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn quarter_turn_profile_preserves_rotated_descriptor_matches() {
+    let a: Vec<_> = (0..8)
+        .map(|i| feature(10 + 15 * (i % 4), 20 + 20 * (i / 4), u32::from(i + 100)))
+        .collect();
+    let b: Vec<_> = a
+        .iter()
+        .map(|f| {
+            let mut r = f.clone();
+            r.x = 100 - f.y;
+            r.y = f.x;
+            r.descriptor = std::array::from_fn(|i| f.descriptor[(7 - i % 8) * 8 + i / 8]);
+            r
+        })
+        .collect();
+    let matches = correspond_profile(&a, &b, DescriptorProfile::QuarterTurns).unwrap();
+    assert_eq!(matches.len(), a.len());
+    assert!(matches.iter().all(|m| m.distance == 0));
+    let fit = estimate_similarity(&a, &b, &matches).unwrap().unwrap();
+    assert_eq!(fit.inliers.len(), a.len());
+    assert!((fit.transform.rotation_radians().to_degrees() - 90.0).abs() < 0.001);
 }

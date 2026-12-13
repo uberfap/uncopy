@@ -4,7 +4,7 @@
 use std::time::Instant;
 use uncopy_core::spatial_features::{
     SPATIAL_FRAME_SIZES, SpatialFrame,
-    correspondence::{Similarity, correspond, estimate_similarity},
+    correspondence::{DescriptorProfile, Similarity, correspond_profile, estimate_similarity},
     extract_spatial_features,
 };
 
@@ -33,8 +33,7 @@ fn texture(size: usize, seed: u32) -> SpatialFrame {
                 let j = v.floor() as usize;
                 let (fx, fy) = (u - i as f64, v - j as f64);
                 let top = grid[j * n + i] * (1.0 - fx) + grid[j * n + i + 1] * fx;
-                let bottom =
-                    grid[(j + 1) * n + i] * (1.0 - fx) + grid[(j + 1) * n + i + 1] * fx;
+                let bottom = grid[(j + 1) * n + i] * (1.0 - fx) + grid[(j + 1) * n + i + 1] * fx;
                 value += weight * (top * (1.0 - fy) + bottom * fy);
             }
             pixels.push((value + noise() * 0.04).round() as u8);
@@ -65,8 +64,7 @@ fn warp(source: &SpatialFrame, model: Similarity, brightness: f64) -> SpatialFra
             let v = y as f64 - model.ty;
             let sx = (model.a * u + model.b * v) / determinant;
             let sy = (-model.b * u + model.a * v) / determinant;
-            if sx < -1e-8 || sy < -1e-8 || sx > (n - 1) as f64 + 1e-8
-                || sy > (n - 1) as f64 + 1e-8
+            if sx < -1e-8 || sy < -1e-8 || sx > (n - 1) as f64 + 1e-8 || sy > (n - 1) as f64 + 1e-8
             {
                 pixels.push(24);
                 continue;
@@ -80,9 +78,12 @@ fn warp(source: &SpatialFrame, model: Similarity, brightness: f64) -> SpatialFra
             let (fx, fy) = (sx - i as f64, sy - j as f64);
             let p = source.pixels();
             let top = f64::from(p[j * n + i]) * (1.0 - fx) + f64::from(p[j * n + i1]) * fx;
-            let bottom =
-                f64::from(p[j1 * n + i]) * (1.0 - fx) + f64::from(p[j1 * n + i1]) * fx;
-            pixels.push((top * (1.0 - fy) + bottom * fy + brightness).round().clamp(0.0, 255.0) as u8);
+            let bottom = f64::from(p[j1 * n + i]) * (1.0 - fx) + f64::from(p[j1 * n + i1]) * fx;
+            pixels.push(
+                (top * (1.0 - fy) + bottom * fy + brightness)
+                    .round()
+                    .clamp(0.0, 255.0) as u8,
+            );
         }
     }
     SpatialFrame::new(n, n, pixels).unwrap()
@@ -102,7 +103,9 @@ fn mapping_error(size: usize, expected: Similarity, actual: Similarity) -> f64 {
 }
 
 fn main() {
-    println!("seed,size,case,left_features,right_features,correspondences,inliers,scale,rotation_deg,max_grid_error_px,correct,extract_us,retrieve_us,geometry_us");
+    println!(
+        "seed,size,case,profile,left_features,right_features,correspondences,inliers,scale,rotation_deg,max_grid_error_px,correct,extract_us,retrieve_us,geometry_us"
+    );
     for seed in [42, 91, 173] {
         for size in SPATIAL_FRAME_SIZES {
             let source = texture(size, seed);
@@ -129,32 +132,43 @@ fn main() {
                 let start = Instant::now();
                 let right = extract_spatial_features(&target);
                 let extraction = left_time + start.elapsed();
-                let start = Instant::now();
-                let matches = correspond(&left, &right).unwrap();
-                let retrieve = start.elapsed();
-                let start = Instant::now();
-                let fit = estimate_similarity(&left, &right, &matches).unwrap();
-                let geometry = start.elapsed();
-                let error = fit.as_ref().map(|f| mapping_error(size, truth, f.transform));
-                let correct = if name == "unrelated" {
-                    fit.is_none()
-                } else {
-                    error.is_some_and(|e| e <= 3.0)
-                };
-                let (inliers, scale, angle, error) = fit.map_or(
-                    (0, String::new(), String::new(), String::new()),
-                    |f| (
-                        f.inliers.len(),
-                        format!("{:.5}", f.transform.scale()),
-                        format!("{:.3}", f.transform.rotation_radians().to_degrees()),
-                        format!("{:.3}", error.unwrap()),
-                    ),
-                );
-                println!(
-                    "{seed},{size},{name},{},{},{},{inliers},{scale},{angle},{error},{correct},{},{},{}",
-                    left.len(), right.len(), matches.len(), extraction.as_micros(),
-                    retrieve.as_micros(), geometry.as_micros()
-                );
+                for (profile_name, profile) in [
+                    ("upright", DescriptorProfile::Upright),
+                    ("quarter_turns", DescriptorProfile::QuarterTurns),
+                ] {
+                    let start = Instant::now();
+                    let matches = correspond_profile(&left, &right, profile).unwrap();
+                    let retrieve = start.elapsed();
+                    let start = Instant::now();
+                    let fit = estimate_similarity(&left, &right, &matches).unwrap();
+                    let geometry = start.elapsed();
+                    let error = fit
+                        .as_ref()
+                        .map(|f| mapping_error(size, truth, f.transform));
+                    let correct = if name == "unrelated" {
+                        fit.is_none()
+                    } else {
+                        error.is_some_and(|e| e <= 3.0)
+                    };
+                    let (inliers, scale, angle, error) =
+                        fit.map_or((0, String::new(), String::new(), String::new()), |f| {
+                            (
+                                f.inliers.len(),
+                                format!("{:.5}", f.transform.scale()),
+                                format!("{:.3}", f.transform.rotation_radians().to_degrees()),
+                                format!("{:.3}", error.unwrap()),
+                            )
+                        });
+                    println!(
+                        "{seed},{size},{name},{profile_name},{},{},{},{inliers},{scale},{angle},{error},{correct},{},{},{}",
+                        left.len(),
+                        right.len(),
+                        matches.len(),
+                        extraction.as_micros(),
+                        retrieve.as_micros(),
+                        geometry.as_micros()
+                    );
+                }
             }
         }
     }

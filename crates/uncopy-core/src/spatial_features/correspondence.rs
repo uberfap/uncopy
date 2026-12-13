@@ -54,6 +54,36 @@ fn validate(features: &[SpatialFeature]) -> io::Result<()> {
     Ok(())
 }
 
+/// Keep the original descriptor metric available for repeatable comparisons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DescriptorProfile {
+    Upright,
+    QuarterTurns,
+}
+
+fn rotated_descriptor(descriptor: &[i8; 64], turns: usize) -> [i8; 64] {
+    std::array::from_fn(|i| {
+        let (x, y) = (i % 8, i / 8);
+        let (u, v) = match turns {
+            0 => (x, y),
+            1 => (y, 7 - x),
+            2 => (7 - x, 7 - y),
+            _ => (7 - y, x),
+        };
+        descriptor[v * 8 + u]
+    })
+}
+
+fn descriptor_distance(a: &[i8; 64], b: &[i8; 64]) -> u32 {
+    a.iter()
+        .zip(b)
+        .map(|(&a, &b)| {
+            let d = i32::from(a) - i32::from(b);
+            (d * d) as u32
+        })
+        .sum()
+}
+
 /// Exhaustive, bounded frame-pair descriptor comparison. Require mutual
 /// nearest neighbors and ambiguity rejection in both directions. Cross-scale
 /// comparisons are allowed. There is no library-wide all-pairs search here.
@@ -61,13 +91,42 @@ pub fn correspond(
     left: &[SpatialFeature],
     right: &[SpatialFeature],
 ) -> io::Result<Vec<Correspondence>> {
+    correspond_profile(left, right, DescriptorProfile::Upright)
+}
+
+/// Optionally compare descriptors under the four orthogonal orientations.
+/// Ambiguity is measured between distinct feature indices, not between
+/// rotated versions of the same candidate. Geometry is still continuous.
+pub fn correspond_profile(
+    left: &[SpatialFeature],
+    right: &[SpatialFeature],
+    profile: DescriptorProfile,
+) -> io::Result<Vec<Correspondence>> {
     validate(left)?;
     validate(right)?;
+    let rotated: Vec<_> = if profile == DescriptorProfile::QuarterTurns {
+        right
+            .iter()
+            .map(|r| {
+                std::array::from_fn::<_, 4, _>(|turn| rotated_descriptor(&r.descriptor, turn))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut a = vec![Nearest::default(); left.len()];
     let mut b = vec![Nearest::default(); right.len()];
     for (i, l) in left.iter().enumerate() {
         for (j, r) in right.iter().enumerate() {
-            let distance = l.distance(r);
+            let distance = if let Some(variants) = rotated.get(j) {
+                variants
+                    .iter()
+                    .map(|d| descriptor_distance(&l.descriptor, d))
+                    .min()
+                    .unwrap()
+            } else {
+                l.distance(r)
+            };
             a[i].add(distance, j);
             b[j].add(distance, i);
         }
