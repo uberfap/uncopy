@@ -259,7 +259,13 @@ impl ScanOutput {
         }
         let text = String::from_utf8_lossy(&line[..line.len().min(MAX_LOG_LINE)])
             .chars()
-            .map(|c| if c.is_control() && c != '\t' { '�' } else { c })
+            .map(|c| {
+                if c.is_control() && c != '\t' {
+                    '�'
+                } else {
+                    c
+                }
+            })
             .collect();
         if self.tail.len() == MAX_LOG_LINES {
             self.tail.pop_front();
@@ -275,10 +281,7 @@ impl ScanOutput {
 
 /// Read both pipes to EOF without ever allocating a full untrusted line.
 /// An oversized line is marked truncated and cannot become a protocol record.
-pub fn bounded_lines(
-    mut source: impl Read,
-    mut emit: impl FnMut(&[u8], bool),
-) -> io::Result<()> {
+pub fn bounded_lines(mut source: impl Read, mut emit: impl FnMut(&[u8], bool)) -> io::Result<()> {
     let mut buffer = [0; 4096];
     let mut line = Vec::with_capacity(MAX_LINE);
     let mut truncated = false;

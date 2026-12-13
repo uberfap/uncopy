@@ -186,3 +186,41 @@ reordered by the index, or assigned a different verdict. The extended
 browser regression records raw and grouped page navigation latency
 separately and holds the simulated picker open to assert busy-state
 protection. Full native app measurements remain outstanding.
+
+## Scan manager foundation (#50)
+
+The CLI's opt-in `--progress-json` flag emits bounded, stage-scoped
+`uncopy-progress-v1 ` JSON records on stderr, alongside its normal text.
+Schema 1 includes stage, completed/total work units, active workers and
+queries, elapsed seconds, optional stage ETA, and duration-weighted video
+work, throughput and complete/partial/failed input counts when available.
+A stage-finished record is not a successful job or proof of coverage.
+The ordinary CLI defaults and visual report schema are unchanged.
+
+The internal `--desktop-worker` option requires `--progress-json` and
+`--json-report`. It emits `uncopy-worker-v1 VERSION` as its startup
+handshake and waits for one authorization byte on stdin before performing
+scan or report operations. EOF fails closed. The desktop backend invokes
+the matching trusted CLI with native argument vectors, explicit absolute
+inputs, strict cache validation by default, typed options and a create-only
+report path. It neither follows paths inside imported reports nor evaluates
+a shell command.
+
+The initial Windows supervisor creates a private Job Object with
+kill-on-close, places the gated worker in that job before acknowledging
+startup, and rejects mismatched protocol/version handshakes. Cancellation
+terminates the job and waits for process-tree quiescence. It separately
+drains stdout and stderr with bounded line buffers and keeps only the last
+64 diagnostic lines plus the newest validated structured progress snapshot.
+There is no assumption that a zero exit status proves complete evidence.
+The CI fixture builds the same-version CLI, exercises the worker handshake
+and tests Windows descendant termination. Other platforms fail closed in
+this initial runner implementation.
+
+This is a backend foundation, not a released scan UI. Native source
+selection and sidecar resolution, persistent job history, report
+validation and direct opening, lifecycle integration and Svelte controls
+remain to be implemented. The worker must not be enabled without those
+layers and the exact-candidate tests. Do not select or execute an arbitrary
+binary from a media report. Diagnostics may contain private source paths;
+do not publish them.
