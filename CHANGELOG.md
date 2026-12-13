@@ -18,6 +18,13 @@ Prospective integration milestone. Existing matching commands and evidence forma
   indices, codec, optional reported duration and attached-picture metadata.
   Enumeration is not per-track comparison or proof of retention.
 
+- Compare directional track inventories without assuming that same-kind
+  streams contain the same material; preserve whole-file identity separately.
+- Add an explicit source-bound pair analysis entry point that orchestrates
+  existing exact, visual, audio and track stages and optional experimental
+  spatial retrieval/refinement with original native timestamp evidence.
+  Sparse verification points are not treated as continuous track coverage.
+
 ## 0.6.0-alpha.9 — 2026-12-13
 
 Experimental geometric proposal and transformed-excerpt recall research.

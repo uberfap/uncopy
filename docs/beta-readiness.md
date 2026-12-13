@@ -87,3 +87,22 @@ remain metadata only. It does not yet bind legacy matching records to
 specific streams. A generated multi-audio fixture and source-mutation
 check are included in Linux media regression CI. Probe failure must
 remain unknown, never an empty inventory asserting absence of tracks.
+
+The next integration checkpoint adds `track_analysis::compare`, which
+reports potential counterpart stream indices separately for each direction.
+Only equal whole-file digests and lengths establish byte identity; matching
+stream types/codecs alone never establish track content equality. A missing
+same-kind stream is a metadata finding, not proof of absent content.
+
+`analysis::analyze` owns the independent reports for an explicitly selected
+pair. The default is exact-only; callers opt into visual/audio matching,
+track enumeration and bounded spatial research. Probe and spatial failures
+remain distinct from not-requested stages. Both source contents are hashed
+before and after the orchestration; revalidate before using the pair view.
+This adds I/O and is not a transient/adversarial edit guarantee. Existing
+matchers still use their original profiles and report formats. Spatial
+search retains the original native assignments and geometry in a separate
+result, with a caller-provided private cache, a 4096-sample target cap and
+at most 32 attempts; no automatic continuous-coverage or stream-retention
+inference. Track matching, stable serialization and CLI integration remain
+open. These APIs require independent CI validation before promotion.
