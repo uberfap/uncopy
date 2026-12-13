@@ -61,11 +61,20 @@ jobs:
       - name: Generated audiovisual independence controls
         if: runner.os == 'Linux'
         run: python3 tools/audiovisual_controls.py --uncopy target/debug/uncopy
+      - name: Checkout previous published release
+        if: runner.os == 'Linux'
+        uses: actions/checkout@v4
+        with:
+          # Immutable commit behind v0.6.0-alpha.4.
+          ref: 62afca2a2964b95b11e37ce73ed18cd5f865dae3
+          path: release-reference
+          persist-credentials: false
       - name: Generated visual transformation coverage matrix
         if: runner.os == 'Linux'
         run: |
           cargo +stable build --release --locked -p uncopy
-          python3 tools/visual_profiles.py --uncopy target/release/uncopy --output visual-profile-matrix.json
+          cargo +stable build --release --locked -p uncopy --manifest-path release-reference/Cargo.toml --target-dir release-reference/target
+          python3 tools/visual_profiles.py --uncopy target/release/uncopy --release-reference release-reference/target/release/uncopy --output visual-profile-matrix.json
       - name: Upload visual coverage measurements
         if: runner.os == 'Linux' && always()
         uses: actions/upload-artifact@v4

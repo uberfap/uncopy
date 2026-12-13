@@ -199,10 +199,30 @@ def regressions(rows):
     return failures
 
 
+# Compare stable ordinary evidence, not release-specific metadata or timings.
+ORDINARY_FIELDS = ("schema_version", "visual_evidence_only", "sampling_hz",
+                   "paths_may_be_lossy", "videos", "partial_videos",
+                   "timeline_recovered", "matches", "review_groups", "issues")
+
+
+def ordinary_differences(candidate, reference):
+    return [key for key in ORDINARY_FIELDS
+            if key not in candidate or key not in reference
+            or candidate[key] != reference[key]]
+
+
+def scan_ordinary(exe, dest, sampling, source, target):
+    run([exe, "find-excerpts", "--no-progress", "--summary", "--json-report",
+         dest, "--sampling", sampling, source, target])
+    return json.loads(dest.read_text(encoding="utf-8"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uncopy", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--release-reference", type=Path,
+                        help="previous release binary for ordinary evidence parity")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--control-seed", type=int, default=733)
     args = parser.parse_args()
@@ -212,6 +232,7 @@ def main():
         parser.error("output already exists")
     exe = args.uncopy.resolve()
     rows = []
+    release_parity = []
     with tempfile.TemporaryDirectory(prefix="uncopy-visual-matrix-") as directory:
         root = Path(directory)
         source = root / "a.mp4"
@@ -271,6 +292,16 @@ def main():
                 result = check_pair(report, rate, offset, duration, name)
                 if profile == "dense":
                     ordinary = report["matches"]
+                    if args.release_reference is not None:
+                        reference = scan_ordinary(
+                            args.release_reference.resolve(), pair / "release-dense.json",
+                            "dense", pair_source, target)
+                        release_parity.append({
+                            "variant": name, "sampling": "dense",
+                            "candidate_version": report["uncopy_version"],
+                            "reference_version": reference["uncopy_version"],
+                            "different_fields": ordinary_differences(report, reference),
+                        })
                 elif profile == "photometric":
                     if ordinary != report["matches"]:
                         raise RuntimeError("photometric pass changed ordinary visual evidence")
@@ -320,13 +351,32 @@ def main():
                     del result["detected"]
                     del result["aligned_candidates"]
                 profiles[profile] = result
+            if args.release_reference is not None and name in {
+                "identity", "resize_reencode", "short_turn", "short_inset",
+                "frozen", "unrelated",
+            }:
+                for sampling in ("adaptive", "micro"):
+                    candidate = scan_ordinary(
+                        exe, pair / f"candidate-{sampling}.json", sampling, pair_source, target)
+                    reference = scan_ordinary(
+                        args.release_reference.resolve(), pair / f"release-{sampling}.json",
+                        sampling, pair_source, target)
+                    release_parity.append({
+                        "variant": name, "sampling": sampling,
+                        "candidate_version": candidate["uncopy_version"],
+                        "reference_version": reference["uncopy_version"],
+                        "different_fields": ordinary_differences(candidate, reference),
+                    })
             rows.append({"variant": name, "positive": name not in NEGATIVES, "profiles": profiles})
             print(name + ": " + json.dumps(profiles, sort_keys=True), flush=True)
     failures = regressions(rows)
+    failures.extend(f"ordinary release parity / {r['variant']} / {r['sampling']}: "
+                    f"{r['different_fields']}" for r in release_parity if r["different_fields"])
     for failure in failures:
         print("REGRESSION: " + failure)
     output = {"regressions": failures, "schema_version": 1, "cases": rows,
               "seed": args.seed, "control_seed": args.control_seed,
+              "ordinary_release_parity": release_parity,
               "note": "Designed transformations of synthetic footage. A miss does not prove "
                       "a transformation is universally unsupported; a hit does not establish "
                       "general robustness. No natural footage was evaluated."}
