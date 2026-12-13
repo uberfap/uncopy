@@ -94,10 +94,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let size = args[1].to_string_lossy().parse::<usize>()?;
     let attempts = args[2].to_string_lossy().parse::<usize>()?;
     let mut inputs = Vec::new();
-    for triple in args[3..].chunks_exact(3) {
-        let path = Path::new(&triple[0]).canonicalize()?;
-        let origin = triple[1].to_string_lossy().parse()?;
-        let count = triple[2].to_string_lossy().parse()?;
+    for [source, start, samples] in args[3..].as_chunks::<3>().0 {
+        let path = Path::new(source).canonicalize()?;
+        let origin = start.to_string_lossy().parse()?;
+        let count = samples.to_string_lossy().parse()?;
         ScheduledWindow::new(origin, count, size, 64)?;
         inputs.push(Input {
             path,
