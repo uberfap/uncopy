@@ -180,3 +180,14 @@ CLI version, help and exact-duplicate scan checks. Public installation
 examples now use the final alpha. Experimental geometric and full-sequence
 retrieval APIs are not production CLI defaults. Subsequent development is
 prospective 0.6.0-beta.1; see [beta readiness](beta-readiness.md).
+
+## Beta.1 release checkpoint
+
+The [beta.1 prerelease](https://github.com/uberfap/uncopy/releases/tag/v0.6.0-beta.1)
+was published at `a82d42c8dd68b3fc22d6553c4f286763a7acdaed`. All nine [release jobs](https://github.com/uberfap/uncopy/actions/runs/49175488919)
+passed. Trusted Publishing completed for [core](https://github.com/uberfap/uncopy/actions/runs/49177172164)
+and [CLI](https://github.com/uberfap/uncopy/actions/runs/49177182810), in order.
+The [registry installation matrix](https://github.com/uberfap/uncopy/actions/runs/49177338274)
+passed on Linux and Windows, including version, help and exact-duplicate scan checks.
+Public installation examples now use beta.1. Desktop development continues
+in draft [PR #48](https://github.com/uberfap/uncopy/pull/48); beta.2 is prospective only.
