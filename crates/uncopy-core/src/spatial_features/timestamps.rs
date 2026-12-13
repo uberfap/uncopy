@@ -1,7 +1,12 @@
 //! Bounded native-frame timing diagnostics. No synthetic fps grid.
 use super::{MAX_SPATIAL_BATCH, SPATIAL_FRAME_SIZES, SpatialFrame, parse_pgm_batch};
 use crate::media_process;
-use std::{io, path::Path, process::Command};
+use std::{collections::BTreeMap, io, path::Path, process::Command};
+
+use super::{
+    correspondence::Similarity,
+    temporal::{AlignedPair, SequenceCheck, verify_aligned_sequence},
+};
 
 /// Timestamp in the normalized FFmpeg filter timeline, before output muxing.
 /// The original stream may have a nonzero start time or edit list.
@@ -192,6 +197,125 @@ fn decode_native(
     }
     let frames = parse_pgm_batch(&output.stdout, count, long_edge)?;
     parse_timestamps(&output.stderr, frames)
+}
+
+
+/// Local identity refinement only. Exact equality refers to the decoded
+/// low-resolution grayscale rasters, not the original compressed media.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeRefinement {
+    pub offset_seconds: f64,
+    pub supporting_queries: usize,
+    pub paired_target_indices: Vec<usize>,
+    pub exact_pairs: usize,
+    pub max_time_error_seconds: f64,
+    pub sequence: SequenceCheck,
+}
+
+fn same_raster(a: &SpatialFrame, b: &SpatialFrame) -> bool {
+    a.width() == b.width() && a.height() == b.height() && a.pixels() == b.pixels()
+}
+
+fn valid_times(frames: &[TimestampedFrame]) -> bool {
+    frames.iter().all(|f| {
+        f.time_base_num > 0
+            && f.time_base_den > 0
+            && f.seconds().is_finite()
+            && f.seconds() >= 0.0
+    }) && frames.windows(2).all(|w| w[0].seconds() < w[1].seconds())
+}
+
+/// Refine a known approximate normal-rate identity offset within ±125 ms.
+/// Exact rasters vote in 1 ms offset bins, at most once per query per bin.
+/// Require at least five supporting query samples and a unique winning
+/// bin. Pair every query to the nearest target PTS (not the best-looking
+/// frame), with at most 50 ms residual and no reuse or reordering. The
+/// strict temporal verdict remains separate; even exact static rasters
+/// cannot establish changing shared footage. No transformed or global
+/// discovery, confidence calibration, or automatic fallback is implied.
+pub fn refine_native_identity(
+    query: &[TimestampedFrame],
+    target: &[TimestampedFrame],
+    approximate_offset: f64,
+) -> io::Result<Option<NativeRefinement>> {
+    if !(5..=32).contains(&query.len())
+        || target.is_empty()
+        || target.len() > MAX_NATIVE_FRAMES
+        || !approximate_offset.is_finite()
+        || !valid_times(query)
+        || !valid_times(target)
+    {
+        return Err(io::Error::other("invalid native refinement input"));
+    }
+    let mut votes: BTreeMap<i64, Vec<f64>> = BTreeMap::new();
+    for q in query {
+        let mut per_query = BTreeMap::new();
+        for t in target {
+            let offset = t.seconds() - q.seconds();
+            let delta = offset - approximate_offset;
+            if delta.abs() <= 0.125 && same_raster(&q.frame, &t.frame) {
+                per_query.entry((delta * 1000.0).round() as i64).or_insert(offset);
+            }
+        }
+        for (bin, offset) in per_query {
+            votes.entry(bin).or_default().push(offset);
+        }
+    }
+    let mut ranked: Vec<_> = votes.into_iter().collect();
+    ranked.sort_by_key(|(bin, offsets)| (std::cmp::Reverse(offsets.len()), *bin));
+    let Some((_, best)) = ranked.first() else {
+        return Ok(None);
+    };
+    if best.len() < 5 || ranked.get(1).is_some_and(|(_, next)| next.len() == best.len()) {
+        return Ok(None);
+    }
+    let mut offsets = best.clone();
+    offsets.sort_by(f64::total_cmp);
+    let offset = offsets[offsets.len() / 2];
+    let mut indices = Vec::with_capacity(query.len());
+    let mut pairs = Vec::with_capacity(query.len());
+    let mut exact_pairs = 0;
+    let mut max_error: f64 = 0.0;
+    for q in query {
+        let expected = q.seconds() + offset;
+        let (index, t) = target
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                (a.seconds() - expected)
+                    .abs()
+                    .total_cmp(&(b.seconds() - expected).abs())
+            })
+            .expect("validated nonempty target");
+        let error = (t.seconds() - expected).abs();
+        if error > 0.05 || indices.last().is_some_and(|&last| last >= index) {
+            return Ok(None);
+        }
+        max_error = max_error.max(error);
+        exact_pairs += usize::from(same_raster(&q.frame, &t.frame));
+        indices.push(index);
+        pairs.push(AlignedPair {
+            left_seconds: q.seconds(),
+            right_seconds: t.seconds(),
+            left: &q.frame,
+            right: &t.frame,
+        });
+    }
+    let model = Similarity {
+        a: 1.0,
+        b: 0.0,
+        tx: 0.0,
+        ty: 0.0,
+    };
+    let sequence = verify_aligned_sequence(&pairs, model)?;
+    Ok(Some(NativeRefinement {
+        offset_seconds: offset,
+        supporting_queries: best.len(),
+        paired_target_indices: indices,
+        exact_pairs,
+        max_time_error_seconds: max_error,
+        sequence,
+    }))
 }
 
 #[cfg(test)]

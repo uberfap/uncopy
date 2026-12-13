@@ -522,3 +522,44 @@ fn native_pts_probe_preserves_fractional_seek_and_sparse_frames() {
         assert!(decode_timestamped_spatial_batch(&path, 4.9, 5, 96).is_err());
     }
 }
+
+#[test]
+fn refine_native_identity_preserves_initial_gap_and_rejects_wrong_offset() {
+    use uncopy_core::spatial_features::timestamps::{
+        TimestampedFrame, refine_native_identity,
+    };
+
+    let frame = |pts, seed| TimestampedFrame {
+        pts,
+        time_base_num: 1,
+        time_base_den: 1000,
+        frame: texture(seed),
+    };
+    // Query has no available frame before 1060 ms, and a 250 ms cadence.
+    let query: Vec<_> = (0..8)
+        .map(|i| frame(1060 + i * 250, 1000 + i as u32 * 99))
+        .collect();
+    let mut target = Vec::new();
+    for (i, q) in query.iter().enumerate() {
+        target.push(frame(q.pts + 549_022 - 33, 9000 + i as u32));
+        target.push(frame(q.pts + 549_022, 1000 + i as u32 * 99));
+        target.push(frame(q.pts + 549_022 + 33, 10000 + i as u32));
+    }
+    let result = refine_native_identity(&query, &target, 549.0).unwrap().unwrap();
+    assert!((result.offset_seconds - 549.022).abs() < 1e-8);
+    assert_eq!(result.supporting_queries, 8);
+    assert_eq!(result.exact_pairs, 8);
+    assert!(result.sequence.accepted);
+    assert!(refine_native_identity(&query, &target, 548.0).unwrap().is_none());
+    let mut ambiguous = target.clone();
+    for q in &query {
+        ambiguous.push(TimestampedFrame {
+            pts: q.pts + 549_044,
+            time_base_num: 1,
+            time_base_den: 1000,
+            frame: q.frame.clone(),
+        });
+    }
+    ambiguous.sort_by_key(|f| f.pts);
+    assert!(refine_native_identity(&query, &ambiguous, 549.0).unwrap().is_none());
+}
