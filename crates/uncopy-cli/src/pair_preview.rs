@@ -27,6 +27,9 @@ pub(super) struct PairArgs {
     /// Compare complete decoded audio streams (1–16 per file).
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..=16))]
     audio_tracks: Option<u16>,
+    /// Write a new versioned unified JSON report; never overwrite.
+    #[arg(long, value_name = "FILE")]
+    json_report: Option<PathBuf>,
 }
 
 fn coverage(label: &str, scope: Scope, value: &Coverage) {
@@ -170,6 +173,10 @@ fn preview(report: &Analysis) -> io::Result<bool> {
 }
 
 pub(super) fn run(args: PairArgs) -> ExitCode {
+    if let Err(error) = crate::reporting::preflight_outputs([args.json_report.as_deref()]) {
+        eprintln!("uncopy: {error}");
+        return ExitCode::FAILURE;
+    }
     let result = analysis::analyze(
         &args.left,
         &args.right,
@@ -184,7 +191,12 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
             ..Options::default()
         },
     )
-    .and_then(|report| preview(&report));
+    .and_then(|report| {
+        if let Some(path) = &args.json_report {
+            crate::pair_report::export(path, &report)?;
+        }
+        preview(&report)
+    });
     match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
