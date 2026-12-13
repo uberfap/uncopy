@@ -27,6 +27,7 @@ jobs:
       - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::cache::tests
       - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::sketches::tests
       - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::inventory::tests
+      - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::storage::tests
       - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::library::tests
       - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::library_verification::tests
       - run: cargo +stable test --release --locked -p uncopy-core --test spatial_features -- --ignored --nocapture

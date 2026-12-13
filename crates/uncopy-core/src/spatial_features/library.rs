@@ -256,7 +256,7 @@ fn search_shard(
     Ok(())
 }
 
-/// Consume at most one shard at a time. Pages may come directly from disk.
+/// Consume at most one shard plus a lookahead page. Pages may come from disk.
 /// Input errors abort the search. Absence of a candidate is inconclusive.
 /// Results are deterministic for a fixed shard partition and input order.
 pub fn shortlist(

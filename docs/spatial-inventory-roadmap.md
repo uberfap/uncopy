@@ -92,3 +92,44 @@ proof that a file may safely be deleted. Cache roots must still be private
 and trusted; concurrent mutation can invalidate a snapshot. No deletion,
 renaming, eviction or repair is performed. The scale benchmark uses these
 counts instead of assuming that every file in a cache directory is owned.
+
+## Measured checkpoints (Linux CI, 2026-12-13)
+
+All six exact-head workflows on `436a696` succeeded, including ordinary
+visual evidence parity against immutable alpha.7. The
+[generated inventory artifact](https://github.com/uberfap/uncopy/actions/runs/49138791357/artifacts/16686691790)
+contains two lossless 3-file fixtures (176 scheduled samples total each).
+Cold and warm runs retain identical native evidence. Warm starts deliberately
+remove the fixture-owned scheduled raster cache before restarting.
+
+| Seed | Cold preparation | Warm preparation | Cold total | Warm total |
+| --- | ---: | ---: | ---: | ---: |
+| 42 | 618.473 ms | 1.033 ms | 1.575560 s | 0.962039 s |
+| 173 | 617.036 ms | 1.033 ms | 1.532930 s | 0.947598 s |
+
+Each cold preparation hashed twice the source bytes and decoded 176 frames;
+each warm preparation hashed once and decoded zero scheduled frames. Final
+source validation and native verification remain in the total. These are
+small generated fixtures, not a natural-library throughput claim.
+
+The subsequent [fixed-layout spatial workflow on 8f04b12](https://github.com/uberfap/uncopy/actions/runs/49139312129)
+passed, including boundary ownership, cached/uncached shortlist equality,
+corrupt posting rejection, worker-count parity and warm target/index reuse
+after changing the query from 20 to 12 samples. Its
+[artifact](https://github.com/uberfap/uncopy/actions/runs/49139312129/artifacts/16686956345)
+records these timings for the 20-sample queries:
+
+| Seed | Cold index | Warm index | Cold total | Warm total |
+| --- | ---: | ---: | ---: | ---: |
+| 42 | 3.253 ms | 1.889 ms | 1.270345 s | 0.746914 s |
+| 173 | 3.221 ms | 1.863 ms | 1.203618 s | 0.718536 s |
+
+Cold index includes construction and publication; warm index includes
+loading and validation. This is not a comparison with an uncached build.
+Warm posting storage adds about 283 kB in these fixtures. Different runner
+measurements cannot isolate the cause of the absolute wall-time difference
+between the two checkpoints. Larger retrieval-only benchmark results and
+latest-head validation are still required. Storage accounting now reads
+headers outside measured search intervals and may affect later OS file-cache
+warmth. Retrieval loads at most one shard plus one lookahead page; index
+reuse does not eliminate compact page reads.
