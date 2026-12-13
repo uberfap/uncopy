@@ -28,7 +28,22 @@
     inspector = $state(false),
     notes = $state(false),
     loading = $state(false);
-  let dark = $state(matchMedia("(prefers-color-scheme: dark)").matches);
+  const themePreference = matchMedia("(prefers-color-scheme: dark)");
+  let appearance = $state<"light" | "dark" | "system">("system");
+  try {
+    const saved = localStorage.getItem("uncopy:appearance");
+    if (saved === "light" || saved === "dark") appearance = saved;
+  } catch { /* System appearance remains available. */ }
+  let systemDark = $state(themePreference.matches);
+  let dark = $derived(appearance === "system" ? systemDark : appearance === "dark");
+  function toggleAppearance() {
+    appearance = dark ? "light" : "dark";
+    try { localStorage.setItem("uncopy:appearance", appearance); } catch { /* Session-only. */ }
+  }
+  function followSystem() {
+    appearance = "system";
+    try { localStorage.removeItem("uncopy:appearance"); } catch { /* Session-only. */ }
+  }
   let error = $state(""),
     key = $state("");
   type Opened = { report: Report; path: string; key: string; evidence_hash: string; saved: { revision: number; data: unknown } | null; nearby_review: unknown; warning: string | null };
@@ -67,6 +82,8 @@
     Object.values(decisions).filter((d) => d.verdict).length,
   );
   onMount(() => {
+    const themeChanged = (event: MediaQueryListEvent) => { systemDark = event.matches; };
+    themePreference.addEventListener("change", themeChanged);
     let dispose: (() => void) | undefined;
     let stopped = false;
     getCurrentWindow().onCloseRequested(event => {
@@ -78,7 +95,7 @@
       if (stopped) unlisten();
       else dispose = unlisten;
     }).catch(e => { error = "Close protection unavailable: " + String(e); });
-    return () => { stopped = true; dispose?.(); };
+    return () => { stopped = true; dispose?.(); themePreference.removeEventListener("change", themeChanged); };
   });
   function snapshot(): Session {
     return JSON.parse(JSON.stringify({ schema: 1, decisions, unrelated, selected }));
@@ -307,9 +324,10 @@
       <button disabled={!report || loading || !!importPending} onclick={exportFile}>Export reviews</button>
       <button disabled={!report || loading || !!importPending || discardPending} onclick={importDetail}>Load verification</button>
       <div class="spacer"></div>
-      <button title="Toggle appearance" onclick={() => (dark = !dark)}>
+      <button title="Toggle appearance" onclick={toggleAppearance}>
         {#if dark}<Sun size={18} />{:else}<Moon size={18} />{/if}
       </button>
+      {#if appearance !== "system"}<button title="Follow system appearance" onclick={followSystem}>Auto</button>{/if}
       <button
         title="Inspect alignment"
         disabled={!match}

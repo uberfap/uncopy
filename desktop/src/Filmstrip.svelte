@@ -47,7 +47,7 @@
           } catch {
             if (cancelled) return;
             failed++;
-            ctx.fillStyle = "#b3b5be";
+            ctx.fillStyle = getComputedStyle(cells[lane * columns + column]).getPropertyValue("--media-muted").trim();
             ctx.font = "24px sans-serif";
             ctx.fillText("—", 68, 52);
           }
@@ -98,13 +98,13 @@
 <style>
   .timeline { flex: none; }
   .readout { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; margin-bottom: 4px; }
-  .filmCells { display: grid; grid-template-columns: repeat(10, minmax(0,1fr)); overflow: hidden; position: relative; border-radius: 8px; background: #22242a; }
+  .filmCells { display: grid; grid-template-columns: repeat(10, minmax(0,1fr)); overflow: hidden; position: relative; border-radius: 8px; background: var(--media-panel); }
   .filmCells:focus-within { outline: 2px solid var(--blue); }
   canvas { display: block; width: 100%; height: clamp(31px, 5vh, 56px); object-fit: cover; }
   .filmCells::after { content: ""; position: absolute; inset: 0; pointer-events: none;
-    background: linear-gradient(transparent calc(50% - 1px), #16171a calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)),
-      linear-gradient(to right, #16171a 1px, transparent 1px) 0 0 / 10% 100%; }
+    background: linear-gradient(transparent calc(50% - 1px), var(--media-line) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)),
+      linear-gradient(to right, var(--media-line) 1px, transparent 1px) 0 0 / 10% 100%; }
   input { position: absolute; inset: 0; height: 100%; margin: 0; cursor: crosshair; opacity: 0; touch-action: none; }
-  .head { position: absolute; top: 0; bottom: 0; width: 2px; background: white; box-shadow: 0 0 4px #000; z-index: 1; pointer-events: none; }
+  .head { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--media-text); box-shadow: 0 0 4px #000; z-index: 1; pointer-events: none; }
   .ghost { opacity: 0.5; }
 </style>

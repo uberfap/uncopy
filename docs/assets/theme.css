@@ -1,0 +1,74 @@
+/* Canonical Uncopy design tokens. Used by desktop and website. */
+:root, .window, [data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --side: #f4f5f8;
+  --line: #dedfe6;
+  --text: #17171b;
+  --muted: #656674;
+  --blue: #0066ee;
+  --tint: #deebff;
+  --primary: #0066ee;
+  --primary-hover: #0053c8;
+  --on-primary: #ffffff;
+  --warning: #8c4108;
+  --warning-bg: #fff2df;
+  --danger: #9d3626;
+  --shadow: #17171b14;
+  --media-bg: #000000;
+  --media-panel: #303238;
+  --media-hover: #42444b;
+  --media-text: #ffffff;
+  --media-line: #16171a;
+  --media-muted: #b3b5be;
+}
+
+.window.dark, [data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #18191c;
+  --side: #212226;
+  --line: #37383f;
+  --text: #f7f7fa;
+  --muted: #b3b5be;
+  --blue: #65a6ff;
+  --tint: #19345a;
+  --primary: #0066ee;
+  --primary-hover: #0053c8;
+  --on-primary: #ffffff;
+  --warning: #ffc68a;
+  --warning-bg: #39291e;
+  --danger: #ffad9a;
+  --shadow: #00000040;
+  --media-bg: #000000;
+  --media-panel: #303238;
+  --media-hover: #42444b;
+  --media-text: #ffffff;
+  --media-line: #16171a;
+  --media-muted: #b3b5be;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --bg: #18191c;
+    --side: #212226;
+    --line: #37383f;
+    --text: #f7f7fa;
+    --muted: #b3b5be;
+    --blue: #65a6ff;
+    --tint: #19345a;
+    --primary: #0066ee;
+    --primary-hover: #0053c8;
+    --on-primary: #ffffff;
+    --warning: #ffc68a;
+    --warning-bg: #39291e;
+    --danger: #ffad9a;
+    --shadow: #00000040;
+    --media-bg: #000000;
+    --media-panel: #303238;
+    --media-hover: #42444b;
+    --media-text: #ffffff;
+    --media-line: #16171a;
+    --media-muted: #b3b5be;
+  }
+}
