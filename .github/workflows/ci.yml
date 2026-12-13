@@ -89,8 +89,8 @@ jobs:
           fi
           python3 tools/local_stress.py --uncopy target/release/uncopy "${reference[@]}" --distractors 8 --seed 42 --strict --output local-stress-42.json
           python3 tools/local_stress.py --uncopy target/release/uncopy "${reference[@]}" --distractors 12 --seed 91 --strict --output local-stress-91.json
-          python3 tools/local_stress.py --uncopy target/release/uncopy "${reference[@]}" --families 4 --distractors 32 --seed 173 --repeat-jobs 4 --output local-stress-173.json
-          python3 tools/local_stress.py --uncopy target/release/uncopy "${reference[@]}" --families 3 --distractors 20 --patterned-distractors 12 --seed 211 --output local-stress-211.json
+          python3 tools/local_stress.py --uncopy target/release/uncopy "${reference[@]}" --families 4 --distractors 32 --seed 173 --repeat-jobs 4 --diagnose-misses --output local-stress-173.json
+          python3 tools/local_stress.py --uncopy target/release/uncopy "${reference[@]}" --families 3 --distractors 20 --patterned-distractors 12 --seed 211 --diagnose-misses --output local-stress-211.json
       - name: Upload local retrieval measurements
         if: runner.os == 'Linux' && always()
         uses: actions/upload-artifact@v4
