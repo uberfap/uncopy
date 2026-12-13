@@ -1,14 +1,12 @@
-# Unified pair report — proposed beta.1 contract
+# Unified pair report — beta.1 contract
 
 Status: initial implementation on the beta branch, not a shipped or frozen schema. The existing
 visual and acoustic JSON formats remain separate and unchanged. The new
-`analyze-pair` text preview is not a parser contract. This document guides
-the next additive machine-readable export and its CLI/desktop consumers.
+`analyze-pair` text preview is not a parser contract. The machine-readable export is described below.
 
 ## Identity and scope
 
-Use a distinct top-level format discriminator (proposed
-`uncopy.pair-analysis`) and integer schema version. Include Uncopy version,
+Use a distinct top-level format discriminator (`uncopy.pair-analysis`) and integer schema version. Include Uncopy version,
 the explicitly selected left/right canonical paths and their content
 digests, byte length where available, and requested stage profiles and
 budgets. Require lossless path serialization or reject unsupported path
@@ -80,8 +78,13 @@ refer to the corresponding nested legacy `matches` array. The new exporter
 uses serde_json and same-directory tempfile no-clobber publication.
 It revalidates the sources before export and before publishing. Legacy
 exporters retain their existing formats. Unknown numeric fields retain null
-semantics; strict validation of all diagnostic numerics and an independent
-consumer validator remain future work.
+semantics; the Python validator checks coverage continuity for every direct
+record, stream roles, decoded sample equality in both directions and native
+assignment budgets. It does not recompute diagnostic scores. Compact,
+buffered output reduces disk usage. The exporter still materializes the
+envelope and coverage references in memory. Highly overlapping records can
+produce many references. Keep the original JSON for reviews keyed to its
+exact bytes. Regeneration or whitespace changes produce a different key.
 
 Experimental spatial CLI uses an explicit left/right scheduled window,
 64-pixel long edge, at most four candidates, 256 target native frames by default and
@@ -96,8 +99,7 @@ coverage is inferred. This is not a full-video spatial search.
 Example: `uncopy analyze-pair a.mp4 b.mp4 --visual --audio --audio-tracks 8 --json-report pair.json`.
 For an explicit spatial window add `--spatial-cache CACHE --spatial-target-samples 80`.
 Exact-only, stale-snapshot, and generated native-assignment regressions are
-included. CI confirmation, broader independent consumer validation, and
-additional track content evidence remain pending.
+included. Independent subtitle and attachment content matching remains pending.
 
 A high-frame-rate target may exhaust a consecutive native frame budget
 before the last query sample. `--spatial-target-frames N` explicitly sets
@@ -164,3 +166,13 @@ fresh cache and records timings, issues, original reports and exact evidence
 comparisons. Provide a small labeled positive/negative subset, not an entire
 library. A different evidence result needs review; do not promote this profile
 on speed alone. GPU execution cannot be validated on the standard CI runners.
+
+
+When software is requested the harness runs it first, regardless of option
+order. Use `--` before input paths when they follow a variable-length option
+such as `--profiles software cuda` or `--jobs 1 2`. A nonzero exit flags
+execution failures, incomplete inventories, evidence differences from the
+reference, or decoding on a warm pass. Inspect each row’s `problems` and
+the local JSON and logs. A change in evidence requires review and does not
+by itself prove either profile is more accurate. A GPU-only selection has
+no software comparison. Each finished pass is checkpointed independently.

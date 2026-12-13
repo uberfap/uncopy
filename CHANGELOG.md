@@ -13,7 +13,6 @@ Prospective integration milestone. Existing matching commands and evidence forma
   unknown-duration support. Do not equate observed coverage with retention.
 - Add a read-only pair analysis API joining existing exact, ordinary visual
   and audio reports while preserving original records and direction.
-  No CLI change or new serialized evidence contract yet.
 - Add bounded, content-bound ffprobe stream inventory with original stream
   indices, codec, optional reported duration and attached-picture metadata.
   Enumeration is not per-track comparison or proof of retention.
@@ -35,7 +34,6 @@ Prospective integration milestone. Existing matching commands and evidence forma
   with opt-in dense visual intervals, acoustic intervals, track inventory
   and bounded per-stream audio comparisons. Directional audio findings
   distinguish equal samples, no equality reported and incomplete analysis.
-  This is not a persistent unified JSON format yet.
 
 - Add a separate versioned unified JSON export to `analyze-pair --json-report`,
   retaining legacy visual/acoustic evidence documents, source hashes and
@@ -62,6 +60,15 @@ Prospective integration milestone. Existing matching commands and evidence forma
 - Add isolated experimental CUDA thumbnail decoding (`--hwaccel cuda-thumbnail`)
   and a local decoder-profile benchmark harness. GPU resampling parity and
   throughput require real hardware measurements before promotion.
+
+- Bound FFmpeg and FFprobe version checks during visual cache setup.
+  Preserve pair exports when stdout and stderr close early.
+- Write compact, buffered pair JSON without cloning nested evidence trees.
+  Existing reports remain readable. A regenerated report has a new byte
+  identity, so keep the original file alongside byte-bound reviews.
+- Validate full directional interval coverage, native budgets, stream roles
+  and decoded audio findings against the evidence. Flag decoder benchmark
+  divergence, partial scans and unexpected decoding on warm runs.
 
 ## 0.6.0-alpha.9 — 2026-12-13
 
