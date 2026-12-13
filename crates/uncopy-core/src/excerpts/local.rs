@@ -1018,6 +1018,69 @@ mod tests {
     }
 
     #[test]
+    fn exact_inset_is_recovered_across_target_shards() {
+        let mut state = 0x1234_5678u32;
+        let mut next = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        };
+        let mut source = Clip {
+            path: PathBuf::from("a.mp4"),
+            duration: 5.,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: Vec::new(),
+        };
+        let mut inset = Clip {
+            path: PathBuf::from("b.mp4"),
+            duration: 5.,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: Vec::new(),
+        };
+        for i in 0..20 {
+            let time = f64::from(i) / f64::from(HZ);
+            let mut large = [0; BYTES];
+            let mut small = std::array::from_fn(|_| next());
+            for y in 0..8 {
+                for x in 0..8 {
+                    let color = [next(), next(), next()];
+                    let k = ((y + 2) * 16 + x + 6) * 3;
+                    small[k..k + 3].copy_from_slice(&color);
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let k = ((2 * y + dy) * 16 + 2 * x + dx) * 3;
+                            large[k..k + 3].copy_from_slice(&color);
+                        }
+                    }
+                }
+            }
+            source.samples.push(Sample { time, frame: large });
+            inset.samples.push(Sample { time, frame: small });
+        }
+        let clips = [&source, &inset];
+        let shards = target_shards(&[20, 20], 20).unwrap();
+        assert_eq!(shards, vec![0..1, 1..2]);
+        let stage = Stage::new("local shard regression", 3, None);
+        let mut report = LocalReport::default();
+        for range in shards {
+            search_shard(&clips, range, HZ, &stage, &mut report);
+        }
+        assert_eq!(report.query_frames, 60);
+        let region = VisualRegion {
+            x: 24,
+            y: 8,
+            width: 32,
+            height: 32,
+        };
+        assert!(report.matches.iter().any(|m| {
+            (m.left_region == region && m.right_region == VisualRegion::FULL
+                || m.right_region == region && m.left_region == VisualRegion::FULL)
+                && m.mean_rgb_error == 0.
+        }));
+    }
+
+    #[test]
     fn three_quarter_inset_proposals_are_reversible() {
         let a = patch(4, 4, 4);
         let b = patch(5, 6, 3);
