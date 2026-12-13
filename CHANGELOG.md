@@ -25,6 +25,12 @@ Prospective integration milestone. Existing matching commands and evidence forma
   spatial retrieval/refinement with original native timestamp evidence.
   Sparse verification points are not treated as continuous track coverage.
 
+- Add optional per-audio-stream decoded sample comparison, retaining original
+  container indices, sample rate, channel count and reported layout. Compare
+  complete f64 PCM representations without intentional resampling/downmixing;
+  expose decoding failures, missing metadata and budget skips separately.
+  Equality does not establish packet, timestamp or metadata preservation.
+
 ## 0.6.0-alpha.9 — 2026-12-13
 
 Experimental geometric proposal and transformed-excerpt recall research.

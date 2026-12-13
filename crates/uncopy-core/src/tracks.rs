@@ -166,8 +166,14 @@ fn parse(bytes: &[u8]) -> io::Result<Vec<Stream>> {
                 let (key, value) = line.split_once('=').ok_or_else(invalid)?;
                 if !matches!(
                     key,
-                    "index" | "codec_type" | "codec_name" | "duration" | "DISPOSITION:attached_pic"
-                        | "sample_rate" | "channels" | "channel_layout"
+                    "index"
+                        | "codec_type"
+                        | "codec_name"
+                        | "duration"
+                        | "DISPOSITION:attached_pic"
+                        | "sample_rate"
+                        | "channels"
+                        | "channel_layout"
                 ) || fields.insert(key, value).is_some()
                 {
                     return Err(invalid());

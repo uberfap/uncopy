@@ -138,10 +138,16 @@ fn decoded_audio_matches_reordered_streams_without_matching_extra_track() {
     assert_eq!(audio.left.len(), 3);
     assert_eq!(audio.right.len(), 2);
     assert!(
-        audio.left.iter().all(|t| matches!(t.outcome, Outcome::Decoded(_)))
+        audio
+            .left
+            .iter()
+            .all(|t| matches!(t.outcome, Outcome::Decoded(_)))
     );
     assert!(
-        audio.right.iter().all(|t| matches!(t.outcome, Outcome::Decoded(_)))
+        audio
+            .right
+            .iter()
+            .all(|t| matches!(t.outcome, Outcome::Decoded(_)))
     );
     let left = report.left_tracks().unwrap().as_ref().unwrap();
     let right = report.right_tracks().unwrap().as_ref().unwrap();

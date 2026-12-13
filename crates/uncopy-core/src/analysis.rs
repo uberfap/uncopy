@@ -169,12 +169,12 @@ pub fn analyze(left: &Path, right: &Path, options: Options<'_>) -> io::Result<An
     let probe_tracks = options.tracks || options.audio_track_limit.is_some();
     let left_tracks = probe_tracks.then(|| tracks::inspect(&left));
     let right_tracks = probe_tracks.then(|| tracks::inspect(&right));
-    let audio_tracks = options.audio_track_limit.map(|limit| {
-        match (&left_tracks, &right_tracks) {
+    let audio_tracks = options
+        .audio_track_limit
+        .map(|limit| match (&left_tracks, &right_tracks) {
             (Some(Ok(a)), Some(Ok(b))) => audio_tracks::compare(a, b, limit),
             _ => Err(io::Error::other("audio track inventory unavailable")),
-        }
-    });
+        });
     let spatial = options
         .spatial
         .map(|config| pair_search::search(&left, &right, config.cache, config.request));

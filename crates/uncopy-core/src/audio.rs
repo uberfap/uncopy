@@ -51,13 +51,7 @@ fn decoded_hash(path: &Path, mapping: &str, normalize: bool) -> io::Result<Strin
         command.args(["-c:a", "pcm_f64le"]);
     }
     let mut child = command
-        .args([
-            "-f",
-            "hash",
-            "-hash",
-            "sha256",
-            "-",
-        ])
+        .args(["-f", "hash", "-hash", "sha256", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout.try_clone()?))
         .stderr(Stdio::piped())

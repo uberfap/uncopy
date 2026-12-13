@@ -106,3 +106,16 @@ result, with a caller-provided private cache, a 4096-sample target cap and
 at most 32 attempts; no automatic continuous-coverage or stream-retention
 inference. Track matching, stable serialization and CLI integration remain
 open. These APIs require independent CI validation before promotion.
+
+The optional `audio_tracks` stage compares full decoded audio streams by
+explicit container stream index, using the existing idle-progress watchdog
+and FFmpeg SHA-256 hash muxer with f64 PCM. It compares reported rate and
+channel count, distinguishes known matching layout from unknown layout,
+and retains all equal counterparts. Admission is capped at 16 audio streams
+per side; no deliberate downmix or resampling is requested. FFmpeg sample
+representation conversion and implicit format handling still apply. The
+hash does not encode timing, gap placement, packets or metadata. A missing
+hash match does not establish unrelated audio or prove loss. The legacy
+first-stream mono 48 kHz comparison retains its original arguments.
+Generated remux fixtures exercise reordered equal streams, an extra
+unmatched stream, budget omissions and stale source rejection.
