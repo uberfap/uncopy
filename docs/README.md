@@ -1040,20 +1040,36 @@ required. Index memory is bounded per shard; query work and the total
 number of possible fits can grow with the number of shards. Sharding does
 not guarantee complete retrieval when posting or candidate limits bind.
 
-Each frame supplies up to 66 patches with three keys each. Buckets over
-128 postings are skipped. Within each query/shard, document and posting
-frequency weight distinct temporal support; the strongest 16 supported
-hypotheses retain priority, followed by opportunities for other targets.
-At most 32,768 distinct geometry/offset combinations accumulate. Up to
-128 coarse anchor screens can select up to 32 expensive refinement fits,
-without changing the original anchor rejection threshold.
+Each frame supplies up to 66 patches with three keys each. Integral RGB
+sums preserve exact integer cell averages. The coarse 3:4 descriptor
+family indexes the two patch scales separately, retrieving only the
+opposite scale. Buckets over 128 postings are skipped. Within each
+query/shard, document and posting frequency weight distinct temporal
+support; the strongest 16 supported hypotheses retain priority, followed
+by opportunities for other targets.
+
+At most 32,768 distinct geometry/offset combinations accumulate in a
+bounded hash map. The final quarter is reserved for rare keys: at most
+16 postings, four documents, and no average burst above four patches
+per target frame. Common keys may still reinforce an existing hypothesis.
+Reservation reduces capacity available to common-only matches; it is not
+proof that suppressed hypotheses are false. The final shortlist is sorted
+by a total deterministic ordering independently of hash iteration order.
+Up to 128 coarse anchor screens select at most 32 expensive refinement
+fits without changing the original anchor rejection threshold.
 
 The JSON report distinguishes `supported_fits`, `screened_fits`,
 `rejected_anchors`, `verified_fits` (submitted to refinement, not accepted
 matches), and `suppressed_fits` (supported but not screened). It also
 reports target shards, sampled and repeatedly queried frames, peak index
-keys/postings, posting visits and generated bins. Repetitive footage can
-still exhaust limits; missing matches are inconclusive. The search assumes
+keys/postings, posting visits and generated bins. Rare/common admissions
+sum to generated bins; reserved rejections are a subset of suppressed
+votes, counting attempts rather than distinct omitted hypotheses. Bursty
+lookups count keys exceeding the average per-frame patch multiplicity.
+Separate timing telemetry reports view construction, feature extraction,
+retrieval, screening/refinement and index insertion. Timings are not
+evidence parity requirements. Repetitive footage can still exhaust limits;
+missing matches are inconclusive. The search assumes
 constant normal speed, fixed placement and matching orientation. It does
 not fit continuous scale, perspective, moving windows or joint rotation
 and inset edits.
