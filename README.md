@@ -1,27 +1,53 @@
+<div align="center">
+
+<img src="docs/assets/banner.svg" alt="Uncopy — Find the footage, not just the file. Local media discovery and duplicate analysis." width="100%">
+
+[![GitHub stars](https://img.shields.io/github/stars/uberfap/uncopy?style=flat-square&logo=github&label=Stars)](https://github.com/uberfap/uncopy)
+[![Latest release](https://img.shields.io/github/v/release/uberfap/uncopy?include_prereleases&sort=semver&style=flat-square&logo=github&label=Release)](https://github.com/uberfap/uncopy/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-73e8c1?style=flat-square)](LICENSE)
+[![Rust checks](https://img.shields.io/github/actions/workflow/status/uberfap/uncopy/ci.yml?branch=main&style=flat-square&label=Rust%20checks)](https://github.com/uberfap/uncopy/actions/workflows/ci.yml)
+[![Desktop checks](https://img.shields.io/github/actions/workflow/status/uberfap/uncopy/desktop-preview.yml?branch=main&style=flat-square&label=Desktop)](https://github.com/uberfap/uncopy/actions/workflows/desktop-preview.yml)
+
+[![uncopy CLI on crates.io](https://img.shields.io/crates/v/uncopy?style=flat-square&logo=rust&label=uncopy)](https://crates.io/crates/uncopy)
+[![uncopy-core on crates.io](https://img.shields.io/crates/v/uncopy-core?style=flat-square&logo=rust&label=uncopy-core)](https://crates.io/crates/uncopy-core)
+[![CLI downloads](https://img.shields.io/crates/d/uncopy?style=flat-square&label=CLI%20downloads)](https://crates.io/crates/uncopy)
+[![Core downloads](https://img.shields.io/crates/d/uncopy-core?style=flat-square&label=Core%20downloads)](https://crates.io/crates/uncopy-core)
+[![Rust API](https://img.shields.io/docsrs/uncopy-core/0.6.0-alpha.5?style=flat-square&label=Rust%20API)](https://docs.rs/uncopy-core/0.6.0-alpha.5/uncopy_core/)
+
+**[Website](https://uberfap.github.io/uncopy/) · [Quick start](#quick-start) · [Features](#features) · [Desktop](#desktop-reviewer) · [Rust API](#rust-api) · [Documentation](#documentation)**
+
+[![Star Uncopy on GitHub](https://img.shields.io/badge/Star%20on%20GitHub-24292f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/uberfap/uncopy)
+
+</div>
+
 # Uncopy
 
-**Find duplicated footage, not just duplicated files.**
+**Find the footage, not just the file.**
 
-[![CLI on crates.io](https://img.shields.io/crates/v/uncopy?label=uncopy)](https://crates.io/crates/uncopy)
-[![Core on crates.io](https://img.shields.io/crates/v/uncopy-core?label=uncopy-core)](https://crates.io/crates/uncopy-core)
-[![Downloads](https://img.shields.io/crates/d/uncopy?label=downloads)](https://crates.io/crates/uncopy)
-[![API documentation](https://docs.rs/uncopy-core/badge.svg)](https://docs.rs/uncopy-core/0.6.0-alpha.5/uncopy_core/)
-[![Release](https://img.shields.io/github/v/release/uberfap/uncopy?include_prereleases&sort=semver&label=release)](https://github.com/uberfap/uncopy/releases)
-[![Rust checks](https://github.com/uberfap/uncopy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/uberfap/uncopy/actions/workflows/ci.yml)
-[![Desktop preview](https://github.com/uberfap/uncopy/actions/workflows/desktop-preview.yml/badge.svg?branch=main)](https://github.com/uberfap/uncopy/actions/workflows/desktop-preview.yml)
-[![Rust 2024](https://img.shields.io/badge/Rust-2024-orange?logo=rust)](https://www.rust-lang.org/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+Uncopy is an open-source, local media deduplication and shared-content discovery toolkit written in Rust.
+It goes beyond checksums to find matching video intervals, even when files differ in encoding,
+resolution, orientation or edit history. Independent experimental passes extend discovery to
+transformed video and shared acoustic intervals.
 
-[Quick start](#quick-start) · [Features](#features) · [Desktop](#desktop-reviewer) · [Rust API](#rust-api) · [Documentation](#documentation)
+Use the CLI to scan your library, the desktop reviewer to inspect ordinary visual evidence,
+or the `uncopy-core` crate to embed the engine in your own Rust application.
 
-Uncopy is a local, read-only media deduplication toolkit written in Rust. It
-finds byte-identical files, visually similar videos and shared excerpts across
-different cuts, resolutions, orientations and playback speeds. Use the CLI to
-scan a library, the desktop reviewer to inspect the evidence, or
-`uncopy-core` to embed the engine in your own Rust application.
+## Why Uncopy?
 
-> **Alpha software.** Matching results are candidates for review, not deletion
-> instructions. Uncopy does not automatically delete, move or modify source media.
+A renamed copy is easy to identify with a hash. A five-second excerpt inside a much longer
+video, a re-encoded recording or a rotated clip requires a different kind of evidence.
+
+| Question | Uncopy's approach |
+| --- | --- |
+| Are the files byte-identical? | Content hashing |
+| Do they share recorded footage? | Visual interval matching |
+| Where does the shared material occur? | Time spans, alignments and spatial regions |
+| How have the recordings changed? | Supported transformation models and verification diagnostics |
+| Can I safely keep just one? | Review the evidence and unmatched content; no automated deletion verdict |
+
+> **Read-only by design.** Source media is never deleted, moved or modified by Uncopy.
+> This is alpha software: a match is a candidate for review, not proof of full file
+> equivalence. Natural-media accuracy and large-library throughput remain under evaluation.
 
 ## Features
 
@@ -221,6 +247,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
 Report reproducible problems or feature requests in
 [GitHub Issues](https://github.com/uberfap/uncopy/issues).
 Do not include private media paths or sensitive footage in public reports.
+
+## Support and contribute
+
+If Uncopy is useful to you, [star the repository](https://github.com/uberfap/uncopy), share reproducible feedback, or contribute a regression fixture. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [research roadmap](docs/visual-roadmap.md).
 
 ## License
 
