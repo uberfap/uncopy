@@ -16,6 +16,9 @@
     StickyNote,
   } from "@lucide/svelte";
   import Frames from "./Frames.svelte";
+  import PairWorkspace from "./PairWorkspace.svelte";
+  import { parsePairView, type PairView } from "./pair-report";
+  let pairView = $state.raw<PairView>();
   import { loadVerification, type Verification } from "./verification";
   import VerificationPanel from "./VerificationPanel.svelte";
   import { nameOf, clock, sessionKey, type Report } from "./report";
@@ -140,6 +143,19 @@
       }
     } finally {
       saving = false;
+    }
+  }
+  async function openPair() {
+    if (loading || saving || dirty || importPending || discardPending) return;
+    loading = true;
+    error = "";
+    try {
+      const raw = await invoke<unknown>("open_pair_report");
+      if (raw !== null) pairView = parsePairView(raw);
+    } catch (e) {
+      error = String(e);
+    } finally {
+      loading = false;
     }
   }
   async function open() {
@@ -278,6 +294,9 @@
 </script>
 
 <div class="window" class:dark>
+  {#if pairView}
+    <PairWorkspace view={pairView} {dark} {error} {loading} onopen={openPair} onclose={() => { pairView = undefined; error = ""; }} ontheme={toggleAppearance}/>
+  {:else}
   {#if sidebar}
     <aside>
       <h2><Film color="var(--blue)" size={27} />Uncopy</h2>
@@ -320,6 +339,7 @@
       <button disabled={loading || saving || dirty || !!importPending} onclick={open}>
         <FolderOpen size={18} />{loading ? "Opening…" : "Open report"}
       </button>
+      <button disabled={loading || saving || dirty || !!importPending || discardPending} onclick={openPair}>Open pair report</button>
       <button disabled={!report || loading || saving || dirty || !!importPending} onclick={importFile}>Import reviews</button>
       <button disabled={!report || loading || !!importPending} onclick={exportFile}>Export reviews</button>
       <button disabled={!report || loading || !!importPending || discardPending} onclick={importDetail}>Load verification</button>
@@ -499,4 +519,5 @@
       </div>
     {/if}
   </main>
+  {/if}
 </div>

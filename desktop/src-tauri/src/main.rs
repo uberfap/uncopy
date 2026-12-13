@@ -4,6 +4,7 @@ use uncopy_review::{frame, model};
 
 mod decoder;
 mod inspection;
+mod pair_import;
 mod sessions;
 
 use serde::Serialize;
@@ -75,6 +76,20 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn open_pair_report() -> Result<Option<Value>, String> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .add_filter("Unified pair evidence", &["json"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || pair_import::load(file.path()).map(Some))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -268,6 +283,7 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             open_report,
+            open_pair_report,
             preview,
             stop_preview,
             still,
