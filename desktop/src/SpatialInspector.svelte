@@ -18,6 +18,9 @@
     </div>
     {#if hit}
       {@const g=geometry(hit.model)}
+      {@const q0=hit.samples[0].query}
+      {@const t0=hit.samples[0].target}
+      {@const duration=Math.max(hit.span,hit.samples[hit.samples.length-1].target-t0,0.001)}
       <div class="metrics">
         <div><small>Scale</small><b>{g.scale.toFixed(4)}×</b></div>
         <div><small>Clockwise angle</small><b>{g.clockwiseDegrees.toFixed(2)}°</b></div>
@@ -29,9 +32,6 @@
       <div class="mapping">
         <div><b>{hit.samples.length} paired samples</b><small>{hit.span.toFixed(3)} s sampled span · {hit.agreeing} agreeing transitions</small></div>
         <svg viewBox="0 0 640 75" role="img" aria-label="Native timestamp assignments between query and target samples">
-          {@const q0=hit.samples[0].query}
-          {@const t0=hit.samples[0].target}
-          {@const duration=Math.max(hit.span,hit.samples[hit.samples.length-1].target-t0,0.001)}
           <path d="M12 12 H628 M12 63 H628" stroke="var(--line)" stroke-width="2"/>
           {#each hit.samples as p}
             <line x1={12+616*(p.query-q0)/duration} y1="12" x2={12+616*(p.target-t0)/duration} y2="63" stroke="var(--blue)" opacity=".55"/>
