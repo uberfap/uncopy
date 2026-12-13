@@ -13,6 +13,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require release commit on production history
+        run: git merge-base --is-ancestor HEAD origin/main
       - name: Validate release metadata and dated changelog
         run: python3 tools/check_release_version.py --release
       - name: Verify the tag matches the workspace version
@@ -36,8 +40,17 @@ jobs:
   checks:
     needs: version
     uses: ./.github/workflows/ci.yml
+  packaging:
+    needs: version
+    uses: ./.github/workflows/package.yml
+  native-gui:
+    needs: version
+    uses: ./.github/workflows/gui.yml
+  desktop:
+    needs: version
+    uses: ./.github/workflows/desktop-preview.yml
   publish:
-    needs: [version, checks]
+    needs: [version, checks, packaging, native-gui, desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -57,13 +70,29 @@ jobs:
             git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" tag -a "$TAG" -m "Release $TAG"
             git push origin "refs/tags/$TAG"
           fi
+      - name: Extract release notes from the dated changelog
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          lines = Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+          headings = [i for i, line in enumerate(lines) if line.startswith("## ")]
+          assert headings and lines[headings[0]].startswith("## " + os.environ["TAG"][1:] + " — ")
+          end = headings[1] if len(headings) > 1 else len(lines)
+          notes = "\n".join(lines[headings[0] + 1:end]).strip()
+          assert notes
+          Path("release-notes.md").write_text(
+              notes + "\n\nRelease gates: Linux and Windows workspace and native GUI checks, "
+              "crate packaging and Windows Tauri desktop checks. macOS compatibility is not verified.\n",
+              encoding="utf-8")
+          PY
       - name: Publish GitHub release
         run: |
           if gh release view "$TAG" --json isDraft --jq '.isDraft' | grep -qx false; then
             echo "Release already published"
             exit 0
           fi
-          flags=(--verify-tag --generate-notes --notes 'Release gate: Linux and Windows workspace checks. macOS compatibility is not verified by this release workflow.')
+          flags=(--verify-tag --notes-file release-notes.md)
           if [[ "${TAG%%+*}" == *-* ]]; then
             flags+=(--prerelease --latest=false)
           fi

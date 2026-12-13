@@ -1,5 +1,6 @@
 name: Desktop preview
 on:
+  workflow_call:
   push:
     branches: [feature/desktop-redesign, fix/desktop-review-persistence, 'integration/**', main]
   pull_request:

@@ -1,5 +1,6 @@
 name: Native GUI checks
 on:
+  workflow_call:
   push:
     paths:
       - 'gui/**'
