@@ -11,7 +11,8 @@ use uncopy_core::spatial_features::{
         discover_ranked_excerpts,
     },
     temporal::{
-        AlignedPair, MAX_ALIGNED_PAIRS, SequenceCheck, diagnose_motion_lags, verify_aligned_sequence,
+        AlignedPair, MAX_ALIGNED_PAIRS, SequenceCheck, diagnose_motion_lags,
+        verify_aligned_sequence,
     },
 };
 

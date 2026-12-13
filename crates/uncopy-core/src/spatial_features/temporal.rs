@@ -113,7 +113,10 @@ impl MotionLag {
     }
 
     pub fn contradictory(&self) -> usize {
-        self.checks.iter().filter(|check| check.contradictory).count()
+        self.checks
+            .iter()
+            .filter(|check| check.contradictory)
+            .count()
     }
 }
 
@@ -142,7 +145,9 @@ pub fn diagnose_motion_lags(
         let dl = adjacent[1].left_seconds - adjacent[0].left_seconds;
         let dr = adjacent[1].right_seconds - adjacent[0].right_seconds;
         if (dl - 0.25).abs() > 0.001 || (dr - 0.25).abs() > 0.001 {
-            return Err(io::Error::other("motion lag diagnostics require a 4 Hz grid"));
+            return Err(io::Error::other(
+                "motion lag diagnostics require a 4 Hz grid",
+            ));
         }
     }
     let mut lags = vec![MotionLag {
