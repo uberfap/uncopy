@@ -252,6 +252,9 @@ fn preview(report: &Analysis, all_alignments: bool) -> io::Result<bool> {
             }
         }
     }
+    if let Some(visual) = report.visual() {
+        crate::reporting::show_fallbacks(visual);
+    }
     for issues in [
         report.exact().map(|r| r.issues.as_slice()),
         report.visual().map(|r| r.issues.as_slice()),

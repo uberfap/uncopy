@@ -1,8 +1,10 @@
 # Beta.2 desktop preparation
 
-Beta.1 remains the engine release gate. This branch is stacked on the
-beta.1 evidence branch and must not be merged into it. No version bump or
-release until the beta.1 release is closed.
+Beta.1 has been published on GitHub. This draft development branch now
+includes the exact production release commit and targets main. Registry
+publication and clean installation remain separate gates; keep public
+installation examples on the last verified registry version. Do not
+publish beta.2 before its desktop readiness gates are met.
 
 ## Unified pair workspace
 

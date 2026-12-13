@@ -189,10 +189,11 @@ impl<'a> Stage<'a> {
         self.emit(ScanProgress::VideoPlan { total_seconds });
     }
 
-    pub(super) fn video_attempt(&self, path: &Path, duration: f64, attempt: u8) {
+    pub(super) fn video_attempt(&self, path: &Path, duration: f64) {
         let mut decoded = self.decoded.lock().unwrap();
         let work = decoded.entry(path.to_owned()).or_default();
         work.attempts += 1;
+        let attempt = u8::try_from(work.attempts).unwrap_or(u8::MAX);
         work.last_position = 0.0;
         work.prior_samples += work.samples;
         work.samples = 0;
@@ -304,9 +305,9 @@ mod tests {
     fn retry_work_counts_both_attempts_without_stale_positions() {
         let stage = Stage::new("decode", 1, None);
         let path = Path::new("video");
-        stage.video_attempt(path, 100.0, 1);
+        stage.video_attempt(path, 100.0);
         stage.video_progress(path, 100.0, 70.0, 560);
-        stage.video_attempt(path, 100.0, 2);
+        stage.video_attempt(path, 100.0);
         stage.video_progress(path, 100.0, 10.0, 80);
         assert_eq!(stage.decode_work(), (80.0, 2, 640));
         stage.video_progress(path, 100.0, 90.0, 720);

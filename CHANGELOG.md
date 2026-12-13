@@ -4,16 +4,15 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
-## 0.6.0-beta.1 — Unreleased
+## 0.6.0-beta.1 — 2026-12-13
 
-Prospective integration milestone. Existing matching commands and evidence formats remain unchanged unless an explicit migration is documented.
+Analyze two files together while keeping visual, audio, track and sampled spatial evidence separate. Existing matching commands remain available.
 
 - Introduce deterministic temporal coverage aggregation with explicit
   unconfirmed and ambiguous ranges, original evidence indices, and
   unknown-duration support. Do not equate observed coverage with retention.
 - Add a read-only pair analysis API joining existing exact, ordinary visual
   and audio reports while preserving original records and direction.
-  No CLI change or new serialized evidence contract yet.
 - Add bounded, content-bound ffprobe stream inventory with original stream
   indices, codec, optional reported duration and attached-picture metadata.
   Enumeration is not per-track comparison or proof of retention.
@@ -35,7 +34,6 @@ Prospective integration milestone. Existing matching commands and evidence forma
   with opt-in dense visual intervals, acoustic intervals, track inventory
   and bounded per-stream audio comparisons. Directional audio findings
   distinguish equal samples, no equality reported and incomplete analysis.
-  This is not a persistent unified JSON format yet.
 
 - Add a separate versioned unified JSON export to `analyze-pair --json-report`,
   retaining legacy visual/acoustic evidence documents, source hashes and
@@ -62,6 +60,20 @@ Prospective integration milestone. Existing matching commands and evidence forma
 - Add isolated experimental CUDA thumbnail decoding (`--hwaccel cuda-thumbnail`)
   and a local decoder-profile benchmark harness. GPU resampling parity and
   throughput require real hardware measurements before promotion.
+
+- Bound FFmpeg and FFprobe version checks during visual cache setup.
+  Preserve pair exports when stdout and stderr close early.
+- Write compact, buffered pair JSON without cloning nested evidence trees.
+  Existing reports remain readable. A regenerated report has a new byte
+  identity, so keep the original file alongside byte-bound reviews.
+- Validate full directional interval coverage, native budgets, stream roles
+  and decoded audio findings against the evidence. Flag decoder benchmark
+  divergence, partial scans and unexpected decoding on warm runs.
+
+- Add explicit `--hwaccel cuda-fallback` for NVDEC surface exhaustion.
+  Restart the affected file in software and keep the result uncached.
+  Expose per-file fallback provenance and per-cadence band suppression.
+  Check executable and input stability during decoder comparisons.
 
 ## 0.6.0-alpha.9 — 2026-12-13
 

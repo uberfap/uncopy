@@ -104,8 +104,7 @@ matchers still use their original profiles and report formats. Spatial
 search retains the original native assignments and geometry in a separate
 result, with a caller-provided private cache, a 4096-sample target cap and
 at most 32 attempts; no automatic continuous-coverage or stream-retention
-inference. Track matching, stable serialization and CLI integration remain
-open. These APIs require independent CI validation before promotion.
+inference. See the schema and CLI notes below for the implemented integration.
 
 The optional `audio_tracks` stage compares full decoded audio streams by
 explicit container stream index, using the existing idle-progress watchdog
@@ -120,16 +119,29 @@ first-stream mono 48 kHz comparison retains its original arguments.
 Generated remux fixtures exercise reordered equal streams, an extra
 unmatched stream, budget omissions and stale source rejection.
 
-The first additive CLI preview is `uncopy analyze-pair LEFT RIGHT`.
-Exact-only comparison needs no FFmpeg; explicitly request `--visual`,
-`--audio`, `--tracks` and/or `--audio-tracks N` (1–16). Visual uses dense
-sampling. The text is intended for human review, not a stable report
-contract. The spatial research stage is available via the Rust API only
-at this checkpoint. See [proposed unified report contract](unified-pair-report.md)
-for the next implementation milestone. No production default changes or
-existing report migration are made by this preview.
+## Release audit
 
-The unified exporter and explicit spatial CLI window have initial
-implementations. See `unified-pair-report.md` for the report namespaces,
-no-clobber output behavior and remaining validation limits. Beta.2 should
-consume this structured evidence rather than parse human-readable text.
+`uncopy analyze-pair LEFT RIGHT` defaults to exact-only. Request visual,
+acoustic, inventory, decoded audio or bounded spatial evidence explicitly.
+[Unified pair JSON](unified-pair-report.md) documents the CLI, experimental
+profiles and current limits. Schema 1 is additive. Published alpha install
+examples stay pinned until both beta packages pass registry smoke tests.
+
+- Cache version probes and short media reads use bounded capture. Long
+  decodes use progress watchdogs. End-to-end cancellation remains open.
+- Strict fingerprints and profile separation remain the defaults for pair
+  analysis. Fast library inventory validation trusts metadata. It cannot
+  detect every replacement. Neither mode guarantees continuous integrity.
+- Generated regression controls cover preflight, closed pipes, stale inputs,
+  cold/warm reuse, stream reordering and capped native windows. The alpha.9
+  release reference remains fixed. No thresholds have been relaxed.
+- For a 32-sample 4 Hz query, the nominal first-to-last span is 7.75 s.
+  A 256-frame 60 fps target spans only 4.25 s before seek margins. Inspect
+  actual PTS on variable-rate input. A shorter query or a new window may
+  be necessary. A capped search cannot establish absence.
+- CUDA thumbnail execution, unusual formats, color and rotation parity and
+  throughput still need representative hardware measurements. This mode is
+  opt-in and does not affect software caches or acceptance thresholds.
+- Retain the report size limit in consumers until measured memory use is
+  acceptable. Review exact-candidate CI, packaging and generated evidence
+  before release. Desktop gallery and review migration remain beta.2 work.

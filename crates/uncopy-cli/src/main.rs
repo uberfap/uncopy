@@ -216,6 +216,8 @@ enum HardwareArg {
     D3d11va,
     Qsv,
     Cuda,
+    /// Restart a file in software only if CUDA runs out of decoder surfaces.
+    CudaFallback,
     /// Experimental CUDA scaling and small-frame transfer.
     CudaThumbnail,
     Vaapi,
@@ -229,6 +231,7 @@ impl From<HardwareArg> for HardwareAcceleration {
             HardwareArg::D3d11va => Self::D3d11va,
             HardwareArg::Qsv => Self::Qsv,
             HardwareArg::Cuda => Self::Cuda,
+            HardwareArg::CudaFallback => Self::CudaFallback,
             HardwareArg::CudaThumbnail => Self::CudaThumbnail,
             HardwareArg::Vaapi => Self::Vaapi,
         }
@@ -1011,6 +1014,7 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
         report.video_durations.len() - report.partial_videos.len(),
         report.matches.len(),
     );
+    reporting::show_fallbacks(report);
     if !report.timeline_recovered.is_empty() {
         println!(
             "Timeline-preserving decodes: {} (including cache hits)",

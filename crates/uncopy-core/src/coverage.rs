@@ -76,7 +76,7 @@ impl Coverage {
             .iter()
             .filter(|s| s.status != Status::Unconfirmed)
             .map(|s| s.range.seconds())
-            .sum()
+            .fold(0.0, |total, seconds| total + seconds)
     }
 
     pub fn ambiguous_seconds(&self) -> f64 {
@@ -84,7 +84,7 @@ impl Coverage {
             .iter()
             .filter(|s| s.status == Status::Ambiguous)
             .map(|s| s.range.seconds())
-            .sum()
+            .fold(0.0, |total, seconds| total + seconds)
     }
 
     pub fn unconfirmed_seconds(&self) -> Option<f64> {
@@ -93,7 +93,7 @@ impl Coverage {
                 .iter()
                 .filter(|s| s.status == Status::Unconfirmed)
                 .map(|s| s.range.seconds())
-                .sum()
+                .fold(0.0, |total, seconds| total + seconds)
         })
     }
 
