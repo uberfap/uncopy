@@ -268,13 +268,14 @@ impl<W: Write> Write for DigestWriter<W> {
 // Schema 1 uses Unicode strings as file identities. A lossy conversion can
 // point a reviewer at a different, real filename, even without a duplicate
 // string in the report. Validate every path before creating the destination.
-fn validate_report_paths(report: &ExcerptReport) -> io::Result<()> {
+pub(super) fn validate_report_paths(report: &ExcerptReport) -> io::Result<()> {
     let paths = report
         .video_durations
         .keys()
         .map(|p| p.as_path())
         .chain(report.partial_videos.keys().map(|p| p.as_path()))
         .chain(report.timeline_recovered.iter().map(|p| p.as_path()))
+        .chain(report.software_fallbacks.iter().map(|p| p.as_path()))
         .chain(
             report
                 .matches
@@ -391,14 +392,39 @@ fn independent_matches<'a>(
     Ok(())
 }
 
-fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> {
+pub(super) fn show_fallbacks(report: &ExcerptReport) {
+    for path in &report.software_fallbacks {
+        println!(
+            "CUDA surface exhaustion, restarted in software (uncached): {}",
+            display_path(path)
+        );
+    }
+}
+
+pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> {
     writeln!(
         out,
         "{{\"schema_version\":1,\"uncopy_version\":{},\"sampling_hz\":{},\"visual_evidence_only\":true,\"paths_may_be_lossy\":false,",
         quoted(env!("CARGO_PKG_VERSION")),
         report.sampling_hz
     )?;
-    write!(out, "\"videos\":[")?;
+    write!(
+        out,
+        "\"decoder\":{{\"hardware_requested\":{},\"scale_first\":{},\"software_fallbacks\":[",
+        quoted(report.metrics.decoder.hardware.profile()),
+        report.metrics.decoder.scale_first
+    )?;
+    for (i, path) in report.software_fallbacks.iter().enumerate() {
+        if i > 0 {
+            write!(out, ",")?;
+        }
+        write!(
+            out,
+            "{{\"path\":{},\"reason\":\"cuda_surface_exhaustion\",\"cached\":false}}",
+            json_path(path)
+        )?;
+    }
+    write!(out, "]}},\"videos\":[")?;
     for (i, (path, duration)) in report.video_durations.iter().enumerate() {
         if i > 0 {
             write!(out, ",")?;
@@ -658,7 +684,7 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
         }
         write!(
             out,
-            "{{\"sampling_hz\":{},\"index_seconds\":{},\"query_seconds\":{},\"retrieve_worker_seconds\":{},\"verify_worker_seconds\":{},\"coalesce_worker_seconds\":{},\"max_clip_worker_seconds\":{},\"query_samples\":{},\"posting_candidates\":{},\"tree_nodes_tested\":{},\"tree_nodes_pruned\":{},\"tree_pruned_memberships\":{},\"tree_leaf_memberships\":{},\"index_bytes\":{},\"view_bytes\":{},\"lower_bound_rejections\":{},\"rgb_comparisons\":{},\"offset_candidates\":{},\"suppressed_lookups\":{}}}",
+            "{{\"sampling_hz\":{},\"index_seconds\":{},\"query_seconds\":{},\"retrieve_worker_seconds\":{},\"verify_worker_seconds\":{},\"coalesce_worker_seconds\":{},\"max_clip_worker_seconds\":{},\"query_samples\":{},\"posting_candidates\":{},\"tree_nodes_tested\":{},\"tree_nodes_pruned\":{},\"tree_pruned_memberships\":{},\"tree_leaf_memberships\":{},\"index_bytes\":{},\"view_bytes\":{},\"lower_bound_rejections\":{},\"rgb_comparisons\":{},\"offset_candidates\":{},\"suppressed_lookups\":{},\"suppressed_band_histogram\":{:?},\"fully_suppressed_samples\":{}}}",
             pass.sampling_hz,
             number(pass.index_time.as_secs_f64()),
             number(pass.query_time.as_secs_f64()),
@@ -677,7 +703,9 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
             pass.lower_bound_rejections,
             pass.rgb_comparisons,
             pass.offset_candidates,
-            pass.suppressed_lookups
+            pass.suppressed_lookups,
+            pass.suppressed_band_histogram,
+            pass.fully_suppressed_samples
         )?;
     }
     writeln!(
@@ -687,7 +715,7 @@ fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> 
     )
 }
 
-pub(super) fn export_audio(path: &Path, report: &uncopy_core::AudioSearchReport) -> io::Result<()> {
+fn validate_audio_paths(report: &uncopy_core::AudioSearchReport) -> io::Result<()> {
     for source in report
         .matches
         .iter()
@@ -701,8 +729,20 @@ pub(super) fn export_audio(path: &Path, report: &uncopy_core::AudioSearchReport)
             ));
         }
     }
+    Ok(())
+}
+
+pub(super) fn export_audio(path: &Path, report: &uncopy_core::AudioSearchReport) -> io::Result<()> {
+    validate_audio_paths(report)?;
     let file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    let mut out = BufWriter::new(file);
+    write_audio_report(&mut BufWriter::new(file), report)
+}
+
+pub(super) fn write_audio_report(
+    out: &mut impl Write,
+    report: &uncopy_core::AudioSearchReport,
+) -> io::Result<()> {
+    validate_audio_paths(report)?;
     writeln!(
         out,
         "{{\"schema_version\":1,\"audio_evidence_only\":true,\"time_origin\":\"decoded_pcm\",\"uncopy_version\":{},\"decoded_files\":{},\"fingerprint_frames\":{},\"indexed_landmarks\":{},\"suppressed_lookups\":{},\"suppressed_offsets\":{},\"suppressed_hypotheses\":{},\"matching\":{{\"signal_aware\":{},\"recover_frequent_keys\":{},\"consolidate\":{},\"min_duration_seconds\":{},\"recovered_lookups\":{},\"filtered_short_matches\":{},\"redundant_matches\":{}}},\"performance\":{{\"decode_workers\":{},\"verification_workers\":{},\"cache_setup_ms\":{},\"discovery_ms\":{},\"decode_ms\":{},\"index_ms\":{},\"search_ms\":{},\"verification_ms\":{},\"fingerprint_capacity_bytes\":{},\"index_capacity_bytes\":{},\"lookup_capacity_bytes\":{},\"peak_query_offsets\":{},\"verified_hypotheses\":{}}},\"cache\":{{\"validation\":{},\"inventory_hits\":{},\"inventory_writes\":{},\"hits\":{},\"misses\":{},\"writes\":{},\"warnings\":{},\"decode_attempts\":{},\"source_hashes\":{},\"source_bytes_hashed\":{},\"worker_us\":{},\"inventory_read_us\":{},\"fingerprint_read_us\":{},\"source_hash_us\":{}}},\"matches\":[",

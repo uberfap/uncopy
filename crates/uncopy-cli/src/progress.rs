@@ -378,11 +378,7 @@ impl Display {
                     v.seconds,
                     v.duration,
                     v.attempt,
-                    if v.attempt > 1 {
-                        " (timeline retry)"
-                    } else {
-                        ""
-                    },
+                    if v.attempt > 1 { " (retry)" } else { "" },
                     display_path(path)
                 );
             } else {

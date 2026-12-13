@@ -15,6 +15,8 @@ macro_rules! eprintln {
     ($($arg:tt)*) => { crate::logging::line(true, format_args!($($arg)*)) };
 }
 mod logging;
+mod pair_preview;
+mod pair_report;
 mod progress;
 mod reporting;
 use uncopy_core::{
@@ -32,6 +34,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Preview unified evidence for two files; no deletion advice (beta).
+    AnalyzePair(pair_preview::PairArgs),
     /// Inspect native detail and repeated frames over a video interval (seconds).
     Quality {
         path: PathBuf,
@@ -212,6 +216,10 @@ enum HardwareArg {
     D3d11va,
     Qsv,
     Cuda,
+    /// Restart a file in software only if CUDA runs out of decoder surfaces.
+    CudaFallback,
+    /// Experimental CUDA scaling and small-frame transfer.
+    CudaThumbnail,
     Vaapi,
 }
 
@@ -223,6 +231,8 @@ impl From<HardwareArg> for HardwareAcceleration {
             HardwareArg::D3d11va => Self::D3d11va,
             HardwareArg::Qsv => Self::Qsv,
             HardwareArg::Cuda => Self::Cuda,
+            HardwareArg::CudaFallback => Self::CudaFallback,
+            HardwareArg::CudaThumbnail => Self::CudaThumbnail,
             HardwareArg::Vaapi => Self::Vaapi,
         }
     }
@@ -289,6 +299,7 @@ impl From<SamplingArg> for ExcerptSampling {
 
 fn main() -> ExitCode {
     let status = match Cli::parse().command {
+        Command::AnalyzePair(args) => pair_preview::run(args),
         Command::Quality { path, start, end } => {
             match uncopy_core::inspect_quality(&path, start, end) {
                 Ok(q) => {
@@ -1003,6 +1014,7 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
         report.video_durations.len() - report.partial_videos.len(),
         report.matches.len(),
     );
+    reporting::show_fallbacks(report);
     if !report.timeline_recovered.is_empty() {
         println!(
             "Timeline-preserving decodes: {} (including cache hits)",

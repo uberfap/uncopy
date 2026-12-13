@@ -11,18 +11,33 @@ pub enum HardwareAcceleration {
     D3d11va,
     Qsv,
     Cuda,
+    /// Ordinary CUDA with a fresh software decode only on NVDEC surface exhaustion.
+    CudaFallback,
+    /// Keep decoded surfaces on CUDA and download only 64x64 YUV grids.
+    CudaThumbnail,
     Vaapi,
 }
 
 impl HardwareAcceleration {
-    fn argument(self) -> &'static str {
+    /// Requested policy for reports. Only the initial decode profile keys the cache.
+    pub fn profile(self) -> &'static str {
         match self {
-            Self::Software => "none",
+            Self::Software => "software",
             Self::Auto => "auto",
             Self::D3d11va => "d3d11va",
             Self::Qsv => "qsv",
             Self::Cuda => "cuda",
+            Self::CudaFallback => "cuda-fallback",
+            Self::CudaThumbnail => "cuda-thumbnail",
             Self::Vaapi => "vaapi",
+        }
+    }
+
+    fn argument(self) -> &'static str {
+        match self {
+            Self::CudaFallback => Self::Cuda.profile(),
+            Self::Software => "none",
+            _ => self.profile(),
         }
     }
 }
@@ -48,13 +63,29 @@ impl DecodeOptions {
     }
 
     pub(super) fn configure(self, command: &mut Command) {
-        if self.hardware != HardwareAcceleration::Software {
-            command.args(["-hwaccel", self.hardware.argument()]);
+        match self.hardware {
+            HardwareAcceleration::Software => {}
+            HardwareAcceleration::CudaThumbnail => {
+                command.args(["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]);
+            }
+            other => {
+                command.args(["-hwaccel", other.argument()]);
+            }
         }
     }
 
     pub(super) fn filter(self, hz: u32, preserve_timeline: bool) -> String {
-        let scale = if self.scale_first {
+        // Keep the software timestamp selection on ordinary CPU frames.
+        // Transfer tiny NV12 surfaces, not full-resolution decoded frames.
+        // Explicit profile: different resampling, no silent fallback/cache mixing.
+        let prefix = if self.hardware == HardwareAcceleration::CudaThumbnail {
+            "scale_cuda=64:64:format=nv12:interp_algo=lanczos,hwdownload,format=nv12,"
+        } else {
+            ""
+        };
+        let scale = if self.hardware == HardwareAcceleration::CudaThumbnail {
+            "format=rgb24"
+        } else if self.scale_first {
             "scale=64:64:flags=area,format=rgb24"
         } else {
             "format=rgb24,scale=64:64:flags=area"
@@ -64,11 +95,11 @@ impl DecodeOptions {
         // validator can reject a remaining timestamp discontinuity.
         if preserve_timeline {
             format!(
-                r"select=isnan(prev_selected_t)+not(eq(floor(t*{hz})\,floor(prev_selected_t*{hz}))),{scale},showinfo=checksum=0"
+                r"{prefix}select=isnan(prev_selected_t)+not(eq(floor(t*{hz})\,floor(prev_selected_t*{hz}))),{scale},showinfo=checksum=0"
             )
         } else {
             format!(
-                r"setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*{hz})\,floor(prev_selected_t*{hz})),{scale},showinfo=checksum=0"
+                r"{prefix}setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*{hz})\,floor(prev_selected_t*{hz})),{scale},showinfo=checksum=0"
             )
         }
     }
@@ -79,9 +110,12 @@ pub(super) struct DecodeContext<'a, 'b> {
     pub stage: &'a Stage<'b>,
 }
 
+pub(super) const SURFACE_ERROR: &str = "No decoder surfaces left";
+
 pub(super) struct TimestampStream {
     pub times: Vec<f64>,
     pub diagnostics: String,
+    pub surface_exhausted: bool,
     pub reinitializations: usize,
 }
 
@@ -96,6 +130,7 @@ pub(super) fn collect_timestamps(
     let mut origin = None;
     let mut reinitializations = 0;
     let mut previous_number = None;
+    let mut surface_exhausted = false;
     let mut tail = std::collections::VecDeque::new();
     let mut last = Instant::now();
     let mut buffer = Vec::new();
@@ -106,6 +141,17 @@ pub(super) fn collect_timestamps(
         }
         let line = String::from_utf8_lossy(&buffer);
         let line = line.trim_end_matches(['\r', '\n']);
+        // The decoder error can scroll out of the bounded tail. Match the
+        // standalone FFmpeg log message, not filenames or metadata values.
+        if line == SURFACE_ERROR
+            || (line.starts_with('[')
+                && line.contains(" @ ")
+                && line
+                    .rsplit_once("] ")
+                    .is_some_and(|(_, message)| message == SURFACE_ERROR))
+        {
+            surface_exhausted = true;
+        }
         if line.contains("showinfo") && line.contains(" n:") {
             // Keep a slot for every sampled frame, including a malformed
             // timestamp. Silently dropping a slot would shift RGB alignment.
@@ -146,6 +192,7 @@ pub(super) fn collect_timestamps(
         progress(time, times.len());
     }
     Ok(TimestampStream {
+        surface_exhausted,
         times,
         diagnostics: tail.into_iter().collect::<Vec<_>>().join("\n"),
         reinitializations,
@@ -228,6 +275,62 @@ pub(super) fn validate_samples(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognize_only_decoder_diagnostics_even_outside_the_tail() {
+        let read = |s: &str| collect_timestamps(s.as_bytes(), false, |_, _| {}).unwrap();
+        let data = format!(
+            "[h264 @ 0x1234] No decoder surfaces left\r\n{}",
+            "warning\n".repeat(48)
+        );
+        let stream = read(&data);
+        assert!(stream.surface_exhausted);
+        assert!(!stream.diagnostics.contains(SURFACE_ERROR));
+        for other in [
+            "title : No decoder surfaces left",
+            "Invalid NAL unit",
+            "No decoder surfaces left.mp4",
+        ] {
+            assert!(!read(other).surface_exhausted);
+        }
+    }
+
+    #[test]
+    fn cuda_thumbnail_keeps_explicit_profile_and_distinct_cache_identity() {
+        let options = |hardware| DecodeOptions {
+            hardware,
+            ..Default::default()
+        };
+        let thumbnail = options(HardwareAcceleration::CudaThumbnail);
+        let mut command = Command::new("ffmpeg");
+        thumbnail.configure(&mut command);
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]);
+        for preserve in [false, true] {
+            let filter = thumbnail.filter(8, preserve);
+            assert!(filter.starts_with(
+                "scale_cuda=64:64:format=nv12:interp_algo=lanczos,hwdownload,format=nv12,"
+            ));
+            assert!(filter.ends_with(",format=rgb24,showinfo=checksum=0"));
+            assert!(filter.contains("floor(t*8)"));
+            assert_eq!(filter.contains("setpts=PTS-STARTPTS"), !preserve);
+        }
+        let signature = |options: DecodeOptions| {
+            let mut hash = blake3::Hasher::new();
+            options.signature(&mut hash);
+            hash.finalize()
+        };
+        assert_ne!(
+            signature(thumbnail),
+            signature(options(HardwareAcceleration::Cuda))
+        );
+        assert_ne!(signature(thumbnail), signature(DecodeOptions::default()));
+        assert!(
+            !options(HardwareAcceleration::Cuda)
+                .filter(8, false)
+                .contains("scale_cuda")
+        );
+    }
 
     #[test]
     fn timestamp_stream_keeps_exact_pts_and_reports_final_progress() {

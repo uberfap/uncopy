@@ -35,6 +35,7 @@ jobs:
       - run: cargo +stable test --release --locked -p uncopy-core --lib spatial_features::library_verification::tests
       - run: cargo +stable test --release --locked -p uncopy-core --test spatial_features -- --ignored --nocapture
       - run: cargo +stable test --release --locked -p uncopy-core --test spatial_temporal -- --ignored --nocapture
+      - run: cargo +stable test --release --locked -p uncopy-core --test spatial_pair_search -- --ignored --nocapture
       - run: cargo +stable run --release --locked -p uncopy-core --example spatial_matrix -- --cascade --encoded > spatial-encoded.csv
       - run: python3 tools/check_spatial_cascade.py spatial-cascade.csv
       - run: python3 tools/check_spatial_cascade.py spatial-encoded.csv --encoded

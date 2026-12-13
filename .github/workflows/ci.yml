@@ -39,6 +39,12 @@ jobs:
       - name: Generated quality controls
         if: runner.os == 'Linux'
         run: cargo +stable test --locked -p uncopy-core --test quality -- --ignored --nocapture
+      - name: Generated multi-stream inventory fixture
+        if: runner.os == 'Linux'
+        run: cargo +stable test --locked -p uncopy-core --test tracks -- --ignored --nocapture
+      - name: Generated unified spatial JSON fixture
+        if: runner.os == 'Linux'
+        run: cargo +stable test --locked -p uncopy --test pair_preview -- --ignored --nocapture
       - name: Generated acoustic retrieval controls
         if: runner.os == 'Linux'
         run: cargo +stable test --locked -p uncopy-core --test audio_search -- --ignored --nocapture
@@ -64,12 +70,41 @@ jobs:
       - name: Generated audiovisual independence controls
         if: runner.os == 'Linux'
         run: python3 tools/audiovisual_controls.py --uncopy target/debug/uncopy
-      - name: Checkout previous published release
+      - name: Check reordered audio tracks and cold/warm decoder comparisons
         if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -eu
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          a="$fixture/a.mkv"
+          b="$fixture/b.mkv"
+          ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=128x96:rate=8:duration=6 -f lavfi -i sine=frequency=550:duration=6 -f lavfi -i sine=frequency=300:duration=6 -map 0:v -map 1:a -map 2:a -c:v mpeg4 -q:v 3 -c:a pcm_s16le "$a"
+          ffmpeg -nostdin -v error -i "$a" -map 0:v -map 0:a:1 -map 0:a:0 -c copy "$b"
+          target/debug/uncopy analyze-pair "$a" "$b" --visual --audio --audio-tracks 2 --json-report "$fixture/full.json"
+          python3 tools/validate_pair_report.py "$fixture/full.json"
+          python3 -c 'import json,sys; assert {(m["left_index"],m["right_index"]) for m in json.load(open(sys.argv[1]))["decoded_audio_tracks"]["matches"]} == {(1,2),(2,1)}' "$fixture/full.json"
+          if target/debug/uncopy analyze-pair "$a" "$b" --audio-tracks 1 --json-report "$fixture/limited.json"; then
+            echo "Budget-limited audio analysis unexpectedly succeeded"
+            exit 1
+          fi
+          python3 tools/validate_pair_report.py "$fixture/limited.json"
+          python3 tools/decoder_benchmark.py --uncopy target/debug/uncopy --output-dir "$fixture" --profiles software --jobs 2 --warm "$a" "$b"
+      - name: Install Windows visual reference tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          ffmpeg -version
+          ffprobe -version
+      - name: Checkout previous published release
         uses: actions/checkout@v4
         with:
-          # Immutable commit behind v0.6.0-alpha.7.
-          ref: d19dccca2b750a4739808c871a7b4d774851d83c
+          # Immutable commit behind v0.6.0-alpha.9.
+          ref: f22ea9ba579471e66f27f65441a1d3b0c4d05590
           path: release-reference
           persist-credentials: false
       - name: Generated visual transformation coverage matrix
@@ -78,6 +113,22 @@ jobs:
           cargo +stable build --release --locked -p uncopy
           cargo +stable build --release --locked -p uncopy --manifest-path release-reference/Cargo.toml --target-dir release-reference/target
           python3 tools/visual_profiles.py --uncopy target/release/uncopy --release-reference release-reference/target/release/uncopy --output visual-profile-matrix.json
+      - name: Windows visual transformation coverage and alpha.9 parity
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo +stable build --release --locked -p uncopy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --release --locked -p uncopy --manifest-path release-reference/Cargo.toml --target-dir release-reference/target
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/visual_profiles.py --uncopy target/release/uncopy.exe --release-reference release-reference/target/release/uncopy.exe --output visual-profile-matrix.json
+      - name: Upload Windows visual coverage measurements
+        if: runner.os == 'Windows' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-profile-matrix-windows
+          path: visual-profile-matrix.json
+          if-no-files-found: ignore
       - name: Upload visual coverage measurements
         if: runner.os == 'Linux' && always()
         uses: actions/upload-artifact@v4
@@ -125,3 +176,5 @@ jobs:
           cp "$fixture/media/a.mp4" "$fixture/media/b.mp4"
           cargo +stable run --locked -p uncopy -- find-excerpts --no-progress --summary --json-report "$fixture/evidence.json" "$fixture/media"
           cargo +stable run --locked -p uncopy-review --example check_report -- "$fixture/evidence.json"
+          cargo +stable run --locked -p uncopy -- analyze-pair "$fixture/media/a.mp4" "$fixture/media/b.mp4" --visual --tracks --json-report "$fixture/pair.json"
+          python3 tools/validate_pair_report.py "$fixture/pair.json"

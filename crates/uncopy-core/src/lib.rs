@@ -81,3 +81,21 @@ pub use detail::{
 
 /// Independent frame-level spatial feature research API.
 pub mod spatial_features;
+
+/// Conservative, modality-specific coverage aggregation for unified analysis.
+pub mod coverage;
+
+/// Additive, read-only pair evidence assembled from existing matcher reports.
+pub mod pair_analysis;
+
+/// Read-only, content-bound metadata inventory; not track matching evidence.
+pub mod tracks;
+
+/// Conservative directional track-inventory comparison.
+pub mod track_analysis;
+
+/// Explicit, read-only orchestration of the independent pair analysis stages.
+pub mod analysis;
+
+/// Explicit per-stream decoded audio evidence (no downmix or resampling).
+pub mod audio_tracks;

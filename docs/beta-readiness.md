@@ -66,3 +66,82 @@ behavior forever.
 A beta need not solve every possible edit or rate change. Its documented
 supported scope must be usable and its failure modes transparent. Do not
 publish solely because a version is initialized or a research PR is green.
+
+## Beta.1 implementation checkpoints
+
+The prospective integration branch starts with two pure core APIs: `coverage`
+partitions temporal observations into disjoint extents, and `pair_analysis`
+joins exact, ordinary visual and audio reports for a selected pair. No
+matcher, decoder or file write is invoked by either API. They require the
+caller to establish consistent source identity across reports. Unknown audio
+stream inventory and duration remain unknown, and overlapping evidence is
+represented conservatively rather than treated as independent coverage.
+The first APIs do not include experimental visual reports, track-loss
+conclusions, or a persistent schema. Do not mark the integration gate
+complete until those contracts and their end-to-end adapters are validated.
+
+The `tracks` API adds read-only stream enumeration with strict pre/post
+source hashing, bounded local ffprobe output and timeout. Stream index,
+kind, codec, reported duration (when present) and attached-picture status
+remain metadata only. It does not yet bind legacy matching records to
+specific streams. A generated multi-audio fixture and source-mutation
+check are included in Linux media regression CI. Probe failure must
+remain unknown, never an empty inventory asserting absence of tracks.
+
+The next integration checkpoint adds `track_analysis::compare`, which
+reports potential counterpart stream indices separately for each direction.
+Only equal whole-file digests and lengths establish byte identity; matching
+stream types/codecs alone never establish track content equality. A missing
+same-kind stream is a metadata finding, not proof of absent content.
+
+`analysis::analyze` owns the independent reports for an explicitly selected
+pair. The default is exact-only; callers opt into visual/audio matching,
+track enumeration and bounded spatial research. Probe and spatial failures
+remain distinct from not-requested stages. Both source contents are hashed
+before and after the orchestration; revalidate before using the pair view.
+This adds I/O and is not a transient/adversarial edit guarantee. Existing
+matchers still use their original profiles and report formats. Spatial
+search retains the original native assignments and geometry in a separate
+result, with a caller-provided private cache, a 4096-sample target cap and
+at most 32 attempts; no automatic continuous-coverage or stream-retention
+inference. See the schema and CLI notes below for the implemented integration.
+
+The optional `audio_tracks` stage compares full decoded audio streams by
+explicit container stream index, using the existing idle-progress watchdog
+and FFmpeg SHA-256 hash muxer with f64 PCM. It compares reported rate and
+channel count, distinguishes known matching layout from unknown layout,
+and retains all equal counterparts. Admission is capped at 16 audio streams
+per side; no deliberate downmix or resampling is requested. FFmpeg sample
+representation conversion and implicit format handling still apply. The
+hash does not encode timing, gap placement, packets or metadata. A missing
+hash match does not establish unrelated audio or prove loss. The legacy
+first-stream mono 48 kHz comparison retains its original arguments.
+Generated remux fixtures exercise reordered equal streams, an extra
+unmatched stream, budget omissions and stale source rejection.
+
+## Release audit
+
+`uncopy analyze-pair LEFT RIGHT` defaults to exact-only. Request visual,
+acoustic, inventory, decoded audio or bounded spatial evidence explicitly.
+[Unified pair JSON](unified-pair-report.md) documents the CLI, experimental
+profiles and current limits. Schema 1 is additive. Published alpha install
+examples stay pinned until both beta packages pass registry smoke tests.
+
+- Cache version probes and short media reads use bounded capture. Long
+  decodes use progress watchdogs. End-to-end cancellation remains open.
+- Strict fingerprints and profile separation remain the defaults for pair
+  analysis. Fast library inventory validation trusts metadata. It cannot
+  detect every replacement. Neither mode guarantees continuous integrity.
+- Generated regression controls cover preflight, closed pipes, stale inputs,
+  cold/warm reuse, stream reordering and capped native windows. The alpha.9
+  release reference remains fixed. No thresholds have been relaxed.
+- For a 32-sample 4 Hz query, the nominal first-to-last span is 7.75 s.
+  A 256-frame 60 fps target spans only 4.25 s before seek margins. Inspect
+  actual PTS on variable-rate input. A shorter query or a new window may
+  be necessary. A capped search cannot establish absence.
+- CUDA thumbnail execution, unusual formats, color and rotation parity and
+  throughput still need representative hardware measurements. This mode is
+  opt-in and does not affect software caches or acceptance thresholds.
+- Retain the report size limit in consumers until measured memory use is
+  acceptable. Review exact-candidate CI, packaging and generated evidence
+  before release. Desktop gallery and review migration remain beta.2 work.

@@ -4,6 +4,77 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.0-beta.1 — Unreleased
+
+Prospective integration milestone. Existing matching commands and evidence formats remain unchanged unless an explicit migration is documented.
+
+- Introduce deterministic temporal coverage aggregation with explicit
+  unconfirmed and ambiguous ranges, original evidence indices, and
+  unknown-duration support. Do not equate observed coverage with retention.
+- Add a read-only pair analysis API joining existing exact, ordinary visual
+  and audio reports while preserving original records and direction.
+- Add bounded, content-bound ffprobe stream inventory with original stream
+  indices, codec, optional reported duration and attached-picture metadata.
+  Enumeration is not per-track comparison or proof of retention.
+
+- Compare directional track inventories without assuming that same-kind
+  streams contain the same material; preserve whole-file identity separately.
+- Add an explicit source-bound pair analysis entry point that orchestrates
+  existing exact, visual, audio and track stages and optional experimental
+  spatial retrieval/refinement with original native timestamp evidence.
+  Sparse verification points are not treated as continuous track coverage.
+
+- Add optional per-audio-stream decoded sample comparison, retaining original
+  container indices, sample rate, channel count and reported layout. Compare
+  complete f64 PCM representations without intentional resampling/downmixing;
+  expose decoding failures, missing metadata and budget skips separately.
+  Equality does not establish packet, timestamp or metadata preservation.
+
+- Add `analyze-pair` human-readable beta CLI preview, exact-only by default,
+  with opt-in dense visual intervals, acoustic intervals, track inventory
+  and bounded per-stream audio comparisons. Directional audio findings
+  distinguish equal samples, no equality reported and incomplete analysis.
+
+- Add a separate versioned unified JSON export to `analyze-pair --json-report`,
+  retaining legacy visual/acoustic evidence documents, source hashes and
+  directional coverage/track findings. Preflight output and publish a
+  same-directory temporary file without replacing an existing destination.
+- Expose explicitly bounded sequence+dense spatial research through
+  `--spatial-cache` and `--spatial-target-samples`, retaining integer PTS,
+  native assignments, model diagnostics and rejected/skipped outcomes.
+  This is sampled evidence only, not continuous coverage or loss advice.
+
+- Forward live stage and matcher progress during pair analysis; expose the
+  bounded native target frame budget and default to 256 frames to avoid
+  prematurely truncating ordinary 30 fps target windows.
+
+- Enable strict reusable visual and acoustic fingerprint caches for pair
+  analysis, adjustable worker counts and explicit ordinary visual hardware
+  decoder profiles. Retain the requested decoder and cache metrics in JSON.
+
+- Add a priority-first review partition without discarding competing visual
+  evidence or changing coverage. Bound default console output to 20 records;
+  use `--all-alignments` for the full listing. Add independent Python
+  validation of unified pair report references and accounting.
+
+- Add isolated experimental CUDA thumbnail decoding (`--hwaccel cuda-thumbnail`)
+  and a local decoder-profile benchmark harness. GPU resampling parity and
+  throughput require real hardware measurements before promotion.
+
+- Bound FFmpeg and FFprobe version checks during visual cache setup.
+  Preserve pair exports when stdout and stderr close early.
+- Write compact, buffered pair JSON without cloning nested evidence trees.
+  Existing reports remain readable. A regenerated report has a new byte
+  identity, so keep the original file alongside byte-bound reviews.
+- Validate full directional interval coverage, native budgets, stream roles
+  and decoded audio findings against the evidence. Flag decoder benchmark
+  divergence, partial scans and unexpected decoding on warm runs.
+
+- Add explicit `--hwaccel cuda-fallback` for NVDEC surface exhaustion.
+  Restart the affected file in software and keep the result uncached.
+  Expose per-file fallback provenance and per-cadence band suppression.
+  Check executable and input stability during decoder comparisons.
+
 ## 0.6.0-alpha.9 — 2026-12-13
 
 Experimental geometric proposal and transformed-excerpt recall research.

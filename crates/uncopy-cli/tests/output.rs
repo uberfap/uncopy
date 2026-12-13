@@ -164,3 +164,45 @@ fn shard_cap_requires_local_search() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("--local-search"));
 }
+
+#[test]
+fn pair_export_survives_closed_pipes_and_preflights_before_hashing() {
+    let dir = tempfile::tempdir().unwrap();
+    let left = dir.path().join("a.mp4");
+    let right = dir.path().join("b.mp4");
+    let report = dir.path().join("pair.json");
+    fs::write(&left, b"same content").unwrap();
+    fs::copy(&left, &right).unwrap();
+    let run = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_uncopy"));
+        cmd.arg("analyze-pair")
+            .args([&left, &right])
+            .arg("--json-report")
+            .arg(&report);
+        cmd
+    };
+    let closed = || {
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        Stdio::from(writer)
+    };
+    assert!(
+        run()
+            .stdout(closed())
+            .stderr(closed())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let bytes = fs::read(&report).unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(data["exact"]["evidence"]["status"], "identical_group");
+
+    fs::remove_file(&left).unwrap();
+    let output = run().output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("output already exists"), "{stderr}");
+    assert!(!stderr.contains("Hash source files"));
+    assert_eq!(fs::read(report).unwrap(), bytes);
+}

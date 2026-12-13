@@ -14,12 +14,23 @@ pub fn compare_audio(left: &Path, right: &Path) -> io::Result<bool> {
 }
 
 fn audio_hash(path: &Path) -> io::Result<String> {
+    decoded_hash(path, "0:a:0", true)
+}
+
+/// Compare decoded samples without intentional downmixing or resampling.
+/// Preserve the caller's separately probed sample rate and channel metadata.
+pub(crate) fn track_hash(path: &Path, index: u32) -> io::Result<String> {
+    decoded_hash(path, &format!("0:{index}"), false)
+}
+
+fn decoded_hash(path: &Path, mapping: &str, normalize: bool) -> io::Result<String> {
     let source = path.canonicalize()?;
     if !source.is_file() {
         return Err(io::Error::other(format!("expected a file: {path:?}")));
     }
     let stdout = tempfile::tempfile()?;
-    let mut child = Command::new("ffmpeg")
+    let mut command = Command::new("ffmpeg");
+    command
         .args([
             "-nostdin",
             "-v",
@@ -33,21 +44,14 @@ fn audio_hash(path: &Path) -> io::Result<String> {
             "-i",
         ])
         .arg(&source)
-        .args([
-            "-map",
-            "0:a:0",
-            "-ar",
-            "48000",
-            "-ac",
-            "1",
-            "-c:a",
-            "pcm_s16le",
-            "-f",
-            "hash",
-            "-hash",
-            "sha256",
-            "-",
-        ])
+        .args(["-map", mapping]);
+    if normalize {
+        command.args(["-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le"]);
+    } else {
+        command.args(["-c:a", "pcm_f64le"]);
+    }
+    let mut child = command
+        .args(["-f", "hash", "-hash", "sha256", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout.try_clone()?))
         .stderr(Stdio::piped())
