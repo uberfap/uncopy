@@ -84,3 +84,6 @@ pub mod spatial_features;
 
 /// Conservative, modality-specific coverage aggregation for unified analysis.
 pub mod coverage;
+
+/// Additive, read-only pair evidence assembled from existing matcher reports.
+pub mod pair_analysis;
