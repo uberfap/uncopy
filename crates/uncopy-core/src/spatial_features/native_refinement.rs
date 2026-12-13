@@ -20,6 +20,7 @@ const IDENTITY: Similarity = Similarity {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutoNativeMatch {
     pub model: Similarity,
+    /// Original feature proposal, not necessarily the polished model.
     /// None denotes the independent identity hypothesis.
     pub anchor: Option<FrameMatch>,
     pub strict_passing_alignments: usize,
@@ -312,4 +313,81 @@ pub fn refine_native_auto(
         }
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spatial_features::{SpatialFrame, verification::bilinear};
+
+    fn smooth_texture(seed: u32) -> SpatialFrame {
+        let mut state = seed;
+        let grid: Vec<_> = (0..17 * 17)
+            .map(|_| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                (state >> 24) as u8
+            })
+            .collect();
+        let grid = SpatialFrame::new(17, 17, grid).unwrap();
+        let mut pixels = Vec::new();
+        for y in 0..96 {
+            for x in 0..96 {
+                pixels.push(
+                    bilinear(&grid, x as f64 / 6.0, y as f64 / 6.0)
+                        .unwrap()
+                        .round() as u8,
+                );
+            }
+        }
+        SpatialFrame::new(96, 96, pixels).unwrap()
+    }
+
+    fn timestamped(pts: i64, frame: SpatialFrame) -> TimestampedFrame {
+        TimestampedFrame {
+            pts,
+            time_base_num: 1,
+            time_base_den: 1000,
+            frame,
+        }
+    }
+
+    #[test]
+    fn polish_center_crop_improves_fixed_geometry_across_frames() {
+        let truth = Similarity {
+            a: 0.8,
+            b: 0.0,
+            tx: 9.5,
+            ty: 9.5,
+        };
+        let mut query = Vec::new();
+        let mut target = Vec::new();
+        for i in 0..8 {
+            let frame = smooth_texture(1000 + i as u32 * 99);
+            let mut pixels = Vec::new();
+            for y in 0..96 {
+                for x in 0..96 {
+                    let (u, v) = truth.map(x as f64, y as f64);
+                    pixels.push(bilinear(&frame, u, v).unwrap().round() as u8);
+                }
+            }
+            query.push(timestamped(i * 250, SpatialFrame::new(96, 96, pixels).unwrap()));
+            target.push(timestamped(i * 250 + 10022, frame));
+        }
+        let seed = Similarity {
+            a: 0.79,
+            b: 0.006,
+            tx: 10.4,
+            ty: 9.0,
+        };
+        let anchors = vec![(0, 0), (4, 4), (7, 7)];
+        let before = fixed_score(&query, &target, &anchors, seed).unwrap().unwrap();
+        let model = polish_model(&query, &target, &anchors, seed, before).unwrap();
+        let after = fixed_score(&query, &target, &anchors, model).unwrap().unwrap();
+        assert!(after > before, "{before} -> {after}");
+        assert!(similar_model(model, truth, 96, 96) || after > 0.99);
+        let result = refine_native_similarity(&query, &target, 10.0, model).unwrap();
+        assert!(result.best.is_some(), "{result:?}");
+        let wrong = refine_native_similarity(&query, &target, 9.0, model).unwrap();
+        assert!(wrong.best.is_none());
+    }
 }

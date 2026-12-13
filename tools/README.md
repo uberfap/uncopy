@@ -511,3 +511,26 @@ confidence, and different overlaps or multiple passing models can be
 ambiguous. No global offset search, rate changes, library integration or
 production decoder/cache changes. A generated translated/brightness
 positive and frozen/wrong-offset controls exercise automatic geometry.
+
+### Multi-anchor geometry polishing fallback
+
+Five of six reported natural-video variants passed automatic local
+refinement (re-encoding, resize, both right-angle rotations and
+brightness/contrast); the centered crop failed, despite 32 pixel-passing
+anchor proposals. The combined variant has no report. All five successes
+had 20/20 frame and 19/19 motion agreement. This is one source excerpt,
+not an independent accuracy sample.
+
+If the original nine-model search yields no strict result, rank all
+pixel-passing proposals by their best passing pixel correlation at each
+of three anchors. Independently selected anchor frames only guide model
+proposals; they are not sequence evidence. Polish up to four distinct
+seeds against their fixed anchor pairs using bounded center-relative
+scale, rotation and translation coordinate descent. Verify the resulting
+models using the same common-offset native refinement and strict
+sequence gates. At most 13 models are tested in total. The original
+successful path is unchanged. Report consensus candidate and polished
+model counts; preserve the original feature proposal as provenance.
+A generated smooth-texture crop fixture tests improvement over perturbed
+geometry and strict local verification. This still assumes a similarity,
+not an affine or moving transform; raster aspect rounding can limit fit.
