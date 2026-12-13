@@ -1,6 +1,7 @@
 //! CLI output regressions; no FFmpeg required.
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     process::{Command, Stdio},
 };
 
@@ -246,4 +247,43 @@ fn structured_visual_progress_is_opt_in_and_does_not_replace_report() {
     assert!(records.iter().all(|r| r["kind"] != "job_finished"));
     let data: serde_json::Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
     assert_eq!(data["schema_version"], 1);
+}
+
+#[test]
+fn desktop_worker_requires_start_authorization_before_creating_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("media");
+    fs::create_dir(&input).unwrap();
+    let report = dir.path().join("evidence.json");
+    let worker = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_uncopy"));
+        cmd.args([
+            "find-excerpts",
+            "--desktop-worker",
+            "--progress-json",
+            "--json-report",
+        ])
+        .arg(&report)
+        .arg(&input);
+        cmd
+    };
+    let stopped = worker().stdin(Stdio::null()).output().unwrap();
+    assert!(!stopped.status.success());
+    assert!(!report.exists());
+    assert!(stopped.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&stopped.stderr)
+            .contains(concat!("uncopy-worker-v1 ", env!("CARGO_PKG_VERSION")))
+    );
+    let mut child = worker()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"1").unwrap();
+    let completed = child.wait_with_output().unwrap();
+    assert!(completed.status.success());
+    assert!(report.is_file());
+    assert!(String::from_utf8_lossy(&completed.stderr).contains("uncopy-progress-v1 "));
 }

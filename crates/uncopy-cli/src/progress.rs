@@ -7,6 +7,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+// The desktop starts the CLI with piped stdin. Before any scan, log or cache
+// operation, identify the protocol and wait until the supervisor has placed
+// the worker in an OS-managed process tree. EOF or an invalid byte fails closed.
+pub(super) fn wait_for_worker_start() -> bool {
+    use std::io::Read;
+    eprintln!("uncopy-worker-v1 {}", env!("CARGO_PKG_VERSION"));
+    let mut permission = [0];
+    if std::io::stdin().lock().read_exact(&mut permission).is_err() || permission != [b'1'] {
+        eprintln!("uncopy: desktop worker start was not authorized");
+        return false;
+    }
+    true
+}
+
 pub(super) fn run<T>(
     jobs: usize,
     json_progress: bool,
@@ -345,8 +359,7 @@ impl Display {
             let eta_seconds = (self.completed != 0).then(|| {
                 seconds / self.completed as f64 * self.total.saturating_sub(self.completed) as f64
             });
-            let eta =
-                eta_seconds.map_or_else(|| "estimating".to_owned(), |v| format!("{v:.0}s"));
+            let eta = eta_seconds.map_or_else(|| "estimating".to_owned(), |v| format!("{v:.0}s"));
             eprintln!(
                 "uncopy: {} [{bar}] {}/{} | {:.1}s elapsed | ETA {eta} | {} active{}",
                 self.stage,

@@ -46,6 +46,9 @@ enum Command {
     },
     /// Find overlapping video intervals, including short rotated excerpts.
     FindExcerpts {
+        /// Internal desktop worker: wait for process-tree containment before scanning.
+        #[arg(long, hide = true, requires_all = ["progress_json", "json_report"])]
+        desktop_worker: bool,
         /// Control the target visual sampling rate across the scan.
         #[arg(long, value_enum, default_value = "adaptive")]
         sampling: SamplingArg,
@@ -334,6 +337,7 @@ fn main() -> ExitCode {
             }
         }
         Command::FindExcerpts {
+            desktop_worker,
             paths,
             sampling,
             photometric_search,
@@ -348,26 +352,31 @@ fn main() -> ExitCode {
             fast_cache,
             execution,
             output,
-        } => find_excerpts(
-            paths,
-            ExcerptOptions {
-                sampling: sampling.into(),
-                crop_search,
-                overlay_search,
-                rate_search,
-            },
-            cache_dir,
-            fast_cache,
-            execution,
-            output,
-            uncopy_core::VisualExperiments {
-                photometric: photometric_search,
-                reverse: reverse_search,
-                rotation: rotation_search,
-                local: local_search,
-                local_shard_files,
-            },
-        ),
+        } => {
+            if desktop_worker && !progress::wait_for_worker_start() {
+                return ExitCode::FAILURE;
+            }
+            find_excerpts(
+                paths,
+                ExcerptOptions {
+                    sampling: sampling.into(),
+                    crop_search,
+                    overlay_search,
+                    rate_search,
+                },
+                cache_dir,
+                fast_cache,
+                execution,
+                output,
+                uncopy_core::VisualExperiments {
+                    photometric: photometric_search,
+                    reverse: reverse_search,
+                    rotation: rotation_search,
+                    local: local_search,
+                    local_shard_files,
+                },
+            )
+        }
         Command::CompareTimelines {
             paths,
             sampling,
