@@ -496,7 +496,10 @@ mod tests {
         let mut decoy = frames.clone();
         decoy[1..6].reverse();
         decoy[7..11].reverse();
-        let pages = [target(1, 0, &decoy).unwrap(), target(2, 0, &frames).unwrap()];
+        let pages = [
+            target(1, 0, &decoy).unwrap(),
+            target(2, 0, &frames).unwrap(),
+        ];
         let mut list = shortlist(&query, pages.iter().cloned().map(Ok), LIMITS)
             .unwrap()
             .0;
