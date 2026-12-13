@@ -456,8 +456,7 @@ pub fn refine_native_auto_with_pool(
     report.pooled_proposals = proposals.len();
     let mut models = Vec::new();
     for (_, proposal) in proposals {
-        if let Some((score, pairs)) =
-            anchor_consensus(query, target, &anchors, proposal.transform)?
+        if let Some((score, pairs)) = anchor_consensus(query, target, &anchors, proposal.transform)?
         {
             models.push((proposal.transform, score, pairs));
         }

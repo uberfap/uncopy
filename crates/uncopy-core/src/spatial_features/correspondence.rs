@@ -358,7 +358,9 @@ pub fn estimate_shared_similarity(
     observations: &[GeometryObservation<'_>],
 ) -> io::Result<Option<GeometryProposal>> {
     if !(2..=3).contains(&observations.len()) {
-        return Err(io::Error::other("expected two or three spatial observations"));
+        return Err(io::Error::other(
+            "expected two or three spatial observations",
+        ));
     }
     let mut points = Vec::new();
     let mut groups = Vec::new();
