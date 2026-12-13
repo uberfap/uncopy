@@ -7,19 +7,8 @@ use uncopy_core::spatial_features::{
 fn fixture(path: &Path, filter: &str) {
     let output = Command::new("ffmpeg")
         .args([
-            "-nostdin",
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            filter,
-            "-t",
-            "2",
-            "-c:v",
-            "mpeg4",
-            "-threads",
-            "1",
+            "-nostdin", "-v", "error", "-f", "lavfi", "-i", filter, "-t", "2", "-c:v", "mpeg4",
+            "-threads", "1",
         ])
         .arg(path)
         .output()
