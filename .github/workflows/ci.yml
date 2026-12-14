@@ -89,7 +89,26 @@ jobs:
             exit 1
           fi
           python3 tools/validate_pair_report.py "$fixture/limited.json"
-          python3 tools/decoder_benchmark.py --uncopy target/debug/uncopy --output-dir "$fixture" --profiles software --jobs 2 --warm "$a" "$b"
+          python3 tools/decoder_benchmark.py --uncopy target/debug/uncopy --output-dir "$fixture" --profiles software software-threads2 software-threads4 --jobs 1 2 --repeat 3 --counterbalance --warm -- "$a" "$b"
+          python3 tools/decoder_calibration.py "$fixture"/decoder-*/summary.json --cpu-budget 8 --baseline-jobs 2 --output decoder-calibration.json
+          cat decoder-calibration.json
+      - name: Upload generated decoder calibration
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: decoder-calibration
+          path: decoder-calibration.json
+          if-no-files-found: ignore
+      - name: Generated decoder resource monitoring controls
+        if: runner.os == 'Linux'
+        run: python3 tools/decoder_resource_controls.py --uncopy target/debug/uncopy --output decoder-resource-controls.json
+      - name: Upload decoder resource observations
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: decoder-resource-controls
+          path: decoder-resource-controls.json
+          if-no-files-found: ignore
       - name: Install Windows visual reference tools
         if: runner.os == 'Windows'
         shell: pwsh
@@ -113,6 +132,22 @@ jobs:
           cargo +stable build --release --locked -p uncopy
           cargo +stable build --release --locked -p uncopy --manifest-path release-reference/Cargo.toml --target-dir release-reference/target
           python3 tools/visual_profiles.py --uncopy target/release/uncopy --release-reference release-reference/target/release/uncopy --output visual-profile-matrix.json
+      - name: Generated checkpoint parity and overhead measurements
+        if: runner.os == 'Linux'
+        run: |
+          python3 tools/checkpoint_benchmark.py --uncopy target/release/uncopy --output-dir checkpoint-measurements --generated --seconds 5 --batch 1 4 --repeat 2 --continuous
+          python3 tools/checkpoint_benchmark.py --uncopy target/release/uncopy --output-dir checkpoint-threaded-measurements --generated --seconds 5 --preset quick --decoder-threads 4 --progress
+          python3 tools/checkpoint_matrix.py --uncopy target/release/uncopy --output-dir checkpoint-matrix-measurements --generated
+      - name: Upload generated checkpoint measurements
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkpoint-measurements
+          path: |
+            checkpoint-measurements/checkpoint-*/summary.json
+            checkpoint-threaded-measurements/checkpoint-*/summary.json
+            checkpoint-matrix-measurements/matrix-*/summary.json
+          if-no-files-found: ignore
       - name: Windows visual transformation coverage and alpha.9 parity
         if: runner.os == 'Windows'
         shell: pwsh
@@ -122,6 +157,16 @@ jobs:
           cargo +stable build --release --locked -p uncopy --manifest-path release-reference/Cargo.toml --target-dir release-reference/target
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/visual_profiles.py --uncopy target/release/uncopy.exe --release-reference release-reference/target/release/uncopy.exe --output visual-profile-matrix.json
+      - name: Windows integrated checkpoint evidence and payload parity
+        if: runner.os == 'Windows'
+        run: python tools/checkpoint_matrix.py --uncopy target/release/uncopy.exe --output-dir checkpoint-matrix-measurements --generated
+      - name: Upload Windows checkpoint matrix
+        if: runner.os == 'Windows' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkpoint-matrix-windows
+          path: checkpoint-matrix-measurements/matrix-*/summary.json
+          if-no-files-found: ignore
       - name: Upload Windows visual coverage measurements
         if: runner.os == 'Windows' && always()
         uses: actions/upload-artifact@v4

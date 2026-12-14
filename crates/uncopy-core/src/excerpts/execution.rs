@@ -45,6 +45,13 @@ pub enum ScanProgress {
         seconds: f64,
         samples: usize,
     },
+    /// Logical assembled checkpoint coverage, including restored windows.
+    /// Not decoder throughput or proof of durable publication.
+    VideoCoverage {
+        path: PathBuf,
+        duration: f64,
+        seconds: f64,
+    },
     VideoCompleted {
         path: PathBuf,
         duration: f64,
@@ -85,6 +92,8 @@ pub struct StageTiming {
 #[derive(Debug, Default)]
 pub struct ScanMetrics {
     pub jobs: usize,
+    /// Configured independent visual decode worker ceiling.
+    pub decode_jobs: usize,
     pub decoder: super::DecodeOptions,
     pub discovered_files: usize,
     pub fingerprint_samples: usize,
@@ -94,6 +103,14 @@ pub struct ScanMetrics {
     pub decoded_video_seconds: f64,
     pub decoder_processes: usize,
     pub decoded_samples: usize,
+    /// Sum of decoder attempt wall times, including stderr collection and retries.
+    /// Worker times overlap; do not add them to scan wall time.
+    pub decoder_worker_time: Duration,
+    /// Logical raw bytes spooled by completed attempts, including retries.
+    /// Excludes pipe traffic, cache writes and physical filesystem overhead.
+    pub grid_spool_bytes: u64,
+    /// Fingerprinting and spool read times. Streaming overlaps process time.
+    pub fingerprint_worker_time: Duration,
     /// Approximate allocated thumbnail sample buffers, not process RSS.
     /// Excludes postings, candidate maps, process overhead and decoder memory.
     pub fingerprint_bytes: usize,
@@ -107,8 +124,23 @@ pub(super) struct Stage<'a> {
     total: usize,
     completed: Mutex<usize>,
     decoded: Mutex<std::collections::BTreeMap<PathBuf, DecodeWork>>,
+    decoder_worker_time: Mutex<Duration>,
+    fingerprint_worker_time: Mutex<Duration>,
+    grid_spool_bytes: Mutex<u64>,
     started: Instant,
     observer: Option<&'a ProgressObserver<'a>>,
+}
+
+/// Records elapsed worker time even when the guarded phase fails.
+pub(super) struct WorkerTimer<'a> {
+    total: &'a Mutex<Duration>,
+    started: Instant,
+}
+
+impl Drop for WorkerTimer<'_> {
+    fn drop(&mut self) {
+        *self.total.lock().unwrap() += self.started.elapsed();
+    }
 }
 
 #[derive(Default)]
@@ -131,6 +163,9 @@ impl<'a> Stage<'a> {
             total,
             completed: Mutex::new(0),
             decoded: Mutex::new(std::collections::BTreeMap::new()),
+            decoder_worker_time: Mutex::new(Duration::ZERO),
+            fingerprint_worker_time: Mutex::new(Duration::ZERO),
+            grid_spool_bytes: Mutex::new(0),
             started: Instant::now(),
             observer,
         };
@@ -224,6 +259,16 @@ impl<'a> Stage<'a> {
         });
     }
 
+    pub(super) fn video_coverage(&self, path: &Path, duration: f64, seconds: f64) {
+        if seconds.is_finite() && seconds >= 0.0 {
+            self.emit(ScanProgress::VideoCoverage {
+                path: path.to_owned(),
+                duration,
+                seconds: seconds.min(duration),
+            });
+        }
+    }
+
     pub(super) fn video_complete(&self, path: &Path, duration: f64, success: bool, partial: bool) {
         self.emit(ScanProgress::VideoCompleted {
             path: path.to_owned(),
@@ -231,6 +276,36 @@ impl<'a> Stage<'a> {
             success,
             partial,
         });
+    }
+
+    pub(super) fn decoder_timer(&self) -> WorkerTimer<'_> {
+        WorkerTimer {
+            total: &self.decoder_worker_time,
+            started: Instant::now(),
+        }
+    }
+
+    pub(super) fn fingerprint_timer(&self) -> WorkerTimer<'_> {
+        WorkerTimer {
+            total: &self.fingerprint_worker_time,
+            started: Instant::now(),
+        }
+    }
+
+    pub(super) fn record_spool(&self, bytes: u64) {
+        let mut total = self.grid_spool_bytes.lock().unwrap();
+        *total = total.saturating_add(bytes);
+    }
+
+    pub(super) fn spool_bytes(&self) -> u64 {
+        *self.grid_spool_bytes.lock().unwrap()
+    }
+
+    pub(super) fn decode_worker_times(&self) -> (Duration, Duration) {
+        (
+            *self.decoder_worker_time.lock().unwrap(),
+            *self.fingerprint_worker_time.lock().unwrap(),
+        )
     }
 
     pub(super) fn decode_work(&self) -> (f64, usize, usize) {
@@ -257,6 +332,14 @@ impl<'a> Stage<'a> {
             elapsed,
         }
     }
+}
+
+/// Decode expensive groups first to reduce the serial tail at the end of a
+/// bounded worker pool. Duration is a cost proxy, not a throughput estimate.
+/// Equal-cost groups retain discovery order; paths within a group are untouched.
+pub(super) fn prioritize_decode_groups<T>(groups: &mut [Vec<T>], duration: impl Fn(&T) -> f64) {
+    let cost = |group: &[T]| group.iter().map(&duration).fold(0.0_f64, f64::max);
+    groups.sort_by(|a, b| cost(b).total_cmp(&cost(a)));
 }
 
 /// Work items are pulled by at most jobs scoped workers. The results are
@@ -312,6 +395,22 @@ mod tests {
         assert_eq!(stage.decode_work(), (80.0, 2, 640));
         stage.video_progress(path, 100.0, 90.0, 720);
         assert_eq!(stage.decode_work(), (160.0, 2, 1280));
+    }
+
+    #[test]
+    fn longer_decode_groups_start_first_without_reordering_duplicates() {
+        let mut groups = vec![
+            vec![("short", 1.0)],
+            vec![("long", 90.0), ("duplicate", 90.0)],
+            vec![("medium", 5.0)],
+            vec![("same-cost", 90.0)],
+        ];
+        prioritize_decode_groups(&mut groups, |item| item.1);
+        assert_eq!(
+            groups.iter().map(|g| g[0].0).collect::<Vec<_>>(),
+            ["long", "same-cost", "medium", "short"]
+        );
+        assert_eq!(groups[0][1].0, "duplicate");
     }
 
     #[test]

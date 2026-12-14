@@ -7,7 +7,7 @@ use tauri::Manager;
 use uncopy_desktop::{
     scan_controller::{JobSummary, ScanController, Status, sibling_worker},
     scan_jobs::{JobRecord, JobState},
-    scan_worker::ScanOptions,
+    scan_worker::{DecodeTuning, ScanOptions},
     sessions,
 };
 
@@ -84,7 +84,10 @@ pub async fn start_scan(
     app: tauri::AppHandle,
     kind: InputKind,
     options: ScanOptions,
+    tuning: Option<DecodeTuning>,
 ) -> Result<Option<String>, String> {
+    let tuning = tuning.unwrap_or_default();
+    tuning.validate()?;
     // Refuse to show a picker if the trusted worker is unavailable. The
     // controller rechecks active state after the picker returns.
     let ready = with_controller(app.clone(), |controller| {
@@ -105,7 +108,7 @@ pub async fn start_scan(
     }
     let inputs = files.iter().map(|file| file.path().to_path_buf()).collect();
     with_controller(app, move |controller| {
-        controller.start(inputs, options).map(Some)
+        controller.start(inputs, options, tuning).map(Some)
     })
     .await
 }

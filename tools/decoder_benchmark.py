@@ -1,4 +1,4 @@
-"""Compare software and CUDA thumbnail decoding on explicitly chosen files.
+"""Compare decoder profiles and optional reference builds on chosen files.
 
 Run after other scans finish. Every profile/worker combination uses a fresh
 cache; the optional warm pass reuses only its own cache. Reports are retained
@@ -8,15 +8,40 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
+from statistics import median
 import subprocess
 import tempfile
 import time
 
+from decoder_fixtures import generated_files, localization
 from evidence import compare, read_json, report_schema
 
 
-PROFILES = ("software", "cuda", "cuda-thumbnail")
+DEFAULT_PROFILES = ("software", "cuda", "cuda-thumbnail")
+PROFILES = (*DEFAULT_PROFILES, "software-scale-first", "cuda-scale-first",
+            "d3d11va", "qsv", "vaapi", "software-threads2",
+            "software-threads4", "software-threads8", "cuda-threads2", "cuda-threads4",
+            "cuda-thumbnail-selected", "software-stream", "software-stream-threads2",
+            "software-stream-threads4", "cuda-stream", "cuda-thumbnail-selected-stream")
+
+
+def profile_settings(profile):
+    base, marker, value = profile.partition("-threads")
+    base = base.removesuffix("-stream")
+    threads = int(value) if marker else 1
+    suffix = "-scale-first"
+    return base.removesuffix(suffix), base.endswith(suffix), threads
+
+
+def tool_version(name):
+    try:
+        result = subprocess.run([name, "-version"], capture_output=True, text=True,
+                                errors="replace", timeout=10, check=False)
+        return result.stdout.splitlines()[0] if result.returncode == 0 and result.stdout else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 def fingerprint(path):
@@ -35,6 +60,12 @@ def summarize(report):
     return dict(
         uncopy_version=report["uncopy_version"],
         requested_profile=decoder.get("hardware_requested"),
+        requested_scale_first=decoder.get("scale_first"),
+        requested_decoder_threads=decoder.get("decoder_threads", 1),
+        requested_stream_grids=decoder.get("stream_grids", False),
+        grid_spool_bytes=metrics.get("grid_spool_bytes"),
+        decoder_worker_seconds=metrics.get("decoder_worker_seconds"),
+        fingerprint_worker_seconds=metrics.get("fingerprint_worker_seconds"),
         software_fallbacks=len(decoder.get("software_fallbacks", [])),
         surface_errors=sum("No decoder surfaces left" in issue.get("error", "")
                            for issue in report["issues"]),
@@ -45,25 +76,37 @@ def summarize(report):
     )
 
 
-def run(exe, files, directory, profile, jobs, phase):
+def run(exe, files, directory, profile, jobs, phase, resources=False):
     destination = directory / (phase + ".json")
     log = directory / (phase + ".log")
+    hardware, scale_first, threads = profile_settings(profile)
     command = [
         str(exe), "find-excerpts", "--sampling", "dense",
-        "--hwaccel", profile, "--jobs", str(jobs), "--summary",
+        "--hwaccel", hardware, "--jobs", str(jobs), "--summary",
+        *(["--stream-grids"] if "-stream" in profile else []),
+        *(["--scale-first"] if scale_first else []),
+        *(["--decoder-threads", str(threads)] if threads != 1 else []),
         "--cache-dir", str(directory / "cache"),
         "--json-report", str(destination), *map(str, files),
     ]
     print(f"{profile}, {jobs} workers, {phase}: {log}", flush=True)
-    start = time.monotonic()
+    resource_summary = None
     with log.open("xb") as output:
-        result = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT, check=False)
+        if resources:
+            from decoder_telemetry import monitored_run
+            exit_code, elapsed, resource_summary = monitored_run(command, output)
+        else:
+            start = time.monotonic()
+            result = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT, check=False)
+            exit_code, elapsed = result.returncode, time.monotonic() - start
     row = {
         "profile": profile, "jobs": jobs, "phase": phase,
-        "wall_seconds": time.monotonic() - start, "exit_code": result.returncode,
+        "wall_seconds": elapsed, "exit_code": exit_code,
         "report": str(destination.relative_to(directory.parent)),
         "log": str(log.relative_to(directory.parent)),
     }
+    if resource_summary is not None:
+        row["resources"] = resource_summary
     if destination.is_file():
         report = report_schema(read_json(destination))
         row.update(
@@ -80,7 +123,11 @@ def run(exe, files, directory, profile, jobs, phase):
 
 def check_run(row, report, files):
     problems = row["problems"] = []
-    if row.get("software_fallbacks") or row.get("requested_profile") not in (None, row["profile"]):
+    hardware, scale_first, threads = profile_settings(row["profile"])
+    if (row.get("software_fallbacks") or row.get("requested_profile") != hardware
+            or row.get("requested_scale_first") is not scale_first
+            or row.get("requested_stream_grids", False) != ("-stream" in row["profile"])
+            or row.get("requested_decoder_threads", 1) != threads):
         problems.append("unexpected decoder profile or fallback")
     if row["exit_code"]:
         problems.append("command failed")
@@ -92,17 +139,56 @@ def check_run(row, report, files):
     if row["analyzed"] != len(files) or row["metrics"]["discovered_files"] != len(files):
         problems.append("file count mismatch")
     if row["phase"] == "warm":
+        if row.get("grid_spool_bytes") not in (0, None):
+            problems.append("warm pass spooled grids")
         row["zero_decode"] = all(row["metrics"][key] == 0 for key in ("decoder_processes", "decoded_samples"))
         if not row["zero_decode"]:
             problems.append("warm pass decoded media")
+        if any(row.get(key) not in (None, 0) for key in
+               ("decoder_worker_seconds", "fingerprint_worker_seconds")):
+            problems.append("warm pass recorded decoder worker time")
     return not problems
 
 
-def checkpoint(root, rows):
+def aggregates(rows, repeats):
+    """Only publish ratios for a complete group of valid paired runs."""
+    groups = {}
+    for row in rows:
+        key = (row["comparison_profile"], row["jobs"], row["phase"])
+        groups.setdefault(key, {}).setdefault(row["build_role"], []).append(row)
+    result = []
+    for (profile, jobs, phase), roles in groups.items():
+        group = dict(profile=profile, jobs=jobs, phase=phase)
+        result.append(group)
+        for role, runs in roles.items():
+            valid = [r for r in runs if not r["problems"]]
+            stats = group[role] = dict(completed=len(runs), valid=len(valid))
+            if len(valid) != repeats:
+                continue
+            for metric in ("wall_seconds", "decode_seconds", "sampled_fps", "grid_spool_bytes"):
+                values = [r.get(metric) for r in valid]
+                if None not in values:
+                    stats[metric] = dict(median=median(values), minimum=min(values), maximum=max(values))
+        candidates = roles.get("candidate", [])
+        if len(candidates) == repeats:
+            for label in ("wall", "decode"):
+                if label == "decode" and phase == "warm":
+                    continue
+                if all(not r["problems"] and f"reference_{label}_speedup" in r for r in candidates):
+                    # Ratio of total elapsed times, never mean per-file speedup.
+                    metric = label + "_seconds"
+                    group[label + "_speedup"] = (sum(r[metric] for r in roles["reference"])
+                                                 / sum(r[metric] for r in candidates))
+    return result
+
+
+def checkpoint(root, rows, provenance):
     # Keep the last complete pass even if the next process is interrupted.
     temporary = root / "summary.tmp"
     with temporary.open("w", encoding="utf-8") as output:
-        json.dump({"schema_version": 1, "runs": rows}, output, indent=2, allow_nan=False)
+        json.dump({"schema_version": 1, "provenance": provenance, "runs": rows,
+                   "aggregates": aggregates(rows, provenance["repeats"])},
+                  output, indent=2, allow_nan=False)
         output.write("\n")
     os.replace(temporary, root / "summary.json")
 
@@ -111,66 +197,164 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uncopy", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--reference", type=Path, help="published reference executable")
     parser.add_argument("--jobs", nargs="+", type=int, default=[4])
-    parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=list(PROFILES))
+    parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=list(DEFAULT_PROFILES))
     parser.add_argument("--warm", action="store_true")
-    parser.add_argument("files", nargs="+", type=Path)
+    parser.add_argument("--resources", action="store_true",
+                        help="sample optional process-tree and NVIDIA device-wide counters")
+    parser.add_argument("--repeat", type=int, default=1, help="independent runs per combination (1..20)")
+    parser.add_argument("--counterbalance", action="store_true",
+                        help="reverse candidate combination order on even trials after software baseline")
+    parser.add_argument("--generated", action="store_true", help="generate four controls instead of using files")
+    parser.add_argument("files", nargs="*", type=Path)
     args = parser.parse_args(argv)
+    if not 1 <= args.repeat <= 20:
+        parser.error("repeat must be 1..20")
+    if args.generated and args.files:
+        parser.error("--generated cannot be combined with files")
     if any(not 1 <= jobs <= 32 for jobs in args.jobs):
         parser.error("jobs must be 1..32")
     if len(set(args.jobs)) != len(args.jobs) or len(set(args.profiles)) != len(args.profiles):
         parser.error("duplicate jobs or profiles")
     exe = args.uncopy.resolve(strict=True)
+    reference = args.reference.resolve(strict=True) if args.reference else None
+    if reference == exe:
+        parser.error("reference and candidate must be distinct executables")
     files = [p.resolve(strict=True) for p in args.files]
-    if len(files) < 2 or len(set(files)) != len(files) or not all(p.is_file() for p in files):
+    if not args.generated and (len(files) < 2 or len(set(files)) != len(files)
+                               or not all(p.is_file() for p in files)):
         parser.error("provide at least two distinct regular files, not a whole library directory")
     args.output_dir.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="decoder-", dir=args.output_dir.resolve()))
+    if args.generated:
+        files = generated_files(root / "generated")
     # Hash outside the timed interval. These are fresh fingerprint caches,
     # not a claim that the operating system file cache is cold.
-    expected = [fingerprint(p) for p in [exe, *files]]
+    binaries = {"candidate": exe}
+    if reference is not None:
+        binaries["reference"] = reference
+    expected = {role: fingerprint(binary) for role, binary in binaries.items()}
+    inputs = [fingerprint(p) for p in files]
+    provenance = {
+        "executables_sha256": expected,
+        "repeats": args.repeat,
+        "counterbalance": args.counterbalance,
+        "generated_controls": args.generated,
+        "profiles": args.profiles,
+        "workers": args.jobs,
+        "sampling": "dense",
+        "warm": args.warm,
+        "resource_monitoring": args.resources,
+        "inputs": [{"sha256": digest, "bytes": p.stat().st_size}
+                   for p, digest in zip(files, inputs)],
+        "platform": platform.platform(),
+        "logical_cpus": os.cpu_count(),
+        "ffmpeg_version": tool_version("ffmpeg"),
+        "ffprobe_version": tool_version("ffprobe"),
+        "cache_definition": "fresh fingerprint cache; OS file cache not controlled",
+    }
 
-    def measured(directory, profile, jobs, phase):
-        if [fingerprint(p) for p in [exe, *files]] != expected:
+    def measured(directory, role, profile, jobs, phase):
+        binary = binaries[role]
+
+        def unchanged():
+            return (fingerprint(binary) == expected[role]
+                    and [fingerprint(p) for p in files] == inputs)
+
+        if not unchanged():
             parser.error("executable or input changed before benchmark pass")
-        row, report = run(exe, files, directory, profile, jobs, phase)
-        row["executable_sha256"] = expected[0]
-        if [fingerprint(p) for p in [exe, *files]] != expected:
+        extra = {"resources": True} if args.resources else {}
+        row, report = run(binary, files, directory, profile, jobs, phase, **extra)
+        row.update(build_role=role, executable_sha256=expected[role], trial=trial)
+        if args.generated and report is not None:
+            row["localization"] = localization(report)
+        if not unchanged():
             parser.error("executable or input changed during benchmark pass")
         return row, report
 
     rows = []
     baseline = None
     failed = False
-    # Establish the software reference before any requested GPU run,
-    # even when the caller supplied --profiles cuda software.
-    for profile in sorted(args.profiles, key=lambda p: p != "software"):
-        for jobs in args.jobs:
-            directory = root / f"{profile}-j{jobs}"
-            directory.mkdir()
-            cold, report = measured(directory, profile, jobs, "cold")
-            usable = check_run(cold, report, files)
-            if usable:
-                if profile == "software" and baseline is None:
-                    baseline = report
-                if baseline is not None:
-                    cold["software_comparison"] = compare(baseline, report)
-                    if not cold["software_comparison"]["evidence_equal"]:
-                        cold["problems"].append("different evidence from software")
-                elif "software" in args.profiles:
-                    cold["problems"].append("software reference unavailable")
-            failed |= bool(cold["problems"])
-            rows.append(cold)
-            checkpoint(root, rows)
-            if args.warm and usable:
-                warm, second = measured(directory, profile, jobs, "warm")
-                if check_run(warm, second, files):
-                    warm["cold_comparison"] = compare(report, second)
-                    if not warm["cold_comparison"]["evidence_equal"]:
-                        warm["problems"].append("different evidence from cold pass")
-                failed |= bool(warm["problems"])
-                rows.append(warm)
-                checkpoint(root, rows)
+
+    def compare_reference(row, report, reference_runs):
+        if reference is None:
+            return
+        previous = reference_runs.get(row["phase"])
+        if previous is None or previous[0]["problems"]:
+            row["problems"].append("reference pass unavailable")
+            return
+        ref_row, ref_report = previous
+        comparison = compare(ref_report, report)
+        row["reference_comparison"] = comparison
+        if not comparison["evidence_equal"]:
+            row["problems"].append("different evidence from reference build")
+        if not row["problems"]:
+            for key, label in (("wall_seconds", "wall"), ("decode_seconds", "decode")):
+                before, after = ref_row.get(key), row.get(key)
+                if before is not None and before > 0 and after is not None and after > 0:
+                    row[f"reference_{label}_speedup"] = before / after
+
+    def record(row):
+        nonlocal failed
+        failed |= bool(row["problems"])
+        rows.append(row)
+        checkpoint(root, rows, provenance)
+
+    def passes(role, profile, jobs, reference_runs):
+        nonlocal baseline
+        name = f"{profile}-j{jobs}-r{trial}"
+        directory = root / (name if role == "candidate" else "reference-" + name)
+        directory.mkdir()
+        # Beta.2 has no thread-count option. Compare threaded candidates
+        # against the same base decoder with its one-thread reference.
+        run_profile = profile
+        if role == "reference":
+            run_profile = profile.partition("-threads")[0].removesuffix("-stream")
+            if run_profile == "cuda-thumbnail-selected":
+                run_profile = "cuda-thumbnail"
+        cold, report = measured(directory, role, run_profile, jobs, "cold")
+        cold["comparison_profile"] = profile
+        usable = check_run(cold, report, files)
+        if usable and role == "candidate":
+            if profile == "software" and baseline is None:
+                baseline = report
+            if baseline is not None:
+                cold["software_comparison"] = compare(baseline, report)
+                if not cold["software_comparison"]["evidence_equal"]:
+                    cold["problems"].append("different evidence from software")
+            elif "software" in args.profiles:
+                cold["problems"].append("software reference unavailable")
+            compare_reference(cold, report, reference_runs)
+        record(cold)
+        results = {"cold": (cold, report)}
+        if args.warm and usable:
+            warm, second = measured(directory, role, run_profile, jobs, "warm")
+            warm["comparison_profile"] = profile
+            if check_run(warm, second, files):
+                if cold["problems"]:
+                    warm["problems"].append("cold pass failed evidence checks")
+                warm["cold_comparison"] = compare(report, second)
+                if not warm["cold_comparison"]["evidence_equal"]:
+                    warm["problems"].append("different evidence from cold pass")
+                if role == "candidate":
+                    compare_reference(warm, second, reference_runs)
+            record(warm)
+            results["warm"] = (warm, second)
+        return results
+
+    # The candidate software reference is established first. Each requested
+    # published-build pass uses its own fresh cache; no cross-build reuse.
+    combinations = [(profile, jobs) for profile in sorted(args.profiles, key=lambda p: p != "software")
+                    for jobs in args.jobs]
+    for trial in range(1, args.repeat + 1):
+        # The first valid software pass must establish the evidence baseline.
+        # Alternate subsequent matrix order without changing paired-build order.
+        order = (reversed(combinations) if args.counterbalance and trial % 2 == 0
+                 and baseline is not None else combinations)
+        for profile, jobs in order:
+            reference_runs = passes("reference", profile, jobs, {}) if reference else {}
+            passes("candidate", profile, jobs, reference_runs)
     for row in rows:
         if row["problems"]:
             print(row["profile"], row["jobs"], row["phase"], " / ".join(row["problems"]))

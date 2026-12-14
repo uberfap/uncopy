@@ -17,11 +17,13 @@ mod crops;
 mod decoder;
 mod descriptor;
 mod execution;
+mod grids;
 mod local;
 mod matching;
 mod overlays;
 mod photometric;
 mod rates;
+mod resume;
 mod reverse;
 mod review;
 mod rotation;
@@ -384,16 +386,19 @@ fn decode_attempt(
     // FFmpeg applies display metadata once, before the filter graph.
     // Convert to RGB before resizing to avoid orientation-dependent chroma
     // resampling in subsampled YUV formats.
-    // Keep the 64x64 analysis frames in an anonymous temporary file rather
-    // than collecting a potentially multi-gigabyte stdout buffer. The
-    // decoder still runs only once per input.
-    // Crop search needs to revisit the decoded grid after the library's
-    // full-frame index is built. Only opt-in scans keep named spools alive.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    // Crop search revisits the grids after building the full-frame index.
     let named = crop_search.then(tempfile::NamedTempFile::new).transpose()?;
     let spool = match &named {
-        Some(file) => file.reopen()?,
-        None => tempfile::tempfile()?,
+        Some(file) => Some(file.reopen()?),
+        None if context.options.stream_grids => None,
+        None => Some(tempfile::tempfile()?),
     };
+    let stdout = match &spool {
+        Some(file) => Stdio::from(file.try_clone()?),
+        None => Stdio::piped(),
+    };
+    let streamed_bytes = AtomicU64::new(0);
     let mut command = Command::new("ffmpeg");
     command.args([
         "-hide_banner",
@@ -404,10 +409,22 @@ fn decode_attempt(
         "-xerror",
         "-filter_threads",
         "1",
+    ]);
+    command.args([
         "-threads",
-        "1",
+        &context.options.effective_decoder_threads().to_string(),
     ]);
     context.options.configure(&mut command);
+    let mut filter = context.options.filter(sampling_hz, preserve_timeline);
+    if context.options.hardware == HardwareAcceleration::Qsv
+        && let Some(surface) = decoder::qsv_surface(&path)?
+    {
+        command.args(["-hwaccel_output_format", "qsv"]);
+        filter = context
+            .options
+            .qsv_filter(sampling_hz, preserve_timeline, surface);
+    }
+    let process_timer = context.stage.decoder_timer();
     let mut child = command
         .args(["-protocol_whitelist", "file", "-i"])
         .arg(&path)
@@ -418,7 +435,7 @@ fn decode_attempt(
             "-sn",
             "-dn",
             "-vf",
-            &context.options.filter(sampling_hz, preserve_timeline),
+            &filter,
             "-fps_mode",
             "passthrough",
             "-threads",
@@ -428,12 +445,18 @@ fn decode_attempt(
             "pipe:1",
         ])
         .stdin(Stdio::null())
-        .stdout(Stdio::from(spool.try_clone()?))
+        .stdout(stdout)
         .stderr(Stdio::piped())
         .spawn()?;
     context.stage.video_attempt(&path, duration);
     let stderr = child.stderr.take().unwrap();
-    let (status, stream) = std::thread::scope(|scope| {
+    let (status, stream, grids) = std::thread::scope(|scope| {
+        // Independent readers and the OS pipe supply backpressure. Neither
+        // reader ever waits on the other, even if FFmpeg emits a long burst.
+        let raw = child
+            .stdout
+            .take()
+            .map(|pipe| scope.spawn(|| grids::drain(pipe, &streamed_bytes, context.stage)));
         let reader = scope.spawn(|| {
             decoder::collect_timestamps(
                 BufReader::new(stderr),
@@ -450,13 +473,31 @@ fn decode_attempt(
         let status = crate::media_process::wait_with_idle(
             &mut child,
             crate::media_process::DECODE_IDLE,
-            || Ok(spool.metadata()?.len()),
+            || match &spool {
+                Some(file) => Ok(file.metadata()?.len()),
+                None => Ok(streamed_bytes.load(Ordering::Relaxed)),
+            },
         );
         let collected = reader
             .join()
             .map_err(|_| io::Error::other("timestamp reader stopped"))?;
-        Ok::<_, io::Error>((status?, collected?))
+        let output = raw.map(|handle| {
+            handle
+                .join()
+                .map_err(|_| io::Error::other("grid reader stopped"))?
+        });
+        Ok::<_, io::Error>((status?, collected?, output.transpose()?))
     })?;
+    drop(process_timer);
+    let (grids, bytes) = match grids {
+        Some(output) => (output, streamed_bytes.into_inner()),
+        None => {
+            let file = spool.expect("direct output requires a spool");
+            let bytes = file.metadata()?.len();
+            (grids::Grids::Replay(file), bytes)
+        }
+    };
+    context.stage.record_spool(grids.spool_bytes()?);
     // Timeout failures are not eligible for recovery or cache writes.
     let mut times = stream.times;
     let mut diagnostics = stream.diagnostics;
@@ -464,7 +505,7 @@ fn decode_attempt(
         if context.options.hardware == HardwareAcceleration::CudaFallback {
             // Discard the whole hardware spool, even when it has a usable
             // prefix. The fresh software run owns its own timeline retry.
-            drop(spool);
+            drop(grids);
             drop(named);
             drop(times);
             let software = DecodeContext {
@@ -492,18 +533,81 @@ fn decode_attempt(
     // restart. Retry on the FFmpeg playback timeline rather than guessing
     // an offset from the old prefix. Drop the first spool before retry.
     if !preserve_timeline && stream.reinitializations > 0 {
-        drop(spool);
+        drop(grids);
         drop(named);
         return decode_attempt(path, duration, sampling_hz, crop_search, context, true);
     }
     let failure = (!status.success()).then(|| format!("FFmpeg {status}: {diagnostics}"));
-    let partial = decoder::validate_samples(
-        &mut times,
-        spool.metadata()?.len(),
-        failure,
-        context.options.recover_partial,
-    )?;
-    let mut reader = BufReader::new(spool);
+    let partial =
+        decoder::validate_samples(&mut times, bytes, failure, context.options.recover_partial)?;
+    let spool = match grids {
+        grids::Grids::Replay(file) => file,
+        grids::Grids::Full(mut samples) => {
+            let _fingerprint_timer = context.stage.fingerprint_timer();
+            // Validation checked every slot, including any truncated tail.
+            samples.truncate(times.len());
+            samples.shrink_to_fit();
+            for (sample, time) in samples.iter_mut().zip(times) {
+                sample.time = time;
+            }
+            return Ok(Decoded {
+                software_fallback: false,
+                timeline_recovered: preserve_timeline && partial.is_none(),
+                clips: vec![Clip {
+                    path,
+                    duration,
+                    region: VisualRegion::FULL,
+                    is_crop: false,
+                    samples,
+                }],
+                crop_source: None,
+                partial,
+            });
+        }
+    };
+    replay_grids(
+        path,
+        duration,
+        crop_search,
+        context,
+        GridReplay {
+            spool,
+            named,
+            times,
+            partial,
+            preserve_timeline,
+        },
+    )
+}
+
+// Replay the complete validated sequence, not independent per-window border
+// hypotheses. Callers must establish timestamp/grid pairing before entry.
+struct GridReplay {
+    spool: std::fs::File,
+    named: Option<tempfile::NamedTempFile>,
+    times: Vec<f64>,
+    partial: Option<PartialDecode>,
+    preserve_timeline: bool,
+}
+
+fn replay_grids(
+    path: PathBuf,
+    duration: f64,
+    crop_search: bool,
+    context: &DecodeContext<'_, '_>,
+    replay: GridReplay,
+) -> io::Result<Decoded> {
+    let GridReplay {
+        spool,
+        named,
+        times,
+        partial,
+        preserve_timeline,
+    } = replay;
+    let _fingerprint_timer = context.stage.fingerprint_timer();
+    // A 64x64 RGB grid is larger than BufReader's default capacity.
+    // Read batches of grids instead of issuing a read for every sample.
+    let mut reader = BufReader::with_capacity(GRID_BYTES * 64, spool);
     reader.seek(SeekFrom::Start(0))?;
     let mut detector = BorderDetector::new();
     let mut fringe = crop_search.then(crops::Fringe::new);
@@ -773,6 +877,19 @@ pub fn scan_excerpts_with_experiments(
 ) -> ExcerptReport {
     let started = std::time::Instant::now();
     let jobs = execution.jobs.clamp(1, 32);
+    if let Err(error) = decoder.validate_checkpoint(
+        cache_dir.is_some(),
+        validation == CacheValidation::Strict,
+        options.crop_search,
+    ) {
+        return ExcerptReport {
+            issues: vec![ScanIssue {
+                path: PathBuf::from("decoder settings"),
+                error: io::Error::other(error),
+            }],
+            ..Default::default()
+        };
+    }
     let discovery_stage = Stage::new("Discovery", 0, execution.progress);
     let mut discovery = ScanReport::default();
     let paths = discover(roots, video_extension, &mut discovery);
@@ -781,11 +898,12 @@ pub fn scan_excerpts_with_experiments(
         ..Default::default()
     };
     report.metrics.jobs = jobs;
+    report.metrics.decode_jobs = decoder.effective_decode_jobs(jobs);
     report.metrics.decoder = decoder;
     report.metrics.discovered_files = paths.len();
     report.metrics.stages.push(discovery_stage.finish());
     let inspection = Stage::new("Inspect/hash/probe", paths.len(), execution.progress);
-    // Probe once per file before choosing the common cadence. A dense short
+    // Resolve each duration before choosing the common cadence. A dense short
     // query cannot recover fine-grained offsets from a sparsely sampled source.
     let cache = cache_dir.and_then(|dir| {
         let stats = report.cache.get_or_insert_with(|| FingerprintCacheStats {
@@ -807,6 +925,13 @@ pub fn scan_excerpts_with_experiments(
             }
         }
     });
+    if decoder.checkpoint_seconds.is_some() && cache.is_none() {
+        report.issues.push(ScanIssue {
+            path: cache_dir.unwrap().to_owned(),
+            error: io::Error::other("resumable checkpoint store could not be opened"),
+        });
+        return report;
+    }
     let cache_requested = report.cache.is_some();
     let inspected = parallel_map(paths.into_iter().collect(), jobs, |path| {
         inspection.start(&path);
@@ -870,7 +995,8 @@ pub fn scan_excerpts_with_experiments(
             groups.push(vec![item]);
         }
     }
-    let mut decoded: Vec<_> = parallel_map(groups, jobs, |group| {
+    execution::prioritize_decode_groups(&mut groups, |item| item.1);
+    let mut decoded: Vec<_> = parallel_map(groups, report.metrics.decode_jobs, |group| {
         group
             .into_iter()
             .map(|(path, duration, identity)| {
@@ -881,7 +1007,7 @@ pub fn scan_excerpts_with_experiments(
                 };
                 let strict_identity = identity
                     .as_ref()
-                    .filter(|(_, reused)| validation == CacheValidation::Strict && !reused)
+                    .filter(|_| validation == CacheValidation::Strict)
                     .map(|(identity, _)| *identity);
                 let result = if let (Some(store), Some((identity, reused))) = (&cache, identity) {
                     store.get_or_decode(
@@ -964,6 +1090,11 @@ pub fn scan_excerpts_with_experiments(
         report.metrics.decoder_processes,
         report.metrics.decoded_samples,
     ) = fingerprints.decode_work();
+    (
+        report.metrics.decoder_worker_time,
+        report.metrics.fingerprint_worker_time,
+    ) = fingerprints.decode_worker_times();
+    report.metrics.grid_spool_bytes = fingerprints.spool_bytes();
     report.metrics.stages.push(fingerprints.finish());
     let buffers = clips
         .iter()

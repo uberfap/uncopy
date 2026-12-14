@@ -15,6 +15,8 @@ pub enum HardwareAcceleration {
     CudaFallback,
     /// Keep decoded surfaces on CUDA and download only 64x64 YUV grids.
     CudaThumbnail,
+    /// Experimental timestamp selection before CUDA scaling and transfer.
+    CudaThumbnailSelected,
     Vaapi,
 }
 
@@ -29,6 +31,7 @@ impl HardwareAcceleration {
             Self::Cuda => "cuda",
             Self::CudaFallback => "cuda-fallback",
             Self::CudaThumbnail => "cuda-thumbnail",
+            Self::CudaThumbnailSelected => "cuda-thumbnail-selected",
             Self::Vaapi => "vaapi",
         }
     }
@@ -43,29 +46,147 @@ impl HardwareAcceleration {
 }
 
 /// Experimental decoding choices use separate cache identities.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DecodeOptions {
     /// Combine downscaling and RGB conversion in one filter stage.
     pub scale_first: bool,
     pub hardware: HardwareAcceleration,
     /// Allow a verified monotonic prefix when decoding fails. Never cache partial data.
     pub recover_partial: bool,
+    /// Input decoder threads per worker (1..=8); filters and output stay single-threaded.
+    /// Non-reference thread counts use isolated cache identities.
+    pub decoder_threads: u8,
+    /// Experimental streaming of ordinary visual grids. Crop search retains its spool.
+    pub stream_grids: bool,
+    /// Independent visual decode worker limit (1..=32). None follows scan jobs.
+    /// Scheduling only: deliberately excluded from the fingerprint cache signature.
+    pub decode_jobs: Option<u8>,
+    /// Experimental resumable software windows (5..=120 seconds).
+    pub checkpoint_seconds: Option<u32>,
+    /// Verify at most this many new windows per full-source hash (default 1).
+    /// Runtime-only, subject to a bounded pending-memory limit.
+    pub checkpoint_batch_windows: Option<u8>,
+    /// Opt-in ordinary decoding for short or unsupported checkpoint sources.
+    pub checkpoint_auto_min_seconds: Option<u32>,
+    /// Experimental single continuous decoder session per remaining suffix.
+    pub checkpoint_continuous: bool,
+}
+
+impl Default for DecodeOptions {
+    fn default() -> Self {
+        Self {
+            scale_first: false,
+            hardware: HardwareAcceleration::Software,
+            recover_partial: false,
+            decoder_threads: 1,
+            stream_grids: false,
+            decode_jobs: None,
+            checkpoint_seconds: None,
+            checkpoint_batch_windows: None,
+            checkpoint_auto_min_seconds: None,
+            checkpoint_continuous: false,
+        }
+    }
 }
 
 impl DecodeOptions {
+    pub fn effective_decoder_threads(self) -> u8 {
+        self.decoder_threads.clamp(1, 8)
+    }
+
+    /// Configured worker ceiling, not the number of active decoder processes.
+    pub fn effective_decode_jobs(self, scan_jobs: usize) -> usize {
+        self.decode_jobs.map_or(scan_jobs, usize::from).clamp(1, 32)
+    }
+
+    pub(super) fn without_checkpoints(self) -> Self {
+        Self {
+            checkpoint_seconds: None,
+            checkpoint_batch_windows: None,
+            checkpoint_auto_min_seconds: None,
+            checkpoint_continuous: false,
+            ..self
+        }
+    }
+
+    /// Fail closed rather than silently using an ordinary uncached scan.
+    pub fn validate_checkpoint(
+        self,
+        persistent_cache: bool,
+        strict_validation: bool,
+        crop_search: bool,
+    ) -> Result<(), &'static str> {
+        if self.checkpoint_continuous && self.checkpoint_seconds.is_none() {
+            return Err("continuous checkpoints require a checkpoint interval");
+        }
+        if let Some(minimum) = self.checkpoint_auto_min_seconds
+            && (self.checkpoint_seconds.is_none() || !(1..=21600).contains(&minimum))
+        {
+            return Err(
+                "automatic checkpoint admission requires an interval and a minimum of 1..=21600 seconds",
+            );
+        }
+        if let Some(windows) = self.checkpoint_batch_windows
+            && (self.checkpoint_seconds.is_none()
+                || !(1..=resume::MAX_BATCH_WINDOWS).contains(&windows))
+        {
+            return Err(
+                "checkpoint batch windows require a checkpoint interval and a value of 1..=8",
+            );
+        }
+        if let Some(seconds) = self.checkpoint_seconds {
+            if !(resume::MIN_WINDOW..=resume::MAX_WINDOW).contains(&seconds) {
+                return Err("checkpoint window must be 5..=120 seconds");
+            }
+            if !persistent_cache || !strict_validation || crop_search {
+                return Err(
+                    "resumable decoding requires a strict persistent cache without crop search",
+                );
+            }
+            if self.hardware != HardwareAcceleration::Software
+                || self.stream_grids
+                || self.scale_first
+                || self.recover_partial
+            {
+                return Err(
+                    "resumable decoding requires the reference software decoder without other experiments or partial recovery",
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn signature(self, hash: &mut blake3::Hasher) {
+        if let Some(seconds) = self.checkpoint_seconds {
+            hash.update(b"uncopy-resumable-grid-windows-v2-rational-cfr");
+            hash.update(&seconds.to_le_bytes());
+            if self.checkpoint_continuous {
+                hash.update(b"uncopy-continuous-checkpoint-transport-v1");
+            }
+        }
         // Preserve the reference software cache namespace.
         if self.scale_first || self.hardware != HardwareAcceleration::Software {
             hash.update(b"uncopy-decode-profile-v1");
             hash.update(&[u8::from(self.scale_first)]);
             hash.update(self.hardware.argument().as_bytes());
         }
+        if self.hardware == HardwareAcceleration::Qsv {
+            hash.update(b"uncopy-qsv-selected-planar-v2");
+        }
+        if self.stream_grids {
+            hash.update(b"uncopy-stream-grids-v1");
+        }
+        let threads = self.effective_decoder_threads();
+        if threads != 1 {
+            hash.update(b"uncopy-decoder-threads-v1");
+            hash.update(&[threads]);
+        }
     }
 
     pub(super) fn configure(self, command: &mut Command) {
         match self.hardware {
             HardwareAcceleration::Software => {}
-            HardwareAcceleration::CudaThumbnail => {
+            HardwareAcceleration::CudaThumbnail | HardwareAcceleration::CudaThumbnailSelected => {
                 command.args(["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]);
             }
             other => {
@@ -75,15 +196,30 @@ impl DecodeOptions {
     }
 
     pub(super) fn filter(self, hz: u32, preserve_timeline: bool) -> String {
-        // Keep the software timestamp selection on ordinary CPU frames.
-        // Transfer tiny NV12 surfaces, not full-resolution decoded frames.
-        // Explicit profile: different resampling, no silent fallback/cache mixing.
+        self.filter_with_transfer(hz, preserve_timeline, "")
+    }
+
+    pub(super) fn qsv_filter(self, hz: u32, preserve_timeline: bool, surface: &str) -> String {
+        let transfer = match surface {
+            "nv12" => "hwdownload,format=nv12,format=yuv420p,",
+            "p010le" => "hwdownload,format=p010le,format=yuv420p10le,",
+            _ => unreachable!("QSV surface must be selected by the probe"),
+        };
+        self.filter_with_transfer(hz, preserve_timeline, transfer)
+    }
+
+    fn filter_with_transfer(self, hz: u32, preserve_timeline: bool, transfer: &str) -> String {
+        // The original CUDA thumbnail profile selects after downloading.
+        // The experimental selected profile attempts selection on hardware
+        // frames first; unsupported filter graphs must fail, not silently mix caches.
         let prefix = if self.hardware == HardwareAcceleration::CudaThumbnail {
             "scale_cuda=64:64:format=nv12:interp_algo=lanczos,hwdownload,format=nv12,"
         } else {
             ""
         };
-        let scale = if self.hardware == HardwareAcceleration::CudaThumbnail {
+        let scale = if self.hardware == HardwareAcceleration::CudaThumbnailSelected {
+            "scale_cuda=64:64:format=nv12:interp_algo=lanczos,hwdownload,format=nv12,format=rgb24"
+        } else if self.hardware == HardwareAcceleration::CudaThumbnail {
             "format=rgb24"
         } else if self.scale_first {
             "scale=64:64:flags=area,format=rgb24"
@@ -95,14 +231,57 @@ impl DecodeOptions {
         // validator can reject a remaining timestamp discontinuity.
         if preserve_timeline {
             format!(
-                r"{prefix}select=isnan(prev_selected_t)+not(eq(floor(t*{hz})\,floor(prev_selected_t*{hz}))),{scale},showinfo=checksum=0"
+                r"{prefix}select=isnan(prev_selected_t)+not(eq(floor(t*{hz})\,floor(prev_selected_t*{hz}))),{transfer}{scale},showinfo=checksum=0"
             )
         } else {
             format!(
-                r"{prefix}setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*{hz})\,floor(prev_selected_t*{hz})),{scale},showinfo=checksum=0"
+                r"{prefix}setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*{hz})\,floor(prev_selected_t*{hz})),{transfer}{scale},showinfo=checksum=0"
             )
         }
     }
+}
+
+/// Select an explicit download format only for known 4:2:0 QSV surfaces.
+fn qsv_surface_from_probe(metadata: &str) -> Option<&'static str> {
+    let field = |key| {
+        metadata.lines().find_map(|line| {
+            let (name, value) = line.trim().split_once('=')?;
+            (name == key).then_some(value)
+        })
+    };
+    match (field("codec_name"), field("pix_fmt")) {
+        (Some("h264" | "hevc"), Some("yuv420p")) => Some("nv12"),
+        (Some("hevc"), Some("yuv420p10le")) => Some("p010le"),
+        _ => None,
+    }
+}
+
+/// Do not force a hardware download on codecs or formats not covered by this
+/// experiment. They retain the existing QSV negotiation behavior.
+pub(super) fn qsv_surface(path: &Path) -> io::Result<Option<&'static str>> {
+    let output = crate::media_process::capture(
+        Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-select_streams",
+                "V:0",
+                "-show_entries",
+                "stream=codec_name,pix_fmt",
+                "-of",
+                "default=nw=1",
+            ])
+            .arg(path),
+        4096,
+    )?;
+    if !output.status.success() {
+        return Err(io::Error::other("could not probe QSV input pixel format"));
+    }
+    Ok(qsv_surface_from_probe(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
 }
 
 pub(super) struct DecodeContext<'a, 'b> {
@@ -208,6 +387,8 @@ pub struct PartialDecode {
     pub reason: String,
 }
 
+pub(super) const MIN_RECOVERY_SAMPLES: usize = 8;
+
 pub(super) fn validate_samples(
     times: &mut Vec<f64>,
     bytes: u64,
@@ -258,7 +439,7 @@ pub(super) fn validate_samples(
         (Some(a), Some(b)) => format!("{a}; {b}"),
         (Some(a), None) | (None, Some(a)) => a,
     };
-    if !recover || prefix < 8 {
+    if !recover || prefix < MIN_RECOVERY_SAMPLES {
         return Err(io::Error::other(format!(
             "{reason}; {prefix}/{count} monotonic timestamp slots paired with RGB grids"
         )));
@@ -292,6 +473,52 @@ mod tests {
             "No decoder surfaces left.mp4",
         ] {
             assert!(!read(other).surface_exhausted);
+        }
+    }
+
+    #[test]
+    fn qsv_selects_before_download_and_restores_planar_layout() {
+        for scale_first in [false, true] {
+            let options = DecodeOptions {
+                hardware: HardwareAcceleration::Qsv,
+                scale_first,
+                ..Default::default()
+            };
+            for preserve in [false, true] {
+                for (surface, planar) in [("nv12", "yuv420p"), ("p010le", "yuv420p10le")] {
+                    let filter = options.qsv_filter(8, preserve, surface);
+                    let transfer = format!(",hwdownload,format={surface},format={planar},");
+                    assert!(filter.contains(&transfer));
+                    assert!(filter.find("select=").unwrap() < filter.find("hwdownload").unwrap());
+                    assert!(filter.find("hwdownload").unwrap() < filter.find("scale=").unwrap());
+                    assert_eq!(filter.contains("setpts=PTS-STARTPTS"), !preserve);
+                    assert!(filter.ends_with(",showinfo=checksum=0"));
+                    assert_eq!(filter.replace(&transfer, ","), options.filter(8, preserve));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn qsv_surface_selection_is_codec_and_depth_specific() {
+        for codec in ["h264", "hevc"] {
+            assert_eq!(
+                qsv_surface_from_probe(&format!("codec_name={codec}\r\npix_fmt=yuv420p\r\n")),
+                Some("nv12")
+            );
+        }
+        assert_eq!(
+            qsv_surface_from_probe("codec_name=hevc\npix_fmt=yuv420p10le\n"),
+            Some("p010le")
+        );
+        for metadata in [
+            "codec_name=ffv1\npix_fmt=yuv420p",
+            "codec_name=h264\npix_fmt=yuv420p10le",
+            "codec_name=hevc\npix_fmt=yuv444p",
+            "codec_name=h264",
+            "",
+        ] {
+            assert_eq!(qsv_surface_from_probe(metadata), None);
         }
     }
 
@@ -330,6 +557,39 @@ mod tests {
                 .filter(8, false)
                 .contains("scale_cuda")
         );
+    }
+
+    #[test]
+    fn cuda_selected_profile_filters_before_scale_and_has_separate_cache() {
+        let options = |hardware| DecodeOptions {
+            hardware,
+            ..Default::default()
+        };
+        let selected = options(HardwareAcceleration::CudaThumbnailSelected);
+        let mut command = Command::new("ffmpeg");
+        selected.configure(&mut command);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
+        );
+        for preserve in [false, true] {
+            let filter = selected.filter(8, preserve);
+            assert!(filter.find("select=").unwrap() < filter.find("scale_cuda=").unwrap());
+            assert!(filter.find("scale_cuda=").unwrap() < filter.find("hwdownload").unwrap());
+            assert!(filter.ends_with(",format=rgb24,showinfo=checksum=0"));
+            assert!(filter.contains("floor(t*8)"));
+            assert_eq!(filter.contains("setpts=PTS-STARTPTS"), !preserve);
+        }
+        let signature = |options: DecodeOptions| {
+            let mut hash = blake3::Hasher::new();
+            options.signature(&mut hash);
+            hash.finalize()
+        };
+        assert_ne!(
+            signature(selected),
+            signature(options(HardwareAcceleration::CudaThumbnail))
+        );
+        assert_ne!(signature(selected), signature(DecodeOptions::default()));
     }
 
     #[test]
@@ -417,6 +677,155 @@ mod tests {
         let mut stream = collect_timestamps(&backwards[..], true, |_, _| {}).unwrap();
         assert_eq!(stream.times, vec![0.0, 0.25, -1.0]);
         assert!(validate_samples(&mut stream.times, 3 * GRID_BYTES as u64, None, true).is_err());
+    }
+
+    #[test]
+    fn decoder_thread_settings_are_bounded_and_isolate_cache_keys() {
+        let options = |decoder_threads| DecodeOptions {
+            decoder_threads,
+            ..Default::default()
+        };
+        let key = |options: DecodeOptions| {
+            let mut hash = blake3::Hasher::new();
+            options.signature(&mut hash);
+            hash.finalize()
+        };
+        assert_eq!(options(0).effective_decoder_threads(), 1);
+        assert_eq!(options(255).effective_decoder_threads(), 8);
+        assert_eq!(key(options(0)), key(DecodeOptions::default()));
+        assert_ne!(key(options(2)), key(options(1)));
+        assert_ne!(key(options(4)), key(options(2)));
+        assert_eq!(key(options(255)), key(options(8)));
+    }
+
+    #[test]
+    fn checkpoint_profile_requires_strict_isolated_software_decoding() {
+        let options = DecodeOptions {
+            checkpoint_seconds: Some(60),
+            ..Default::default()
+        };
+        assert!(options.validate_checkpoint(true, true, false).is_ok());
+        let batched = DecodeOptions {
+            checkpoint_batch_windows: Some(4),
+            ..options
+        };
+        assert!(batched.validate_checkpoint(true, true, false).is_ok());
+        assert!(
+            DecodeOptions {
+                checkpoint_seconds: None,
+                ..batched
+            }
+            .validate_checkpoint(true, true, false)
+            .is_err()
+        );
+        assert!(
+            DecodeOptions {
+                checkpoint_batch_windows: Some(9),
+                ..options
+            }
+            .validate_checkpoint(true, true, false)
+            .is_err()
+        );
+        assert!(options.validate_checkpoint(false, true, false).is_err());
+        assert!(options.validate_checkpoint(true, false, false).is_err());
+        assert!(options.validate_checkpoint(true, true, true).is_err());
+        for invalid in [
+            DecodeOptions {
+                hardware: HardwareAcceleration::Cuda,
+                ..options
+            },
+            DecodeOptions {
+                recover_partial: true,
+                ..options
+            },
+            DecodeOptions {
+                checkpoint_seconds: Some(1),
+                ..options
+            },
+            DecodeOptions {
+                stream_grids: true,
+                ..options
+            },
+        ] {
+            assert!(invalid.validate_checkpoint(true, true, false).is_err());
+        }
+        let key = |options: DecodeOptions| {
+            let mut hash = blake3::Hasher::new();
+            options.signature(&mut hash);
+            hash.finalize()
+        };
+        let automatic = DecodeOptions {
+            checkpoint_auto_min_seconds: Some(120),
+            ..batched
+        };
+        assert!(automatic.validate_checkpoint(true, true, false).is_ok());
+        assert!(
+            DecodeOptions {
+                checkpoint_seconds: None,
+                ..automatic
+            }
+            .validate_checkpoint(true, true, false)
+            .is_err()
+        );
+        let continuous = DecodeOptions {
+            checkpoint_continuous: true,
+            ..automatic
+        };
+        assert!(continuous.validate_checkpoint(true, true, false).is_ok());
+        assert!(
+            DecodeOptions {
+                checkpoint_seconds: None,
+                ..continuous
+            }
+            .validate_checkpoint(true, true, false)
+            .is_err()
+        );
+        assert_ne!(key(continuous), key(options));
+        assert_eq!(
+            key(continuous.without_checkpoints()),
+            key(DecodeOptions::default())
+        );
+        assert_eq!(key(automatic), key(options));
+        assert_eq!(
+            key(automatic.without_checkpoints()),
+            key(DecodeOptions::default())
+        );
+        assert_eq!(key(options), key(batched));
+        for decoder_threads in [2, 4, 8] {
+            let threaded = DecodeOptions {
+                decoder_threads,
+                ..options
+            };
+            assert!(threaded.validate_checkpoint(true, true, false).is_ok());
+            assert_ne!(key(threaded), key(options));
+        }
+        assert_ne!(key(options), key(DecodeOptions::default()));
+        assert_ne!(
+            key(options),
+            key(DecodeOptions {
+                checkpoint_seconds: Some(30),
+                ..options
+            })
+        );
+    }
+
+    #[test]
+    fn decode_worker_limit_is_bounded_and_does_not_change_fingerprint_identity() {
+        let options = |decode_jobs| DecodeOptions {
+            decode_jobs,
+            ..Default::default()
+        };
+        let key = |options: DecodeOptions| {
+            let mut hash = blake3::Hasher::new();
+            options.signature(&mut hash);
+            hash.finalize()
+        };
+        assert_eq!(options(None).effective_decode_jobs(20), 20);
+        assert_eq!(options(Some(2)).effective_decode_jobs(20), 2);
+        assert_eq!(options(Some(16)).effective_decode_jobs(4), 16);
+        assert_eq!(options(Some(0)).effective_decode_jobs(4), 1);
+        assert_eq!(options(Some(255)).effective_decode_jobs(4), 32);
+        assert_eq!(key(options(None)), key(options(Some(4))));
     }
 
     #[test]

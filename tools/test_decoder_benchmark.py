@@ -21,8 +21,11 @@ class DecoderBenchmark(unittest.TestCase):
 
     def fake(self, exe, files, directory, profile, jobs, phase):
         metrics = dict(discovered_files=2, decoder_processes=0, decoded_samples=0, matching=[])
+        hardware, scale_first, threads = benchmark.profile_settings(profile)
         row = dict(profile=profile, jobs=jobs, phase=phase, analyzed=2, issues=0,
-                   exit_code=0, partial_videos=0, metrics=metrics)
+                   exit_code=0, partial_videos=0, metrics=metrics, requested_profile=hardware,
+                   requested_scale_first=scale_first, requested_decoder_threads=threads,
+                   wall_seconds=4, decode_seconds=3)
         report = dict(visual_evidence_only=True, schema_version=1, uncopy_version="fixture",
                       metrics=metrics, matches=[], issues=[], videos=[], timeline_recovered=[],
                       partial_videos=[], sampling_hz=8, suppressed_lookups=0, suppressed_rate_groups=0)
@@ -87,6 +90,88 @@ class DecoderBenchmark(unittest.TestCase):
         self.assertFalse(benchmark.check_run(row, report, self.files))
         self.assertIn("unexpected decoder profile or fallback", row["problems"])
 
+    def test_scale_first_profile_requires_explicit_report_metadata(self):
+        row, report = self.fake(None, None, None, "software-scale-first", 2, "cold")
+        self.assertTrue(benchmark.check_run(row, report, self.files))
+        row["requested_scale_first"] = False
+        self.assertFalse(benchmark.check_run(row, report, self.files))
+
+    def test_reference_uses_independent_caches_and_exact_evidence(self):
+        reference = self.root / "reference.exe"
+        reference.write_bytes(b"reference")
+        args = ["--uncopy", __file__, "--reference", str(reference),
+                "--output-dir", str(self.root), "--profiles", "software",
+                "--warm", *map(str, self.files)]
+        directories = set()
+
+        def run(exe, files, directory, profile, jobs, phase):
+            directories.add(directory)
+            row, report = self.fake(exe, files, directory, profile, jobs, phase)
+            if exe == reference:
+                row["wall_seconds"] = 8
+                row["decode_seconds"] = 6
+            return row, report
+
+        with patch.object(benchmark, "run", run):
+            self.assertEqual(benchmark.main(args), 0)
+        rows = self.rows()
+        self.assertEqual(len(directories), 2)
+        self.assertEqual([r["build_role"] for r in rows],
+                         ["reference", "reference", "candidate", "candidate"])
+        self.assertTrue(rows[2]["reference_comparison"]["evidence_equal"])
+        self.assertEqual(rows[2]["reference_wall_speedup"], 2)
+        self.assertEqual(rows[2]["reference_decode_speedup"], 2)
+        self.assertTrue(rows[3]["reference_comparison"]["evidence_equal"])
+
+    def test_threaded_candidate_compares_to_reference_single_thread(self):
+        reference = self.root / "reference.exe"
+        reference.touch()
+        args = ["--uncopy", __file__, "--reference", str(reference),
+                "--output-dir", str(self.root), "--profiles", "software-threads4",
+                "--warm", *map(str, self.files)]
+        with patch.object(benchmark, "run", self.fake):
+            self.assertEqual(benchmark.main(args), 0)
+        rows = self.rows()
+        self.assertEqual([r["profile"] for r in rows],
+                         ["software", "software", "software-threads4", "software-threads4"])
+        self.assertTrue(all(r["comparison_profile"] == "software-threads4" for r in rows))
+        self.assertTrue(rows[2]["reference_comparison"]["evidence_equal"])
+        row, report = self.fake(None, None, None, "software-threads4", 2, "cold")
+        row["requested_decoder_threads"] = 1
+        self.assertFalse(benchmark.check_run(row, report, self.files))
+
+    def test_selected_cuda_candidate_compares_to_reference_thumbnail(self):
+        reference = self.root / "reference.exe"
+        reference.touch()
+        args = ["--uncopy", __file__, "--reference", str(reference),
+                "--output-dir", str(self.root), "--profiles", "cuda-thumbnail-selected",
+                "--", *map(str, self.files)]
+        with patch.object(benchmark, "run", self.fake):
+            self.assertEqual(benchmark.main(args), 0)
+        rows = self.rows()
+        self.assertEqual([r["profile"] for r in rows],
+                         ["cuda-thumbnail", "cuda-thumbnail-selected"])
+        self.assertTrue(rows[1]["reference_comparison"]["evidence_equal"])
+
+    def test_reference_evidence_drift_is_not_a_validated_speedup(self):
+        reference = self.root / "reference.exe"
+        reference.touch()
+        args = ["--uncopy", __file__, "--reference", str(reference),
+                "--output-dir", str(self.root), "--profiles", "software",
+                "--", *map(str, self.files)]
+
+        def run(exe, files, directory, profile, jobs, phase):
+            row, report = self.fake(exe, files, directory, profile, jobs, phase)
+            if exe == reference:
+                report["matches"].append({"left": "a", "right": "b"})
+            return row, report
+
+        with patch.object(benchmark, "run", run):
+            self.assertEqual(benchmark.main(args), 1)
+        row = self.rows()[1]
+        self.assertFalse(row["reference_comparison"]["evidence_equal"])
+        self.assertNotIn("reference_wall_speedup", row)
+
     def test_mutated_subset_stops_the_comparison(self):
         def changed(*args):
             result = self.fake(*args)
@@ -94,3 +179,73 @@ class DecoderBenchmark(unittest.TestCase):
             return result
         with patch.object(benchmark, "run", changed), self.assertRaises(SystemExit):
             benchmark.main(self.args)
+
+    def test_streaming_repetitions_require_usable_pairs_and_isolated_caches(self):
+        reference = self.root / "beta2"
+        reference.touch()
+        dirs = set()
+
+        def run(exe, files, directory, profile, jobs, phase):
+            dirs.add(directory)
+            row, report = self.fake(exe, files, directory, profile, jobs, phase)
+            row["requested_stream_grids"] = exe != reference
+            row["grid_spool_bytes"] = 0 if phase == "warm" or exe != reference else 100
+            row["wall_seconds"] = 4 if exe == reference else 2
+            return row, report
+
+        args = ["--uncopy", __file__, "--reference", str(reference),
+                "--output-dir", str(self.root), "--profiles", "software-stream-threads4",
+                "--repeat", "2", "--warm", "--", *map(str, self.files)]
+        with patch.object(benchmark, "run", run):
+            self.assertEqual(benchmark.main(args), 0)
+        rows = self.rows()
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(len(dirs), 4)
+        self.assertEqual([r["trial"] for r in rows], [1]*4 + [2]*4)
+        self.assertEqual(rows[0]["profile"], "software")
+        cold, warm = benchmark.aggregates(rows, 2)
+        self.assertEqual(cold["wall_speedup"], 2)
+        self.assertNotIn("decode_speedup", warm)
+        self.assertEqual(cold["candidate"]["grid_spool_bytes"]["median"], 0)
+        self.assertNotIn("wall_speedup", benchmark.aggregates(rows[:4], 2)[0])
+        rows[6]["problems"].append("different evidence")
+        self.assertNotIn("wall_speedup", benchmark.aggregates(rows, 2)[0])
+
+    def test_generated_inputs_exclude_private_files(self):
+        with self.assertRaises(SystemExit):
+            benchmark.main(["--generated", *self.args])
+
+    def test_localization_separates_repetitions_from_the_planted_offsets(self):
+        def match(a, b, delta):
+            return dict(left=a, right=b, aligned_positions=[[0, delta], [4, delta + 4]])
+        result = benchmark.localization(dict(matches=[
+            match("turn.mp4", "source.mp4", 11.4), match("source.mp4", "padded.mkv", 0),
+            match("turn.mp4", "padded.mkv", 3), match("source.mp4", "turn.mp4", 3),
+            match("bars.mp4", "source.mp4", 0)]))
+        self.assertEqual(result["missed"], [])
+        self.assertEqual(result["off_target_records"], 2)
+        self.assertEqual(result["static_negative_records"], 1)
+
+    def test_optional_resources_are_checkpointed_without_changing_evidence_gate(self):
+        def run(*args, resources=False):
+            self.assertTrue(resources)
+            row, report = self.fake(*args)
+            row["resources"] = {"host": {"status": "psutil_unavailable"}}
+            return row, report
+
+        with patch.object(benchmark, "run", run):
+            self.assertEqual(benchmark.main(["--resources", *self.args]), 0)
+        self.assertTrue(all(r["resources"]["host"]["status"] == "psutil_unavailable"
+                            for r in self.rows()))
+
+    def test_counterbalanced_matrix_preserves_initial_software_reference(self):
+        args = ["--uncopy", __file__, "--output-dir", str(self.root),
+                "--profiles", "cuda", "software", "--jobs", "1", "2",
+                "--repeat", "3", "--counterbalance", "--", *map(str, self.files)]
+        with patch.object(benchmark, "run", self.fake):
+            self.assertEqual(benchmark.main(args), 0)
+        rows = self.rows()
+        order = [(r["profile"], r["jobs"]) for r in rows]
+        forward = [("software", 1), ("software", 2), ("cuda", 1), ("cuda", 2)]
+        self.assertEqual(order, forward + list(reversed(forward)) + forward)
+        self.assertTrue(all(r["software_comparison"]["evidence_equal"] for r in rows))

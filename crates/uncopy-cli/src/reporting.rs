@@ -278,6 +278,12 @@ pub(super) fn validate_report_paths(report: &ExcerptReport) -> io::Result<()> {
         .chain(report.software_fallbacks.iter().map(|p| p.as_path()))
         .chain(
             report
+                .cache
+                .iter()
+                .flat_map(|cache| cache.checkpoint_sequential.keys().map(|p| p.as_path())),
+        )
+        .chain(
+            report
                 .matches
                 .iter()
                 .flat_map(|m| [m.left.as_path(), m.right.as_path()]),
@@ -410,9 +416,11 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
     )?;
     write!(
         out,
-        "\"decoder\":{{\"hardware_requested\":{},\"scale_first\":{},\"software_fallbacks\":[",
+        "\"decoder\":{{\"hardware_requested\":{},\"scale_first\":{},\"decoder_threads\":{},\"stream_grids\":{},\"software_fallbacks\":[",
         quoted(report.metrics.decoder.hardware.profile()),
-        report.metrics.decoder.scale_first
+        report.metrics.decoder.scale_first,
+        report.metrics.decoder.effective_decoder_threads(),
+        report.metrics.decoder.stream_grids
     )?;
     for (i, path) in report.software_fallbacks.iter().enumerate() {
         if i > 0 {
@@ -424,7 +432,53 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
             json_path(path)
         )?;
     }
-    write!(out, "]}},\"videos\":[")?;
+    write!(out, "]")?;
+    if let Some(seconds) = report.metrics.decoder.checkpoint_seconds {
+        write!(
+            out,
+            ",\"checkpoint_seconds\":{seconds},\"checkpoint_batch_windows\":{}",
+            report.metrics.decoder.checkpoint_batch_windows.unwrap_or(1)
+        )?;
+    }
+    if report.metrics.decoder.checkpoint_continuous {
+        write!(out, ",\"checkpoint_continuous\":true")?;
+    }
+    if let Some(minimum) = report.metrics.decoder.checkpoint_auto_min_seconds {
+        write!(out, ",\"checkpoint_auto_min_seconds\":{minimum}")?;
+        write!(out, ",\"checkpoint_sequential\":[")?;
+        if let Some(cache) = &report.cache {
+            for (i, (path, reason)) in cache.checkpoint_sequential.iter().enumerate() {
+                if i > 0 {
+                    write!(out, ",")?;
+                }
+                write!(
+                    out,
+                    "{{\"path\":{},\"reason\":{}}}",
+                    json_path(path),
+                    quoted(reason)
+                )?;
+            }
+        }
+        write!(out, "]")?;
+    }
+    write!(out, "}},")?;
+    if let Some(cache) = &report.cache
+        && report.metrics.decoder.checkpoint_seconds.is_some()
+    {
+        write!(
+            out,
+            "\"checkpoint\":{{\"hits\":{},\"decodes\":{},\"writes\":{},\"bytes_written\":{},\"unpacked_bytes\":{},\"verification_batches\":{},\"source_hashes\":{},\"source_bytes_hashed\":{}}},",
+            cache.segment_hits,
+            cache.segment_decodes,
+            cache.segment_writes,
+            cache.segment_bytes,
+            cache.segment_unpacked_bytes,
+            cache.segment_verification_batches,
+            cache.source_hashes,
+            cache.source_bytes_hashed
+        )?;
+    }
+    write!(out, "\"videos\":[")?;
     for (i, (path, duration)) in report.video_durations.iter().enumerate() {
         if i > 0 {
             write!(out, ",")?;
@@ -684,15 +738,20 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
     }
     writeln!(
         out,
-        "],\"metrics\":{{\"jobs\":{},\"discovered_files\":{},\"fingerprint_samples\":{},\"fingerprint_bytes\":{},\"elapsed_seconds\":{},\"decoder_processes\":{},\"decoded_samples\":{},\"decoded_video_seconds\":{},\"stages\":[",
+        "],\"metrics\":{{\"jobs\":{},\"decode_jobs\":{},\"discovered_files\":{},\"fingerprint_samples\":{},\"fingerprint_bytes\":{},\"elapsed_seconds\":{},\"decoder_processes\":{},\"decoded_samples\":{},\"decoded_video_seconds\":{},\"source_video_seconds\":{},\"decoder_worker_seconds\":{},\"fingerprint_worker_seconds\":{},\"grid_spool_bytes\":{},\"stages\":[",
         report.metrics.jobs,
+        report.metrics.decode_jobs,
         report.metrics.discovered_files,
         report.metrics.fingerprint_samples,
         report.metrics.fingerprint_bytes,
         number(report.metrics.elapsed.as_secs_f64()),
         report.metrics.decoder_processes,
         report.metrics.decoded_samples,
-        number(report.metrics.decoded_video_seconds)
+        number(report.metrics.decoded_video_seconds),
+        number(report.metrics.source_video_seconds),
+        number(report.metrics.decoder_worker_time.as_secs_f64()),
+        number(report.metrics.fingerprint_worker_time.as_secs_f64()),
+        report.metrics.grid_spool_bytes
     )?;
     for (i, stage) in report.metrics.stages.iter().enumerate() {
         if i > 0 {

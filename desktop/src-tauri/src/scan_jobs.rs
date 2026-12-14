@@ -337,6 +337,7 @@ impl JobStore {
             report,
             cache,
             options: job.options,
+            tuning: Default::default(),
         })
     }
 

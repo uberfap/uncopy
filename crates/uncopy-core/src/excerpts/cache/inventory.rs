@@ -135,6 +135,7 @@ mod tests {
         let store = Store {
             dir: dir.path().join("cache"),
             decoder: blake3::hash(b"decoder A"),
+            sequential_decoder: blake3::hash(b"decoder A"),
         };
         let identity = content_identity(&path).unwrap();
         save(&store, &path, identity, 3.5).unwrap();
@@ -145,6 +146,7 @@ mod tests {
         let other = Store {
             dir: store.dir.clone(),
             decoder: blake3::hash(b"decoder B"),
+            sequential_decoder: blake3::hash(b"decoder B"),
         };
         assert!(load(&other, &path).unwrap().is_none());
 
@@ -170,6 +172,7 @@ mod tests {
         let store = Store {
             dir: PathBuf::new(),
             decoder: blake3::hash(b"decoder"),
+            sequential_decoder: blake3::hash(b"decoder"),
         };
         let a = Path::new(OsStr::from_bytes(b"video-\xff.mp4"));
         let b = Path::new(OsStr::from_bytes(b"video-\xfe.mp4"));

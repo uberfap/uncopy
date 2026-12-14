@@ -1,6 +1,7 @@
 //! Conservative, clip-wide black-border evidence on a normalized RGB grid.
 
 pub(crate) const GRID: usize = 64;
+pub(crate) const MIN_BORDER_FRAMES: usize = 8;
 pub(crate) const GRID_BYTES: usize = GRID * GRID * 3;
 pub(crate) const THUMB_SIDE: usize = 16;
 pub(crate) type GridFrame = [u8; GRID_BYTES];
@@ -74,8 +75,24 @@ impl BorderDetector {
         }
     }
 
+    /// Each axis needs at least two completely black cells on BOTH ends.
+    /// A single occupied cell in either outside strip excludes that axis.
+    pub(crate) fn rules_out_borders(&self) -> bool {
+        let horizontal = self.occupied[..2 * GRID].contains(&true)
+            || self.occupied[GRID * (GRID - 2)..].contains(&true);
+        let vertical = self
+            .occupied
+            .as_chunks::<GRID>()
+            .0
+            .iter()
+            .any(|row| row[..2].contains(&true) || row[GRID - 2..].contains(&true));
+        horizontal && vertical
+    }
+
     pub(crate) fn region(&self) -> Option<VisualRegion> {
-        if self.informative_frames < 8 || self.informative_frames < self.frames.div_ceil(2) {
+        if self.informative_frames < MIN_BORDER_FRAMES
+            || self.informative_frames < self.frames.div_ceil(2)
+        {
             return None;
         }
         let rows = |y: usize| (0..GRID).all(|x| !self.occupied[y * GRID + x]);

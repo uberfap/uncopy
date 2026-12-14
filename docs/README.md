@@ -272,9 +272,12 @@ checks; a corrupt entry is rebuilt. Writes use same-directory temporary
 files and atomic replacement. Cache warnings do not prevent a normal
 scan when decoding is possible.
 
-Strict validation (the default) reads every source byte to hash it and
-probes its duration; a warm hit avoids FFmpeg frame decoding, not all
-source I/O. Both strict and fast scans populate a separate, checksummed,
+Strict validation (the default) hashes every source byte. Since beta.3,
+when this hash and the metadata match the decoder-specific inventory,
+a warm fingerprint hit skips both the duration probe and the inventory
+rewrite. The scan still records the verified source hash. A fingerprint
+miss requires a fresh duration probe before decoding. Both strict and
+fast scans populate a separate, checksummed,
 versioned per-path inventory with the source hash and duration. A fast
 scan can reuse that record without opening the source or invoking
 ffprobe for that file:
@@ -313,6 +316,35 @@ The `*_cached_with_validation` variants accept `CacheValidation::Strict`
 or `CacheValidation::Fast`. Cache statistics include inventory hits,
 source hash attempts, bytes hashed, duration probes and inventory writes.
 The decoder version commands still run once per cached scan.
+
+### Beta.3 development decoder options
+
+See [measurements and rejected shortcuts](decoder-experiments.md) for the controlled results.
+
+`find-excerpts`, `compare-timelines` and `analyze-pair --visual` accept
+`--decoder-threads 1..8`, `--decode-jobs 1..32` and `--stream-grids`.
+Each decode worker has its own
+input decoder. Filters and raw output keep one thread each. The defaults
+are one input thread and file-backed output. Each non-default thread count
+and the experimental transport have separate cache keys. To roll back, omit
+the flags. No existing fingerprints need conversion. Rust users with
+exhaustive `DecodeOptions` literals should add `decoder_threads: 1`,
+`stream_grids: false`, `decode_jobs: None` and `checkpoint_seconds: None`,
+`checkpoint_batch_windows: None`, `checkpoint_auto_min_seconds: None`, `checkpoint_continuous: false` or use `..DecodeOptions::default()`.
+
+Streaming reads 64×64 RGB grids while another reader collects timestamps.
+With no possible stable border after at most eight frames, it keeps only
+16×16 fingerprints. Otherwise the raw prefix and subsequent frames go to
+temporary storage so border detection can use exactly the recovered sample
+range. Crop search always uses its replay file. No filters or time buckets
+change. The decoder still reconstructs inter-frame dependencies.
+
+Visual JSON v1 adds `decoder.stream_grids` (requested) and
+`metrics.grid_spool_bytes` (logical bytes written by completed attempts,
+including retries, excluding cache files). A warm hit writes zero. This
+counter does not measure physical disk I/O. Fingerprint worker time may
+overlap decoder time even on one worker. Compare stage and total wall time.
+
 
 ## Inspect sampled video quality (experimental)
 
@@ -411,7 +443,12 @@ Source inspection (hashing and probing) and fingerprint loading/decoding
 use bounded independent-file workers. The CLI defaults to up to four
 logical CPUs; `--jobs 1` is the sequential reference and values from 1
 through 32 are accepted. Each FFmpeg decoder, filter and raw-video encoder
-uses one thread where supported, to limit oversubscription. Byte-identical
+uses one thread by default where supported, to limit oversubscription.
+The experimental `--decoder-threads 1..8` option changes only the input codec
+thread count, with a separate cache identity for non-reference values. Total
+potential decoder threads are decode workers times decoder threads; hardware decoders
+may ignore this request. Filters and raw output remain single-threaded.
+Byte-identical
 files are kept in the same worker group for cache reuse. The original parallel-decoding increment retained sequential retrieval;
 the later parallel-matching increment described below supersedes it. SSDs may benefit from more workers; HDDs or network drives may
 benefit from fewer. More workers increase concurrent decoder and temporary
@@ -460,6 +497,70 @@ execution does not prove GPU decoding. Hardware and scale-first profiles
 have separate cache keys; use a consistent local device/driver setup
 and a separate experimental cache when comparing results. Hardware
 execution is not validated on CI GPU hardware.
+
+The CLI-only experimental `--hwaccel cuda-thumbnail-selected` moves the
+same timestamp selection before GPU scaling and download, rather than
+scaling every decoded frame. It keeps its own cache namespace. CUDA must
+still decode inter-frame dependencies; the experiment only targets downstream
+filter and transfer work. Hardware frame negotiation, orientation, evidence
+parity and throughput require testing on the target FFmpeg/CUDA build.
+Unsupported graphs are errors, not an automatic fallback. The prior
+`cuda-thumbnail` profile and all reference defaults are unchanged.
+
+For beta.3, compare an exact candidate executable against a retained published
+executable on a small, explicitly selected media subset:
+
+```sh
+python tools/decoder_benchmark.py --uncopy ./candidate/uncopy --reference ./beta2/uncopy --output-dir ./bench --profiles software software-threads2 software-threads4 cuda cuda-thumbnail cuda-thumbnail-selected --jobs 2 4 --warm -- ./a.mp4 ./b.mp4
+```
+
+For a self-contained smoke test on Windows with Python, FFmpeg (including
+libx264), ffprobe and a beta.3 development build, run this from the checkout.
+
+```powershell
+python tools/decoder_benchmark.py --uncopy .\target\release\uncopy.exe --generated --output-dir .\bench --profiles software software-stream software-threads4 software-stream-threads4 cuda cuda-thumbnail cuda-thumbnail-selected qsv d3d11va --jobs 2 --warm --repeat 3
+```
+
+The four silent inputs exercise 720p H.264, a turned and resized 5.25 s
+excerpt, VFR MPEG-4 with borders and static bars. The moving pattern repeats.
+`localization` counts planted offsets within 250 ms median residual over at
+least three seconds, wrong-offset or disjoint records, and matches against
+the static control. It does not evaluate natural-video accuracy. Unsupported
+devices and evidence differences fail the comparison without losing earlier
+rows. A backend request alone does not establish hardware utilization.
+
+Each build/profile/worker/trial combination owns a fresh fingerprint cache.
+`--repeat` accepts 1–20 trials. Aggregates include the median and range,
+with ratios of total elapsed times only for complete passing paired groups.
+The published reference runs first in each pair. A reference is optional.
+Streaming candidates use the file-backed transport as their reference.
+
+Warm passes require zero decodes. The summary records executable and input
+hashes, FFmpeg version, stage wall times, cumulative overlapping decoder and
+fingerprint worker times when available, and exact evidence differences.
+Only matching evidence receives reference speed ratios. Threaded candidates
+are compared against the reference binary's one-thread base decoder;
+selected CUDA thumbnails use the old CUDA thumbnail profile as reference.
+OS file-cache warmth,
+GPU identity and driver utilization are not controlled by this harness; record
+those separately. Reports, logs and input hashes are local/private artifacts.
+
+### Inspecting unexpected duration labels
+
+The desktop uses total minutes and centiseconds (e.g. 29:59.50); the raw
+visual report stores seconds. To compare a report with fresh local metadata
+without rerunning a library scan:
+
+```sh
+python tools/audit_durations.py report.json --limit 10
+python tools/audit_durations.py report.json --rank 1 --media ./chosen.mp4
+```
+
+Select the corresponding file manually using the first command's ranking.
+The audit never opens report paths automatically, supports gzip archives,
+does not change reports or media, and prints container/stream metadata plus
+the duration difference. The pairing is not a content-identity check.
+Keep output containing private paths local or redact it before sharing.
 
 ### Parallel matching
 
@@ -1079,3 +1180,18 @@ missing matches are inconclusive. The search assumes
 constant normal speed, fixed placement and matching orientation. It does
 not fit continuous scale, perspective, moving windows or joint rotation
 and inset edits.
+
+### Independent visual decode concurrency
+
+`--decode-jobs` sets the visual fingerprint queue ceiling independently of
+`--jobs` (inspection and matching). Omitting it retains the existing shared
+limit. For example, `uncopy find-excerpts --jobs 20 --decode-jobs 4 --hwaccel cuda ./Videos`
+requests four concurrent decode groups and up to twenty general workers.
+This does not guarantee GPU utilization or throughput, and it does not change
+sampling, fingerprint cache keys, matching order, or retry policies. The visual
+report records `metrics.decode_jobs`; pair execution records `decode_workers`.
+
+The separate experimental CLI `--checkpoint-seconds 5..120` profile
+requires strict persistent caching and narrowly supported software inputs.
+See [reconstructible raw-grid checkpoints](decoder-experiments.md#reconstructible-raw-grid-checkpoints-76)
+for eligibility, storage costs, failure behavior and the limitations of seek parity.

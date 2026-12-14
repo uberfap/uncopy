@@ -195,6 +195,21 @@ struct ExecutionArgs {
     /// Concurrent file workers (default: up to four logical CPUs).
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..=32))]
     jobs: Option<u16>,
+    /// Independent visual decode workers (default: same as --jobs).
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=32))]
+    decode_jobs: Option<u8>,
+    /// Experimental resumable software windows, strict cache and supported CFR media only.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(5..=120))]
+    checkpoint_seconds: Option<u32>,
+    /// Verify multiple pending windows per full-source hash (default 1; bounded memory).
+    #[arg(long, requires = "checkpoint_seconds", value_parser = clap::value_parser!(u8).range(1..=8))]
+    checkpoint_batch_windows: Option<u8>,
+    /// Opt in to sequential decoding below this duration or for unsupported timelines.
+    #[arg(long, requires = "checkpoint_seconds", value_parser = clap::value_parser!(u32).range(1..=21600))]
+    checkpoint_auto_min_seconds: Option<u32>,
+    /// Experimental continuous checkpoint decoder session (software only).
+    #[arg(long, requires = "checkpoint_seconds")]
+    checkpoint_continuous: bool,
     /// Disable live progress on stderr; retain final performance statistics.
     #[arg(long)]
     no_progress: bool,
@@ -207,6 +222,12 @@ struct ExecutionArgs {
     /// Experimental combined scale and color conversion; separate cache identity.
     #[arg(long)]
     scale_first: bool,
+    /// Experimental input decoder threads per file worker (1..=8).
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=8))]
+    decoder_threads: u8,
+    /// Experimental streaming of full-frame grids (crop search still spools).
+    #[arg(long)]
+    stream_grids: bool,
     /// Experimental FFmpeg hardware acceleration request (not guaranteed).
     #[arg(long, value_enum, default_value = "software")]
     hwaccel: HardwareArg,
@@ -226,6 +247,8 @@ enum HardwareArg {
     CudaFallback,
     /// Experimental CUDA scaling and small-frame transfer.
     CudaThumbnail,
+    /// Experimental selection before GPU resizing and download.
+    CudaThumbnailSelected,
     Vaapi,
 }
 
@@ -239,12 +262,21 @@ impl From<HardwareArg> for HardwareAcceleration {
             HardwareArg::Cuda => Self::Cuda,
             HardwareArg::CudaFallback => Self::CudaFallback,
             HardwareArg::CudaThumbnail => Self::CudaThumbnail,
+            HardwareArg::CudaThumbnailSelected => Self::CudaThumbnailSelected,
             HardwareArg::Vaapi => Self::Vaapi,
         }
     }
 }
 
 impl ExecutionArgs {
+    fn validate_checkpoint(&self, cached: bool, fast: bool, crop: bool) -> bool {
+        if let Err(error) = self.decoder().validate_checkpoint(cached, !fast, crop) {
+            eprintln!("uncopy: {error}");
+            return false;
+        }
+        true
+    }
+
     fn start_log(&self) -> bool {
         if let Some(path) = &self.log_file
             && let Err(error) = logging::start(path)
@@ -263,6 +295,13 @@ impl ExecutionArgs {
             scale_first: self.scale_first,
             hardware: self.hwaccel.into(),
             recover_partial: self.recover_partial,
+            decoder_threads: self.decoder_threads,
+            stream_grids: self.stream_grids,
+            decode_jobs: self.decode_jobs,
+            checkpoint_seconds: self.checkpoint_seconds,
+            checkpoint_batch_windows: self.checkpoint_batch_windows,
+            checkpoint_auto_min_seconds: self.checkpoint_auto_min_seconds,
+            checkpoint_continuous: self.checkpoint_continuous,
         }
     }
 
@@ -279,7 +318,9 @@ impl ExecutionArgs {
                 progress: None,
             });
         }
-        progress::run(self.jobs(), self.progress_json, scan)
+        let jobs = self.jobs();
+        let decode_jobs = self.decoder().effective_decode_jobs(jobs);
+        progress::run(jobs, decode_jobs, self.progress_json, scan)
     }
 }
 
@@ -728,6 +769,9 @@ fn find_excerpts(
     output: OutputArgs,
     experiments: uncopy_core::VisualExperiments,
 ) -> ExitCode {
+    if !execution.validate_checkpoint(cache_dir.is_some(), fast_cache, options.crop_search) {
+        return ExitCode::FAILURE;
+    }
     if let Err(error) = reporting::preflight_outputs([
         output.json_report.as_deref(),
         output.detail_report.as_deref(),
@@ -1056,6 +1100,26 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
             cache.duration_probes,
             cache.inventory_writes
         );
+        if report.metrics.decoder.checkpoint_seconds.is_some() {
+            if report.metrics.decoder.checkpoint_auto_min_seconds.is_some() {
+                println!(
+                    "  Sequential checkpoint admissions: {} files",
+                    cache.checkpoint_sequential.len()
+                );
+            }
+            println!(
+                "  Checkpoint verification batches: {}",
+                cache.segment_verification_batches
+            );
+            println!(
+                "  Raw checkpoints: {} reused windows, {} decoded windows, {} writes, {} logical bytes committed ({} uncompressed)",
+                cache.segment_hits,
+                cache.segment_decodes,
+                cache.segment_writes,
+                cache.segment_bytes,
+                cache.segment_unpacked_bytes
+            );
+        }
         if cache.validation == CacheValidation::Fast {
             println!(
                 "  Fast cache trusts file metadata; use strict validation to verify source bytes."
@@ -1099,6 +1163,9 @@ fn compare_timelines(
     fast_cache: bool,
     execution: ExecutionArgs,
 ) -> ExitCode {
+    if !execution.validate_checkpoint(cache_dir.is_some(), fast_cache, options.crop_search) {
+        return ExitCode::FAILURE;
+    }
     if !execution.start_log() {
         return ExitCode::FAILURE;
     }
@@ -1242,6 +1309,7 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
         "Scan statistics: {} workers, {} discovered, {} successfully analyzed, {} interval matches",
         metrics.jobs, metrics.discovered_files, decoded, matches
     );
+    println!("  Decode worker limit: {}", metrics.decode_jobs);
     println!("  Decoder profile: {:?}", metrics.decoder);
     for stage in &metrics.stages {
         println!("  {}: {:.3}s", stage.stage, stage.elapsed.as_secs_f64());
@@ -1284,6 +1352,11 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
         metrics.decoded_video_seconds,
         metrics.decoder_processes,
         metrics.decoded_samples
+    );
+    println!(
+        "  Decode worker time: {:.3}s process, {:.3}s fingerprint construction (overlapping workers)",
+        metrics.decoder_worker_time.as_secs_f64(),
+        metrics.fingerprint_worker_time.as_secs_f64()
     );
     println!(
         "  Fingerprint buffers: {} samples, {:.2} MiB (estimated; excludes index, FFmpeg and other memory)",

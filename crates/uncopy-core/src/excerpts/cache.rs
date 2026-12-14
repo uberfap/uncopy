@@ -12,7 +12,7 @@ mod inventory;
 /// Source validation policy for persistent cached scans.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CacheValidation {
-    /// Hash all source bytes and probe duration on each scan.
+    /// Hash all source bytes. Reuse a duration only after verifying the full identity.
     #[default]
     Strict,
     /// Trust a matching path and filesystem metadata to reuse source identity.
@@ -23,7 +23,7 @@ pub enum CacheValidation {
 #[derive(Debug, Default)]
 pub struct FingerprintCacheStats {
     pub validation: CacheValidation,
-    /// Successful metadata-only identity and duration lookups.
+    /// Inventory durations reused under the selected validation policy.
     pub inventory_hits: usize,
     /// Source hash attempts, including the guard after a fresh decode.
     pub source_hashes: usize,
@@ -36,6 +36,17 @@ pub struct FingerprintCacheStats {
     pub decode_attempts: usize,
     pub writes: usize,
     pub bypassed: usize,
+    pub segment_hits: usize,
+    pub segment_decodes: usize,
+    pub segment_writes: usize,
+    /// Actual logical bytes of newly committed checkpoint records.
+    pub segment_bytes: u64,
+    /// Size those same records would occupy in the uncompressed v2 format.
+    pub segment_unpacked_bytes: u64,
+    /// Full-source validation batches that passed before checkpoint publication.
+    pub segment_verification_batches: usize,
+    /// Explicit sequential admission decisions, including warm cache hits.
+    pub checkpoint_sequential: BTreeMap<PathBuf, &'static str>,
     pub bypass_reason: Option<String>,
     /// Nonfatal cache read/write failures; matching can still succeed.
     pub warnings: Vec<ScanIssue>,
@@ -55,6 +66,16 @@ impl FingerprintCacheStats {
         self.decode_attempts += other.decode_attempts;
         self.writes += other.writes;
         self.bypassed += other.bypassed;
+        self.segment_hits += other.segment_hits;
+        self.segment_decodes += other.segment_decodes;
+        self.segment_writes += other.segment_writes;
+        self.segment_bytes = self.segment_bytes.saturating_add(other.segment_bytes);
+        self.segment_unpacked_bytes = self
+            .segment_unpacked_bytes
+            .saturating_add(other.segment_unpacked_bytes);
+        self.segment_verification_batches += other.segment_verification_batches;
+        self.checkpoint_sequential
+            .extend(other.checkpoint_sequential);
         self.warnings.extend(other.warnings);
     }
 }
@@ -62,6 +83,7 @@ impl FingerprintCacheStats {
 pub(super) struct Store {
     dir: PathBuf,
     decoder: blake3::Hash,
+    sequential_decoder: blake3::Hash,
 }
 
 impl Store {
@@ -70,6 +92,9 @@ impl Store {
         let mut signature = blake3::Hasher::new();
         signature.update(FINGERPRINT_VERSION);
         decoder.signature(&mut signature);
+        let mut sequential = blake3::Hasher::new();
+        sequential.update(FINGERPRINT_VERSION);
+        decoder.without_checkpoints().signature(&mut sequential);
         for program in ["ffmpeg", "ffprobe"] {
             // Cache setup must not hang before the decoder watchdog starts.
             let output =
@@ -79,10 +104,13 @@ impl Store {
             }
             signature.update(program.as_bytes());
             signature.update(&output.stdout);
+            sequential.update(program.as_bytes());
+            sequential.update(&output.stdout);
         }
         Ok(Self {
             dir: dir.to_path_buf(),
             decoder: signature.finalize(),
+            sequential_decoder: sequential.finalize(),
         })
     }
 
@@ -92,26 +120,38 @@ impl Store {
         path: &Path,
         stats: &mut FingerprintCacheStats,
     ) -> io::Result<(ContentIdentity, f64, bool)> {
-        if stats.validation == CacheValidation::Fast {
-            match inventory::load(self, path) {
-                Ok(Some((identity, duration))) => {
-                    stats.inventory_hits += 1;
-                    return Ok((identity, duration, true));
-                }
-                Ok(None) => {}
-                Err(error) => stats.warnings.push(ScanIssue {
-                    path: path.to_owned(),
-                    error,
-                }),
-            }
+        let inventory = inventory::load(self, path).unwrap_or_else(|error| {
+            stats.warnings.push(ScanIssue {
+                path: path.to_owned(),
+                error,
+            });
+            None
+        });
+        if stats.validation == CacheValidation::Fast
+            && let Some((identity, duration)) = inventory
+        {
+            stats.inventory_hits += 1;
+            return Ok((identity, duration, true));
         }
-        let (identity, duration) = inspect_source(path, stats)?;
-        Ok((identity, duration, false))
+        // Strict scans can avoid both a subprocess and a synchronous inventory
+        // rewrite, but must never promote a metadata-only hit to source evidence.
+        let identity = measured_identity(path, stats)?;
+        if let Some((stored, duration)) = inventory
+            && identity == stored
+        {
+            stats.inventory_hits += 1;
+            return Ok((identity, duration, true));
+        }
+        Ok((identity, checked_duration(path, identity, stats)?, false))
     }
 
     fn key(&self, content: blake3::Hash, hz: u32) -> blake3::Hash {
+        self.profile_key(self.decoder, content, hz)
+    }
+
+    fn profile_key(&self, decoder: blake3::Hash, content: blake3::Hash, hz: u32) -> blake3::Hash {
         let mut hash = blake3::Hasher::new();
-        hash.update(self.decoder.as_bytes());
+        hash.update(decoder.as_bytes());
         hash.update(content.as_bytes());
         hash.update(&hz.to_le_bytes());
         hash.finalize()
@@ -130,7 +170,40 @@ impl Store {
         // A metadata-only identity can only be used to load a valid existing
         // fingerprint. A miss must rehash and probe before decoding or writing.
         identity.check(path)?;
-        let key = self.key(identity.hash, hz);
+        let mut key = self.key(identity.hash, hz);
+        let mut checkpoint = None;
+        let mut sequential_reason = None;
+        // Automatic admission is explicit. Short inputs skip the additional
+        // metadata probe; unsupported metadata alone permits ordinary decoding.
+        // Never catch I/O, source integrity or actual checkpoint decode errors.
+        if let Some(minimum) = context.options.checkpoint_auto_min_seconds {
+            if duration < f64::from(minimum) {
+                sequential_reason = Some("below_minimum_duration");
+            } else if let Some(seconds) = context.options.checkpoint_seconds {
+                match resume::CheckpointPlan::new(
+                    self.dir
+                        .join("raw-checkpoints-v2")
+                        .join(key.to_hex().as_str()),
+                    key,
+                    path,
+                    duration,
+                    seconds,
+                    hz,
+                    stats,
+                ) {
+                    Ok(plan) => checkpoint = Some(plan),
+                    Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                        sequential_reason = Some("unsupported_timeline");
+                    }
+                    Err(error) => return Err(error),
+                }
+                identity.check(path)?;
+            }
+        }
+        if let Some(reason) = sequential_reason {
+            key = self.profile_key(self.sequential_decoder, identity.hash, hz);
+            stats.checkpoint_sequential.insert(path.to_owned(), reason);
+        }
         let retry_key = timeline_key(key);
         for (key, timeline_recovered) in [(retry_key, true), (key, false)] {
             let entry = self.dir.join(format!("{}.ucfp", key.to_hex()));
@@ -156,10 +229,14 @@ impl Store {
                 }),
             }
         }
-        // A missing/corrupt fingerprint or a new cadence needs a fresh
-        // identity, even in fast mode. Do not write under a trusted old hash.
+        // Never rebuild against a stale inventory duration. Strict inspection
+        // already hashed the source, fast inspection still owes that read.
         let (identity, duration) = if reused_inventory {
-            let (fresh, fresh_duration) = inspect_source(path, stats)?;
+            let fresh = match stats.validation {
+                CacheValidation::Fast => measured_identity(path, stats)?,
+                CacheValidation::Strict => identity,
+            };
+            let fresh_duration = checked_duration(path, fresh, stats)?;
             if fresh.hash != identity.hash || fresh_duration != duration {
                 return Err(io::Error::other(
                     "source content changed despite matching inventory metadata; retry with strict validation",
@@ -171,7 +248,36 @@ impl Store {
         };
         stats.misses += 1;
         stats.decode_attempts += 1;
-        let decoded = decode(path.to_owned(), duration, hz, false, context)?;
+        if checkpoint.is_none()
+            && sequential_reason.is_none()
+            && let Some(seconds) = context.options.checkpoint_seconds
+        {
+            checkpoint = Some(resume::CheckpointPlan::new(
+                self.dir
+                    .join("raw-checkpoints-v2")
+                    .join(key.to_hex().as_str()),
+                key,
+                path,
+                duration,
+                seconds,
+                hz,
+                stats,
+            )?);
+        }
+        let decoded = if let Some(plan) = &checkpoint {
+            resume::decode(path, duration, plan, stats, context, identity, |stats| {
+                if measured_identity(path, stats)? != identity {
+                    return Err(io::Error::other("source changed during resumable decoding"));
+                }
+                Ok(())
+            })?
+        } else {
+            let sequential = DecodeContext {
+                options: context.options.without_checkpoints(),
+                stage: context.stage,
+            };
+            decode(path.to_owned(), duration, hz, false, &sequential)?
+        };
         // Do not publish a fingerprint under the old identity if the file
         // changed during the decode. The same guard also prevents returning it.
         if measured_identity(path, stats)? != identity {
@@ -192,7 +298,12 @@ impl Store {
         };
         let entry = self.dir.join(format!("{}.ucfp", key.to_hex()));
         match write_entry(&self.dir, &entry, key, hz, &decoded.clips) {
-            Ok(()) => stats.writes += 1,
+            Ok(()) => {
+                stats.writes += 1;
+                if let Some(plan) = &checkpoint {
+                    resume::cleanup(&plan.root, &plan.windows);
+                }
+            }
             Err(error) => stats.warnings.push(ScanIssue { path: entry, error }),
         }
         self.record(path, identity, duration, stats);
@@ -235,15 +346,15 @@ fn measured_identity(
     Ok(identity)
 }
 
-fn inspect_source(
+fn checked_duration(
     path: &Path,
+    identity: ContentIdentity,
     stats: &mut FingerprintCacheStats,
-) -> io::Result<(ContentIdentity, f64)> {
-    let identity = measured_identity(path, stats)?;
+) -> io::Result<f64> {
     stats.duration_probes += 1;
     let duration = probe_duration(path)?;
     identity.check(path)?;
-    Ok((identity, duration))
+    Ok(duration)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -483,10 +594,12 @@ mod tests {
         let store = Store {
             dir: dir.path().to_owned(),
             decoder: blake3::hash(b"decoder A"),
+            sequential_decoder: blake3::hash(b"decoder A"),
         };
         let other = Store {
             dir: dir.path().to_owned(),
             decoder: blake3::hash(b"decoder B"),
+            sequential_decoder: blake3::hash(b"decoder B"),
         };
         assert_ne!(store.key(old.hash, 4), store.key(new.hash, 4));
         assert_ne!(store.key(old.hash, 4), store.key(old.hash, 8));

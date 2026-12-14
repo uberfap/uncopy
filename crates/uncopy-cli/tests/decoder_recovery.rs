@@ -4,6 +4,12 @@ use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 #[test]
 fn software_restarts_are_explicit_bounded_and_never_poison_cuda_entries() {
+    for streaming in [false, true] {
+        exercise_restarts(streaming);
+    }
+}
+
+fn exercise_restarts(streaming: bool) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let shim = |name: &str, body: &str| {
@@ -27,6 +33,7 @@ case " $* " in
     *" -hwaccel cuda "*)
         case "$MODE" in
             good) frames 9; exit 0 ;;
+            truncated) frames 9; printf x; exit 0 ;;
             nal) frames 8; echo "Invalid NAL unit" >&2; exit 1 ;;
         esac
         frames 8
@@ -46,8 +53,9 @@ esac
         let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
             .env("MODE", mode)
             .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .arg("find-excerpts")
+            .args(streaming.then_some("--stream-grids"))
             .args([
-                "find-excerpts",
                 "--sampling",
                 "dense",
                 "--recover-partial",
@@ -80,7 +88,7 @@ esac
     assert_eq!(
         recovered["decoder"],
         serde_json::json!({
-            "hardware_requested":"cuda-fallback","scale_first":false,
+            "hardware_requested":"cuda-fallback","scale_first":false,"decoder_threads":1,"stream_grids":streaming,
             "software_fallbacks":[{"path":source,"reason":"cuda_surface_exhaustion","cached":false}]
         })
     );
@@ -104,6 +112,14 @@ esac
             serde_json::json!([])
         );
     }
+    let truncated = run("truncated", "cuda", "truncated", false);
+    assert_eq!(truncated["partial_videos"], serde_json::json!([]));
+    assert!(
+        truncated["issues"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("trailing bytes")
+    );
     let failed = run("both", "cuda-fallback", "both", false);
     assert_eq!(failed["metrics"]["decoder_processes"], 2);
     assert_eq!(failed["videos"], serde_json::json!([]));
@@ -116,4 +132,505 @@ esac
     assert_eq!(warm["metrics"]["decoder_processes"], 0);
     assert_eq!(warm["metrics"]["fingerprint_samples"], 9);
     assert_eq!(fs::read(source).unwrap(), b"unchanged");
+}
+
+#[test]
+fn raw_checkpoint_restart_survives_process_termination_and_corruption() {
+    use std::{
+        path::{Path, PathBuf},
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = root.join("source.mp4");
+    fs::write(&source, b"immutable source bytes").unwrap();
+    let shim = |name: &str, body: &str| {
+        let path = root.join(name);
+        fs::write(
+            &path,
+            format!("#!/bin/sh\nset -eu\nif [ \"$1\" = -version ]; then echo fixture; exit 0; fi\n{body}"),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    shim(
+        "ffprobe",
+        r#"
+case " $* " in
+    *" stream=codec_name,"*)
+        if [ "$MODE" = probe-failure ]; then
+            echo "probe failure" >&2
+            exit 1
+        fi
+        cat <<'EOF'
+[STREAM]
+codec_name=h264
+r_frame_rate=24/1
+avg_frame_rate=24/1
+time_base=1/24
+start_time=0.000000
+duration=12.000000
+duration_ts=288
+nb_frames=288
+[/STREAM]
+[FORMAT]
+format_name=mov,mp4,m4a,3gp,3g2,mj2
+start_time=0.000000
+duration=12.000000
+[/FORMAT]
+EOF
+        ;;
+    *) echo 12 ;;
+esac
+"#,
+    );
+    shim(
+        "ffmpeg",
+        r#"
+start=
+input_threads=
+output_threads=
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = -ss ]; then
+        shift
+        start=$1
+    elif [ "$1" = -threads ]; then
+        shift
+        if [ -z "$input_threads" ]; then
+            input_threads=$1
+        else
+            output_threads=$1
+        fi
+    fi
+    shift
+done
+[ "$input_threads" = "$EXPECTED_THREADS" ]
+[ "$output_threads" = 1 ]
+case "$start" in
+    0) count=40 ;;
+    4) count=48 ;;
+    9) count=24 ;;
+    *) exit 2 ;;
+esac
+case "$MODE" in
+    continuous-*)
+        count=$(((12 - start) * 8))
+        if [ "$MODE" = continuous-stop ]; then
+            [ "$start" = 0 ]
+            count=80
+        fi
+        ;;
+esac
+if [ "$MODE" = stop ] && [ "$start" = 9 ]; then
+    touch "$READY"
+    # Bound orphan lifetime even if the test runner itself is interrupted.
+    i=0
+    while [ ! -f "$RELEASE" ] && [ "$i" -lt 100 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    exit 1
+fi
+case "$MODE" in
+    continuous-*)
+        # The real showinfo filter emits timestamps alongside sampled frames.
+        # An all-stdout-then-all-stderr shim can deadlock any bounded pipe,
+        # so exercise live interleaved output rather than a file-spool mock.
+        echo "[showinfo] config in time_base: 1/24, frame_rate: 24/1" >&2
+        i=0
+        while [ "$i" -lt "$count" ]; do
+            if [ "$MODE" = continuous-mismatch ]; then
+                yes x | head -c 12288
+            else
+                dd if=/dev/zero bs=12288 count=1 2>/dev/null
+            fi
+            bucket=$((start * 8 + i))
+            time=$(printf '%d.%03d' "$((bucket / 8))" "$(((bucket % 8) * 125))")
+            echo "[showinfo] n: $i pts: $((bucket * 3)) pts_time: $time" >&2
+            i=$((i + 1))
+        done
+        ;;
+    *)
+        if [ "$MODE" = mismatch ] && [ "$start" = 4 ]; then
+            yes x | head -c "$((count * 12288))"
+        else
+            dd if=/dev/zero bs=12288 count="$count" 2>/dev/null
+        fi
+        echo "[showinfo] config in time_base: 1/24, frame_rate: 24/1" >&2
+        i=0
+        while [ "$i" -lt "$count" ]; do
+            bucket=$((start * 8 + i))
+            time=$(printf '%d.%03d' "$((bucket / 8))" "$(((bucket % 8) * 125))")
+            echo "[showinfo] n: $i pts: $((bucket * 3)) pts_time: $time" >&2
+            i=$((i + 1))
+        done
+        ;;
+esac
+if [ "$MODE" = continuous-stop ]; then
+    touch "$READY"
+    i=0
+    while [ ! -f "$RELEASE" ] && [ "$i" -lt 100 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    exit 1
+fi
+"#,
+    );
+    let ready = root.join("ready");
+    let release = root.join("release");
+    let command = |cache: &Path, mode: &str, label: &str, batch: Option<u8>| {
+        let destination = root.join(format!("{label}.json"));
+        let threads = if label.contains("-threaded-") {
+            "4"
+        } else {
+            "1"
+        };
+        let mut command = Command::new(env!("CARGO_BIN_EXE_uncopy"));
+        command
+            .env("EXPECTED_THREADS", threads)
+            .env("MODE", mode)
+            .env("READY", &ready)
+            .env("RELEASE", &release)
+            .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .args([
+                "find-excerpts",
+                "--sampling",
+                "dense",
+                "--jobs",
+                "1",
+                "--checkpoint-seconds",
+                "5",
+                "--no-progress",
+                "--summary",
+                "--cache-dir",
+            ])
+            .arg(cache)
+            .arg("--json-report")
+            .arg(&destination)
+            .arg(&source);
+        if let Some(batch) = batch {
+            command
+                .arg("--checkpoint-batch-windows")
+                .arg(batch.to_string());
+        }
+        if label.starts_with("auto-") {
+            command.args(["--checkpoint-auto-min-seconds", "10"]);
+        }
+        if label.starts_with("continuous-") {
+            command.arg("--checkpoint-continuous");
+        }
+        command.args(["--decoder-threads", threads]);
+        (command, destination)
+    };
+    let records = |cache: &Path| -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        let directory = match fs::read_dir(cache.join("raw-checkpoints-v2")) {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return paths,
+            Err(error) => panic!("{error}"),
+        };
+        for entry in directory {
+            for file in fs::read_dir(entry.unwrap().path()).unwrap() {
+                let path = file.unwrap().path();
+                if path.extension().is_some_and(|ext| ext == "ucrg") {
+                    paths.push(path);
+                }
+            }
+        }
+        paths.sort();
+        paths
+    };
+    let interrupted = |cache: &Path, label: &str, batch: Option<u8>, expected: usize| {
+        let _ = fs::remove_file(&ready);
+        let _ = fs::remove_file(&release);
+        let mode = if label.starts_with("continuous-") {
+            "continuous-stop"
+        } else {
+            "stop"
+        };
+        let (mut command, destination) = command(cache, mode, label, batch);
+        let mut child = command
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while (!ready.exists() || records(cache).len() != expected)
+            && start.elapsed() < Duration::from_secs(8)
+            && child.try_wait().unwrap().is_none()
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let reached = ready.exists() && records(cache).len() == expected;
+        // Only terminate the child we own, never a PID inferred from a log.
+        let _ = child.kill();
+        fs::write(&release, b"exit").unwrap();
+        child.wait().unwrap();
+        assert!(reached, "scanner never reached its third window");
+        assert!(!destination.exists());
+        assert_eq!(records(cache).len(), expected);
+        assert!(!fs::read_dir(cache).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "ucfp")
+        }));
+    };
+    let run = |cache: &Path, mode: &str, label: &str, success: bool, batch: Option<u8>| {
+        let (mut command, destination) = command(cache, mode, label, batch);
+        let output = command.output().unwrap();
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{label}: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&fs::read(destination).unwrap()).unwrap()
+    };
+
+    let cache = root.join("cache");
+    interrupted(&cache, "aborted", None, 2);
+    let resumed = run(&cache, "good", "resumed", true, None);
+    assert_eq!(resumed["checkpoint"]["hits"], 2);
+    assert_eq!(resumed["checkpoint"]["decodes"], 1);
+    assert!(
+        resumed["checkpoint"]["bytes_written"].as_u64().unwrap()
+            < resumed["checkpoint"]["unpacked_bytes"].as_u64().unwrap()
+    );
+    assert_eq!(resumed["metrics"]["decoder_processes"], 1);
+    assert_eq!(resumed["metrics"]["fingerprint_samples"], 96);
+    assert_eq!(resumed["videos"].as_array().unwrap().len(), 1);
+    assert!(records(&cache).is_empty());
+    let warm = run(&cache, "good", "warm", true, Some(4));
+    assert_eq!(warm["metrics"]["decoder_processes"], 0);
+    assert_eq!(warm["videos"], resumed["videos"]);
+
+    let damaged = root.join("damaged");
+    interrupted(&damaged, "aborted-damaged", None, 2);
+    fs::write(&records(&damaged)[0], b"truncated").unwrap();
+    let repaired = run(&damaged, "good", "repaired", true, None);
+    assert_eq!(repaired["checkpoint"]["hits"], 1);
+    assert_eq!(repaired["checkpoint"]["decodes"], 2);
+    assert_eq!(repaired["videos"], resumed["videos"]);
+
+    let mismatch = root.join("mismatch");
+    let failed = run(&mismatch, "mismatch", "overlap-failed", false, None);
+    assert_eq!(failed["videos"], serde_json::json!([]));
+    assert_eq!(failed["checkpoint"]["writes"], 1);
+    assert!(
+        failed["issues"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("overlap")
+    );
+    assert_eq!(records(&mismatch).len(), 1);
+
+    // A verified group of two survives termination. A group of three is
+    // still pending when the third decoder starts, so none may be reused.
+    let pair = root.join("pair-batch");
+    interrupted(&pair, "aborted-pair", Some(2), 2);
+    let restored = run(&pair, "good", "restored-pair", true, Some(2));
+    assert_eq!(restored["checkpoint"]["hits"], 2);
+    assert_eq!(restored["checkpoint"]["verification_batches"], 1);
+
+    let triple = root.join("triple-batch");
+    interrupted(&triple, "aborted-triple", Some(3), 0);
+    let restored = run(&triple, "good", "restored-triple", true, Some(3));
+    assert_eq!(restored["checkpoint"]["hits"], 0);
+    assert_eq!(restored["checkpoint"]["decodes"], 3);
+    assert_eq!(restored["checkpoint"]["writes"], 3);
+    assert_eq!(restored["checkpoint"]["verification_batches"], 1);
+    assert_eq!(restored["videos"], resumed["videos"]);
+
+    let mismatch_batch = root.join("mismatch-batch");
+    let failed = run(
+        &mismatch_batch,
+        "mismatch",
+        "batched-overlap",
+        false,
+        Some(3),
+    );
+    assert_eq!(failed["checkpoint"]["writes"], 0);
+    assert!(records(&mismatch_batch).is_empty());
+    let auto_probe = root.join("auto-probe");
+    let failed = run(
+        &auto_probe,
+        "probe-failure",
+        "auto-probe-failure",
+        false,
+        None,
+    );
+    assert_eq!(failed["metrics"]["decoder_processes"], 0);
+    assert_eq!(
+        failed["decoder"]["checkpoint_sequential"],
+        serde_json::json!([])
+    );
+    let auto_overlap = root.join("auto-overlap");
+    let failed = run(
+        &auto_overlap,
+        "mismatch",
+        "auto-overlap-failure",
+        false,
+        None,
+    );
+    assert_eq!(failed["metrics"]["decoder_processes"], 2);
+    assert_eq!(failed["videos"], serde_json::json!([]));
+    assert_eq!(
+        failed["decoder"]["checkpoint_sequential"],
+        serde_json::json!([])
+    );
+    let continuous = root.join("continuous");
+    interrupted(&continuous, "continuous-aborted", None, 2);
+    let restored = run(
+        &continuous,
+        "continuous-good",
+        "continuous-resumed",
+        true,
+        None,
+    );
+    assert_eq!(restored["decoder"]["checkpoint_continuous"], true);
+    assert_eq!(restored["checkpoint"]["hits"], 2);
+    assert_eq!(restored["checkpoint"]["decodes"], 1);
+    assert_eq!(restored["metrics"]["decoder_processes"], 1);
+    assert_eq!(restored["metrics"]["decoded_samples"], 24);
+    assert_eq!(restored["videos"], resumed["videos"]);
+
+    let continuous_fresh = root.join("continuous-fresh");
+    let fresh = run(
+        &continuous_fresh,
+        "continuous-good",
+        "continuous-fresh",
+        true,
+        Some(3),
+    );
+    assert_eq!(fresh["metrics"]["decoder_processes"], 1);
+    assert_eq!(fresh["metrics"]["decoded_samples"], 96);
+    assert_eq!(fresh["checkpoint"]["decodes"], 3);
+    assert_eq!(fresh["checkpoint"]["verification_batches"], 1);
+    assert_eq!(fresh["videos"], resumed["videos"]);
+    let warm = run(
+        &continuous_fresh,
+        "continuous-good",
+        "continuous-warm",
+        true,
+        None,
+    );
+    assert_eq!(warm["metrics"]["decoder_processes"], 0);
+
+    let continuous_damaged = root.join("continuous-damaged");
+    interrupted(&continuous_damaged, "continuous-aborted-damaged", None, 2);
+    fs::write(&records(&continuous_damaged)[0], b"truncated").unwrap();
+    let repaired = run(
+        &continuous_damaged,
+        "continuous-good",
+        "continuous-repaired",
+        true,
+        None,
+    );
+    assert_eq!(repaired["checkpoint"]["hits"], 0);
+    assert_eq!(repaired["checkpoint"]["decodes"], 3);
+    assert_eq!(repaired["metrics"]["decoder_processes"], 1);
+    assert_eq!(repaired["videos"], resumed["videos"]);
+
+    let continuous_mismatch = root.join("continuous-mismatch");
+    interrupted(&continuous_mismatch, "continuous-aborted-mismatch", None, 2);
+    let failed = run(
+        &continuous_mismatch,
+        "continuous-mismatch",
+        "continuous-failed",
+        false,
+        None,
+    );
+    assert_eq!(failed["videos"], serde_json::json!([]));
+    assert_eq!(failed["checkpoint"]["writes"], 0);
+    assert!(
+        failed["issues"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("overlap")
+    );
+    // Interrupted four-thread sessions must resume only under the same
+    // profile. The one-thread scan cannot consume their checkpoint files.
+    let threaded = root.join("threaded");
+    interrupted(&threaded, "continuous-threaded-aborted", None, 2);
+    let separate = run(
+        &threaded,
+        "continuous-good",
+        "continuous-reference-fresh",
+        true,
+        Some(3),
+    );
+    assert_eq!(separate["checkpoint"]["hits"], 0);
+    assert_eq!(separate["checkpoint"]["decodes"], 3);
+    assert_eq!(records(&threaded).len(), 2);
+    let restored = run(
+        &threaded,
+        "continuous-good",
+        "continuous-threaded-resumed",
+        true,
+        None,
+    );
+    assert_eq!(restored["decoder"]["decoder_threads"], 4);
+    assert_eq!(restored["checkpoint"]["hits"], 2);
+    assert_eq!(restored["checkpoint"]["decodes"], 1);
+    assert_eq!(restored["metrics"]["decoded_samples"], 24);
+    assert_eq!(restored["videos"], resumed["videos"]);
+    assert!(records(&threaded).is_empty());
+    let warm = run(
+        &threaded,
+        "continuous-good",
+        "continuous-threaded-warm",
+        true,
+        Some(3),
+    );
+    assert_eq!(warm["metrics"]["decoder_processes"], 0);
+    assert_eq!(warm["videos"], restored["videos"]);
+    assert_eq!(fs::read(source).unwrap(), b"immutable source bytes");
+}
+
+#[test]
+fn checkpoint_options_refuse_incompatible_scans_before_report_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = root.join("source.mp4");
+    let report = root.join("report.json");
+    let cache = root.join("cache");
+    fs::write(&source, b"not a video").unwrap();
+    for flags in [
+        vec!["--fast-cache"],
+        vec!["--hwaccel", "cuda"],
+        vec!["--recover-partial"],
+        vec!["--stream-grids"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+            .args(["find-excerpts", "--checkpoint-seconds", "5"])
+            .args(flags)
+            .arg("--cache-dir")
+            .arg(&cache)
+            .arg("--json-report")
+            .arg(&report)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(!report.exists());
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args([
+            "find-excerpts",
+            "--checkpoint-seconds",
+            "5",
+            "--json-report",
+        ])
+        .arg(&report)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!report.exists());
 }

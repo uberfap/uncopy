@@ -4,6 +4,54 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.0-beta.3 — Unreleased
+
+- Reuse verified inventory durations on strict warm scans, skipping redundant
+  probes and rewrites while retaining full source hashes.
+- Schedule longer visual decode groups first to reduce the long-file tail;
+  preserve content-based cache grouping and deterministic matching order.
+- Batch raw-grid spool reads and expose separate cumulative decoder process
+  and fingerprint-construction worker times alongside stage wall time.
+- Add an experimental bounded input-decoder thread count with isolated cache
+  identity; the one-thread reference remains unchanged.
+- Add experimental `--stream-grids` with a separate cache identity and
+  report logical temporary grid bytes. Existing scans keep the file transport.
+- Add independent visual decode worker concurrency with unchanged defaults,
+  cache identity and deterministic matching order; expose the limit in CLI,
+  reports, and desktop decoder settings.
+- Experimental CLI resumable software decode windows retain complete raw grids
+  in strict, isolated checkpoints and replay the whole timeline before matching.
+  Narrow rational CFR H.264 eligibility, including fractional durations;
+  no default or arbitrary-media parity claim.
+- Losslessly pack resumable RGB checkpoints and optionally batch strict source
+  verification under a bounded pending-memory limit; default per-window recovery.
+- Optional automatic checkpoint admission by minimum duration and supported
+  timeline metadata; short/unsupported sources use ordinary fingerprint keys.
+- Experimental continuous checkpoint transport avoids repeated decoder startup
+  for the missing contiguous suffix, with independent profile keys.
+- Offer per-worker threads and streaming under desktop decoder settings.
+  Keep both experimental, with the original defaults and job history format.
+- Rust callers with exhaustive `DecodeOptions` literals must add
+  `decoder_threads: 1`, `stream_grids: false` and `decode_jobs: None`, `checkpoint_seconds: None`, `checkpoint_batch_windows: None`, `checkpoint_auto_min_seconds: None`, `checkpoint_continuous: false` or use
+  `..DecodeOptions::default()`. `ScanMetrics` gains `grid_spool_bytes` and
+  `decode_jobs`.
+- Introduce opt-in CUDA thumbnail selection before GPU scaling and transfer;
+  hardware support and evidence parity remain experimental.
+- Continuous checkpoints use bounded RGB and timestamp channels rather than
+  separate transport spools; opt-in input decoder threads are supported by
+  both checkpoint transports. Keep strict timeline and source validation.
+- Avoid full raw assembly replay when both border axes are excluded, including
+  late exclusion on complete checkpoint scans. Retain the reference replay
+  for surviving border hypotheses and the conservative partial recovery path.
+- Prepare losslessly packed pending checkpoint records before full-source
+  verification to improve batching under the retained-byte budget; retain
+  per-batch and final post-fingerprint full-source checks.
+- Normalize supported QSV hardware surfaces to planar YUV after timestamp
+  selection; isolate the revised profile cache. Generated Windows H.264
+  controls passed evidence parity, not a general hardware acceleration claim.
+- Add checkpoint benchmark presets, input selection, progress, ETA, thread
+  budgets and fail-closed cross-build evidence comparison.
+
 ## 0.6.0-beta.2 — 2026-12-14
 
 - Add a dedicated pair review workspace with independent evidence timelines,

@@ -93,7 +93,13 @@ impl ScanController {
         cfg!(windows) && self.executable.is_file()
     }
 
-    pub fn start(&self, inputs: Vec<PathBuf>, options: ScanOptions) -> Result<String, String> {
+    pub fn start(
+        &self,
+        inputs: Vec<PathBuf>,
+        options: ScanOptions,
+        tuning: scan_worker::DecodeTuning,
+    ) -> Result<String, String> {
+        tuning.validate()?;
         if !self.worker_available() {
             return Err("The matching Windows scan worker is not installed.".into());
         }
@@ -102,7 +108,8 @@ impl ScanController {
             return Err("A scan is active or history finalization needs recovery.".into());
         }
         let job = inner.store.create(inputs, options)?;
-        let plan = inner.store.start(&job.id, self.cache.clone())?;
+        let mut plan = inner.store.start(&job.id, self.cache.clone())?;
+        plan.tuning = tuning;
         let active = Arc::new(Active {
             id: job.id.clone(),
             cancel: AtomicBool::new(false),
@@ -231,8 +238,12 @@ mod tests {
         let root = dir.path().join("jobs");
         let ctl = ScanController::new(root, dir.path().join("absent.exe"), None).unwrap();
         assert!(
-            ctl.start(vec![dir.path().to_path_buf()], ScanOptions::default())
-                .is_err()
+            ctl.start(
+                vec![dir.path().to_path_buf()],
+                ScanOptions::default(),
+                Default::default()
+            )
+            .is_err()
         );
         assert!(ctl.history().unwrap().is_empty());
         assert!(ctl.status().unwrap().active.is_none());
@@ -251,7 +262,9 @@ mod tests {
         std::fs::create_dir(&input).unwrap();
         let root = dir.path().join("jobs");
         let ctl = ScanController::new(root.clone(), exe.clone(), None).unwrap();
-        let id = ctl.start(vec![input], ScanOptions::default()).unwrap();
+        let id = ctl
+            .start(vec![input], ScanOptions::default(), Default::default())
+            .unwrap();
         let began = Instant::now();
         while ctl.status().unwrap().active.is_some() {
             assert!(began.elapsed() < Duration::from_secs(30));

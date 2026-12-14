@@ -1,0 +1,583 @@
+# Beta.3 decoding experiments
+
+Measurements from 14 December 2026 for [#51](https://github.com/uberfap/uncopy/issues/51),
+[#59](https://github.com/uberfap/uncopy/issues/59), [#60](https://github.com/uberfap/uncopy/issues/60)
+and [#61](https://github.com/uberfap/uncopy/issues/61). These are small generated Linux
+controls. Keep the one-thread file-backed reference. For this host, trying
+additional software decoder threads was more promising than discarding frames.
+
+## Ordinary scan
+
+The scan first selects a library-wide cadence. Cached scans group identical
+content and process long groups first. FFmpeg decodes the first non-cover
+video stream, applies display metadata and selects the first frame in each
+PTS bucket. The reference converts the selected pixels to RGB before area
+scaling to 64×64. Rust pairs the raw frames with showinfo slots, tests
+stable borders and computes 16×16 RGB thumbnails. Dense matching also
+uses a 4 Hz view of the same decode. Secondary crop search needs the
+original grids. The separate spatial raster batch decoder uses a synthetic
+fps schedule and is unsuitable as a drop-in source of sampled PTS.
+
+A first run of 144d0515ba825253804fe154fe76dcfcc7b81910 spent 2.944
+cumulative worker seconds inside decoder attempts and 0.011 constructing
+fingerprints, with 2.352 s of load/decode wall time. This includes FFmpeg
+startup, demux, codec work, conversion, scaling, output and waiting.
+Streaming overlaps some fingerprint work with that interval. Neither
+worker durations nor separate null-output experiments can be subtracted
+to obtain precise codec or transfer times.
+
+### Reproduce the controlled comparison
+
+Build the CLI in separate checkouts at the commits below with
+`cargo build --release --locked -p uncopy`. Run the harness from
+dd4eef49a427a1a402f9bfbca1c322fef0c7756c or later.
+
+```sh
+python3 tools/decoder_benchmark.py --uncopy ./candidate/uncopy --reference ./beta2/uncopy --generated --output-dir ./bench --profiles software software-stream software-threads4 software-stream-threads4 --jobs 2 --warm --repeat 3
+```
+
+| Build | Commit | Local release executable SHA-256 |
+| --- | --- | --- |
+| beta.2 tag | a9eb44ffea56d425a51139267f33a40a81c8052c | 9b5bf05d3c048617ee5aa066a12873dc34f75ba4a94a173abb450d82d3699f84 |
+| beta.3 core and CLI | c163c31b4ed553a67030811a5e2048b050d24d4b | 23c83b0b47a4c5a5c748dabbe9a68c67712b246741219153f002629b9f57e8d1 |
+
+Linux x86-64, AMD EPYC 9V74, nine available logical CPUs, Rust 1.100.1,
+FFmpeg and ffprobe 7.1.6. Two workers, dense, strict cache validation.
+The four silent controls include 30 s 720p H.264 at 30 fps, a 5.25 s
+resized quarter-turn starting at 11.375 s, a padded VFR MPEG-4 excerpt
+from the beginning and unrelated static bars. Fresh independent caches
+per build, profile and trial. Warm passes reused only the preceding cold
+cache. Executable and input hashing outside the measured interval warms
+the OS cache. CPU clock, thermal effects and host contention were not controlled.
+A preliminary matrix overlapped test jobs. The table uses a separate repeat
+after those jobs finished.
+
+Each row has its own one-thread beta.2 comparison run first in each pair.
+Times and sampled fps are medians. Ratios divide sums across the three
+paired runs. Cold wall includes startup and report output.
+
+| Candidate | Beta.2 cold wall (s) | Cold wall (s), range | Load/decode (s) | Samples/s | Cold wall ratio | Load/decode ratio | Warm wall (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 thread | 3.493 | 3.277 (3.167–3.307) | 2.803 | 149 | 1.06× | 1.09× | 0.290 |
+| 1 thread, streaming | 3.360 | 3.077 (3.056–3.810) | 2.559 | 163 | 1.04× | 1.07× | 0.249 |
+| 4 threads | 3.630 | 1.757 (1.734–1.766) | 1.251 | 334 | 1.98× | 2.31× | 0.232 |
+| 4 threads, streaming | 3.222 | 1.624 (1.550–2.104) | 1.183 | 353 | 1.87× | 2.14× | 0.282 |
+
+All 48 rows passed the evidence checks. Each cold scan observed 418
+sampled frames and retained 490 fingerprints including the border view.
+Streaming reduced raw temporary output from 5,136,384 to 884,736 bytes
+(82.8%). Only the padded control required replay. The temporary area
+here is memory-backed. A speed benefit from streaming alone remains
+uncertain. Logical spool size excludes physical I/O, cache writes and RSS.
+
+Both planted offsets appeared, with zero records involving static bars.
+Of 209 alignment records, **207 were off target** under the generated
+250 ms median residual test or joined disjoint source intervals.
+The test pattern repeats. These counts describe the fixture and cannot
+estimate the false-positive rate of a media library. An exploratory
+scale-first run changed the count to 202 and failed parity.
+
+Warm runs decoded zero frames. In a separate three-pair test at
+585187828411fe88e1455918592eef064b2860fd strict warm wall time fell from
+a beta.2 median of 0.458 s to 0.259 s. Four full hashes were retained,
+with zero per-file probes and inventory writes. Tool version checks remain.
+
+## Can the decoder be bypassed?
+
+The generated-only lab in 2d674f90401da711f724fe4f8397f670db66a704 builds
+36 s, 24 fps H.264 sources with changing seeded color blocks, zero origin
+and closed GOPs. It compares unique four-packet SHA-256 sequences in
+decode order and votes on presentation offsets. A new soundtrack and
+container retained the video anchors. A copied six-second segment also
+localized at 8 s. Across all four controls the index missed the rotated,
+resized re-encode at 11.375 s. The exhaustive CLI found all three offsets.
+Neither approach proposed a source match to the unrelated or static control.
+
+```sh
+python3 tools/decoder_research.py --uncopy ./candidate/uncopy --output-dir ./bench
+```
+
+For known windows only, the planner merges overlapping GOP dependencies
+and seeks to contiguous spans. It keeps source PTS and removes gaps before
+comparison. All 12 comparisons matched both PTS and raw grid hashes at
+42, 84 and 168 requested samples. Timings below are seconds from one
+exploratory pass. The last three columns include source packet indexing,
+process startup and the requested source decodes. They exclude query
+retrieval, matching and report construction. Supplied windows are an
+oracle for measuring seek costs, including windows packet retrieval missed.
+
+| Size | GOP (frames) | Decode to null | Full RGB grids | 1 window | 2 windows | 4 windows |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 640×360 | 24 | 0.478 | 0.531 | 0.281 | 0.484 | 0.725 |
+| 640×360 | 192 | 0.515 | 0.534 | 0.345 | 0.521 | 0.709 |
+| 1280×720 | 24 | 1.283 | 1.523 | 0.405 | 0.719 | 1.444 |
+| 1280×720 | 192 | 1.232 | 1.234 | 0.620 | 0.904 | 1.591 |
+
+Discarding non-reference frames changed PTS despite returning 288 samples.
+Skipping loop filtering and scaling before conversion changed RGB at
+unchanged PTS. Four-thread decoding and slice threading preserved these
+fixtures. None of those results proves equivalence on another codec.
+Packet equality cannot establish orientation, decoder state, timeline,
+track equivalence or retention safety.
+
+## Native and keyframe prototypes
+
+Optional research script 3124173769914c28e529f8b8732a3b92a53097d0 uses
+PyAV 19.1.0 in a separate Python environment. No extra production dependency.
+
+```sh
+python3 tools/decoder_native.py --output-dir ./bench --repeat 3
+```
+
+Native PTS and RGB hashes matched all 288 samples in six 720p runs.
+With one-second GOPs the median in-process extraction took 1.935 s
+against 1.175 s for CLI grid output. With eight-second GOPs it took
+1.908 s against 1.232 s. These implementations differ in libavcodec
+version (63.24.100 vs 61.19.101), Python overhead, copying and hashing.
+This prototype gives no reason to replace the subprocess. Evaluating
+Rust bindings such as ffmpeg-next or rsmpeg would also require an ABI,
+redistribution, crash isolation and Windows packaging plan.
+
+A second experiment decoded keyframes to 8×8 grayscale, tried eight
+orientations against the dense short query and sought the proposed
+source interval. One-second GOPs found both 5.25 s re-encodes in each
+trial. Eight-second GOPs found the one starting at 11.375 s with a single
+vote and missed the one starting at 17.375 s every time. No unrelated
+query generated a proposal. All nine returned source windows matched
+exhaustive source grids. This tests proposal and source decoding only.
+
+A gap longer than the excerpt can hide every shared frame from a
+keyframe-only channel. Even a shorter gap cannot guarantee informative
+or aligned evidence. Preserve exhaustive scans. Future work should test
+independent audio and visual retrieval, VFR, open GOPs, display matrices,
+short silent clips and discontinuous origins before allowing any shortcut.
+On GPU hardware, compare decoder utilization, resource failures and
+transfer time separately. Selection before scale still needs dependency
+decoding. This host had no exposed GPU, so the Windows hardware gate remains open.
+
+## Technical references
+
+- [FFmpeg selection source](https://ffmpeg.org/doxygen/trunk/f__select_8c_source.html), [seeking](https://ffmpeg.org/ffmpeg.html), [discard controls](https://ffmpeg.org/ffmpeg-codecs.html) and [packet hashes](https://ffmpeg.org/ffprobe.html)
+- [NVDEC programming guide](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvdec-video-decoder-api-prog-guide/index.html) and [FFmpeg licensing](https://ffmpeg.org/legal.html)
+- [PyAV reformatting](https://pyav.org/docs/stable/api/video.html), [ffmpeg-next](https://docs.rs/ffmpeg-next/) and [rsmpeg](https://docs.rs/rsmpeg/)
+- [Video Similarity Dataset and Challenge](https://arxiv.org/abs/2306.09489) and [Video Similarity and Alignment Learning on Partial Video Copy Detection](https://arxiv.org/abs/2108.01817) motivate measuring localization separately from candidate detection.
+
+## Optional resource telemetry (#64)
+
+Run the same evidence-gated comparison with `--resources` to collect
+bounded per-pass process-tree and NVIDIA device-wide observations:
+
+```sh
+python tools/decoder_benchmark.py --uncopy ./candidate/uncopy --generated --output-dir ./bench --profiles software cuda cuda-thumbnail cuda-thumbnail-selected --jobs 2 4 --warm --resources
+```
+
+Install psutil in the benchmark Python environment if host counters are
+wanted. NVIDIA counters require nvidia-smi on PATH; no new dependency is
+required for ordinary runs. The monitor samples host counters at roughly
+100 ms and invokes nvidia-smi at roughly one-second intervals, plus query
+latency. Short passes can finish before a sample. Missing/denied/unsupported
+counters are not zero. Host CPU and OS I/O totals are lower bounds over
+observed process lifetimes; RSS is a sampled sum (shared pages may be
+counted twice). A process that exits between polls can be missed. GPU
+compute and video decode utilization are separate, device-wide observations,
+not proof of the requested backend or attribution to Uncopy. Sampling adds
+overhead and shutdown is bounded; compare instrumented passes only against
+similarly instrumented passes. No paths, process IDs, device UUIDs or
+names are stored in the resources block. The ordinary report and benchmark
+provenance still contain local media information and should stay private.
+
+To measure monitoring overhead on the same generated input bytes, with fresh
+caches and alternating order:
+
+```sh
+python tools/decoder_resource_controls.py --uncopy ./candidate/uncopy --output resource-controls.json --repeat 2
+```
+
+The control requires identical evidence between monitored and unmonitored
+passes and reports both child wall time and complete pass time (including
+collector shutdown and report loading). It does not impose a universal
+overhead threshold; short clips and unavailable hardware can give noisy
+ratios. Collector shutdown time is also available in each monitored row.
+
+## Evidence-gated calibration (#66)
+
+Rather than treating a single worker/thread count as optimal for every
+codec and machine, use repeated measurements of the same input set.
+This advisory tool does not write settings or launch a scan.
+
+```sh
+python tools/decoder_benchmark.py --uncopy ./candidate/uncopy --generated --output-dir ./bench --profiles software software-threads2 software-threads4 software-stream software-stream-threads2 software-stream-threads4 --jobs 2 4 --repeat 3 --counterbalance --warm
+python tools/decoder_calibration.py ./bench/decoder-REPLACE-WITH-RUN/summary.json --cpu-budget 8 --baseline-jobs 4
+```
+
+Replace the placeholder with the summary path printed by the harness. A
+representative small private subset may be used instead of generated files
+using the existing benchmark syntax. Keep those reports local. The tool
+requires at least three repeats and an ordinary software baseline with
+the specified worker count. It rejects incomplete, failed or drifting
+passes, requires the same executable identity, checks warm-pass evidence
+when requested and reference parity when supplied, and uses an explicit
+input decoder-thread budget (not a total CPU resource cap).
+
+A candidate is recommended only when its slowest cold pass beats the
+fastest baseline pass by at least 10% (configurable). Otherwise retain the
+baseline. Results are advisory, fixture-specific and not statistical
+confidence intervals. Hardware and changed color conversion profiles can
+be measured but are excluded from recommendations; requesting a GPU
+backend or seeing device-wide utilization does not prove execution on
+that backend. Calibration is a precursor to adaptive scheduling, not an
+implementation of dynamic heterogeneous worker queues.
+
+Optional `--counterbalance` reverses the profile/worker combination order
+on even repetitions after the first software evidence reference has been
+established. It reduces a systematic ordering bias, but does not eliminate
+thermal effects or control OS cache state. Paired reference builds still
+run before their candidates. Order is recorded in benchmark provenance.
+
+## Reconstructible raw-grid checkpoints (#76)
+
+This independent, experimental Rust scan profile is not the earlier
+hash-only Python lab. The explicit CLI flag `--checkpoint-seconds 5..120`
+requires a strict persistent cache and the software decoder (one input
+thread by default, optionally 1..8), no crop search, no streaming, no changed
+color conversion and no partial recovery. Checkpoint admission is exposed
+by the library scan CLI, not the desktop or pair CLI.
+The v2 experiment accepts zero-origin H.264 MP4/MOV timelines with
+matching nominal and average rates at 24, 25, 30, 50, 60, 24000/1001,
+30000/1001 or 60000/1001 fps, an integer frame period in stream ticks,
+consistent frame count and exact duration_ts, no exposed stream side data,
+and a duration no longer than six hours. Fractional tails are permitted.
+Unsupported sources fail visibly. Header metadata and finite overlap
+checks cannot prove arbitrary seek equivalence; the profile has a
+separate cache namespace, and must remain opt-in.
+
+```sh
+uncopy find-excerpts --cache-dir ./cache --sampling dense --checkpoint-seconds 60 ./known-supported.mp4
+```
+
+Each completed window stores raw RGB grids and the actual reported
+timestamps, with exact integer-PTS checks during decoding. Adjacent
+windows decode an additional second of overlap and require byte-for-byte
+and timestamp equality there. Only complete records are atomically
+published, checksummed and keyed to the source hash, decoder/tool version,
+cadence, window plan and interval. The source is rehashed before
+publication and again after replay. Missing or corrupt records are
+recomputed; inconsistent overlaps fail without publishing a complete
+fingerprint. The complete sequence uses the ordinary full-video border
+normalization. A successful fingerprint publication removes its known
+raw records; interruption before that leaves reusable windows. Directory
+metadata is not fsynced, and checksums are not authentication against a
+maliciously modified cache. Concurrent runs can lose temporary resume
+opportunities if a sibling publishes a complete fingerprint.
+
+At 8 Hz, uncompressed 64×64 RGB grids cost about 354 MB per hour before
+one-second overlaps and headers. An incomplete six-hour file may retain
+over 2 GB of records, and whole-source rehashing per window adds I/O.
+Report checkpoint counters distinguish decoded and reused windows and
+logical bytes written. Progress during this prototype is per decoder
+attempt; full-file completion remains authoritative. No speed or exact
+evidence claim until generated and representative parity controls pass.
+
+### Rational timeline controls (#78)
+
+On local FFmpeg 7.1.5, 16/16 manual generated comparisons matched all
+sampled timestamps, integer PTS, overlaps and raw RGB grid hashes for
+the eight listed rates at 4 and 8 Hz. Clips were approximately 7.2 s,
+with fractional durations and B-frames, and three-second research
+windows with one-second overlap. This was an independent FFmpeg
+control, not an execution of the committed Rust profile.
+
+The v2 format binds the exact frame count, frame ticks and timebase to
+each record header and isolates completed fingerprints and raw records
+from the v1 experimental profile. The predicted first frame in bucket k
+is ceil(k * timebase / (cadence * frame_ticks)) * frame_ticks, in stream
+ticks. Expected final sample count is derived from the last actual
+frame's bucket rather than the rounded container duration. A missing,
+extra or displaced integer timestamp causes refusal, not interpolation.
+Header agreement and overlap remain necessary but not sufficient proof
+of arbitrary seek equivalence. Generated tests now compare fingerprint
+payloads at five non-reference rates, both cadences, and fractional tails.
+
+### Bounded lossless checkpoint packing (#80)
+
+New writers choose between uncompressed v2 records and losslessly packed
+v3 records. Readers accept both with the same v2 source/profile namespace.
+Each packed RGB grid uses raw, horizontal or within-record temporal
+prediction, with fixed-size 32-byte residual blocks using 0, 1, 2, 4 or
+8 bits per zigzag value. The complete packed representation must be
+smaller than the raw alternative. No dependency or change to the
+fingerprint format, sampling, source validation or overlap contract.
+The decoder validates the checksum and bounded record size first;
+the expected sample count, never a payload-declared size, determines
+maximum expansion. Invalid modes, widths, truncation and trailing bytes
+are rejected. There is no dependency between separate records.
+The JSON checkpoint counters expose actual `bytes_written` and equivalent
+`unpacked_bytes` for newly written windows. They are logical bytes, not
+physical disk usage. Older experimental readers do not understand v3
+packed records and will recompute them rather than use incorrect data.
+
+### Optional bounded verification batching
+
+`--checkpoint-batch-windows N` (1..8, default 1) controls how many new
+windows can be held in memory before rehashing the full source and
+publishing verified records. Pending prepared records are capped at
+16 MiB per active worker, counting encoded payloads, timestamps and
+record framing. Current-window, packing, overlap and fingerprint buffers
+are additional. A batch that would exceed the cap is committed first. The default retains per-window publication.
+Every window checks source metadata before reading/decoding and after
+a new decode; full source content is verified before publishing any
+batch and before returning a completed fingerprint. No pending record
+is written to disk before that full hash passes. A process kill can
+lose the entire unverified batch; with 60-second windows and N=4 this
+can mean up to four minutes of logical work plus seek dependencies,
+subject to the memory cap. This is a deliberate opt-in tradeoff, not
+metadata-only validation. Batch size is excluded from fingerprint keys.
+`checkpoint.verification_batches` counts successful batch hash guards,
+not all source hashes (initial/final verification is separate).
+
+### Evidence-gated checkpoint measurements
+
+```sh
+python tools/checkpoint_benchmark.py --uncopy ./candidate/uncopy --output-dir ./bench --generated --seconds 5 --batch 1 4 --repeat 2
+```
+
+This compares fresh ordinary, per-window and batched checkpoint scans,
+plus their warm passes, in independent caches. All reports must be
+complete; exact evidence and sorted fingerprint payload SHA-256 digests
+must agree with the ordinary reference. The generated pair must match.
+The summary measures elapsed wall and fingerprint-stage seconds,
+actual committed checkpoint bytes versus uncompressed bytes, and source
+hash counts; aggregates are emitted only if every pass is valid.
+The source and executable are hashed before and after each pass outside
+the timed interval. OS caching is not controlled; the generated pair
+is not representative of a real library. For private measurements,
+omit `--generated` and provide an explicit small supported file list
+after `--`. Reports and logs remain local and may contain private paths.
+
+### Selective checkpoint admission for mixed libraries (#82)
+
+The strict experimental software profile remains the default when only
+`--checkpoint-seconds` is requested. Add `--checkpoint-auto-min-seconds N`
+(1..21600) to opt into ordinary decoding for files shorter than N seconds
+or whose successfully probed metadata does not meet the supported exact
+CFR admission rules. For example:
+
+```sh
+uncopy find-excerpts --cache-dir ./cache --sampling dense --checkpoint-seconds 60 --checkpoint-batch-windows 2 --checkpoint-auto-min-seconds 300 ./Videos
+```
+
+The example chooses five minutes as a provisional threshold, not a measured
+optimal value. Short files skip the extra metadata probe. Longer files are
+checked even on warm hits, so automatic admission is not free. Both routes
+still require strict source identity. Ordinary files use the existing
+ordinary fingerprint namespace (including timeline recovery keys);
+checkpoint files retain the separate checkpoint namespace. No promotion
+of experimental fingerprints into the ordinary cache. The inventory
+remains scoped to the requested scan profile. JSON reports record each
+sequential admission in `decoder.checkpoint_sequential` with its path and
+reason, including cache hits. Unsupported metadata is not evidence that
+a source is damaged. Probe failures, source changes, I/O errors, window
+decode failures and overlap mismatches are not silently downgraded.
+There is no hardware or desktop checkpoint integration here.
+
+### Checkpoint progress semantics
+
+The core emits logical assembled-window coverage separately from actual
+decoder timestamp advance and sample counts. Restored windows advance
+coverage without creating decoder attempts or sampled-fps credit. New
+windows advance cumulative coverage after overlap validation and assembly;
+verification batches may still be pending. This is not a durable saved
+fraction or a proof that a complete fingerprint has been published.
+The CLI no longer resets the displayed video position or labels each
+new window a retry. The machine-readable progress-v1 shape stays unchanged
+for strict desktop readers; only its existing resolved-seconds value uses
+the more accurate logical coverage. The public Rust ScanProgress enum
+gains VideoCoverage; exhaustive downstream matches must handle it.
+
+### Continuous Rust checkpoint transport (#86)
+
+Add `--checkpoint-continuous` to an explicit checkpoint profile to request
+one FFmpeg child for the missing contiguous suffix. The transport has a
+separate cache signature from independently decoded windows; it uses the
+same validated raw record layout, packing, strict source hash guards, batch
+limits and ordinary full-video fingerprint replay. After the first missing
+or damaged record, later records are recomputed. The first resumed window
+must match the saved prefix's actual decoded one-second overlap. Subsequent
+records in the same session inherit their lookbehind from that session.
+
+The initial continuous implementation used independent growing temporary
+raw and diagnostic file spools. The integrated version replaces them with
+bounded RGB and timestamp channels, checked plan-derived lengths and an
+idle watchdog. Final assembly can avoid or stop raw spooling when border
+exclusion permits; see the later transport and assembly sections. Publication and
+strict source hashes are included in the observed session timer, and
+`checkpoint.decodes` counts newly reconstructed windows, not subprocesses.
+The decoder-process and sampled-work metrics count actual session output.
+Pending unverified batches are never durable. A failed child can retain
+only already published verified records; the complete fingerprint is not
+published. No default, VFR, hardware or desktop promotion is implied.
+
+The product checkpoint benchmark now accepts `--continuous`. It runs
+both transports at each requested batch size with fresh caches, checks
+explicit profile provenance, limits the continuous cold session count to
+at most one per source, and records decoder processes and sampled work.
+No performance aggregate is produced if any evidence/payload comparison
+fails. A valid generated result remains a fixture measurement, not a
+representative library or physical GPU benchmark.
+
+#### Independent transport measurements
+
+The separate research lab #85 (db71e77, Linux run 49335267520) passed
+four real FFmpeg kill/restart controls, including checksum repair and
+zero-decode warm restoration. Each clip was 24 s, 640x360, 24 fps H.264
+with 48- or 192-frame GOP. Exact ordered integer PTS, displayed times
+and RGB-grid digests matched uninterrupted reference in all four cases.
+
+| GOP | Hz | Ordinary (s) | Four segments (s) | Continuous (s) | Resume after two windows (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 48 | 4 | 0.360 | 0.475 | 0.392 | 0.219 |
+| 48 | 8 | 0.331 | 0.477 | 0.355 | 0.224 |
+| 192 | 4 | 0.359 | 0.613 | 0.499 | 0.279 |
+| 192 | 8 | 0.335 | 0.619 | 0.341 | 0.260 |
+
+One trial per configuration. Continuous and resumed include publication
+of raw records and strict source hashing; four independent segments
+exclude checkpoint writes and overlap. Interruption itself is paced
+and not timed as a throughput result. This is a separate Python lab,
+not Rust product wall time or a natural-library speedup. The product
+matrix now also covers continuous mode at five fractional/nonreference
+frame rates and both sampling cadences; its exact-head CI is required.
+
+The continuous transport opens independent reader/writer handles and
+removes temporary directory entries before starting the child. Failure
+to establish anonymous spools refuses the continuous attempt. Open
+handles can retain space until the decoder exits, so a standalone
+scanner killed without its process tree still needs OS child cleanup;
+this is not a process-tree cancellation guarantee.
+
+
+### Bounded continuous stdout/stderr pipes (#88)
+
+This separate experiment, stacked on continuous checkpoint PR #87, removes the
+*extra transport* spools. It does **not** eliminate the existing full-video
+assembly spool used for final border-normalized fingerprint replay, or
+the compressed, verified per-window checkpoint records.
+
+FFmpeg's raw RGB stdout and showinfo stderr are read **concurrently** by
+separate threads. A bounded eight-grid channel (8 × 12,288 bytes = 96 KiB)
+and a bounded 64-timestamp channel (512 bytes of timestamp values, excluding
+channel bookkeeping) preserve sample order and provide backpressure. Every
+accepted frame has a corresponding parsed timestamp whose integer PTS is
+checked against the exact CFR timeline. Additional partial/extra grids,
+incomplete showinfo lines, unexpected EOF, and displaced timestamps fail
+closed. Individual diagnostic lines are bounded to 64 KiB.
+
+The queue limits exclude kernel pipe buffers, diagnostic line buffers,
+worker stacks, the current record (up to 120 seconds plus lookbehind),
+the bounded pending batch (nominally 16 MiB), and the unchanged full-video
+assembly spool. These are **not** a total-RSS budget. On a failed consumer
+operation the direct FFmpeg child is killed and reaped, channel receivers
+are dropped, and workers are joined; successful EOF similarly requires
+both streams to finish cleanly. The idle guard applies to the next paired
+sample and to child exit. As with the preceding experiment, this is **not**
+a general guarantee of descendant-process cleanup on every OS.
+
+This branch intentionally preserves the existing continuous fingerprint
+signature, verified checkpoint record format, full source hashes, prefix
+restore and overlap comparison, and default scan behavior. The transport
+is an implementation detail, but byte-for-byte evidence/payload parity and
+restart controls remain required before integration. Do not claim a disk,
+RAM or end-to-end speed improvement until the exact Rust build and
+generated/product comparisons have been verified on Linux and Windows.
+
+
+### Threaded checkpoint decoding (experimental)
+
+The software checkpoint profiles accept the existing `--decoder-threads 1..8`
+setting (generated cross-thread tests cover 2, 4 and 8). Only the input decoder thread count changes; filter
+and rawvideo encoder thread counts remain one. The default remains one.
+The thread setting is already included in the fingerprint and checkpoint
+cache identity, so do not expect to restore records written by another
+thread profile. Exact CFR admission, integer timestamp checks, overlap
+validation and strict source verification are unchanged.
+
+The rational CFR regression exercises both segmented and continuous
+transport with B-frame H.264 fixtures at integral and fractional rates.
+It compares complete payloads and matching evidence to the single-thread
+ordinary reference. This is a correctness gate, not a throughput estimate.
+Hardware modes, scale-first, crop search, fast validation, streaming grids
+and partial recovery remain incompatible with checkpoints.
+
+
+### Bounded-prefix checkpoint assembly (#90)
+
+Both checkpoint transports now feed their validated, owned RGB grids
+(restored or fresh) to the same bounded-prefix collector as the ordinary
+streaming experiment. It discards lookbehind only after overlap validation.
+If both border axes are ruled out within the initial eight samples, the
+collector keeps only full-frame thumbnails and avoids the final raw
+assembly spool. Otherwise it retains the entire raw sequence and uses
+the existing global border replay. The completed fingerprint format and
+checkpoint identity do not change; this is a transport experiment.
+
+The collector checks full-grid alignment, the final sample count and
+the usual exact timestamp/byte-count contract. Pending records still
+require strict source verification; no completed fingerprint is committed
+before the final verification. Compressed checkpoint records, segmented
+transport spools and the border-candidate assembly spool remain. The
+optimization does not reread shared checkpoint paths after final assembly,
+so it does not introduce a dependency on concurrent cache cleanup.
+
+Generated controls exercise unpadded and padded media, with exact
+fingerprint payload and evidence parity. Zero assembly-spool bytes are
+required for the unpadded continuous control, not for every source.
+No throughput or real-library storage claims until validated.
+
+
+### Compact pending verification batches (#99)
+
+Losslessly prepare each complete, validated window before adding it to
+the pending batch. The retained prepared payload uses boxed slices, and
+its encoded bytes plus timestamp and record framing bytes count toward
+the existing 16 MiB budget. Incompressible windows retain raw bytes.
+The current raw window, transient compression allocations, previous
+overlap and final fingerprint buffers are outside this bound; it is
+not a process RSS limit.
+
+Full-source verification is still mandatory before every batch of
+published records. No prepared record is written before that guard.
+The configured maximum window count remains eight, and records are
+still individually checksummed and atomically published using the
+existing format. More highly compressible windows may share a single
+verification batch. A process killed before verification may lose
+more uncommitted footage than with the prior raw-byte cap.
+
+The redundant full hash immediately before final fingerprint replay
+is removed. The cache owner still hashes the entire source after
+fingerprint assembly and before returning or publishing it; the
+initial pre-decode and per-batch hashes remain. These changes do not
+make claims about adversarial concurrent modification or an immutable
+source snapshot.
+
+Unit controls require three compressible 120-second windows to fit
+one verified batch, an incompressible pair to exceed the cap, failed
+verification to publish nothing, and exact restored bytes. FFmpeg
+controls also check the source hash count relative to ordinary
+decoding, and exact matching/payload parity. Performance remains
+unmeasured on representative files.
+
+### Late border exclusion for complete checkpoints
+
+Complete checkpoint assembly may continue to observe border occupancy
+after the initial eight-grid prefix. If both axes are later ruled out,
+read the already-spooled prefix once into full-frame thumbnails and
+discard its raw temporary file. Subsequent grids require no assembly
+writes. Count the already written logical bytes even when the file is
+discarded. This does not claim zero total spool writes for such videos.
+
+Do not apply this policy to ordinary streaming or partial recovery:
+later bright frames may not erase the valid border hypothesis of a
+shorter recoverable prefix. Stable border candidates still use the
+reference replay. A generated chunk control checks twelve bordered
+grids followed by eight full-frame grids, exact thumbnails and spool
+accounting; the existing partial-prefix control remains unchanged.

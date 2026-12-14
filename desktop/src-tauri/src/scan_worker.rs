@@ -108,12 +108,49 @@ pub(crate) fn validate_inputs(inputs: &[PathBuf], options: &ScanOptions) -> Resu
     Ok(())
 }
 
+/// Runtime-only knobs. Job schema 1 rejects unknown fields, so do not
+/// serialize these into history. The CLI records these in the evidence report.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecodeTuning {
+    pub decoder_threads: u8,
+    pub stream_grids: bool,
+    #[serde(default)]
+    pub decode_jobs: Option<u8>,
+}
+
+impl Default for DecodeTuning {
+    fn default() -> Self {
+        Self {
+            decoder_threads: 1,
+            stream_grids: false,
+            decode_jobs: None,
+        }
+    }
+}
+
+impl DecodeTuning {
+    pub fn validate(self) -> Result<(), String> {
+        if !(1..=8).contains(&self.decoder_threads) {
+            return Err("Decoder threads must be between 1 and 8.".into());
+        }
+        if self
+            .decode_jobs
+            .is_some_and(|jobs| !(1..=32).contains(&jobs))
+        {
+            return Err("Decode workers must be between 1 and 32.".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub struct ScanPlan {
     pub inputs: Vec<PathBuf>,
     pub report: PathBuf,
     pub cache: Option<PathBuf>,
     pub options: ScanOptions,
+    pub tuning: DecodeTuning,
 }
 
 impl ScanPlan {
@@ -124,6 +161,7 @@ impl ScanPlan {
             return Err("The trusted scan worker executable is unavailable.".into());
         }
         validate_inputs(&self.inputs, &self.options)?;
+        self.tuning.validate()?;
         if !self.report.is_absolute()
             || !self.report.parent().is_some_and(Path::is_dir)
             || self.report.try_exists().map_err(|e| e.to_string())?
@@ -148,6 +186,17 @@ impl ScanPlan {
             .arg(self.options.workers.to_string())
             .args(["--hwaccel", self.options.decoder.arg(), "--json-report"])
             .arg(&self.report);
+        if self.tuning.decoder_threads != 1 {
+            command
+                .arg("--decoder-threads")
+                .arg(self.tuning.decoder_threads.to_string());
+        }
+        if self.tuning.stream_grids {
+            command.arg("--stream-grids");
+        }
+        if let Some(jobs) = self.tuning.decode_jobs {
+            command.arg("--decode-jobs").arg(jobs.to_string());
+        }
         if self.options.recover_partial {
             command.arg("--recover-partial");
         }
@@ -429,6 +478,7 @@ mod tests {
             report: report.clone(),
             cache: None,
             options: ScanOptions::default(),
+            tuning: DecodeTuning::default(),
         };
         let exe = std::env::current_exe().unwrap();
         let command = plan.command(&exe).unwrap();
@@ -438,6 +488,32 @@ mod tests {
         assert!(args.contains(&std::ffi::OsStr::new("--progress-json")));
         assert!(args.contains(&std::ffi::OsStr::new("software")));
         assert!(!args.contains(&std::ffi::OsStr::new("--fast-cache")));
+        assert!(!args.contains(&std::ffi::OsStr::new("--decoder-threads")));
+        assert!(!args.contains(&std::ffi::OsStr::new("--stream-grids")));
+        assert!(!args.contains(&std::ffi::OsStr::new("--decode-jobs")));
+        for jobs in [0, 33] {
+            plan.tuning.decode_jobs = Some(jobs);
+            assert!(plan.command(&exe).is_err());
+        }
+        plan.tuning.decode_jobs = None;
+        for threads in [0, 9] {
+            plan.tuning.decoder_threads = threads;
+            assert!(plan.command(&exe).is_err());
+        }
+        plan.tuning = DecodeTuning {
+            decoder_threads: 4,
+            stream_grids: true,
+            decode_jobs: Some(2),
+        };
+        let tuned = plan.command(&exe).unwrap();
+        let args: Vec<_> = tuned.get_args().collect();
+        assert!(
+            args.windows(3)
+                .any(|w| w == ["--decoder-threads", "4", "--stream-grids"])
+        );
+        assert!(args.windows(2).any(|w| w == ["--decode-jobs", "2"]));
+        assert_eq!(args[args.len() - 2], "--");
+        assert_eq!(args[args.len() - 1], input.as_os_str());
         plan.options.workers = 0;
         assert!(plan.command(&exe).is_err());
         plan.options.workers = 4;
@@ -461,6 +537,11 @@ mod tests {
             report: report.clone(),
             cache: None,
             options: ScanOptions::default(),
+            tuning: DecodeTuning {
+                decoder_threads: 2,
+                stream_grids: true,
+                decode_jobs: Some(1),
+            },
         };
         let output = Mutex::new(ScanOutput::default());
         let cancel = AtomicBool::new(true);
@@ -481,6 +562,9 @@ mod tests {
         let data: serde_json::Value =
             serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
         assert_eq!(data["schema_version"], 1);
+        assert_eq!(data["decoder"]["decoder_threads"], 2);
+        assert_eq!(data["decoder"]["stream_grids"], true);
+        assert_eq!(data["metrics"]["decode_jobs"], 1);
         assert!(output.into_inner().unwrap().progress.is_some());
     }
 }
