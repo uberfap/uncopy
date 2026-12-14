@@ -460,7 +460,9 @@ impl WindowTimes {
 
     fn finish(self) -> io::Result<Vec<f64>> {
         if self.times.len() != self.window.count() {
-            return Err(invalid("resumable window ended before all expected samples"));
+            return Err(invalid(
+                "resumable window ended before all expected samples",
+            ));
         }
         Ok(self.times)
     }

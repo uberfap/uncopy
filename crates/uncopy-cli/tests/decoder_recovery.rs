@@ -446,7 +446,13 @@ fi
     );
     let continuous = root.join("continuous");
     interrupted(&continuous, "continuous-aborted", None, 2);
-    let restored = run(&continuous, "continuous-good", "continuous-resumed", true, None);
+    let restored = run(
+        &continuous,
+        "continuous-good",
+        "continuous-resumed",
+        true,
+        None,
+    );
     assert_eq!(restored["decoder"]["checkpoint_continuous"], true);
     assert_eq!(restored["checkpoint"]["hits"], 2);
     assert_eq!(restored["checkpoint"]["decodes"], 1);
@@ -455,19 +461,37 @@ fi
     assert_eq!(restored["videos"], resumed["videos"]);
 
     let continuous_fresh = root.join("continuous-fresh");
-    let fresh = run(&continuous_fresh, "continuous-good", "continuous-fresh", true, Some(3));
+    let fresh = run(
+        &continuous_fresh,
+        "continuous-good",
+        "continuous-fresh",
+        true,
+        Some(3),
+    );
     assert_eq!(fresh["metrics"]["decoder_processes"], 1);
     assert_eq!(fresh["metrics"]["decoded_samples"], 96);
     assert_eq!(fresh["checkpoint"]["decodes"], 3);
     assert_eq!(fresh["checkpoint"]["verification_batches"], 1);
     assert_eq!(fresh["videos"], resumed["videos"]);
-    let warm = run(&continuous_fresh, "continuous-good", "continuous-warm", true, None);
+    let warm = run(
+        &continuous_fresh,
+        "continuous-good",
+        "continuous-warm",
+        true,
+        None,
+    );
     assert_eq!(warm["metrics"]["decoder_processes"], 0);
 
     let continuous_damaged = root.join("continuous-damaged");
     interrupted(&continuous_damaged, "continuous-aborted-damaged", None, 2);
     fs::write(&records(&continuous_damaged)[0], b"truncated").unwrap();
-    let repaired = run(&continuous_damaged, "continuous-good", "continuous-repaired", true, None);
+    let repaired = run(
+        &continuous_damaged,
+        "continuous-good",
+        "continuous-repaired",
+        true,
+        None,
+    );
     assert_eq!(repaired["checkpoint"]["hits"], 0);
     assert_eq!(repaired["checkpoint"]["decodes"], 3);
     assert_eq!(repaired["metrics"]["decoder_processes"], 1);
@@ -475,10 +499,21 @@ fi
 
     let continuous_mismatch = root.join("continuous-mismatch");
     interrupted(&continuous_mismatch, "continuous-aborted-mismatch", None, 2);
-    let failed = run(&continuous_mismatch, "continuous-mismatch", "continuous-failed", false, None);
+    let failed = run(
+        &continuous_mismatch,
+        "continuous-mismatch",
+        "continuous-failed",
+        false,
+        None,
+    );
     assert_eq!(failed["videos"], serde_json::json!([]));
     assert_eq!(failed["checkpoint"]["writes"], 0);
-    assert!(failed["issues"][0]["error"].as_str().unwrap().contains("overlap"));
+    assert!(
+        failed["issues"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("overlap")
+    );
     assert_eq!(fs::read(source).unwrap(), b"immutable source bytes");
 }
 

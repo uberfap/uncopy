@@ -86,7 +86,8 @@ fn run_session(
         }
         drain_diagnostics(&mut diagnostics, &mut validator, finished)?;
         let before = consumed;
-        while consumed < validator.times.len() && (consumed as u64 + 1) * GRID_BYTES as u64 <= bytes {
+        while consumed < validator.times.len() && (consumed as u64 + 1) * GRID_BYTES as u64 <= bytes
+        {
             raw.read_exact(&mut grid)?;
             consume(validator.times[consumed], &grid)?;
             consumed += 1;
@@ -190,7 +191,9 @@ pub(super) fn decode(
             if let Some(previous) = &previous
                 && !current.matches_overlap(previous, window)
             {
-                return Err(invalid("continuous decoded overlap differs from saved prefix"));
+                return Err(invalid(
+                    "continuous decoded overlap differs from saved prefix",
+                ));
             }
             if pending.would_exceed(window) {
                 pending.flush(plan, stats, &mut check_source)?;
@@ -251,10 +254,19 @@ mod tests {
         let mut writer = file.reopen().unwrap();
         let mut reader = BufReader::new(file.reopen().unwrap());
         let timeline = Timeline::new(24, 1, 24).unwrap();
-        let window = Window { start: 0, end: 1, hz: 4, timeline };
+        let window = Window {
+            start: 0,
+            end: 1,
+            hz: 4,
+            timeline,
+        };
         let mut validator = WindowTimes::new(window);
-        writer.write_all(b"[showinfo] config in time_base: 1/24, frame_rate: 24/1\n").unwrap();
-        writer.write_all(b"[showinfo] n: 0 pts: 0 pts_time:").unwrap();
+        writer
+            .write_all(b"[showinfo] config in time_base: 1/24, frame_rate: 24/1\n")
+            .unwrap();
+        writer
+            .write_all(b"[showinfo] n: 0 pts: 0 pts_time:")
+            .unwrap();
         writer.flush().unwrap();
         drain_diagnostics(&mut reader, &mut validator, false).unwrap();
         assert!(validator.times.is_empty());
@@ -262,7 +274,9 @@ mod tests {
         writer.flush().unwrap();
         drain_diagnostics(&mut reader, &mut validator, false).unwrap();
         assert_eq!(validator.times, [0.0]);
-        writer.write_all(b"[showinfo] n: 1 pts: 6 pts_time:").unwrap();
+        writer
+            .write_all(b"[showinfo] n: 1 pts: 6 pts_time:")
+            .unwrap();
         writer.flush().unwrap();
         assert!(drain_diagnostics(&mut reader, &mut validator, true).is_err());
     }

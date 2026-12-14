@@ -677,7 +677,10 @@ mod tests {
             .is_err()
         );
         assert_ne!(key(continuous), key(options));
-        assert_eq!(key(continuous.without_checkpoints()), key(DecodeOptions::default()));
+        assert_eq!(
+            key(continuous.without_checkpoints()),
+            key(DecodeOptions::default())
+        );
         assert_eq!(key(automatic), key(options));
         assert_eq!(
             key(automatic.without_checkpoints()),
