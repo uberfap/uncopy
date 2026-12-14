@@ -259,6 +259,14 @@ impl<'a> Stage<'a> {
     }
 }
 
+/// Decode expensive groups first to reduce the serial tail at the end of a
+/// bounded worker pool. Duration is a cost proxy, not a throughput estimate.
+/// Equal-cost groups retain discovery order; paths within a group are untouched.
+pub(super) fn prioritize_decode_groups<T>(groups: &mut [Vec<T>], duration: impl Fn(&T) -> f64) {
+    let cost = |group: &[T]| group.iter().map(&duration).fold(0.0_f64, f64::max);
+    groups.sort_by(|a, b| cost(b).total_cmp(&cost(a)));
+}
+
 /// Work items are pulled by at most jobs scoped workers. The results are
 /// restored to input order regardless of completion order.
 pub(super) fn parallel_map<T: Send, R: Send>(
@@ -312,6 +320,22 @@ mod tests {
         assert_eq!(stage.decode_work(), (80.0, 2, 640));
         stage.video_progress(path, 100.0, 90.0, 720);
         assert_eq!(stage.decode_work(), (160.0, 2, 1280));
+    }
+
+    #[test]
+    fn longer_decode_groups_start_first_without_reordering_duplicates() {
+        let mut groups = vec![
+            vec![("short", 1.0)],
+            vec![("long", 90.0), ("duplicate", 90.0)],
+            vec![("medium", 5.0)],
+            vec![("same-cost", 90.0)],
+        ];
+        prioritize_decode_groups(&mut groups, |item| item.1);
+        assert_eq!(
+            groups.iter().map(|g| g[0].0).collect::<Vec<_>>(),
+            ["long", "same-cost", "medium", "short"]
+        );
+        assert_eq!(groups[0][1].0, "duplicate");
     }
 
     #[test]

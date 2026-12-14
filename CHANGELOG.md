@@ -4,6 +4,11 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.0-beta.3 — Unreleased
+
+- Schedule longer visual decode groups first to reduce the long-file tail;
+  preserve content-based cache grouping and deterministic matching order.
+
 ## 0.6.0-beta.2 — 2026-12-14
 
 - Add a dedicated pair review workspace with independent evidence timelines,

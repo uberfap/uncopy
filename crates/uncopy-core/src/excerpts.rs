@@ -870,6 +870,7 @@ pub fn scan_excerpts_with_experiments(
             groups.push(vec![item]);
         }
     }
+    execution::prioritize_decode_groups(&mut groups, |item| item.1);
     let mut decoded: Vec<_> = parallel_map(groups, jobs, |group| {
         group
             .into_iter()
