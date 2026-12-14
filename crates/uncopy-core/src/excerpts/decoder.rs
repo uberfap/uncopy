@@ -170,6 +170,9 @@ impl DecodeOptions {
             hash.update(&[u8::from(self.scale_first)]);
             hash.update(self.hardware.argument().as_bytes());
         }
+        if self.hardware == HardwareAcceleration::Qsv {
+            hash.update(b"uncopy-qsv-selected-planar-v2");
+        }
         if self.stream_grids {
             hash.update(b"uncopy-stream-grids-v1");
         }
@@ -193,6 +196,19 @@ impl DecodeOptions {
     }
 
     pub(super) fn filter(self, hz: u32, preserve_timeline: bool) -> String {
+        self.filter_with_transfer(hz, preserve_timeline, "")
+    }
+
+    pub(super) fn qsv_filter(self, hz: u32, preserve_timeline: bool, surface: &str) -> String {
+        let transfer = match surface {
+            "nv12" => "hwdownload,format=nv12,format=yuv420p,",
+            "p010le" => "hwdownload,format=p010le,format=yuv420p10le,",
+            _ => unreachable!("QSV surface must be selected by the probe"),
+        };
+        self.filter_with_transfer(hz, preserve_timeline, transfer)
+    }
+
+    fn filter_with_transfer(self, hz: u32, preserve_timeline: bool, transfer: &str) -> String {
         // The original CUDA thumbnail profile selects after downloading.
         // The experimental selected profile attempts selection on hardware
         // frames first; unsupported filter graphs must fail, not silently mix caches.
@@ -215,14 +231,57 @@ impl DecodeOptions {
         // validator can reject a remaining timestamp discontinuity.
         if preserve_timeline {
             format!(
-                r"{prefix}select=isnan(prev_selected_t)+not(eq(floor(t*{hz})\,floor(prev_selected_t*{hz}))),{scale},showinfo=checksum=0"
+                r"{prefix}select=isnan(prev_selected_t)+not(eq(floor(t*{hz})\,floor(prev_selected_t*{hz}))),{transfer}{scale},showinfo=checksum=0"
             )
         } else {
             format!(
-                r"{prefix}setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*{hz})\,floor(prev_selected_t*{hz})),{scale},showinfo=checksum=0"
+                r"{prefix}setpts=PTS-STARTPTS,select=isnan(prev_selected_t)+gt(floor(t*{hz})\,floor(prev_selected_t*{hz})),{transfer}{scale},showinfo=checksum=0"
             )
         }
     }
+}
+
+/// Select an explicit download format only for known 4:2:0 QSV surfaces.
+fn qsv_surface_from_probe(metadata: &str) -> Option<&'static str> {
+    let field = |key| {
+        metadata.lines().find_map(|line| {
+            let (name, value) = line.trim().split_once('=')?;
+            (name == key).then_some(value)
+        })
+    };
+    match (field("codec_name"), field("pix_fmt")) {
+        (Some("h264" | "hevc"), Some("yuv420p")) => Some("nv12"),
+        (Some("hevc"), Some("yuv420p10le")) => Some("p010le"),
+        _ => None,
+    }
+}
+
+/// Do not force a hardware download on codecs or formats not covered by this
+/// experiment. They retain the existing QSV negotiation behavior.
+pub(super) fn qsv_surface(path: &Path) -> io::Result<Option<&'static str>> {
+    let output = crate::media_process::capture(
+        Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-select_streams",
+                "V:0",
+                "-show_entries",
+                "stream=codec_name,pix_fmt",
+                "-of",
+                "default=nw=1",
+            ])
+            .arg(path),
+        4096,
+    )?;
+    if !output.status.success() {
+        return Err(io::Error::other("could not probe QSV input pixel format"));
+    }
+    Ok(qsv_surface_from_probe(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
 }
 
 pub(super) struct DecodeContext<'a, 'b> {
@@ -414,6 +473,52 @@ mod tests {
             "No decoder surfaces left.mp4",
         ] {
             assert!(!read(other).surface_exhausted);
+        }
+    }
+
+    #[test]
+    fn qsv_selects_before_download_and_restores_planar_layout() {
+        for scale_first in [false, true] {
+            let options = DecodeOptions {
+                hardware: HardwareAcceleration::Qsv,
+                scale_first,
+                ..Default::default()
+            };
+            for preserve in [false, true] {
+                for (surface, planar) in [("nv12", "yuv420p"), ("p010le", "yuv420p10le")] {
+                    let filter = options.qsv_filter(8, preserve, surface);
+                    let transfer = format!(",hwdownload,format={surface},format={planar},");
+                    assert!(filter.contains(&transfer));
+                    assert!(filter.find("select=").unwrap() < filter.find("hwdownload").unwrap());
+                    assert!(filter.find("hwdownload").unwrap() < filter.find("scale=").unwrap());
+                    assert_eq!(filter.contains("setpts=PTS-STARTPTS"), !preserve);
+                    assert!(filter.ends_with(",showinfo=checksum=0"));
+                    assert_eq!(filter.replace(&transfer, ","), options.filter(8, preserve));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn qsv_surface_selection_is_codec_and_depth_specific() {
+        for codec in ["h264", "hevc"] {
+            assert_eq!(
+                qsv_surface_from_probe(&format!("codec_name={codec}\r\npix_fmt=yuv420p\r\n")),
+                Some("nv12")
+            );
+        }
+        assert_eq!(
+            qsv_surface_from_probe("codec_name=hevc\npix_fmt=yuv420p10le\n"),
+            Some("p010le")
+        );
+        for metadata in [
+            "codec_name=ffv1\npix_fmt=yuv420p",
+            "codec_name=h264\npix_fmt=yuv420p10le",
+            "codec_name=hevc\npix_fmt=yuv444p",
+            "codec_name=h264",
+            "",
+        ] {
+            assert_eq!(qsv_surface_from_probe(metadata), None);
         }
     }
 
