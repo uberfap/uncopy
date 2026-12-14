@@ -186,3 +186,46 @@ output is size-checked after collection; it is not a hardened untrusted-media
 parser. Hidden demux/decoder state, edit lists, color/display semantics and
 unsupported codecs remain blockers to promoting this shortcut. Existing
 whole-file identity and independent audio/track handling are unchanged.
+
+### Header-first candidate screening
+
+A cheap video metadata/extradata signature can shortlist potential strict
+equivalents before reading every packet. It excludes the observed packet
+count (only available after enumeration), not timestamps, display or codec
+configuration. A collision is not proof; a complete packet signature is
+still required. The generated lab reports the number of shortlisted files
+and a whole-fixture cost model including header probes, packet probes for
+collisions and all decodes except the validated audio-positive. This is
+conservative research, not a production planner. A header can change or
+differ across probe modes; a missed shortcut must fall back to a normal decode.
+
+### Preliminary local observations (FFmpeg 7.1.5)
+
+A separate manual local experiment on generated testsrc2 H.264 footage
+(FFmpeg/ffprobe 7.1.5, software, 1 input thread, 8 Hz RGB grids) reproduced
+the counterexample. Six-second 320×180 source, same video with added AAC,
+MKV remux, display rotation metadata and one-second timestamp shift all
+had identical ordered packet payload hashes. Only the added-audio MP4
+had identical exposed metadata plus exact packet timing. Normalized grids
+matched for added audio, MKV and timestamp shift, but not rotation.
+Two probes outweighed the saved decode on this tiny fixture.
+
+Additional 12-second 30 fps testsrc2 MP4 pairs used libx264 veryfast,
+three encoder threads and GOP 90, one source and the same video with
+added AAC. Three sequential paired repetitions. All pairs had identical
+exposed video/container metadata (excluding physical accounting fields),
+ordered packet timing/hashes and 96 decoded RGB grids/timestamps.
+This was a manual preliminary check, not execution of the committed
+generated lab or an Uncopy scan.
+
+| Resolution | Source bytes | Source / audio probe median (s) | Source / audio grid decode median (s) | Hypothetical pair ratio |
+| --- | ---: | ---: | ---: | ---: |
+| 1280×720 | 4,037,361 | 0.1482 / 0.1229 | 0.9592 / 1.0931 | 1.655× |
+| 1920×1080 | 8,061,934 | 0.1571 / 0.1640 | 2.2818 / 2.2509 | 1.732× |
+
+Ratio: sum of both decode times divided by the sum of both probe times
+plus one source decode across trials. No hardware acceleration, source
+hashing, caching, matching or report generation included. OS cache,
+host contention and thermal state were uncontrolled. The estimate
+applies only to these positive pairs; inspecting unrelated streams
+can negate it. No actual product-level speedup or reuse is claimed.

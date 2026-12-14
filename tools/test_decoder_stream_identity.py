@@ -2,7 +2,7 @@
 import copy
 import unittest
 
-from decoder_stream_identity import DEMUXER, signatures
+from decoder_stream_identity import DEMUXER, header_key, signatures
 
 
 def fixture():
@@ -79,3 +79,21 @@ class StreamIdentityTests(unittest.TestCase):
         self.assertEqual(signatures(a)[:2], (None, None))
         a["packets"] = []
         self.assertEqual(signatures(a)[:2], (None, None))
+
+    def test_header_shortlist_omits_packet_count_but_is_not_identity(self):
+        a = fixture()
+        b = copy.deepcopy(a)
+        b["streams"][0]["nb_read_packets"] = "2"
+        b["packets"][1]["data_hash"] = "SHA256:" + "f" * 64
+        self.assertIsNotNone(header_key(a))
+        self.assertEqual(header_key(a), header_key(b))
+        self.assertNotEqual(signatures(a)[1], signatures(b)[1])
+
+    def test_header_screen_rejects_rotation_and_distinguishes_timeline(self):
+        a = fixture()
+        b = copy.deepcopy(a)
+        b["streams"][0]["side_data_list"] = [{"rotation": 90}]
+        self.assertIsNone(header_key(b))
+        b = copy.deepcopy(a)
+        b["format"]["start_time"] = "1"
+        self.assertNotEqual(header_key(a), header_key(b))

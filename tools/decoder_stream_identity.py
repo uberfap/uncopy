@@ -41,24 +41,18 @@ def positive_rational(value):
         return False
 
 
-def signatures(data):
-    """Return a packet-only proposal and a narrow strict proposal or rejection."""
-    rows = data.get("packets")
-    if (not isinstance(rows, list) or not 1 <= len(rows) <= MAX_PACKETS
-            or not all(isinstance(p, dict) and is_hash(p.get("data_hash")) for p in rows)):
-        return None, None, "invalid or oversized packet sequence"
-    payload = canonical([p["data_hash"].lower() for p in rows])
+def metadata(data):
+    """Common exposed metadata; reject uncertain headers, never prove equality."""
     streams, fmt = data.get("streams"), data.get("format")
     if (not isinstance(streams, list) or len(streams) != 1
             or not isinstance(streams[0], dict) or not isinstance(fmt, dict)):
-        return payload, None, "missing selected video metadata"
+        return None, "missing selected video metadata"
     s = streams[0]
     if (fmt.get("format_name") != DEMUXER or s.get("codec_name") != "h264"
             or s.get("codec_type") != "video" or s.get("is_avc") != "true"):
-        return payload, None, "outside narrow AVC/MOV scope"
-    if (s.get("side_data_list") or s.get("side_data")
-            or any(set(p) - PACKET_FIELDS for p in rows)):
-        return payload, None, "unsupported stream or packet side data"
+        return None, "outside narrow AVC/MOV scope"
+    if s.get("side_data_list") or s.get("side_data"):
+        return None, "unsupported stream side data"
     if (not is_hash(s.get("extradata_hash"))
             or not isinstance(s.get("disposition"), dict)
             or s["disposition"].get("attached_pic") != 0
@@ -72,7 +66,39 @@ def signatures(data):
             or not all(isinstance(s.get(k), str) and s[k]
                        for k in ("pix_fmt", "start_time", "sample_aspect_ratio"))
             or not isinstance(fmt.get("start_time"), str)):
-        return payload, None, "required decoder or timeline metadata absent"
+        return None, "required decoder or timeline metadata absent"
+    stream = {k: v for k, v in s.items() if k != "index"}
+    container = {k: v for k, v in fmt.items() if k not in (
+        "filename", "size", "bit_rate", "nb_streams", "nb_programs",
+        "nb_stream_groups", "probe_score")}
+    return (stream, container), None
+
+
+def header_key(data):
+    """Cheap shortlist key, not a fingerprint or proof of stream equality."""
+    value, _ = metadata(data)
+    if value is None:
+        return None
+    stream, container = value
+    # ffprobe only reports nb_read_packets after packet enumeration.
+    # Omit it here, but retain it in the strict packet signature.
+    stream = {k: v for k, v in stream.items() if k != "nb_read_packets"}
+    return canonical([stream, container])
+
+
+def signatures(data):
+    """Return a packet-only proposal and a narrow strict proposal or rejection."""
+    rows = data.get("packets")
+    if (not isinstance(rows, list) or not 1 <= len(rows) <= MAX_PACKETS
+            or not all(isinstance(p, dict) and is_hash(p.get("data_hash")) for p in rows)):
+        return None, None, "invalid or oversized packet sequence"
+    payload = canonical([p["data_hash"].lower() for p in rows])
+    value, reason = metadata(data)
+    if value is None:
+        return payload, None, reason
+    if any(set(p) - PACKET_FIELDS for p in rows):
+        return payload, None, "unsupported packet side data"
+    s = data["streams"][0]
     previous_dts = None
     packets = []
     for p in rows:
@@ -88,14 +114,17 @@ def signatures(data):
         packets.append({k: p[k] for k in ("pts", "dts", "duration", "size", "flags", "data_hash")})
     if not packets[0]["flags"].startswith("K"):
         return payload, None, "first packet not marked keyframe"
-    # Preserve all exposed video parameters and tags. Deliberately do not
-    # normalize timebases or display transforms. Ignore only physical packet
-    # locations, stream index and unrelated container accounting fields.
-    stream = {k: v for k, v in s.items() if k != "index"}
-    container = {k: v for k, v in fmt.items() if k not in (
-        "filename", "size", "bit_rate", "nb_streams", "nb_programs",
-        "nb_stream_groups", "probe_score")}
+    stream, container = value
     return payload, canonical([stream, container, packets]), None
+
+
+def header_probe(path):
+    result, elapsed = timed(["ffprobe", "-v", "error", "-protocol_whitelist", "file",
+                             "-select_streams", "V:0", "-show_streams", "-show_format",
+                             "-show_data_hash", "sha256", "-of", "json", path])
+    if result.stderr or len(result.stdout) > MAX_PROBE_BYTES:
+        raise ValueError("generated header probe failed or exceeded expected size")
+    return header_key(json.loads(result.stdout)), elapsed
 
 
 def probe(path):
@@ -128,7 +157,13 @@ def experiment(root, size):
     files = fixtures(root, size)
     results = {}
     base_payload = base_strict = base_grids = None
+    headers = {p: header_probe(p) for p in files}
+    counts = {}
+    for key, _ in headers.values():
+        if key is not None:
+            counts[key] = counts.get(key, 0) + 1
     for path in files:
+        header, header_seconds = headers[path]
         (payload, strict, reason), probe_seconds = probe(path)
         grids, decode_seconds = decode(path)
         if path == files[0]:
@@ -136,6 +171,9 @@ def experiment(root, size):
             if base_strict is None:
                 raise ValueError("source outside strict fixture scope: " + str(reason))
         results[path.stem] = {
+            "header_equal": header is not None and header == headers[files[0]][0],
+            "header_seconds": header_seconds,
+            "shortlisted": header is not None and counts[header] > 1,
             "packet_equal": payload is not None and payload == base_payload,
             "strict_equal": strict is not None and strict == base_strict,
             "strict_rejection": reason,
@@ -148,7 +186,8 @@ def experiment(root, size):
     negative = [results[name] for name in ("remux", "rotated", "shifted", "truncated", "reencoded")]
     # All inputs are still fully decoded: any false-positive strict proposal
     # is a failed experiment, never a skipped decode or a reused fingerprint.
-    valid = (positive["strict_equal"] and positive["grids_equal"]
+    valid = (positive["header_equal"] and positive["shortlisted"]
+             and positive["strict_equal"] and positive["grids_equal"]
              and results["rotated"]["packet_equal"] and not results["rotated"]["grids_equal"]
              and results["shifted"]["packet_equal"]
              and all(not row["strict_equal"] for row in negative))
@@ -156,7 +195,17 @@ def experiment(root, size):
     # Cost model includes probing both files and one full reference decode.
     hypothetical = (results["source"]["probe_seconds"] + positive["probe_seconds"]
                     + results["source"]["decode_seconds"])
+    # All actual decodes were executed. Model a candidate sieve over the
+    # entire fixture, saving only the known validated audio-positive decode.
+    all_decode = sum(r["decode_seconds"] for r in results.values())
+    all_headers = sum(r["header_seconds"] for r in results.values())
+    shortlisted_probes = sum(r["probe_seconds"] for r in results.values() if r["shortlisted"])
+    model = all_headers + shortlisted_probes + all_decode - positive["decode_seconds"]
     return dict(size=size, valid=valid, controls=results,
+                shortlisted_files=sum(r["shortlisted"] for r in results.values()),
+                all_files_decode_seconds=all_decode,
+                hypothetical_screened_cost_seconds=model,
+                hypothetical_screened_ratio=all_decode / model if model else None,
                 two_file_full_decode_seconds=baseline,
                 hypothetical_probe_plus_one_decode_seconds=hypothetical,
                 hypothetical_ratio=baseline / hypothetical if hypothetical else None)
