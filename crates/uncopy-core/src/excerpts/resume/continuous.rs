@@ -52,7 +52,9 @@ fn produce_times(input: impl Read, window: Window, sender: SyncSender<io::Result
             }
             total_bytes += size as u64;
             if size as u64 > MAX_DIAGNOSTIC_LINE || total_bytes > limit {
-                return Err(invalid("continuous diagnostic output exceeds planned bound"));
+                return Err(invalid(
+                    "continuous diagnostic output exceeds planned bound",
+                ));
             }
             if !line.ends_with(b"\n") {
                 if line.windows(8).any(|part| part == b"showinfo") {
