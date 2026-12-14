@@ -352,3 +352,22 @@ the timed interval. OS caching is not controlled; the generated pair
 is not representative of a real library. For private measurements,
 omit `--generated` and provide an explicit small supported file list
 after `--`. Reports and logs remain local and may contain private paths.
+
+## Continuous checkpoint transport research (#84)
+
+Generated-only lab: `python tools/continuous_checkpoints.py --output-dir ./bench`.
+Compare ordinary FFmpeg, four independent segments (without checkpoint I/O or
+lookbehind), a single continuously checkpointed session, forced decoder kill
+after two published windows, resumed suffix with one second of exact overlap,
+zero-decode warm restoration, and corruption repair. Four controls combine
+24-second 640x360 24fps H.264 with 48/192-frame GOPs and 4/8 Hz cadence.
+Exact SHA-256 over ordered integer PTS, displayed timestamp values and RGB bytes
+is the gate; records are independently checksummed and source identity is
+rehashed before publication. The interruption is paced to reliably kill a live
+child, so its elapsed time is not a throughput measure. The segmented baseline
+is deliberately a lighter transport-only comparison, not the Rust checkpoint
+profile. A temporary whole-session spool and polling provide a bounded fixture
+prototype, not a production pipe/backpressure design. There is no product cache
+compatibility, arbitrary-media support, directory fsync, GPU claim, or shipping
+change. Cold and resumed measurements include raw record writes and full-source
+checks; OS cache state is not controlled.

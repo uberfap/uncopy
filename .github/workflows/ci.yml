@@ -143,6 +143,16 @@ jobs:
           name: checkpoint-measurements
           path: checkpoint-measurements/checkpoint-*/summary.json
           if-no-files-found: ignore
+      - name: Continuous checkpoint transport research
+        if: runner.os == 'Linux'
+        run: python3 tools/continuous_checkpoints.py --output-dir continuous-measurements
+      - name: Upload continuous checkpoint measurements
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: continuous-checkpoint-measurements
+          path: continuous-measurements/continuous-*/summary.json
+          if-no-files-found: ignore
       - name: Windows visual transformation coverage and alpha.9 parity
         if: runner.os == 'Windows'
         shell: pwsh
