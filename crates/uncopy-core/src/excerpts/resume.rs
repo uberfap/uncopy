@@ -4,6 +4,8 @@ use super::*;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 
+mod packing;
+
 const MAGIC: &[u8; 8] = b"UNCPRG02";
 const HEADER_BYTES: usize = 8 + 32 + 4 * 3 + 8 * 3;
 const CHECKSUM_BYTES: usize = 32;
