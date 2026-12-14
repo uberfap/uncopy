@@ -168,6 +168,7 @@ avg_frame_rate=24/1
 time_base=1/24
 start_time=0.000000
 duration=12.000000
+duration_ts=288
 nb_frames=288
 [/STREAM]
 [FORMAT]
@@ -253,7 +254,7 @@ done
     };
     let records = |cache: &Path| -> Vec<PathBuf> {
         let mut paths = Vec::new();
-        for entry in fs::read_dir(cache.join("raw-checkpoints-v1")).unwrap() {
+        for entry in fs::read_dir(cache.join("raw-checkpoints-v2")).unwrap() {
             for file in fs::read_dir(entry.unwrap().path()).unwrap() {
                 let path = file.unwrap().path();
                 if path.extension().is_some_and(|ext| ext == "ucrg") {

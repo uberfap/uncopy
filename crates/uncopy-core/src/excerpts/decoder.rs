@@ -121,7 +121,7 @@ impl DecodeOptions {
 
     pub(super) fn signature(self, hash: &mut blake3::Hasher) {
         if let Some(seconds) = self.checkpoint_seconds {
-            hash.update(b"uncopy-resumable-grid-windows-v1");
+            hash.update(b"uncopy-resumable-grid-windows-v2-rational-cfr");
             hash.update(&seconds.to_le_bytes());
         }
         // Preserve the reference software cache namespace.

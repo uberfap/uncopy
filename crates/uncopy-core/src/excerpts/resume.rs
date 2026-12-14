@@ -4,18 +4,72 @@ use super::*;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 
-const MAGIC: &[u8; 8] = b"UNCPRG01";
-const HEADER_BYTES: usize = 8 + 32 + 4 * 3;
+const MAGIC: &[u8; 8] = b"UNCPRG02";
+const HEADER_BYTES: usize = 8 + 32 + 4 * 3 + 8 * 3;
 const CHECKSUM_BYTES: usize = 32;
 pub(super) const MIN_WINDOW: u32 = 5;
 pub(super) const MAX_WINDOW: u32 = 120;
 const MAX_DURATION: u32 = 6 * 60 * 60;
+
+/// A bounded exact CFR timeline derived from integer stream metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Timeline {
+    frames: u64,
+    frame_ticks: u64,
+    time_base: u64,
+}
+
+impl Timeline {
+    fn new(frames: u64, frame_ticks: u64, time_base: u64) -> io::Result<Self> {
+        if frames == 0
+            || frame_ticks == 0
+            || time_base == 0
+            || time_base > u64::from(u32::MAX)
+            || frame_ticks > time_base / u64::from(DENSE_HZ)
+            || frames
+                .checked_mul(frame_ticks)
+                .is_none_or(|ticks| ticks > u64::from(MAX_DURATION) * time_base)
+        {
+            return Err(invalid("unsupported exact CFR timeline"));
+        }
+        Ok(Self {
+            frames,
+            frame_ticks,
+            time_base,
+        })
+    }
+
+    fn duration_ticks(self) -> u64 {
+        self.frames * self.frame_ticks
+    }
+
+    fn duration(self) -> f64 {
+        self.duration_ticks() as f64 / self.time_base as f64
+    }
+
+    fn end_seconds(self) -> u32 {
+        self.duration_ticks().div_ceil(self.time_base) as u32
+    }
+
+    fn samples(self, hz: u32) -> u64 {
+        (self.frames - 1) * self.frame_ticks * u64::from(hz) / self.time_base + 1
+    }
+
+    // First actual frame at or after the exact start of this sampling bucket.
+    // The eligibility bound and maximum duration keep all products in u64.
+    fn pts(self, bucket: u64, hz: u32) -> u64 {
+        (bucket * self.time_base)
+            .div_ceil(u64::from(hz) * self.frame_ticks)
+            * self.frame_ticks
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Window {
     start: u32,
     end: u32,
     hz: u32,
+    timeline: Timeline,
 }
 
 impl Window {
@@ -24,7 +78,14 @@ impl Window {
     }
 
     fn count(self) -> usize {
-        ((self.end - self.decode_start()) * self.hz) as usize
+        let hz = u64::from(self.hz);
+        ((u64::from(self.end) * hz).min(self.timeline.samples(self.hz))
+            - u64::from(self.decode_start()) * hz) as usize
+    }
+
+    fn pts(self, index: usize) -> u64 {
+        let bucket = u64::from(self.decode_start()) * u64::from(self.hz) + index as u64;
+        self.timeline.pts(bucket, self.hz)
     }
 
     fn overlap(self) -> usize {
@@ -38,6 +99,9 @@ impl Window {
         header[40..44].copy_from_slice(&self.start.to_le_bytes());
         header[44..48].copy_from_slice(&self.end.to_le_bytes());
         header[48..52].copy_from_slice(&self.hz.to_le_bytes());
+        header[52..60].copy_from_slice(&self.timeline.frames.to_le_bytes());
+        header[60..68].copy_from_slice(&self.timeline.frame_ticks.to_le_bytes());
+        header[68..76].copy_from_slice(&self.timeline.time_base.to_le_bytes());
         header
     }
 
@@ -50,24 +114,20 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-pub(super) fn plan(duration: f64, seconds: u32, hz: u32) -> io::Result<Vec<Window>> {
-    if !duration.is_finite()
-        || duration.fract() != 0.0
-        || !(1.0..=f64::from(MAX_DURATION)).contains(&duration)
-        || !(MIN_WINDOW..=MAX_WINDOW).contains(&seconds)
-        || ![STANDARD_HZ, DENSE_HZ].contains(&hz)
-    {
-        return Err(invalid(
-            "unsupported resumable duration, window size or cadence",
-        ));
+fn plan(timeline: Timeline, seconds: u32, hz: u32) -> io::Result<Vec<Window>> {
+    if !(MIN_WINDOW..=MAX_WINDOW).contains(&seconds) || ![STANDARD_HZ, DENSE_HZ].contains(&hz) {
+        return Err(invalid("unsupported resumable window size or cadence"));
     }
-    let duration = duration as u32;
+    let duration = timeline.end_seconds();
+    let samples = timeline.samples(hz);
     Ok((0..duration)
         .step_by(seconds as usize)
+        .filter(|start| u64::from(*start) * u64::from(hz) < samples)
         .map(|start| Window {
             start,
             end: (start + seconds).min(duration),
             hz,
+            timeline,
         })
         .collect())
 }
@@ -86,7 +146,7 @@ impl Record {
         // The fresh decoder checks exact integer PTS independently. Here
         // reject impossible stored times while preserving the original values.
         for (i, &time) in self.times.iter().enumerate() {
-            let expected = f64::from(window.decode_start()) + i as f64 / f64::from(window.hz);
+            let expected = window.pts(i) as f64 / window.timeline.time_base as f64;
             let tolerance = if expected >= 10_000.0 {
                 0.051
             } else if expected >= 1_000.0 {
@@ -198,7 +258,7 @@ fn publish_record(
 /// closed GOPs or CFR; every window must also pass integer-PTS and overlap
 /// checks. This is a separate experimental sampling profile, not a proof of
 /// equivalence to sequential decoding on arbitrary media.
-fn eligibility(path: &Path, duration: f64) -> io::Result<u64> {
+fn eligibility(path: &Path, duration: f64) -> io::Result<Timeline> {
     let output = crate::media_process::capture(
         Command::new("ffprobe")
             .args([
@@ -209,7 +269,7 @@ fn eligibility(path: &Path, duration: f64) -> io::Result<u64> {
                 "-select_streams",
                 "V:0",
                 "-show_entries",
-                "stream=codec_name,avg_frame_rate,r_frame_rate,start_time,duration,nb_frames,time_base:stream_side_data=side_data_type:format=format_name,start_time,duration",
+                "stream=codec_name,avg_frame_rate,r_frame_rate,start_time,duration,duration_ts,nb_frames,time_base:stream_side_data=side_data_type:format=format_name,start_time,duration",
                 "-of",
                 "default",
             ])
@@ -222,7 +282,7 @@ fn eligibility(path: &Path, duration: f64) -> io::Result<u64> {
     parse_eligibility(&String::from_utf8_lossy(&output.stdout), duration)
 }
 
-fn parse_eligibility(text: &str, duration: f64) -> io::Result<u64> {
+fn parse_eligibility(text: &str, duration: f64) -> io::Result<Timeline> {
     let mut section = "";
     let mut stream = BTreeMap::new();
     let mut format = BTreeMap::new();
@@ -258,31 +318,53 @@ fn parse_eligibility(text: &str, duration: f64) -> io::Result<u64> {
     let field = |key| stream.get(key).copied().unwrap_or("");
     let format_field = |key| format.get(key).copied().unwrap_or("");
     let number = |value: &str| value.parse::<f64>().ok();
+    let rate = field("r_frame_rate");
+    let (numerator, denominator) = match rate {
+        "24/1" => (24_u64, 1_u64),
+        "25/1" => (25, 1),
+        "30/1" => (30, 1),
+        "50/1" => (50, 1),
+        "60/1" => (60, 1),
+        "24000/1001" => (24_000, 1_001),
+        "30000/1001" => (30_000, 1_001),
+        "60000/1001" => (60_000, 1_001),
+        _ => return Err(invalid("unsupported resumable CFR frame rate")),
+    };
     let time_base = field("time_base")
         .strip_prefix("1/")
         .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| *value > 0 && *value <= u64::from(u32::MAX) && value.is_multiple_of(24));
+        .filter(|value| *value > 0 && *value <= u64::from(u32::MAX))
+        .ok_or_else(|| invalid("unsupported resumable stream timebase"))?;
+    let tick_numerator = time_base * denominator;
+    if !tick_numerator.is_multiple_of(numerator) {
+        return Err(invalid("frame period is not an integer number of stream ticks"));
+    }
+    let frames = field("nb_frames")
+        .parse::<u64>()
+        .map_err(|_| invalid("missing exact video frame count"))?;
+    let timeline = Timeline::new(frames, tick_numerator / numerator, time_base)?;
     if !section.is_empty()
         || stream_count != 1
         || format_count != 1
-        || stream.len() != 7
+        || stream.len() != 8
         || format.len() != 3
         || field("codec_name") != "h264"
-        || field("r_frame_rate") != "24/1"
-        || field("avg_frame_rate") != "24/1"
+        || field("avg_frame_rate") != rate
         || number(field("start_time")) != Some(0.0)
-        || number(field("duration")) != Some(duration)
-        || number(field("nb_frames")) != Some(duration * 24.0)
+        || field("duration_ts").parse::<u64>().ok() != Some(timeline.duration_ticks())
+        || !number(field("duration"))
+            .is_some_and(|value| (value - timeline.duration()).abs() <= 0.000_001)
         || format_field("format_name") != "mov,mp4,m4a,3gp,3g2,mj2"
         || number(format_field("start_time")) != Some(0.0)
         || number(format_field("duration")) != Some(duration)
-        || time_base.is_none()
+        || !duration.is_finite()
+        || (duration - timeline.duration()).abs() > 0.002
     {
         return Err(invalid(
-            "resumable profile requires zero-origin whole-second 24fps H.264 MP4/MOV without stream side data",
+            "resumable profile requires consistent zero-origin CFR H.264 MP4/MOV without stream side data",
         ));
     }
-    Ok(time_base.unwrap())
+    Ok(timeline)
 }
 
 fn token<'a>(line: &'a str, label: &str) -> Option<&'a str> {
@@ -292,8 +374,8 @@ fn token<'a>(line: &'a str, label: &str) -> Option<&'a str> {
 fn collect_window_times(
     mut input: impl std::io::BufRead,
     window: Window,
-    time_base: u64,
 ) -> io::Result<Vec<f64>> {
+    let time_base = window.timeline.time_base;
     use std::io::BufRead;
     let mut times = Vec::with_capacity(window.count());
     let mut configured = false;
@@ -330,9 +412,7 @@ fn collect_window_times(
         let index = token(&line, " n:").and_then(|value| value.parse::<usize>().ok());
         let pts = token(&line, " pts:").and_then(|value| value.parse::<u64>().ok());
         let time = token(&line, "pts_time:").and_then(|value| value.parse::<f64>().ok());
-        let expected = (u64::from(window.decode_start()) * u64::from(window.hz)
-            + times.len() as u64)
-            * (time_base / u64::from(window.hz));
+        let expected = window.pts(times.len());
         if !configured
             || index != Some(times.len())
             || pts != Some(expected)
@@ -356,7 +436,6 @@ fn collect_window_times(
 fn decode_window(
     path: &Path,
     window: Window,
-    time_base: u64,
     context: &DecodeContext<'_, '_>,
 ) -> io::Result<Record> {
     let spool = tempfile::tempfile()?;
@@ -411,8 +490,7 @@ fn decode_window(
     let bytes = (window.count() * GRID_BYTES) as u64;
     let stderr = child.stderr.take().unwrap();
     let (status, times) = std::thread::scope(|scope| {
-        let reader =
-            scope.spawn(|| collect_window_times(BufReader::new(stderr), window, time_base));
+        let reader = scope.spawn(|| collect_window_times(BufReader::new(stderr), window));
         let status = crate::media_process::wait_with_idle(
             &mut child,
             crate::media_process::DECODE_IDLE,
@@ -447,6 +525,26 @@ pub(super) struct CheckpointPlan {
     pub windows: Vec<Window>,
 }
 
+impl CheckpointPlan {
+    pub(super) fn new(
+        root: PathBuf,
+        key: blake3::Hash,
+        path: &Path,
+        duration: f64,
+        seconds: u32,
+        hz: u32,
+        stats: &mut FingerprintCacheStats,
+    ) -> io::Result<Self> {
+        stats.duration_probes += 1;
+        let timeline = eligibility(path, duration)?;
+        Ok(Self {
+            root,
+            key,
+            windows: plan(timeline, seconds, hz)?,
+        })
+    }
+}
+
 pub(super) fn decode(
     path: &Path,
     duration: f64,
@@ -458,8 +556,6 @@ pub(super) fn decode(
     let root = &plan.root;
     let key = plan.key;
     let windows = &plan.windows;
-    stats.duration_probes += 1;
-    let time_base = eligibility(path, duration)?;
     check_source(stats)?;
     let mut spool = tempfile::tempfile()?;
     let mut times = Vec::new();
@@ -479,7 +575,7 @@ pub(super) fn decode(
                 }
                 stats.segment_decodes += 1;
                 context.stage.video_attempt(path, duration);
-                let record = decode_window(path, window, time_base, context)?;
+                let record = decode_window(path, window, context)?;
                 // Check the source before publishing any durable media-derived
                 // bytes. A failed or interrupted decode never publishes a window.
                 check_source(stats)?;
@@ -496,7 +592,7 @@ pub(super) fn decode(
                 context.stage.video_progress(
                     path,
                     duration,
-                    f64::from(window.end - window.decode_start()),
+                    window.count() as f64 / f64::from(window.hz),
                     window.count(),
                 );
                 record
@@ -512,7 +608,7 @@ pub(super) fn decode(
         current.append(window, &mut times, &mut spool)?;
         previous = Some(current);
     }
-    let expected = (duration as usize) * windows[0].hz as usize;
+    let expected = windows[0].timeline.samples(windows[0].hz) as usize;
     if times.len() != expected {
         return Err(invalid("resumable assembly is incomplete"));
     }
@@ -548,10 +644,14 @@ pub(super) fn cleanup(root: &Path, windows: &[Window]) {
 mod tests {
     use super::*;
 
+    fn cfr24(seconds: u64) -> Timeline {
+        Timeline::new(seconds * 24, 1, 24).unwrap()
+    }
+
     fn record(window: Window) -> Record {
         let samples = window.count();
         let times = (0..samples)
-            .map(|i| f64::from(window.decode_start()) + i as f64 / f64::from(window.hz))
+            .map(|i| window.pts(i) as f64 / window.timeline.time_base as f64)
             .collect();
         let raw = (0..samples)
             .flat_map(|i| {
@@ -564,13 +664,17 @@ mod tests {
 
     #[test]
     fn header_gate_refuses_unknown_timing_and_side_data() {
-        let header = "[STREAM]\ncodec_name=h264\nr_frame_rate=24/1\navg_frame_rate=24/1\ntime_base=1/12288\nstart_time=0.000000\nduration=12.000000\nnb_frames=288\n[/STREAM]\n[FORMAT]\nformat_name=mov,mp4,m4a,3gp,3g2,mj2\nstart_time=0.000000\nduration=12.000000\n[/FORMAT]\n";
-        assert_eq!(parse_eligibility(header, 12.0).unwrap(), 12288);
+        let header = "[STREAM]\ncodec_name=h264\nr_frame_rate=24/1\navg_frame_rate=24/1\ntime_base=1/12288\nstart_time=0.000000\nduration=12.000000\nduration_ts=147456\nnb_frames=288\n[/STREAM]\n[FORMAT]\nformat_name=mov,mp4,m4a,3gp,3g2,mj2\nstart_time=0.000000\nduration=12.000000\n[/FORMAT]\n";
+        assert_eq!(
+            parse_eligibility(header, 12.0).unwrap(),
+            Timeline::new(288, 512, 12288).unwrap()
+        );
         for (old, new) in [
             ("codec_name=h264", "codec_name=hevc"),
             ("avg_frame_rate=24/1", "avg_frame_rate=25/1"),
             ("start_time=0.000000", "start_time=1.000000"),
             ("nb_frames=288", "nb_frames=287"),
+            ("duration_ts=147456", "duration_ts=147455"),
             (
                 "[/STREAM]",
                 "[SIDE_DATA]\nside_data_type=Display Matrix\n[/SIDE_DATA]\n[/STREAM]",
@@ -587,6 +691,7 @@ mod tests {
             start: 0,
             end: 1,
             hz: 4,
+            timeline: cfr24(1),
         };
         let mut lines = String::from("[showinfo] config in time_base: 1/24, frame_rate: 24/1\n");
         for i in 0..4 {
@@ -596,7 +701,7 @@ mod tests {
                 f64::from(i) / 4.0
             ));
         }
-        let parse = |text: &str| collect_window_times(text.as_bytes(), window, 24);
+        let parse = |text: &str| collect_window_times(text.as_bytes(), window);
         assert_eq!(parse(&lines).unwrap(), [0.0, 0.25, 0.5, 0.75]);
         assert!(parse(&lines.replace("pts: 6 ", "pts: 7 ")).is_err());
         assert!(parse(&lines.replace("n: 2", "n: 0")).is_err());
@@ -606,7 +711,7 @@ mod tests {
 
     #[test]
     fn exact_window_ownership_and_bounds() {
-        let windows = plan(13.0, 5, 8).unwrap();
+        let windows = plan(cfr24(13), 5, 8).unwrap();
         assert_eq!(windows.len(), 3);
         assert_eq!(
             windows
@@ -617,16 +722,20 @@ mod tests {
         );
         assert_eq!(windows[1].decode_start(), 4);
         assert_eq!(windows[2].end, 13);
-        assert!(plan(12.5, 5, 8).is_err());
-        assert!(plan(12.0, 0, 8).is_err());
-        assert!(plan(22_000.0, 5, 8).is_err());
+        assert!(plan(cfr24(12), 0, 8).is_err());
+        assert!(Timeline::new(22_000 * 24, 1, 24).is_err());
+        let fractional = Timeline::new(174, 1001, 24000).unwrap();
+        let windows = plan(fractional, 5, 8).unwrap();
+        assert_eq!(fractional.samples(8), 58);
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[1].count() - windows[1].overlap(), 18);
     }
 
     #[test]
     fn binary_checkpoint_roundtrip_and_corruption() {
         let root = tempfile::tempdir().unwrap();
         let key = blake3::hash(b"source profile cadence");
-        let window = plan(12.0, 5, 8).unwrap()[0];
+        let window = plan(cfr24(12), 5, 8).unwrap()[0];
         let expected = record(window);
         publish_record(root.path(), key, window, &expected).unwrap();
         let path = checkpoint_path(root.path(), window);
@@ -644,7 +753,7 @@ mod tests {
 
     #[test]
     fn overlap_and_assembly_preserve_exact_global_grids() {
-        let windows = plan(13.0, 5, 8).unwrap();
+        let windows = plan(cfr24(13), 5, 8).unwrap();
         let mut times = Vec::new();
         let mut raw = Vec::new();
         let mut previous = None;
@@ -660,6 +769,7 @@ mod tests {
             start: 0,
             end: 13,
             hz: 8,
+            timeline: cfr24(13),
         });
         assert_eq!(times, expected.times);
         assert_eq!(raw, expected.raw);

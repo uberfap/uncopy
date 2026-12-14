@@ -2953,7 +2953,7 @@ fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
     };
     assert_eq!(payloads("reference"), payloads("resumable"));
     assert_eq!(
-        std::fs::read_dir(root.join("resumable/raw-checkpoints-v1"))
+        std::fs::read_dir(root.join("resumable/raw-checkpoints-v2"))
             .unwrap()
             .count(),
         0
