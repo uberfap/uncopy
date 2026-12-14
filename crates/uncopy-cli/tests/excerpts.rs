@@ -3045,7 +3045,7 @@ fn rational_cfr_checkpoints_preserve_fractional_tail_and_exact_fingerprints() {
         for sampling in [ExcerptSampling::Standard, ExcerptSampling::Dense] {
             let reference_cache = work.join(format!("{sampling:?}-reference"));
             let resume_cache = work.join(format!("{sampling:?}-resume"));
-            let scan = |checkpoint_seconds, checkpoint_continuous, cache: &Path| {
+            let scan = |checkpoint_seconds, checkpoint_continuous, decoder_threads, cache: &Path| {
                 scan_excerpts_with_decoder(
                     [&source, &duplicate],
                     ExcerptOptions {
@@ -3058,12 +3058,13 @@ fn rational_cfr_checkpoints_preserve_fractional_tail_and_exact_fingerprints() {
                     DecodeOptions {
                         checkpoint_seconds,
                         checkpoint_continuous,
+                        decoder_threads,
                         ..Default::default()
                     },
                 )
             };
-            let reference = scan(None, false, &reference_cache);
-            let resumed = scan(Some(5), false, &resume_cache);
+            let reference = scan(None, false, 1, &reference_cache);
+            let resumed = scan(Some(5), false, 1, &resume_cache);
             assert!(
                 reference.issues.is_empty(),
                 "{rate}: {:?}",
@@ -3087,12 +3088,12 @@ fn rational_cfr_checkpoints_preserve_fractional_tail_and_exact_fingerprints() {
                 bytes[40..bytes.len() - 32].to_vec()
             };
             assert_eq!(payload(&reference_cache), payload(&resume_cache), "{rate}");
-            let warm = scan(Some(5), false, &resume_cache);
+            let warm = scan(Some(5), false, 1, &resume_cache);
             assert!(warm.issues.is_empty());
             assert_eq!(warm.metrics.decoder_processes, 0);
 
             let continuous_cache = work.join(format!("{sampling:?}-continuous"));
-            let continuous = scan(Some(5), true, &continuous_cache);
+            let continuous = scan(Some(5), true, 1, &continuous_cache);
             assert!(
                 continuous.issues.is_empty(),
                 "{rate}: {:?}",
@@ -3109,9 +3110,41 @@ fn rational_cfr_checkpoints_preserve_fractional_tail_and_exact_fingerprints() {
                 format!("{:?}", reference.matches),
                 format!("{:?}", continuous.matches)
             );
-            let warm = scan(Some(5), true, &continuous_cache);
+            let warm = scan(Some(5), true, 1, &continuous_cache);
             assert!(warm.issues.is_empty());
             assert_eq!(warm.metrics.decoder_processes, 0);
+
+            // Exercise B-frame seeking with both integral and fractional CFR.
+            // Compare across thread counts, not merely against the same profile.
+            if sampling == ExcerptSampling::Dense && matches!(rate, "30" | "30000/1001") {
+                for threads in [2, 4, 8] {
+                    for continuous in [false, true] {
+                        let cache = work.join(format!("threaded-{threads}-{continuous}"));
+                        let threaded = scan(Some(5), continuous, threads, &cache);
+                        assert!(
+                            threaded.issues.is_empty(),
+                            "{rate} T{threads}: {:?}",
+                            threaded.issues
+                        );
+                        assert_eq!(
+                            threaded.metrics.decoder_processes,
+                            if continuous { 1 } else { 2 }
+                        );
+                        assert_eq!(payload(&reference_cache), payload(&cache), "{rate}");
+                        assert_eq!(
+                            format!("{:?}", reference.matches),
+                            format!("{:?}", threaded.matches)
+                        );
+                        let warm = scan(Some(5), continuous, threads, &cache);
+                        assert!(warm.issues.is_empty());
+                        assert_eq!(warm.metrics.decoder_processes, 0);
+                        assert_eq!(
+                            format!("{:?}", reference.matches),
+                            format!("{:?}", warm.matches)
+                        );
+                    }
+                }
+            }
         }
     }
 }
