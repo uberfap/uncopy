@@ -123,16 +123,25 @@ fn run_session(
         let time_worker = scope.spawn(move || produce_times(stderr, window, time_sender));
 
         let paired = (|| -> io::Result<()> {
+            // Progress observation allocates a path and locks shared state.
+            // Avoid doing that once for every sample in a large media library.
+            let mut last_report = std::time::Instant::now();
             for index in 0..expected {
                 let grid = receive_sample(&raw_reader, "missing continuous RGB grid")?;
                 let time = receive_sample(&time_reader, "missing continuous timestamp")?;
                 consume(time, &grid)?;
-                context.stage.video_progress(
-                    path,
-                    duration,
-                    (index + 1) as f64 / f64::from(window.hz),
-                    index + 1,
-                );
+                if index == 0
+                    || index + 1 == expected
+                    || last_report.elapsed() >= std::time::Duration::from_millis(100)
+                {
+                    context.stage.video_progress(
+                        path,
+                        duration,
+                        (index + 1) as f64 / f64::from(window.hz),
+                        index + 1,
+                    );
+                    last_report = std::time::Instant::now();
+                }
             }
             receive_end(&raw_reader, "extra continuous RGB grids")?;
             receive_end(&time_reader, "extra continuous timestamps")?;
