@@ -99,7 +99,7 @@
   h3 {
     margin: 0;
     color: var(--text);
-    font-size: 20px;
+    font-size: 24px;
     letter-spacing: -0.4px;
   }
   .source-row {
@@ -107,11 +107,12 @@
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     color: var(--text);
-    padding: 10px 12px;
+    padding: 16px;
     border-radius: 10px;
     background: var(--bg);
   }
   .primary {
     justify-self: start;
+    min-height: 46px;
   }
 </style>

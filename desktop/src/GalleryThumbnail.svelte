@@ -65,7 +65,7 @@
     <img alt="" src={url} onerror={() => (failed = true)} />
   {:else}
     <Film size={22} /><span>
-      {id === undefined ? "Choose media" : "Loading…"}
+      {id === undefined ? "Not linked" : "Loading…"}
     </span>
   {/if}
 </span>
@@ -81,7 +81,7 @@
     width: 100%;
     height: 100%;
     min-height: 0;
-    font-size: 12px;
+    font-size: 14px;
     color: var(--muted);
     background: var(--side);
     container-type: inline-size;

@@ -129,18 +129,10 @@
   <div class="notice">
     <Link2 size={16} />
     <div>
-      <b>{bindings.size} linked</b> · Choose local videos to preview matching paths.
-      Legacy reports cannot verify the original bytes. Thumbnails are cached locally.
+      <b>{bindings.size} / {library.assets.length} linked</b> · Scan results link original local media automatically. Imported reports and missing files require selection. Historical hashes, where available, are checked before playback.
     </div>
   </div>
   {#if linkedMessage}<p role="status">{linkedMessage}</p>{/if}
-  {#if library.incomplete || report.suppressed_lookups || report.suppressed_rate_groups}
-    <p>
-      {library.incomplete} affected files · {report.suppressed_lookups.toLocaleString()}
-      suppressed lookups · {report.suppressed_rate_groups.toLocaleString()} suppressed
-      rate groups. Absence of a reported match does not establish uniqueness.
-    </p>
-  {/if}
   <div class="toolbar">
     <label class="search">
       <Search size={16} /><input
@@ -369,14 +361,14 @@
     justify-content: space-between;
   }
   h1 {
-    font-size: 30px;
+    font-size: 38px;
   }
   .summary,
   .notice,
   .totals,
   .paging,
   .note {
-    font-size: 13px;
+    font-size: 15px;
     color: var(--muted);
   }
   .notice {
@@ -394,8 +386,8 @@
   }
   .toolbar select {
     max-width: 180px;
-    font-size: 13px;
-    height: 38px;
+    font-size: 15px;
+    min-height: 44px;
   }
   .segment {
     background: var(--side);
@@ -421,7 +413,7 @@
     align-items: start;
   }
   .browse.inspecting {
-    grid-template-columns: minmax(0, 1fr) clamp(238px, 25%, 315px);
+    grid-template-columns: minmax(0, 1fr) clamp(270px, 26%, 360px);
   }
   .files,
   .detail,
@@ -443,13 +435,13 @@
     text-align: left;
     padding: 10px 12px;
     width: 100%;
-    font-size: 12px;
+    font-size: 14px;
     font-variant-numeric: tabular-nums;
   }
   .file-heading {
     background: var(--side);
     color: var(--muted);
-    font-size: 11px;
+    font-size: 13px;
   }
   .asset {
     border-radius: 0;
@@ -468,12 +460,12 @@
     min-width: 0;
   }
   .asset-name strong {
-    font-size: 14px;
+    font-size: 17px;
     letter-spacing: -0.2px;
     font-weight: 600;
   }
   .asset-name small {
-    font-size: 11px;
+    font-size: 13px;
   }
   .poster {
     position: relative;
@@ -507,8 +499,8 @@
   }
   .grid {
     display: grid;
-    gap: 18px 14px;
-    grid-template-columns: repeat(auto-fill, minmax(min(204px, 100%), 1fr));
+    gap: 20px 18px;
+    grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
   }
   .grid .asset {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -545,7 +537,7 @@
     padding: 2px 6px;
     color: white;
     background: #101114cc;
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 600;
     border-radius: 5px;
   }
@@ -556,7 +548,7 @@
   .grid .observed,
   .grid .pair-count {
     color: var(--muted);
-    font-size: 12px;
+    font-size: 14px;
   }
   .grid .pair-count {
     padding-right: 12px;
@@ -583,7 +575,7 @@
     overflow-wrap: anywhere;
   }
   .path {
-    font-size: 12px;
+    font-size: 14px;
     overflow-wrap: anywhere;
     color: var(--muted);
     white-space: normal;
@@ -601,7 +593,7 @@
     gap: 4px;
   }
   .detail-metric b {
-    font-size: 21px;
+    font-size: 26px;
   }
   .detail small,
   .note {
@@ -624,13 +616,13 @@
     justify-items: center;
     gap: 10px;
     color: var(--muted);
-    font-size: 13px;
+    font-size: 15px;
     text-align: center;
     grid-column: 1/-1;
   }
   @container (max-width:890px) {
     .grid {
-      grid-template-columns: repeat(auto-fill, minmax(min(176px, 100%), 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(215px, 100%), 1fr));
     }
     .toolbar select {
       max-width: 150px;
@@ -638,7 +630,7 @@
     .file-heading,
     .asset {
       grid-template-columns: minmax(0, 1.5fr) 63px minmax(66px, 1fr) 35px;
-      font-size: 11px;
+      font-size: 13px;
     }
     .poster {
       width: 52px;

@@ -14,6 +14,7 @@
     Sun,
     Moon,
     StickyNote,
+    X,
   } from "@lucide/svelte";
   import LibraryPlayback from "./LibraryPlayback.svelte";
   import { linkMedia, type Bindings, type Choice } from "./gallery";
@@ -38,6 +39,13 @@
   import { pairForRecord, reviewCounts } from "./library-index";
   import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, label, type Session, type Decision, type Verdict } from "./reviews";
   let warningHidden = $state(false);
+  let librarySidebar = $state(false);
+  let showQueue = $derived(libraryMode ? librarySidebar : sidebar);
+  let scopeSummary = $derived(report && (report.incomplete.length || report.suppressed_lookups || report.suppressed_rate_groups) ? "Incomplete report · " + report.incomplete.length + " affected inputs · " + report.suppressed_lookups.toLocaleString() + " suppressed lookups · " + report.suppressed_rate_groups.toLocaleString() + " suppressed rate groups" : "");
+  function toggleScopeWarning(hidden:boolean) {
+    warningHidden=hidden;
+    try { localStorage.setItem("uncopy:hide-warning:" + key,hidden ? "1" : "0"); } catch { /* Session-only. */ }
+  }
   let report = $state.raw<Report>();
   let bindings = $state.raw<Bindings>(new Map());
   let linkedMessage = $state("");
@@ -130,7 +138,7 @@
     ) ?? [],
   );
   let pair = $derived(report?.pairs[currentPair]);
-  let pairCounts = $derived(report && !libraryMode ? reviewCounts(report, decisions, unrelated) : []);
+  let pairCounts = $derived(report && showQueue ? reviewCounts(report, decisions, unrelated) : []);
   const pageSize = 100;
   let grouped = $state(false);
   let allCandidates = $derived(
@@ -496,7 +504,7 @@
     <ScanWorkspace disabled={loading} openError={error} onopen={id=>open(id)}
       onback={()=>{scanMode=false;error="";}} ontheme={toggleAppearance}/>
   {:else}
-  {#if sidebar && !libraryMode}
+  {#if showQueue && report}
     <aside>
       <h2><Film color="var(--blue)" size={27} />Uncopy</h2>
       <div class="row"><b>Review queue</b><span>{pairs.length}</span></div>
@@ -513,7 +521,7 @@
           <button
             class:active={p === pair}
             title={p.left + " ↔ " + p.right}
-            onclick={() => choose(id)}
+            onclick={() => { libraryMode=false; sidebar=true; choose(id); }}
           >
             <Film size={19} /><span>
               <strong>{nameOf(p.left)}</strong><small>{nameOf(p.right)}</small>
@@ -532,7 +540,7 @@
   {/if}
   <main>
     <header>
-      <button title="Toggle queue" disabled={libraryMode} onclick={() => (sidebar = !sidebar)}>
+      <button title="Toggle queue" aria-label="Toggle review queue" aria-pressed={showQueue} disabled={!report} class:active={showQueue} onclick={() => {if(libraryMode)librarySidebar=!librarySidebar;else sidebar=!sidebar;}}>
         <PanelLeft size={18} />
       </button>
       <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={() => open()}>
@@ -560,10 +568,17 @@
       </button>
     </header>
     {#if error}<p role="alert">{error}</p>{/if}
-    {#if report && jobScopeWarning}<p role="alert">{jobScopeWarning}</p>{/if}
+    {#if report && (jobScopeWarning || scopeSummary) && !warningHidden}
+      <div class="scope-banner" role="alert">
+        <Info size={20}/>
+        <div><strong>{scopeSummary || "Incomplete visual evidence"}</strong><span>{jobScopeWarning || "Absence of a reported match does not establish uniqueness."}</span></div>
+        <button aria-label="Dismiss report warning" title="Dismiss for this report" onclick={()=>toggleScopeWarning(true)}><X size={20}/></button>
+      </div>
+    {/if}
     {#if report}
       <div class="session-status" role="status">
         {saving ? "Saving review…" : dirty ? "Unsaved review" : status}
+        {#if warningHidden && (jobScopeWarning || scopeSummary)}<button class="scope-reopen" onclick={()=>toggleScopeWarning(false)}>Show report warning</button>{/if}
         {#if libraryMode && !dirty && !saving && !importPending}
           <button style="margin-left:auto;padding:3px 7px;color:var(--blue)" onclick={compressReport} disabled={loading || archiving} title="Save a lossless .json.gz copy of this report. Your reviews stay separate.">
             {archiving ? "Compressing…" : "Save compressed copy…"}
@@ -615,20 +630,7 @@
       <LibraryWorkspace {report} {bindings} {linkedMessage} onlink={chooseMedia} onclear={clearMedia} {decisions} {unrelated} disabled={loading || !!importPending || discardPending} onchoose={i=>{libraryMode=false;choose(i);}}/>
     {:else if report && match && pair}
       <article>
-        {#if report.incomplete.length || report.suppressed_lookups || report.suppressed_rate_groups}
-          {@const summary = "Incomplete report · " + report.incomplete.length + " affected inputs · " + report.suppressed_lookups.toLocaleString() + " suppressed lookups · " + report.suppressed_rate_groups.toLocaleString() + " suppressed rate groups"}
-          {#if !warningHidden}
-            <p class="row" role="alert">
-              {summary}
-              <button aria-label="Dismiss report warning" title="Dismiss for this report" onclick={() => {
-                warningHidden = true;
-                try { localStorage.setItem("uncopy:hide-warning:" + key, "1"); } catch { /* Session-only dismissal. */ }
-              }}>✕</button>
-            </p>
-          {:else if inspector}
-            <div class="details">{summary}</div>
-          {/if}
-        {/if}
+        {#if warningHidden && inspector && scopeSummary}<div class="details">{scopeSummary}</div>{/if}
         <div class="row title">
           <div>
             <h1>{match.relationship.replace(/([a-z])([A-Z])/g, "$1 $2")}</h1>
