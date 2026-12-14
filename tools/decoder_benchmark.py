@@ -76,7 +76,7 @@ def summarize(report):
     )
 
 
-def run(exe, files, directory, profile, jobs, phase):
+def run(exe, files, directory, profile, jobs, phase, resources=False):
     destination = directory / (phase + ".json")
     log = directory / (phase + ".log")
     hardware, scale_first, threads = profile_settings(profile)
@@ -90,15 +90,23 @@ def run(exe, files, directory, profile, jobs, phase):
         "--json-report", str(destination), *map(str, files),
     ]
     print(f"{profile}, {jobs} workers, {phase}: {log}", flush=True)
-    start = time.monotonic()
+    resource_summary = None
     with log.open("xb") as output:
-        result = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT, check=False)
+        if resources:
+            from decoder_telemetry import monitored_run
+            exit_code, elapsed, resource_summary = monitored_run(command, output)
+        else:
+            start = time.monotonic()
+            result = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT, check=False)
+            exit_code, elapsed = result.returncode, time.monotonic() - start
     row = {
         "profile": profile, "jobs": jobs, "phase": phase,
-        "wall_seconds": time.monotonic() - start, "exit_code": result.returncode,
+        "wall_seconds": elapsed, "exit_code": exit_code,
         "report": str(destination.relative_to(directory.parent)),
         "log": str(log.relative_to(directory.parent)),
     }
+    if resource_summary is not None:
+        row["resources"] = resource_summary
     if destination.is_file():
         report = report_schema(read_json(destination))
         row.update(
@@ -193,6 +201,8 @@ def main(argv=None):
     parser.add_argument("--jobs", nargs="+", type=int, default=[4])
     parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=list(DEFAULT_PROFILES))
     parser.add_argument("--warm", action="store_true")
+    parser.add_argument("--resources", action="store_true",
+                        help="sample optional process-tree and NVIDIA device-wide counters")
     parser.add_argument("--repeat", type=int, default=1, help="independent runs per combination (1..20)")
     parser.add_argument("--generated", action="store_true", help="generate four controls instead of using files")
     parser.add_argument("files", nargs="*", type=Path)
@@ -232,6 +242,7 @@ def main(argv=None):
         "workers": args.jobs,
         "sampling": "dense",
         "warm": args.warm,
+        "resource_monitoring": args.resources,
         "inputs": [{"sha256": digest, "bytes": p.stat().st_size}
                    for p, digest in zip(files, inputs)],
         "platform": platform.platform(),
@@ -250,7 +261,8 @@ def main(argv=None):
 
         if not unchanged():
             parser.error("executable or input changed before benchmark pass")
-        row, report = run(binary, files, directory, profile, jobs, phase)
+        extra = {"resources": True} if args.resources else {}
+        row, report = run(binary, files, directory, profile, jobs, phase, **extra)
         row.update(build_role=role, executable_sha256=expected[role], trial=trial)
         if args.generated and report is not None:
             row["localization"] = localization(report)

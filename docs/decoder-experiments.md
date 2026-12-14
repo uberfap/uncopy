@@ -161,3 +161,40 @@ decoding. This host had no exposed GPU, so the Windows hardware gate remains ope
 - [NVDEC programming guide](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvdec-video-decoder-api-prog-guide/index.html) and [FFmpeg licensing](https://ffmpeg.org/legal.html)
 - [PyAV reformatting](https://pyav.org/docs/stable/api/video.html), [ffmpeg-next](https://docs.rs/ffmpeg-next/) and [rsmpeg](https://docs.rs/rsmpeg/)
 - [Video Similarity Dataset and Challenge](https://arxiv.org/abs/2306.09489) and [Video Similarity and Alignment Learning on Partial Video Copy Detection](https://arxiv.org/abs/2108.01817) motivate measuring localization separately from candidate detection.
+
+## Optional resource telemetry (#64)
+
+Run the same evidence-gated comparison with `--resources` to collect
+bounded per-pass process-tree and NVIDIA device-wide observations:
+
+```sh
+python tools/decoder_benchmark.py --uncopy ./candidate/uncopy --generated --output-dir ./bench --profiles software cuda cuda-thumbnail cuda-thumbnail-selected --jobs 2 4 --warm --resources
+```
+
+Install psutil in the benchmark Python environment if host counters are
+wanted. NVIDIA counters require nvidia-smi on PATH; no new dependency is
+required for ordinary runs. The monitor samples host counters at roughly
+100 ms and invokes nvidia-smi at roughly one-second intervals, plus query
+latency. Short passes can finish before a sample. Missing/denied/unsupported
+counters are not zero. Host CPU and OS I/O totals are lower bounds over
+observed process lifetimes; RSS is a sampled sum (shared pages may be
+counted twice). A process that exits between polls can be missed. GPU
+compute and video decode utilization are separate, device-wide observations,
+not proof of the requested backend or attribution to Uncopy. Sampling adds
+overhead and shutdown is bounded; compare instrumented passes only against
+similarly instrumented passes. No paths, process IDs, device UUIDs or
+names are stored in the resources block. The ordinary report and benchmark
+provenance still contain local media information and should stay private.
+
+To measure monitoring overhead on the same generated input bytes, with fresh
+caches and alternating order:
+
+```sh
+python tools/decoder_resource_controls.py --uncopy ./candidate/uncopy --output resource-controls.json --repeat 2
+```
+
+The control requires identical evidence between monitored and unmonitored
+passes and reports both child wall time and complete pass time (including
+collector shutdown and report loading). It does not impose a universal
+overhead threshold; short clips and unavailable hardware can give noisy
+ratios. Collector shutdown time is also available in each monitored row.

@@ -225,3 +225,15 @@ class DecoderBenchmark(unittest.TestCase):
         self.assertEqual(result["missed"], [])
         self.assertEqual(result["off_target_records"], 2)
         self.assertEqual(result["static_negative_records"], 1)
+
+    def test_optional_resources_are_checkpointed_without_changing_evidence_gate(self):
+        def run(*args, resources=False):
+            self.assertTrue(resources)
+            row, report = self.fake(*args)
+            row["resources"] = {"host": {"status": "psutil_unavailable"}}
+            return row, report
+
+        with patch.object(benchmark, "run", run):
+            self.assertEqual(benchmark.main(["--resources", *self.args]), 0)
+        self.assertTrue(all(r["resources"]["host"]["status"] == "psutil_unavailable"
+                            for r in self.rows()))
