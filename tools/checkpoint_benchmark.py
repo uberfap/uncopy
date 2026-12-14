@@ -126,11 +126,12 @@ def validate_checkpoint(checkpoint, batch, phase):
 
 
 def measured(exe, files, directory, seconds, batch, jobs, phase, continuous=False,
-             progress=False):
+             progress=False, decoder_threads=1):
     destination = directory / (phase + ".json")
     cache = directory / "cache"
     args = [str(exe), "find-excerpts", "--sampling", "dense", "--jobs", str(jobs),
-            "--no-progress", "--summary", "--cache-dir", str(cache),
+            "--no-progress", "--summary", "--decoder-threads", str(decoder_threads),
+            "--cache-dir", str(cache),
             "--json-report", str(destination)]
     if batch is not None:
         args += ["--checkpoint-seconds", str(seconds), "--checkpoint-batch-windows", str(batch)]
@@ -170,7 +171,8 @@ def measured(exe, files, directory, seconds, batch, jobs, phase, continuous=Fals
     if (report["issues"] or report["partial_videos"] or len(report["videos"]) != len(files)
             or metrics["discovered_files"] != len(files)
             or decoder.get("hardware_requested") != "software"
-            or decoder.get("software_fallbacks")):
+            or decoder.get("software_fallbacks")
+            or row.get("requested_decoder_threads") != decoder_threads):
         row["problems"].append("incomplete or unexpected decoder evidence")
     if batch is not None:
         if (decoder.get("checkpoint_seconds") != seconds
@@ -275,6 +277,8 @@ def main(argv=None):
     parser.add_argument("--seconds", type=int, default=60, choices=range(5, 121))
     parser.add_argument("--batch", type=int, nargs="+", help="legacy batch sizes (default: 1 4)")
     parser.add_argument("--jobs", type=int, default=2, choices=range(1, 33))
+    parser.add_argument("--decoder-threads", type=int, default=1, choices=range(1, 9),
+                        help="input decoder threads for every profile; requires a threaded checkpoint build above 1")
     parser.add_argument("--repeat", type=int, choices=range(1, 11))
     parser.add_argument("--preset", choices=("quick", "standard", "exhaustive"),
                         help="quick: continuous B4; standard: segmented and continuous B4; exhaustive: both B1/B4")
@@ -321,7 +325,8 @@ def main(argv=None):
                           for digest, p in zip(identity[1:], files)],
                   platform=platform.platform(), ffmpeg=tool_version("ffmpeg"),
                   ffprobe=tool_version("ffprobe"), seconds=args.seconds, jobs=args.jobs,
-                  repeats=args.repeat, generated=args.generated, rows=[], valid=False)
+                  repeats=args.repeat, generated=args.generated, decoder_threads=args.decoder_threads,
+                  rows=[], valid=False)
     def save():
         temporary = root / "summary.tmp"
         temporary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n",
@@ -352,7 +357,8 @@ def main(argv=None):
                 if identity != [fingerprint(p) for p in (exe, *files)]:
                     raise ValueError("executable or input changed before benchmark pass")
                 row, report = measured(exe, files, directory, args.seconds,
-                                       batch, args.jobs, phase, continuous, args.progress)
+                                       batch, args.jobs, phase, continuous, args.progress,
+                                       args.decoder_threads)
                 row["trial"] = trial
                 if identity != [fingerprint(p) for p in (exe, *files)]:
                     raise ValueError("executable or input changed during benchmark pass")
