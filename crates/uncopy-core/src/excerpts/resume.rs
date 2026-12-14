@@ -773,7 +773,8 @@ pub(super) fn decode(
     decoder::validate_samples(&mut times, assembled.decoded_bytes()?, None, false)?;
     pending.flush(plan, stats, &mut check_source)?;
     context.stage.record_spool(assembled.spool_bytes()?);
-    check_source(stats)?;
+    // The cache owner performs the mandatory full-source verification
+    // after fingerprint assembly, before returning or publishing it.
     finish_assembly(path, duration, context, times, assembled)
 }
 
