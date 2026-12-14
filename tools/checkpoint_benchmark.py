@@ -89,7 +89,7 @@ def validate_checkpoint(checkpoint, batch, phase):
     return []
 
 
-def measured(exe, files, directory, seconds, batch, jobs, phase):
+def measured(exe, files, directory, seconds, batch, jobs, phase, continuous=False):
     destination = directory / (phase + ".json")
     cache = directory / "cache"
     args = [str(exe), "find-excerpts", "--sampling", "dense", "--jobs", str(jobs),
@@ -97,11 +97,13 @@ def measured(exe, files, directory, seconds, batch, jobs, phase):
             "--json-report", str(destination)]
     if batch is not None:
         args += ["--checkpoint-seconds", str(seconds), "--checkpoint-batch-windows", str(batch)]
+        if continuous:
+            args.append("--checkpoint-continuous")
     start = time.monotonic()
     with (directory / (phase + ".log")).open("xb") as log:
         result = subprocess.run(args + list(map(str, files)), stdout=log,
                                 stderr=subprocess.STDOUT, check=False)
-    row = dict(batch=batch, phase=phase, wall_seconds=time.monotonic() - start,
+    row = dict(batch=batch, continuous=continuous, phase=phase, wall_seconds=time.monotonic() - start,
                exit_code=result.returncode, problems=[])
     if result.returncode or not destination.is_file():
         row["problems"].append("scan failed or report missing")
@@ -120,9 +122,13 @@ def measured(exe, files, directory, seconds, batch, jobs, phase):
         row["problems"].append("incomplete or unexpected decoder evidence")
     if batch is not None:
         if (decoder.get("checkpoint_seconds") != seconds
-                or decoder.get("checkpoint_batch_windows") != batch):
+                or decoder.get("checkpoint_batch_windows") != batch
+                or decoder.get("checkpoint_continuous", False) is not continuous):
             row["problems"].append("unexpected checkpoint settings")
         row["problems"].extend(validate_checkpoint(row["checkpoint"], batch, phase))
+        if continuous and phase == "cold" and not row["problems"]:
+            if not 0 < metrics["decoder_processes"] <= len(files):
+                row["problems"].append("continuous profile launched extra decoder sessions")
     elif "checkpoint" in report or "checkpoint_seconds" in decoder:
         row["problems"].append("reference used checkpoint mode")
     if phase == "warm" and (metrics["decoder_processes"] or metrics["decoded_samples"]
@@ -151,6 +157,8 @@ def main(argv=None):
     parser.add_argument("--uncopy", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--generated", action="store_true")
+    parser.add_argument("--continuous", action="store_true",
+                        help="also measure continuous checkpoint transport for each batch size")
     parser.add_argument("--seconds", type=int, default=60, choices=range(5, 121))
     parser.add_argument("--batch", type=int, nargs="+", default=[1, 4])
     parser.add_argument("--jobs", type=int, default=2, choices=range(1, 33))
@@ -184,20 +192,23 @@ def main(argv=None):
                              encoding="utf-8")
         os.replace(temporary, root / "summary.json")
 
+    candidates = [(batch, False) for batch in args.batch]
+    if args.continuous:
+        candidates += [(batch, True) for batch in args.batch]
     for trial in range(1, args.repeat + 1):
         # Independent caches for every profile and trial. Reverse candidate
         # order every other trial; each trial establishes its own reference.
-        profiles = [None] + (args.batch if trial % 2 else list(reversed(args.batch)))
+        profiles = [(None, False)] + (candidates if trial % 2 else list(reversed(candidates)))
         baseline_row, baseline = None, None
-        for batch in profiles:
-            directory = root / f"trial-{trial}-batch-{batch}"
+        for batch, continuous in profiles:
+            directory = root / f"trial-{trial}-batch-{batch}-continuous-{int(continuous)}"
             directory.mkdir()
             cold_row, cold = None, None
             for phase in ("cold", "warm"):
                 if identity != [fingerprint(p) for p in (exe, *files)]:
                     raise ValueError("executable or input changed before benchmark pass")
                 row, report = measured(exe, files, directory, args.seconds,
-                                       batch, args.jobs, phase)
+                                       batch, args.jobs, phase, continuous)
                 row["trial"] = trial
                 if identity != [fingerprint(p) for p in (exe, *files)]:
                     raise ValueError("executable or input changed during benchmark pass")
@@ -216,10 +227,14 @@ def main(argv=None):
     result["valid"] = all(not row["problems"] for row in result["rows"])
     if result["valid"]:
         result["aggregates"] = []
-        for batch in [None, *args.batch]:
-            rows = [r for r in result["rows"] if r["batch"] == batch and r["phase"] == "cold"]
-            item = dict(batch=batch, median_wall_seconds=median(r["wall_seconds"] for r in rows),
-                        median_decode_seconds=median(r["decode_seconds"] for r in rows))
+        for batch, continuous in [(None, False), *candidates]:
+            rows = [r for r in result["rows"] if r["batch"] == batch
+                    and r["continuous"] == continuous and r["phase"] == "cold"]
+            item = dict(batch=batch, continuous=continuous,
+                        median_wall_seconds=median(r["wall_seconds"] for r in rows),
+                        median_decode_seconds=median(r["decode_seconds"] for r in rows),
+                        median_decoder_processes=median(r["decoder_processes"] for r in rows),
+                        median_decoded_samples=median(r["decoded_samples"] for r in rows))
             if batch is not None:
                 metrics = [r["checkpoint"] for r in rows]
                 item.update(storage_fraction=sum(m["bytes_written"] for m in metrics)

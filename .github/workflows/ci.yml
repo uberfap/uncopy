@@ -135,7 +135,7 @@ jobs:
       - name: Generated checkpoint parity and overhead measurements
         if: runner.os == 'Linux'
         run: |
-          python3 tools/checkpoint_benchmark.py --uncopy target/release/uncopy --output-dir checkpoint-measurements --generated --seconds 5 --batch 1 4 --repeat 2
+          python3 tools/checkpoint_benchmark.py --uncopy target/release/uncopy --output-dir checkpoint-measurements --generated --seconds 5 --batch 1 4 --repeat 2 --continuous
       - name: Upload generated checkpoint measurements
         if: runner.os == 'Linux' && always()
         uses: actions/upload-artifact@v4

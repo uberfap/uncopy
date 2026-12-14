@@ -415,3 +415,11 @@ The decoder-process and sampled-work metrics count actual session output.
 Pending unverified batches are never durable. A failed child can retain
 only already published verified records; the complete fingerprint is not
 published. No default, VFR, hardware or desktop promotion is implied.
+
+The product checkpoint benchmark now accepts `--continuous`. It runs
+both transports at each requested batch size with fresh caches, checks
+explicit profile provenance, limits the continuous cold session count to
+at most one per source, and records decoder processes and sampled work.
+No performance aggregate is produced if any evidence/payload comparison
+fails. A valid generated result remains a fixture measurement, not a
+representative library or physical GPU benchmark.
