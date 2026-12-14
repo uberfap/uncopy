@@ -35,11 +35,7 @@ fn produce_raw(
 
 /// Independently drain stderr so a full diagnostic pipe cannot block stdout.
 /// Only fully parsed and integer-PTS-validated samples enter the small queue.
-fn produce_times(
-    input: impl Read,
-    window: Window,
-    sender: SyncSender<io::Result<Option<f64>>>,
-) {
+fn produce_times(input: impl Read, window: Window, sender: SyncSender<io::Result<Option<f64>>>) {
     let result = (|| -> io::Result<()> {
         let mut reader = BufReader::new(input);
         let mut validator = WindowTimes::new(window);
@@ -64,9 +60,7 @@ fn produce_times(
             let before = validator.times.len();
             validator.accept(&line)?;
             if validator.times.len() > before
-                && sender
-                    .send(Ok(Some(validator.times[before])))
-                    .is_err()
+                && sender.send(Ok(Some(validator.times[before]))).is_err()
             {
                 return Ok(());
             }
@@ -98,10 +92,7 @@ fn receive_sample<T>(
     receive(reader, missing)?.ok_or_else(|| invalid(missing))
 }
 
-fn receive_end<T>(
-    reader: &Receiver<io::Result<Option<T>>>,
-    extra: &'static str,
-) -> io::Result<()> {
+fn receive_end<T>(reader: &Receiver<io::Result<Option<T>>>, extra: &'static str) -> io::Result<()> {
     if receive(reader, "continuous decoder stream disconnected")?.is_some() {
         return Err(invalid(extra));
     }
@@ -326,7 +317,10 @@ mod tests {
         let data = vec![42; GRID_BYTES * 2];
         let results = raw_results(data, 2);
         assert_eq!(results.len(), 3);
-        assert_eq!(results[0].as_ref().unwrap().as_ref().unwrap().len(), GRID_BYTES);
+        assert_eq!(
+            results[0].as_ref().unwrap().as_ref().unwrap().len(),
+            GRID_BYTES
+        );
         assert_eq!(results[0].as_ref().unwrap().as_ref().unwrap()[0], 42);
         assert!(results[2].as_ref().unwrap().is_none());
     }
@@ -335,7 +329,10 @@ mod tests {
     fn raw_pipe_rejects_truncation_and_extra_output() {
         let short = raw_results(vec![7; GRID_BYTES + 1], 2);
         assert_eq!(short.len(), 2);
-        assert_eq!(short[1].as_ref().unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(
+            short[1].as_ref().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
 
         let extra = raw_results(vec![7; GRID_BYTES + 1], 1);
         assert_eq!(extra.len(), 2);
