@@ -195,3 +195,28 @@ workers 0.179 s. These single-run timings exclude fixture generation,
 source hashing and matching; they are not a measured Uncopy speedup.
 The generated matrix above is intended to characterize this trade-off,
 not automatically choose segment mode.
+
+### Additional local segmented-decoding measurements
+
+Separate manual Linux FFmpeg 7.1.5 controls used the same seeded block
+fixture method and filter chain as the research lab: 24 s, 1280×720,
+24 fps H.264, three B-frames requested, libx264 veryfast, two encoder
+threads, one input decoder thread per process. Four six-second windows,
+two repetitions, reversing worker-count order for the second trial.
+All 12 segmented comparisons exactly matched all 192 uninterrupted
+sample timestamps and grid hashes. The median wall seconds below exclude
+fixture generation, source hashing, checkpoint I/O and matching.
+
+| GOP frames | Full decode | 1 worker | 2 workers | 4 workers | Full / 4-worker |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 48 (2 s) | 0.7102 | 1.1666 | 0.6085 | 0.5457 | 1.30× |
+| 192 (8 s) | 0.8256 | 1.6084 | 0.8945 | 0.7884 | 1.05× |
+
+Longer GOPs increase potential repeated dependency decoding; the
+two-worker long-GOP case was slower than uninterrupted decode. These
+are observed fixture-specific timings, not a general speedup or a run of
+the committed checkpoint program. CPU load, clock and OS cache state
+were not controlled. Prefer measuring real remaining work and available
+worker capacity before splitting long files; avoid extra processes when
+other independent files can occupy the same slots. No automatic planner
+or production parallel-segment path is enabled.
