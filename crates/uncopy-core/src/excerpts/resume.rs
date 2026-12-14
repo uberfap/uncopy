@@ -665,7 +665,7 @@ pub(super) fn decode(
     let windows = &plan.windows;
     let batch_limit = usize::from(context.options.checkpoint_batch_windows.unwrap_or(1));
     check_source(stats)?;
-    let mut assembly = grids::Collector::new();
+    let mut assembly = grids::Collector::complete();
     let mut times = Vec::new();
     let mut previous = None;
     let mut pending = PendingBatch::default();
