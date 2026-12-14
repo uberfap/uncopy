@@ -2965,6 +2965,17 @@ fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
     assert_eq!(stats.segment_verification_batches, 6);
     assert_eq!(batch_stats.segment_verification_batches, 2);
     assert_eq!(stats.source_hashes - batch_stats.source_hashes, 4);
+    // Inspection and the final post-assembly cache guard remain. The only
+    // extra non-batch hash is the pre-decoding verification for each source.
+    let reference_hashes = reference.cache.as_ref().unwrap().source_hashes;
+    assert_eq!(
+        stats.source_hashes,
+        reference_hashes + 2 + stats.segment_verification_batches
+    );
+    assert_eq!(
+        batch_stats.source_hashes,
+        reference_hashes + 2 + batch_stats.segment_verification_batches
+    );
     assert_eq!(
         std::fs::read_dir(root.join("resumable/raw-checkpoints-v2"))
             .unwrap()
