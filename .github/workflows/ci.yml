@@ -89,7 +89,7 @@ jobs:
             exit 1
           fi
           python3 tools/validate_pair_report.py "$fixture/limited.json"
-          python3 tools/decoder_benchmark.py --uncopy target/debug/uncopy --output-dir "$fixture" --profiles software --jobs 2 --warm "$a" "$b"
+          python3 tools/decoder_benchmark.py --uncopy target/debug/uncopy --output-dir "$fixture" --profiles software software-threads2 software-threads4 --jobs 1 2 --warm -- "$a" "$b"
       - name: Install Windows visual reference tools
         if: runner.os == 'Windows'
         shell: pwsh

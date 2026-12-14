@@ -21,10 +21,11 @@ class DecoderBenchmark(unittest.TestCase):
 
     def fake(self, exe, files, directory, profile, jobs, phase):
         metrics = dict(discovered_files=2, decoder_processes=0, decoded_samples=0, matching=[])
-        hardware, scale_first = benchmark.profile_settings(profile)
+        hardware, scale_first, threads = benchmark.profile_settings(profile)
         row = dict(profile=profile, jobs=jobs, phase=phase, analyzed=2, issues=0,
                    exit_code=0, partial_videos=0, metrics=metrics, requested_profile=hardware,
-                   requested_scale_first=scale_first, wall_seconds=4, decode_seconds=3)
+                   requested_scale_first=scale_first, requested_decoder_threads=threads,
+                   wall_seconds=4, decode_seconds=3)
         report = dict(visual_evidence_only=True, schema_version=1, uncopy_version="fixture",
                       metrics=metrics, matches=[], issues=[], videos=[], timeline_recovered=[],
                       partial_videos=[], sampling_hz=8, suppressed_lookups=0, suppressed_rate_groups=0)
@@ -121,6 +122,23 @@ class DecoderBenchmark(unittest.TestCase):
         self.assertEqual(rows[2]["reference_wall_speedup"], 2)
         self.assertEqual(rows[2]["reference_decode_speedup"], 2)
         self.assertTrue(rows[3]["reference_comparison"]["evidence_equal"])
+
+    def test_threaded_candidate_compares_to_reference_single_thread(self):
+        reference = self.root / "reference.exe"
+        reference.touch()
+        args = ["--uncopy", __file__, "--reference", str(reference),
+                "--output-dir", str(self.root), "--profiles", "software-threads4",
+                "--warm", *map(str, self.files)]
+        with patch.object(benchmark, "run", self.fake):
+            self.assertEqual(benchmark.main(args), 0)
+        rows = self.rows()
+        self.assertEqual([r["profile"] for r in rows],
+                         ["software", "software", "software-threads4", "software-threads4"])
+        self.assertTrue(all(r["comparison_profile"] == "software-threads4" for r in rows))
+        self.assertTrue(rows[2]["reference_comparison"]["evidence_equal"])
+        row, report = self.fake(None, None, None, "software-threads4", 2, "cold")
+        row["requested_decoder_threads"] = 1
+        self.assertFalse(benchmark.check_run(row, report, self.files))
 
     def test_reference_evidence_drift_is_not_a_validated_speedup(self):
         reference = self.root / "reference.exe"

@@ -19,12 +19,15 @@ from evidence import compare, read_json, report_schema
 
 DEFAULT_PROFILES = ("software", "cuda", "cuda-thumbnail")
 PROFILES = (*DEFAULT_PROFILES, "software-scale-first", "cuda-scale-first",
-            "d3d11va", "qsv", "vaapi")
+            "d3d11va", "qsv", "vaapi", "software-threads2",
+            "software-threads4", "software-threads8", "cuda-threads2", "cuda-threads4")
 
 
 def profile_settings(profile):
+    base, marker, value = profile.partition("-threads")
+    threads = int(value) if marker else 1
     suffix = "-scale-first"
-    return profile.removesuffix(suffix), profile.endswith(suffix)
+    return base.removesuffix(suffix), base.endswith(suffix), threads
 
 
 def tool_version(name):
@@ -53,6 +56,7 @@ def summarize(report):
         uncopy_version=report["uncopy_version"],
         requested_profile=decoder.get("hardware_requested"),
         requested_scale_first=decoder.get("scale_first"),
+        requested_decoder_threads=decoder.get("decoder_threads", 1),
         decoder_worker_seconds=metrics.get("decoder_worker_seconds"),
         fingerprint_worker_seconds=metrics.get("fingerprint_worker_seconds"),
         software_fallbacks=len(decoder.get("software_fallbacks", [])),
@@ -68,11 +72,12 @@ def summarize(report):
 def run(exe, files, directory, profile, jobs, phase):
     destination = directory / (phase + ".json")
     log = directory / (phase + ".log")
-    hardware, scale_first = profile_settings(profile)
+    hardware, scale_first, threads = profile_settings(profile)
     command = [
         str(exe), "find-excerpts", "--sampling", "dense",
         "--hwaccel", hardware, "--jobs", str(jobs), "--summary",
         *(["--scale-first"] if scale_first else []),
+        *(["--decoder-threads", str(threads)] if threads != 1 else []),
         "--cache-dir", str(directory / "cache"),
         "--json-report", str(destination), *map(str, files),
     ]
@@ -102,9 +107,10 @@ def run(exe, files, directory, profile, jobs, phase):
 
 def check_run(row, report, files):
     problems = row["problems"] = []
-    hardware, scale_first = profile_settings(row["profile"])
+    hardware, scale_first, threads = profile_settings(row["profile"])
     if (row.get("software_fallbacks") or row.get("requested_profile") != hardware
-            or row.get("requested_scale_first") is not scale_first):
+            or row.get("requested_scale_first") is not scale_first
+            or row.get("requested_decoder_threads", 1) != threads):
         problems.append("unexpected decoder profile or fallback")
     if row["exit_code"]:
         problems.append("command failed")
@@ -224,7 +230,11 @@ def main(argv=None):
         name = f"{profile}-j{jobs}"
         directory = root / (name if role == "candidate" else "reference-" + name)
         directory.mkdir()
-        cold, report = measured(directory, role, profile, jobs, "cold")
+        # Beta.2 has no thread-count option. Compare threaded candidates
+        # against the same base decoder with its one-thread reference.
+        run_profile = profile.partition("-threads")[0] if role == "reference" else profile
+        cold, report = measured(directory, role, run_profile, jobs, "cold")
+        cold["comparison_profile"] = profile
         usable = check_run(cold, report, files)
         if usable and role == "candidate":
             if profile == "software" and baseline is None:
@@ -239,7 +249,8 @@ def main(argv=None):
         record(cold)
         results = {"cold": (cold, report)}
         if args.warm and usable:
-            warm, second = measured(directory, role, profile, jobs, "warm")
+            warm, second = measured(directory, role, run_profile, jobs, "warm")
+            warm["comparison_profile"] = profile
             if check_run(warm, second, files):
                 warm["cold_comparison"] = compare(report, second)
                 if not warm["cold_comparison"]["evidence_equal"]:
