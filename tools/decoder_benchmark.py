@@ -204,6 +204,8 @@ def main(argv=None):
     parser.add_argument("--resources", action="store_true",
                         help="sample optional process-tree and NVIDIA device-wide counters")
     parser.add_argument("--repeat", type=int, default=1, help="independent runs per combination (1..20)")
+    parser.add_argument("--counterbalance", action="store_true",
+                        help="reverse candidate combination order on even trials after software baseline")
     parser.add_argument("--generated", action="store_true", help="generate four controls instead of using files")
     parser.add_argument("files", nargs="*", type=Path)
     args = parser.parse_args(argv)
@@ -237,6 +239,7 @@ def main(argv=None):
     provenance = {
         "executables_sha256": expected,
         "repeats": args.repeat,
+        "counterbalance": args.counterbalance,
         "generated_controls": args.generated,
         "profiles": args.profiles,
         "workers": args.jobs,
@@ -342,11 +345,16 @@ def main(argv=None):
 
     # The candidate software reference is established first. Each requested
     # published-build pass uses its own fresh cache; no cross-build reuse.
+    combinations = [(profile, jobs) for profile in sorted(args.profiles, key=lambda p: p != "software")
+                    for jobs in args.jobs]
     for trial in range(1, args.repeat + 1):
-        for profile in sorted(args.profiles, key=lambda p: p != "software"):
-            for jobs in args.jobs:
-                reference_runs = passes("reference", profile, jobs, {}) if reference else {}
-                passes("candidate", profile, jobs, reference_runs)
+        # The first valid software pass must establish the evidence baseline.
+        # Alternate subsequent matrix order without changing paired-build order.
+        order = (reversed(combinations) if args.counterbalance and trial % 2 == 0
+                 and baseline is not None else combinations)
+        for profile, jobs in order:
+            reference_runs = passes("reference", profile, jobs, {}) if reference else {}
+            passes("candidate", profile, jobs, reference_runs)
     for row in rows:
         if row["problems"]:
             print(row["profile"], row["jobs"], row["phase"], " / ".join(row["problems"]))

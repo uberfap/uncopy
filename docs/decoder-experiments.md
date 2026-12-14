@@ -206,7 +206,7 @@ codec and machine, use repeated measurements of the same input set.
 This advisory tool does not write settings or launch a scan.
 
 ```sh
-python tools/decoder_benchmark.py --uncopy ./candidate/uncopy --generated --output-dir ./bench --profiles software software-threads2 software-threads4 software-stream software-stream-threads2 software-stream-threads4 --jobs 2 4 --repeat 3 --warm
+python tools/decoder_benchmark.py --uncopy ./candidate/uncopy --generated --output-dir ./bench --profiles software software-threads2 software-threads4 software-stream software-stream-threads2 software-stream-threads4 --jobs 2 4 --repeat 3 --counterbalance --warm
 python tools/decoder_calibration.py ./bench/decoder-REPLACE-WITH-RUN/summary.json --cpu-budget 8 --baseline-jobs 4
 ```
 
@@ -227,3 +227,9 @@ be measured but are excluded from recommendations; requesting a GPU
 backend or seeing device-wide utilization does not prove execution on
 that backend. Calibration is a precursor to adaptive scheduling, not an
 implementation of dynamic heterogeneous worker queues.
+
+Optional `--counterbalance` reverses the profile/worker combination order
+on even repetitions after the first software evidence reference has been
+established. It reduces a systematic ordering bias, but does not eliminate
+thermal effects or control OS cache state. Paired reference builds still
+run before their candidates. Order is recorded in benchmark provenance.

@@ -183,6 +183,7 @@ def recommend(data, cpu_budget, baseline_jobs=4, minimum_gain=0.1):
         "minimum_gain": minimum_gain,
         "baseline_jobs": baseline_jobs,
         "resource_monitoring": p.get("resource_monitoring", False),
+        "counterbalance": p.get("counterbalance", False),
         "comparisons": comparisons,
         "recommendation": None,
         "limitations": [
