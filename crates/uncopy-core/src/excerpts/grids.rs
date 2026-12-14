@@ -18,6 +18,13 @@ pub(super) enum Grids {
 }
 
 impl Grids {
+    pub(super) fn decoded_bytes(&self) -> io::Result<u64> {
+        match self {
+            Self::Replay(file) => Ok(file.metadata()?.len()),
+            Self::Full(samples) => Ok(samples.len() as u64 * GRID_BYTES as u64),
+        }
+    }
+
     pub(super) fn spool_bytes(&self) -> io::Result<u64> {
         match self {
             Self::Replay(file) => Ok(file.metadata()?.len()),
@@ -31,15 +38,79 @@ impl Grids {
 /// window, even the shortest recoverable prefix has no border hypothesis.
 /// Otherwise spill the entire sequence and let the reference code inspect
 /// exactly the validated prefix, never the untrusted tail.
+pub(super) struct Collector {
+    detector: BorderDetector,
+    prefix: Vec<GridFrame>,
+    samples: Vec<Sample>,
+    replay: Option<BufWriter<File>>,
+}
+
+impl Collector {
+    pub(super) fn new() -> Self {
+        Self {
+            detector: BorderDetector::new(),
+            prefix: Vec::with_capacity(WINDOW),
+            samples: Vec::new(),
+            replay: None,
+        }
+    }
+
+    pub(super) fn push(&mut self, grid: &GridFrame, stage: &Stage<'_>) -> io::Result<()> {
+        if let Some(file) = &mut self.replay {
+            return file.write_all(grid);
+        }
+        let _timer = stage.fingerprint_timer();
+        if !self.samples.is_empty() {
+            self.samples.push(full(grid));
+            return Ok(());
+        }
+        self.detector.observe(grid);
+        self.prefix.push(*grid);
+        if self.detector.rules_out_borders() {
+            self.samples
+                .extend(self.prefix.drain(..).map(|frame| full(&frame)));
+        } else if self.prefix.len() == WINDOW {
+            let mut file = BufWriter::with_capacity(GRID_BYTES * 8, tempfile::tempfile()?);
+            for frame in &self.prefix {
+                file.write_all(frame)?;
+            }
+            self.prefix.clear();
+            self.replay = Some(file);
+        }
+        Ok(())
+    }
+
+    pub(super) fn push_bytes(&mut self, raw: &[u8], stage: &Stage<'_>) -> io::Result<()> {
+        let (grids, remainder) = raw.as_chunks::<GRID_BYTES>();
+        if !remainder.is_empty() {
+            return Err(io::Error::other("incomplete assembly RGB grid"));
+        }
+        for grid in grids {
+            self.push(grid, stage)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self, stage: &Stage<'_>) -> io::Result<Grids> {
+        if let Some(mut file) = self.replay {
+            file.flush()?;
+            return Ok(Grids::Replay(
+                file.into_inner().map_err(|e| e.into_error())?,
+            ));
+        }
+        // Fewer than the minimum observations cannot form a border.
+        let _timer = stage.fingerprint_timer();
+        self.samples.extend(self.prefix.iter().map(full));
+        Ok(Grids::Full(self.samples))
+    }
+}
+
 pub(super) fn drain(
     mut input: impl Read,
     bytes: &AtomicU64,
     stage: &Stage<'_>,
 ) -> io::Result<Grids> {
-    let mut detector = BorderDetector::new();
-    let mut prefix = Vec::<GridFrame>::with_capacity(WINDOW);
-    let mut samples = Vec::new();
-    let mut replay: Option<BufWriter<File>> = None;
+    let mut collector = Collector::new();
     let mut grid = [0; GRID_BYTES];
     loop {
         let mut filled = 0;
@@ -47,18 +118,7 @@ pub(super) fn drain(
             match input.read(&mut grid[filled..]) {
                 // All bytes including a short final grid are counted. The
                 // common timestamp validator rejects any trailing bytes.
-                Ok(0) => {
-                    if let Some(mut file) = replay {
-                        file.flush()?;
-                        return Ok(Grids::Replay(
-                            file.into_inner().map_err(|e| e.into_error())?,
-                        ));
-                    }
-                    // Fewer than the minimum observations cannot form a border.
-                    let _timer = stage.fingerprint_timer();
-                    samples.extend(prefix.iter().map(full));
-                    return Ok(Grids::Full(samples));
-                }
+                Ok(0) => return collector.finish(stage),
                 Ok(n) => {
                     bytes.fetch_add(n as u64, Ordering::Relaxed);
                     filled += n;
@@ -67,27 +127,7 @@ pub(super) fn drain(
                 Err(error) => return Err(error),
             }
         }
-        if let Some(file) = &mut replay {
-            file.write_all(&grid)?;
-            continue;
-        }
-        let _timer = stage.fingerprint_timer();
-        if !samples.is_empty() {
-            samples.push(full(&grid));
-            continue;
-        }
-        detector.observe(&grid);
-        prefix.push(grid);
-        if detector.rules_out_borders() {
-            samples.extend(prefix.drain(..).map(|frame| full(&frame)));
-        } else if prefix.len() == WINDOW {
-            let mut file = BufWriter::with_capacity(GRID_BYTES * 8, tempfile::tempfile()?);
-            for frame in &prefix {
-                file.write_all(frame)?;
-            }
-            prefix.clear();
-            replay = Some(file);
-        }
+        collector.push(&grid, stage)?;
     }
 }
 
