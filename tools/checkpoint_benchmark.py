@@ -204,6 +204,63 @@ def compare_pass(row, report, baseline_row, baseline):
         row["problems"].append("changed evidence or fingerprint payload")
 
 
+def candidate_profiles(batch=None, continuous=False, preset=None, profiles=None):
+    """Validate the entire matrix before touching input or output files."""
+    if preset and profiles is not None:
+        raise ValueError("choose either preset or explicit profiles")
+    if (preset or profiles is not None) and (batch is not None or continuous):
+        raise ValueError("preset/profiles cannot be combined with --batch or --continuous")
+    if preset:
+        return {
+            "quick": [(4, True)],
+            "standard": [(4, False), (4, True)],
+            "exhaustive": [(1, False), (4, False), (1, True), (4, True)],
+        }[preset]
+    if profiles is not None:
+        candidates = []
+        for profile in profiles:
+            mode, sep, value = profile.partition(":")
+            if not sep or mode not in ("segmented", "continuous") or value not in tuple(map(str, range(1, 9))):
+                raise ValueError("profiles must be segmented:N or continuous:N with N in 1..8")
+            candidates.append((int(value), mode == "continuous"))
+        if not candidates or len(set(candidates)) != len(candidates):
+            raise ValueError("empty or duplicate profiles")
+        return candidates
+    batch = [1, 4] if batch is None else batch
+    if (not batch or 1 not in batch or len(set(batch)) != len(batch)
+            or any(not 1 <= b <= 8 for b in batch)):
+        raise ValueError("unique batch sizes 1..8 including 1 required")
+    candidates = [(b, False) for b in batch]
+    if continuous:
+        candidates += [(b, True) for b in batch]
+    return candidates
+
+
+def estimate_remaining(rows, candidates, repeats):
+    """Estimate using complete pass costs, including hashing and validation.
+
+    Prefer same-profile/phase observations; fall back to phase medians.
+    Unknown phases are not extrapolated from cold or warm counterparts.
+    """
+    remaining = 0.0
+    for batch, continuous in [(None, False), *candidates]:
+        for phase in ("cold", "warm"):
+            matching = [r for r in rows if (r["batch"], r["continuous"], r["phase"])
+                        == (batch, continuous, phase)]
+            count = repeats - len(matching)
+            if count <= 0:
+                continue
+            observed = [r["pass_seconds"] for r in matching
+                        if not r["problems"] and "pass_seconds" in r]
+            if not observed:
+                observed = [r["pass_seconds"] for r in rows if r["phase"] == phase
+                            and not r["problems"] and "pass_seconds" in r]
+            if not observed:
+                return None
+            remaining += count * median(observed)
+    return remaining
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uncopy", type=Path, required=True)
@@ -216,7 +273,7 @@ def main(argv=None):
     parser.add_argument("--continuous", action="store_true",
                         help="also measure continuous checkpoint transport for each batch size")
     parser.add_argument("--seconds", type=int, default=60, choices=range(5, 121))
-    parser.add_argument("--batch", type=int, nargs="+", default=[1, 4])
+    parser.add_argument("--batch", type=int, nargs="+", help="legacy batch sizes (default: 1 4)")
     parser.add_argument("--jobs", type=int, default=2, choices=range(1, 33))
     parser.add_argument("--repeat", type=int, choices=range(1, 11))
     parser.add_argument("--preset", choices=("quick", "standard", "exhaustive"),
@@ -228,11 +285,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.repeat is None:
         args.repeat = 1 if args.preset in ("quick", "standard") else 2
-    if args.preset and args.profiles:
-        parser.error("choose either preset or explicit profiles")
-    if (not args.batch or 1 not in args.batch or len(set(args.batch)) != len(args.batch)
-            or any(not 1 <= b <= 8 for b in args.batch)):
-        parser.error("unique batch sizes 1..8 including 1 required")
+    try:
+        candidates = candidate_profiles(args.batch, args.continuous, args.preset, args.profiles)
+    except ValueError as error:
+        parser.error(str(error))
     if sum((args.generated, bool(args.files), args.library is not None)) != 1:
         parser.error("choose generated, library, or explicit files")
     if not 0 < args.min_duration <= args.max_duration:
@@ -272,27 +328,11 @@ def main(argv=None):
                              encoding="utf-8")
         os.replace(temporary, root / "summary.json")
 
-    candidates = [(batch, False) for batch in args.batch]
-    if args.continuous:
-        candidates += [(batch, True) for batch in args.batch]
-    if args.preset:
-        candidates = {
-            "quick": [(4, True)],
-            "standard": [(4, False), (4, True)],
-            "exhaustive": [(1, False), (4, False), (1, True), (4, True)],
-        }[args.preset]
-    if args.profiles:
-        candidates = []
-        for profile in args.profiles:
-            mode, sep, value = profile.partition(":")
-            if not sep or mode not in ("segmented", "continuous") or value not in tuple(map(str, range(1, 9))):
-                parser.error("profiles must be segmented:N or continuous:N with N in 1..8")
-            candidates.append((int(value), mode == "continuous"))
-        if len(set(candidates)) != len(candidates):
-            parser.error("duplicate profiles")
     total = args.repeat * (1 + len(candidates)) * 2
     suite_start = time.monotonic()
     result["planned_passes"] = total
+    result["planned_profiles"] = [dict(batch=b, continuous=c) for b, c in [(None, False), *candidates]]
+    result["status"] = "running"
     save()
     for trial in range(1, args.repeat + 1):
         # Independent caches for every profile and trial. Reverse candidate
@@ -304,6 +344,7 @@ def main(argv=None):
             directory.mkdir()
             cold_row, cold = None, None
             for phase in ("cold", "warm"):
+                pass_start = time.monotonic()
                 if args.progress:
                     mode = "ordinary" if batch is None else f"{'continuous' if continuous else 'segmented'}:{batch}"
                     print(f"[{len(result['rows']) + 1}/{total}] Trial {trial} {mode} {phase}",
@@ -325,13 +366,20 @@ def main(argv=None):
                     cold_row, cold = row, report
                 else:
                     compare_pass(row, report, cold_row, cold)
+                row["pass_seconds"] = time.monotonic() - pass_start
                 result["rows"].append(row)
+                result["estimated_remaining_seconds"] = estimate_remaining(result["rows"], candidates, args.repeat)
                 save()
                 if args.progress:
                     print(f"  {'FAIL' if row['problems'] else 'OK'}: {row['wall_seconds']:.2f}s; "
                           f"suite elapsed {time.monotonic() - suite_start:.0f}s; "
                           f"{len(result['rows'])}/{total} complete", file=sys.stderr, flush=True)
-    result["valid"] = all(not row["problems"] for row in result["rows"])
+                    eta = result["estimated_remaining_seconds"]
+                    if eta is not None and len(result["rows"]) < total:
+                        print(f"  Rough remaining time: {eta / 60:.1f} min (observed pass costs)",
+                              file=sys.stderr, flush=True)
+    result["valid"] = len(result["rows"]) == total and all(not row["problems"] for row in result["rows"])
+    result["status"] = "complete"
     if result["valid"]:
         result["aggregates"] = []
         for batch, continuous in [(None, False), *candidates]:
