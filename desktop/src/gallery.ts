@@ -1,6 +1,6 @@
-// Selection IDs come only from the native picker. Legacy paths are labels,
-// never arguments to a decoder, path resolver or filesystem probe.
-export type Choice = { id: number; path: string };
+// IDs come from native pickers or admitted local scan jobs. Imported
+// report paths remain labels, never direct filesystem arguments.
+export type Choice = { id: number; path: string; historical_identity?: boolean };
 export type Bindings = ReadonlyMap<string, Choice>;
 
 function pathKey(path: string) {

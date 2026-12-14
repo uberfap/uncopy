@@ -1,6 +1,6 @@
-//! Only a native picker may add media. Report strings never become inputs.
-//! Legacy reports carry no media hashes. A binding represents the user's
-//! chosen local file, not proof it is the historical scan input.
+//! Media comes from native pickers or digest-admitted local scan jobs.
+//! Imported report paths are never used as filesystem inputs. Historical
+//! identities on admitted sources are checked before preview or playback.
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -39,6 +39,7 @@ struct State {
 pub struct Choice {
     pub id: u32,
     pub path: String,
+    pub historical_identity: bool,
 }
 
 struct Source {
@@ -46,6 +47,7 @@ struct Source {
     len: u64,
     modified: SystemTime,
     digest: OnceLock<blake3::Hash>,
+    expected: Option<blake3::Hash>,
 }
 
 impl Source {
@@ -66,6 +68,7 @@ impl Source {
             len: meta.len(),
             modified: meta.modified().map_err(|e| e.to_string())?,
             digest: OnceLock::new(),
+            expected: None,
         })
     }
 
@@ -92,6 +95,9 @@ impl Source {
             if n == 0 {
                 self.check()?;
                 let hash = hasher.finalize();
+                if self.expected.is_some_and(|expected| expected != hash) {
+                    return Err("Source bytes differ from the original scan. Locate the original recording or rescan this file.".into());
+                }
                 if hasher.count() != self.len || *self.digest.get_or_init(|| hash) != hash {
                     return Err(CHANGED.into());
                 }
@@ -129,6 +135,23 @@ impl Source {
         let _ = store(root, &key, &data);
         Ok(data)
     }
+}
+
+fn local_disk(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(p))
+                if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        )
+    }
+    #[cfg(not(windows))]
+    true
 }
 
 fn cache_key(digest: blake3::Hash) -> String {
@@ -193,7 +216,55 @@ impl Gallery {
             .into_iter()
             .map(|p| Source::open(&p))
             .collect::<Result<Vec<_>, _>>()?;
+        self.register_sources(sources)
+    }
+
+    /// The caller must pass the digest-validated report of an admitted
+    /// app-owned scan job and its original native-picker roots.
+    pub fn register_scan(
+        &self,
+        roots: &[PathBuf],
+        report: &uncopy_review::model::Evidence,
+    ) -> Result<Vec<Choice>, String> {
+        let roots: Vec<_> = roots
+            .iter()
+            .filter(|root| local_disk(root))
+            .filter_map(|root| root.canonicalize().ok())
+            .filter(|root| local_disk(root))
+            .collect();
+        let in_scope = |path: &Path| {
+            roots
+                .iter()
+                .any(|root| path == root || (root.is_dir() && path.starts_with(root)))
+        };
+        let mut sources = Vec::new();
+        for path in report.videos.keys() {
+            let path = Path::new(path);
+            // Reject nonlocal and out-of-scope paths before any filesystem
+            // operation on the reported source. Reject moved/repointed links.
+            if !local_disk(path) || !in_scope(path) {
+                continue;
+            }
+            let Ok(mut source) = Source::open(path) else {
+                continue;
+            };
+            let canonical = Path::new(&source.path);
+            if canonical != path || !in_scope(canonical) {
+                continue;
+            }
+            if let Some(expected) = report.source_blake3.get(&source.path) {
+                source.expected =
+                    Some(blake3::Hash::from_hex(expected).map_err(|e| e.to_string())?);
+            }
+            sources.push(source);
+        }
+        self.register_sources(sources)
+    }
+
+    fn register_sources(&self, sources: Vec<Source>) -> Result<Vec<Choice>, String> {
         let mut state = self.state.lock().map_err(|_| "Gallery unavailable")?;
+        let count = u32::try_from(sources.len()).map_err(|_| "Too many selections")?;
+        state.next.checked_add(count).ok_or("Too many selections")?;
         let mut choices = Vec::new();
         for source in sources {
             let id = state.next.checked_add(1).ok_or("Too many selections")?;
@@ -201,6 +272,7 @@ impl Gallery {
             choices.push(Choice {
                 id,
                 path: source.path.clone(),
+                historical_identity: source.expected.is_some(),
             });
             state.files.insert(id, Arc::new(source));
         }
@@ -287,6 +359,52 @@ mod tests {
         assert!(gallery.playback(ids).is_err());
         gallery.forget(&ids);
         assert!(gallery.source(ids[1]).is_err());
+    }
+
+    #[test]
+    fn admitted_scan_links_only_in_scope_and_checks_historical_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let inside = dir.path().join("selected");
+        fs::create_dir(&inside).unwrap();
+        let a = inside.join("a.mp4");
+        let b = dir.path().join("outside.mp4");
+        fs::write(&a, b"one").unwrap();
+        fs::write(&b, b"outside").unwrap();
+        let a = a.canonicalize().unwrap().to_str().unwrap().to_owned();
+        let b = b.canonicalize().unwrap().to_str().unwrap().to_owned();
+        let value = serde_json::json!({
+            "schema_version": 1, "visual_evidence_only": true,
+            "paths_may_be_lossy": false, "uncopy_version": "test", "sampling_hz": 8,
+            "videos": [
+                {"path":a,"duration_seconds":1.0,"source_blake3":blake3::hash(b"one").to_hex().to_string()},
+                {"path":b,"duration_seconds":1.0}
+            ],
+            "matches": [], "partial_videos": [], "issues": [], "suppressed_lookups": 0
+        });
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let report = uncopy_review::model::load_reader(&bytes[..]).unwrap();
+        let gallery = Gallery::default();
+        let choices = gallery.register_scan(&[inside.clone()], &report).unwrap();
+        assert_eq!(choices.len(), 1);
+        assert!(choices[0].historical_identity);
+        assert_eq!(choices[0].path, a);
+        assert!(
+            gallery
+                .source(choices[0].id)
+                .unwrap()
+                .verify(&|| false)
+                .is_ok()
+        );
+        fs::write(&a, b"replacement").unwrap();
+        let choices = gallery.register_scan(&[inside], &report).unwrap();
+        assert_eq!(choices.len(), 1);
+        assert!(
+            gallery
+                .source(choices[0].id)
+                .unwrap()
+                .verify(&|| false)
+                .is_err()
+        );
     }
 
     #[test]

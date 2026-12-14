@@ -125,6 +125,7 @@ pub async fn open_scan_report(app: tauri::AppHandle, id: String) -> Result<Opene
         let warning = (job.state == JobState::Incomplete).then(|| {
             "This scan produced incomplete visual evidence. Review its diagnostics in Scan history; absence of a match is not proof of unrelated content.".into()
         });
+        let media = crate::gallery::GALLERY.register_scan(&job.inputs, &report)?;
         Ok(Opened {
             report,
             path: path.to_str().ok_or("Invalid report path.")?.into(),
@@ -133,6 +134,7 @@ pub async fn open_scan_report(app: tauri::AppHandle, id: String) -> Result<Opene
             saved,
             nearby_review: None,
             warning,
+            media,
         })
     })
     .await

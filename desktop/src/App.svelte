@@ -89,7 +89,7 @@
   }
   let error = $state(""),
     key = $state("");
-  type Opened = { report: Report; path: string; key: string; evidence_hash: string; saved: { revision: number; data: unknown } | null; nearby_review: unknown; warning: string | null };
+  type Opened = { report: Report; path: string; key: string; evidence_hash: string; saved: { revision: number; data: unknown } | null; nearby_review: unknown; warning: string | null; media?: Choice[] };
   let evidenceHash = $state("");
   let archiving = $state(false);
   async function compressReport() {
@@ -304,11 +304,13 @@
     if (loading || archiving || saving || dirty || importPending || discardPending) return;
     loading = true;
     error = "";
+    let pendingMedia: Choice[] = [];
     try {
       const next = jobId === undefined
         ? await invoke<Opened | null>("open_report")
         : await invoke<Opened>("open_scan_report", {id: jobId});
       if (!next) return;
+      pendingMedia = next.media ?? [];
       let s = emptySession(next.report.pairs[0]?.groups[0]?.representative ?? 0);
       let migrate = false;
       let warning = next.warning ?? "";
@@ -339,6 +341,13 @@
       }
       clearMedia();
       report = next.report;
+      if (pendingMedia.length) {
+        const linked = linkMedia(Object.keys(next.report.videos),bindings,pendingMedia);
+        bindings = linked.bindings;
+        forget(linked.unused);
+        pendingMedia = [];
+        linkedMessage = linked.matched + " original scan files linked automatically. Files without historical hashes remain unverified.";
+      }
       libraryMode = true;
       scanMode = false;
       jobScopeWarning = jobId === undefined ? "" : next.warning ?? "";
@@ -356,6 +365,7 @@
     } catch (e) {
       error = String(e);
     } finally {
+      forget(pendingMedia.map(item=>item.id));
       loading = false;
     }
   }

@@ -17,6 +17,7 @@
     disabled: boolean;
   } = $props();
   let active = $state.raw<Match>();
+  let historical = $state(false);
   let error = $state(""),
     checking = $state(false);
   async function compare() {
@@ -29,6 +30,7 @@
       const [left, right] = await invoke<[string, string]>("library_playback", {
         ids: [a.id, b.id],
       });
+      historical = !!a.historical_identity && !!b.historical_identity;
       active = { ...match, left, right };
     } catch (e) {
       error = String(e);
@@ -40,7 +42,7 @@
 
 {#if active}
   <div class="row">
-    <small>Playing selected local files · original bytes unknown</small><button
+    <small>{historical ? "Playing scan sources · historical bytes checked" : "Playing selected local files · original bytes unverified"}</small><button
       onclick={() => (active = undefined)}
     >
       Change files
@@ -51,8 +53,7 @@
   <section>
     <h3>Compare local media</h3>
     <div>
-      Legacy reports have no media digests. Check that the selected files
-      correspond to these recordings.
+      Original scan files are linked automatically when available. Files without a historical digest or manually selected replacements need your verification.
     </div>
     {#each [match.left, match.right] as path, i}
       {@const linked = bindings.get(path)}

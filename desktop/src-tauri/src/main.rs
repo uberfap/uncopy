@@ -24,6 +24,7 @@ struct Opened {
     saved: Option<sessions::Stored>,
     nearby_review: Option<Value>,
     warning: Option<String>,
+    media: Vec<gallery::Choice>,
 }
 
 fn session_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -72,6 +73,7 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
             saved,
             nearby_review,
             warning,
+            media: Vec::new(),
         }))
     })
     .await

@@ -1781,7 +1781,11 @@ fn persistent_fingerprints_reuse_content_and_recover_corrupt_entries() {
     assert_eq!(first["matches"], second["matches"]);
     let fast = export("fast.json", true);
     assert!(fast["videos"][0].get("source_blake3").is_none());
-    assert!(fast["matches"][0].get("alignment_evidence_blake3").is_none());
+    assert!(
+        fast["matches"][0]
+            .get("alignment_evidence_blake3")
+            .is_none()
+    );
     let renamed = root.join("z-renamed.mp4");
     std::fs::rename(&b, &renamed).unwrap();
     let report = scan_timelines_cached([&a, &renamed], options, &cache_dir);
