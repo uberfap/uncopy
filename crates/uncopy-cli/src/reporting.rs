@@ -526,7 +526,7 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
             write!(
                 out,
                 ",\"alignment_evidence_blake3\":{}",
-                quoted(&hash.finalize().to_hex().to_string())
+                quoted(hash.finalize().to_hex().as_ref())
             )?;
         }
         write!(out, ",\"aligned_positions\":[")?;
