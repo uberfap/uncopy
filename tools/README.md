@@ -839,3 +839,28 @@ python tools/checkpoint_benchmark.py --uncopy target/release/uncopy.exe --output
 ```
 
 The generated quick suite covers four passes and is also run in Linux CI.
+
+
+### Focused integrated checkpoint matrix
+
+Use one selected input set to compare ordinary and continuous decoding,
+each with one and four input decoder threads. The default is eight
+passes (four cold and four warm); an optional older checkpoint-enabled
+`--reference` executable adds ordinary and continuous one-thread
+profiles for twelve passes. Every pass uses an independent profile cache
+and must agree with the first ordinary reference in exact evidence,
+diagnostic/invariant counters and recorded fingerprint payload digests.
+A failed pass stops the matrix. Interrupted and failed summaries cannot
+be mistaken for complete valid suites.
+
+```powershell
+python tools/checkpoint_matrix.py --uncopy target/release/uncopy.exe --output-dir bench --generated
+```
+
+For real media use `--library PATH` instead of `--generated`; default
+windows are 60 seconds for real inputs and five seconds for generated
+fixtures. The same conservative selection limits apply. Use `--threads`
+(2–8), `--jobs`, `--batch` and `--repeat` as appropriate. All input and
+executable hashes are checked around each pass. Reports remain local.
+Timing is observational; do not infer controlled acceleration from
+concurrent workloads or a single pair of short inputs.
