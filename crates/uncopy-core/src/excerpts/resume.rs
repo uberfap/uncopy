@@ -402,11 +402,72 @@ fn token<'a>(line: &'a str, label: &str) -> Option<&'a str> {
     line.split_once(label)?.1.split_whitespace().next()
 }
 
+/// Shared exact integer PTS validation for both independent and continuous
+/// decoder transports. An incomplete diagnostic line is never accepted.
+struct WindowTimes {
+    window: Window,
+    configured: bool,
+    times: Vec<f64>,
+}
+
+impl WindowTimes {
+    fn new(window: Window) -> Self {
+        Self {
+            window,
+            configured: false,
+            times: Vec::with_capacity(window.count()),
+        }
+    }
+
+    fn accept(&mut self, line: &[u8]) -> io::Result<()> {
+        if line.len() > 64 * 1024 {
+            return Err(invalid("resumable diagnostic line exceeds limit"));
+        }
+        let line = String::from_utf8_lossy(line);
+        if !line.contains("showinfo") {
+            return Ok(());
+        }
+        if let Some((_, rest)) = line.split_once("config in time_base: ") {
+            let expected = format!("1/{},", self.window.timeline.time_base);
+            if self.configured || !rest.starts_with(&expected) {
+                return Err(invalid(
+                    "resumable filter reinitialization or timebase mismatch",
+                ));
+            }
+            self.configured = true;
+        }
+        if !line.contains(" n:") {
+            return Ok(());
+        }
+        let index = token(&line, " n:").and_then(|value| value.parse::<usize>().ok());
+        let pts = token(&line, " pts:").and_then(|value| value.parse::<u64>().ok());
+        let time = token(&line, "pts_time:").and_then(|value| value.parse::<f64>().ok());
+        let expected = self.window.pts(self.times.len());
+        if !self.configured
+            || index != Some(self.times.len())
+            || pts != Some(expected)
+            || self.times.len() >= self.window.count()
+            || time.is_none()
+        {
+            return Err(invalid(
+                "resumable window has missing or displaced integer PTS",
+            ));
+        }
+        self.times.push(time.unwrap());
+        Ok(())
+    }
+
+    fn finish(self) -> io::Result<Vec<f64>> {
+        if self.times.len() != self.window.count() {
+            return Err(invalid("resumable window ended before all expected samples"));
+        }
+        Ok(self.times)
+    }
+}
+
 fn collect_window_times(mut input: impl std::io::BufRead, window: Window) -> io::Result<Vec<f64>> {
-    let time_base = window.timeline.time_base;
     use std::io::BufRead;
-    let mut times = Vec::with_capacity(window.count());
-    let mut configured = false;
+    let mut validator = WindowTimes::new(window);
     let mut buffer = Vec::new();
     loop {
         buffer.clear();
@@ -418,55 +479,12 @@ fn collect_window_times(mut input: impl std::io::BufRead, window: Window) -> io:
         {
             break;
         }
-        if buffer.len() > 64 * 1024 {
-            return Err(invalid("resumable diagnostic line exceeds limit"));
-        }
-        let line = String::from_utf8_lossy(&buffer);
-        if !line.contains("showinfo") {
-            continue;
-        }
-        if let Some((_, rest)) = line.split_once("config in time_base: ") {
-            let expected = format!("1/{time_base},");
-            if configured || !rest.starts_with(&expected) {
-                return Err(invalid(
-                    "resumable filter reinitialization or timebase mismatch",
-                ));
-            }
-            configured = true;
-        }
-        if !line.contains(" n:") {
-            continue;
-        }
-        let index = token(&line, " n:").and_then(|value| value.parse::<usize>().ok());
-        let pts = token(&line, " pts:").and_then(|value| value.parse::<u64>().ok());
-        let time = token(&line, "pts_time:").and_then(|value| value.parse::<f64>().ok());
-        let expected = window.pts(times.len());
-        if !configured
-            || index != Some(times.len())
-            || pts != Some(expected)
-            || times.len() >= window.count()
-            || time.is_none()
-        {
-            return Err(invalid(
-                "resumable window has missing or displaced integer PTS",
-            ));
-        }
-        times.push(time.unwrap());
+        validator.accept(&buffer)?;
     }
-    if times.len() != window.count() {
-        return Err(invalid(
-            "resumable window ended before all expected samples",
-        ));
-    }
-    Ok(times)
+    validator.finish()
 }
 
-fn decode_window(
-    path: &Path,
-    window: Window,
-    context: &DecodeContext<'_, '_>,
-) -> io::Result<Record> {
-    let spool = tempfile::tempfile()?;
+fn window_command(path: &Path, window: Window) -> Command {
     let filter = format!(
         r"trim=start={}:end={},select=isnan(prev_selected_t)+gt(floor(t*{})\,floor(prev_selected_t*{})),format=rgb24,scale=64:64:flags=area,showinfo=checksum=0",
         window.decode_start(),
@@ -474,8 +492,8 @@ fn decode_window(
         window.hz,
         window.hz
     );
-    let _timer = context.stage.decoder_timer();
-    let mut child = Command::new("ffmpeg")
+    let mut command = Command::new("ffmpeg");
+    command
         .args([
             "-hide_banner",
             "-nostdin",
@@ -511,7 +529,18 @@ fn decode_window(
             "rawvideo",
             "pipe:1",
         ])
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    command
+}
+
+fn decode_window(
+    path: &Path,
+    window: Window,
+    context: &DecodeContext<'_, '_>,
+) -> io::Result<Record> {
+    let spool = tempfile::tempfile()?;
+    let _timer = context.stage.decoder_timer();
+    let mut child = window_command(path, window)
         .stdout(Stdio::from(spool.try_clone()?))
         .stderr(Stdio::piped())
         .spawn()?;
