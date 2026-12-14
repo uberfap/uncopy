@@ -1,55 +1,111 @@
 //! Experimental one-session suffix transport, isolated from segmented keys.
-//! The temporary transport spool is bounded by the validated timeline. It
-//! deliberately duplicates the assembly spool until a pipe implementation
-//! can establish equivalent cancellation and backpressure guarantees.
+//! Two bounded pipe readers pair exact validated PTS with complete RGB grids.
+//! The durable replay assembly spool remains independent of this transport.
 use super::*;
-use std::io::BufRead;
+use std::io::{BufRead, Read};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 
-/// Independent reader/writer file offsets. Remove the temporary name before
-/// the child starts, so abrupt scanner termination cannot strand a named
-/// session spool. The OS releases storage after the last open handle closes.
-fn anonymous_pair() -> io::Result<(File, File)> {
-    let temporary = tempfile::NamedTempFile::new()?;
-    let reader = temporary.reopen()?;
-    let writer = temporary.reopen()?;
-    temporary.close()?;
-    Ok((reader, writer))
-}
+const RAW_QUEUE: usize = 8;
+const TIMESTAMP_QUEUE: usize = 64;
+const MAX_DIAGNOSTIC_LINE: u64 = 64 * 1024;
 
-/// A growing file may end in a partial diagnostic line. Leave that line
-/// unread until the next poll; after exit an incomplete line is an error.
-fn drain_diagnostics(
-    reader: &mut BufReader<File>,
-    validator: &mut WindowTimes,
-    finished: bool,
-) -> io::Result<()> {
-    let mut buffer = Vec::new();
-    loop {
-        let position = reader.stream_position()?;
-        buffer.clear();
-        let size = (&mut *reader)
-            .take(64 * 1024 + 1)
-            .read_until(b'\n', &mut buffer)?;
-        if size == 0 {
-            return Ok(());
-        }
-        if size > 64 * 1024 {
-            return Err(invalid("continuous diagnostic line exceeds limit"));
-        }
-        if !buffer.ends_with(b"\n") {
-            if finished {
-                // FFmpeg can terminate a non-frame diagnostic without a newline.
-                // Never accept a partially written showinfo sample.
-                if buffer.windows(8).any(|part| part == b"showinfo") {
-                    return Err(invalid("incomplete continuous timestamp line"));
-                }
+/// Read exactly the planned number of complete RGB frames. A bounded queue
+/// applies backpressure to FFmpeg without retaining a full-file raw spool.
+fn produce_raw(
+    mut input: impl Read,
+    expected: usize,
+    sender: SyncSender<io::Result<Option<Vec<u8>>>>,
+) {
+    let result = (|| -> io::Result<()> {
+        for _ in 0..expected {
+            let mut grid = vec![0; GRID_BYTES];
+            input.read_exact(&mut grid)?;
+            if sender.send(Ok(Some(grid))).is_err() {
                 return Ok(());
             }
-            reader.seek(SeekFrom::Start(position))?;
-            return Ok(());
         }
-        validator.accept(&buffer)?;
+        let mut extra = [0; 1];
+        if input.read(&mut extra)? != 0 {
+            return Err(invalid("extra continuous decoder RGB bytes"));
+        }
+        Ok(())
+    })();
+    let _ = sender.send(result.map(|()| None));
+}
+
+/// Independently drain stderr so a full diagnostic pipe cannot block stdout.
+/// Only fully parsed and integer-PTS-validated samples enter the small queue.
+fn produce_times(
+    input: impl Read,
+    window: Window,
+    sender: SyncSender<io::Result<Option<f64>>>,
+) {
+    let result = (|| -> io::Result<()> {
+        let mut reader = BufReader::new(input);
+        let mut validator = WindowTimes::new(window);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let size = (&mut reader)
+                .take(MAX_DIAGNOSTIC_LINE + 1)
+                .read_until(b'\n', &mut line)?;
+            if size == 0 {
+                break;
+            }
+            if size as u64 > MAX_DIAGNOSTIC_LINE {
+                return Err(invalid("continuous diagnostic line exceeds limit"));
+            }
+            if !line.ends_with(b"\n") {
+                if line.windows(8).any(|part| part == b"showinfo") {
+                    return Err(invalid("incomplete continuous timestamp line"));
+                }
+                break;
+            }
+            let before = validator.times.len();
+            validator.accept(&line)?;
+            if validator.times.len() > before
+                && sender
+                    .send(Ok(Some(validator.times[before])))
+                    .is_err()
+            {
+                return Ok(());
+            }
+        }
+        validator.finish()?;
+        Ok(())
+    })();
+    let _ = sender.send(result.map(|()| None));
+}
+
+fn receive<T>(
+    reader: &Receiver<io::Result<Option<T>>>,
+    missing: &'static str,
+) -> io::Result<Option<T>> {
+    match reader.recv_timeout(crate::media_process::DECODE_IDLE) {
+        Ok(value) => value,
+        Err(RecvTimeoutError::Timeout) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "continuous decoder made no paired sample progress",
+        )),
+        Err(RecvTimeoutError::Disconnected) => Err(invalid(missing)),
     }
+}
+
+fn receive_sample<T>(
+    reader: &Receiver<io::Result<Option<T>>>,
+    missing: &'static str,
+) -> io::Result<T> {
+    receive(reader, missing)?.ok_or_else(|| invalid(missing))
+}
+
+fn receive_end<T>(
+    reader: &Receiver<io::Result<Option<T>>>,
+    extra: &'static str,
+) -> io::Result<()> {
+    if receive(reader, "continuous decoder stream disconnected")?.is_some() {
+        return Err(invalid(extra));
+    }
+    Ok(())
 }
 
 fn run_session(
@@ -59,64 +115,68 @@ fn run_session(
     context: &DecodeContext<'_, '_>,
     mut consume: impl FnMut(f64, &[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
-    // Independent offsets, with no persistent temporary name.
-    let (raw_reader, raw_writer) = anonymous_pair()?;
-    let (diagnostic_reader, diagnostic_writer) = anonymous_pair()?;
-    let mut raw = BufReader::with_capacity(GRID_BYTES * 8, raw_reader);
-    let mut diagnostics = BufReader::new(diagnostic_reader);
     let expected = window.count();
-    let raw_limit = expected as u64 * GRID_BYTES as u64;
-    let diagnostic_limit = expected as u64 * 2048 + 256 * 1024;
-    let mut validator = WindowTimes::new(window);
-    let mut consumed = 0;
-    let mut grid = [0; GRID_BYTES];
     let _timer = context.stage.decoder_timer();
     let mut child = window_command(path, window)
-        .stdout(Stdio::from(raw_writer))
-        .stderr(Stdio::from(diagnostic_writer))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()?;
     context.stage.video_attempt(path, duration);
-    let mut pump = |finished| -> io::Result<u64> {
-        let bytes = raw.get_ref().metadata()?.len();
-        let diagnostics_bytes = diagnostics.get_ref().metadata()?.len();
-        if bytes > raw_limit || diagnostics_bytes > diagnostic_limit {
-            return Err(invalid("continuous decoder output exceeds planned bound"));
+    let stdout = child.stdout.take().expect("piped continuous stdout");
+    let stderr = child.stderr.take().expect("piped continuous stderr");
+    let (raw_sender, raw_reader) = mpsc::sync_channel(RAW_QUEUE);
+    let (time_sender, time_reader) = mpsc::sync_channel(TIMESTAMP_QUEUE);
+
+    std::thread::scope(|scope| {
+        let raw_worker = scope.spawn(move || produce_raw(stdout, expected, raw_sender));
+        let time_worker = scope.spawn(move || produce_times(stderr, window, time_sender));
+
+        let paired = (|| -> io::Result<()> {
+            for index in 0..expected {
+                let grid = receive_sample(&raw_reader, "missing continuous RGB grid")?;
+                let time = receive_sample(&time_reader, "missing continuous timestamp")?;
+                consume(time, &grid)?;
+                context.stage.video_progress(
+                    path,
+                    duration,
+                    (index + 1) as f64 / f64::from(window.hz),
+                    index + 1,
+                );
+            }
+            receive_end(&raw_reader, "extra continuous RGB grids")?;
+            receive_end(&time_reader, "extra continuous timestamps")?;
+            Ok(())
+        })();
+
+        // On consumer/validation/timeout errors, first terminate the producer
+        // before waiting for its pipe readers. Dropping receivers unblocks
+        // any producer stopped on bounded-channel backpressure.
+        if paired.is_err() {
+            let _ = child.kill();
         }
-        drain_diagnostics(&mut diagnostics, &mut validator, finished)?;
-        let before = consumed;
-        while consumed < validator.times.len() && (consumed as u64 + 1) * GRID_BYTES as u64 <= bytes
-        {
-            raw.read_exact(&mut grid)?;
-            consume(validator.times[consumed], &grid)?;
-            consumed += 1;
+        let status = if paired.is_err() {
+            child.wait()
+        } else {
+            crate::media_process::wait_with_idle(
+                &mut child,
+                crate::media_process::DECODE_IDLE,
+                || Ok(expected as u64),
+            )
+        };
+        drop(raw_reader);
+        drop(time_reader);
+        raw_worker
+            .join()
+            .map_err(|_| invalid("continuous raw reader panicked"))?;
+        time_worker
+            .join()
+            .map_err(|_| invalid("continuous timestamp reader panicked"))?;
+        paired?;
+        if !status?.success() {
+            return Err(invalid("continuous FFmpeg session failed"));
         }
-        // Only paired frames reset the idle watchdog. Cache restoration,
-        // source hashing and diagnostic noise are not sampled-frame work.
-        if consumed != before {
-            context.stage.video_progress(
-                path,
-                duration,
-                consumed as f64 / f64::from(window.hz),
-                consumed,
-            );
-        }
-        if finished && (consumed != expected || bytes != raw_limit) {
-            return Err(invalid("incomplete continuous decoder output"));
-        }
-        Ok(consumed as u64)
-    };
-    let status = crate::media_process::wait_with_idle(
-        &mut child,
-        crate::media_process::DECODE_IDLE,
-        || pump(false),
-    )?;
-    if !status.success() {
-        return Err(invalid("continuous FFmpeg session failed"));
-    }
-    pump(true)?;
-    validator.finish()?;
-    context.stage.record_spool(raw_limit);
-    Ok(())
+        Ok(())
+    })
 }
 
 pub(super) fn decode(
