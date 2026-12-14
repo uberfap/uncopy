@@ -357,7 +357,9 @@ impl Display {
         } else if self.total == 0 {
             eprintln!(
                 "uncopy: {} | {:.1}s elapsed | {} workers configured",
-                self.stage, seconds, self.stage_workers()
+                self.stage,
+                seconds,
+                self.stage_workers()
             );
             None
         } else {
