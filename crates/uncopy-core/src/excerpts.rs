@@ -530,10 +530,10 @@ fn decode_attempt(
     let failure = (!status.success()).then(|| format!("FFmpeg {status}: {diagnostics}"));
     let partial =
         decoder::validate_samples(&mut times, bytes, failure, context.options.recover_partial)?;
-    let _fingerprint_timer = context.stage.fingerprint_timer();
     let spool = match grids {
         grids::Grids::Replay(file) => file,
         grids::Grids::Full(mut samples) => {
+            let _fingerprint_timer = context.stage.fingerprint_timer();
             // Validation checked every slot, including any truncated tail.
             samples.truncate(times.len());
             samples.shrink_to_fit();
@@ -555,6 +555,46 @@ fn decode_attempt(
             });
         }
     };
+    replay_grids(
+        path,
+        duration,
+        crop_search,
+        context,
+        GridReplay {
+            spool,
+            named,
+            times,
+            partial,
+            preserve_timeline,
+        },
+    )
+}
+
+// Replay the complete validated sequence, not independent per-window border
+// hypotheses. Callers must establish timestamp/grid pairing before entry.
+struct GridReplay {
+    spool: std::fs::File,
+    named: Option<tempfile::NamedTempFile>,
+    times: Vec<f64>,
+    partial: Option<PartialDecode>,
+    preserve_timeline: bool,
+}
+
+fn replay_grids(
+    path: PathBuf,
+    duration: f64,
+    crop_search: bool,
+    context: &DecodeContext<'_, '_>,
+    replay: GridReplay,
+) -> io::Result<Decoded> {
+    let GridReplay {
+        spool,
+        named,
+        times,
+        partial,
+        preserve_timeline,
+    } = replay;
+    let _fingerprint_timer = context.stage.fingerprint_timer();
     // A 64x64 RGB grid is larger than BufReader's default capacity.
     // Read batches of grids instead of issuing a read for every sample.
     let mut reader = BufReader::with_capacity(GRID_BYTES * 64, spool);
