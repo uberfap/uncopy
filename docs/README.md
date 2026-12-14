@@ -322,13 +322,14 @@ The decoder version commands still run once per cached scan.
 See [measurements and rejected shortcuts](decoder-experiments.md) for the controlled results.
 
 `find-excerpts`, `compare-timelines` and `analyze-pair --visual` accept
-`--decoder-threads 1..8` and `--stream-grids`. Each file worker has its own
+`--decoder-threads 1..8`, `--decode-jobs 1..32` and `--stream-grids`.
+Each decode worker has its own
 input decoder. Filters and raw output keep one thread each. The defaults
 are one input thread and file-backed output. Each non-default thread count
 and the experimental transport have separate cache keys. To roll back, omit
 the flags. No existing fingerprints need conversion. Rust users with
-exhaustive `DecodeOptions` literals should add `decoder_threads: 1` and
-`stream_grids: false` or use `..DecodeOptions::default()`.
+exhaustive `DecodeOptions` literals should add `decoder_threads: 1`,
+`stream_grids: false` and `decode_jobs: None` or use `..DecodeOptions::default()`.
 
 Streaming reads 64×64 RGB grids while another reader collects timestamps.
 With no possible stable border after at most eight frames, it keeps only
@@ -444,7 +445,7 @@ through 32 are accepted. Each FFmpeg decoder, filter and raw-video encoder
 uses one thread by default where supported, to limit oversubscription.
 The experimental `--decoder-threads 1..8` option changes only the input codec
 thread count, with a separate cache identity for non-reference values. Total
-potential decoder threads are workers times decoder threads; hardware decoders
+potential decoder threads are decode workers times decoder threads; hardware decoders
 may ignore this request. Filters and raw output remain single-threaded.
 Byte-identical
 files are kept in the same worker group for cache reuse. The original parallel-decoding increment retained sequential retrieval;
@@ -1178,3 +1179,13 @@ missing matches are inconclusive. The search assumes
 constant normal speed, fixed placement and matching orientation. It does
 not fit continuous scale, perspective, moving windows or joint rotation
 and inset edits.
+
+### Independent visual decode concurrency
+
+`--decode-jobs` sets the visual fingerprint queue ceiling independently of
+`--jobs` (inspection and matching). Omitting it retains the existing shared
+limit. For example, `uncopy find-excerpts --jobs 20 --decode-jobs 4 --hwaccel cuda ./Videos`
+requests four concurrent decode groups and up to twenty general workers.
+This does not guarantee GPU utilization or throughput, and it does not change
+sampling, fingerprint cache keys, matching order, or retry policies. The visual
+report records `metrics.decode_jobs`; pair execution records `decode_workers`.

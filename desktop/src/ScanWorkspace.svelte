@@ -31,7 +31,9 @@
   let recoverPartial = $state(false);
   let decoderThreads = $state(1);
   let streamGrids = $state(false);
-  let requestedThreads = $derived((workers ?? 0) * decoderThreads);
+  let decodeJobs = $state(0);
+  let effectiveDecodeJobs = $derived(decodeJobs || (workers ?? 0));
+  let requestedThreads = $derived(effectiveDecodeJobs * decoderThreads);
   let page = $state(0);
   const pageSize = 30;
   let active = $derived(status?.active);
@@ -94,7 +96,7 @@
     try {
       const id=await invoke<string|null>("start_scan",{kind,options:{
         sampling,decoder,workers,recover_partial:recoverPartial
-      },tuning:{decoder_threads:decoderThreads,stream_grids:streamGrids}});
+      },tuning:{decoder_threads:decoderThreads,stream_grids:streamGrids,decode_jobs:decodeJobs || null}});
       if (!stopped && id) {selection=id;detail=undefined;request++;page=0;}
     } catch(e) {if (!stopped) error=String(e);}
     finally {busy=false;void refresh(true);}
@@ -161,6 +163,14 @@
       <details class="tuning">
         <summary>Decoder settings <small>{decoderThreads} {decoderThreads===1?"thread":"threads"} per worker{streamGrids?" · Streaming":""}</small></summary>
         <div class="tuning-controls">
+          <label>Decode workers
+            <select bind:value={decodeJobs} disabled={busy || !!active || disabled}>
+              <option value={0}>Same as workers (default)</option>
+              {#each Array.from({length:32},(_,i)=>i+1) as count}
+                <option value={count}>{count}</option>
+              {/each}
+            </select>
+          </label>
           <label>Threads per worker
             <select bind:value={decoderThreads} disabled={busy || !!active || disabled}>
               {#each [1,2,3,4,5,6,7,8] as count}
@@ -169,14 +179,14 @@
             </select>
           </label>
           {#if Number.isInteger(workers) && (workers ?? 0)>0 && (workers ?? 0)<=32}
-            <small>{workers} workers × {decoderThreads} = {requestedThreads} requested decoder threads.
+            <small>{effectiveDecodeJobs} decode workers × {decoderThreads} = {requestedThreads} requested decoder threads.
               {#if navigator.hardwareConcurrency && requestedThreads>navigator.hardwareConcurrency}
                 This exceeds the {navigator.hardwareConcurrency} logical processors reported by the app. Fewer threads may be faster.
               {/if}
             </small>
           {/if}
           <label class="check"><input type="checkbox" bind:checked={streamGrids} disabled={busy || !!active || disabled}/>Stream fingerprints to reduce temporary file use</label>
-          <small>Extra threads and streaming are experimental. Each combination uses a separate cache. Videos with borders may still need temporary files.</small>
+          <small>Extra threads and streaming are experimental and use separate caches. Changing only decode workers preserves the cache. Videos with borders may still need temporary files.</small>
         </div>
       </details>
       <small>Software is the reference decoder. Hardware decoding is experimental. Choose a folder to scan it recursively, or select individual files.</small>

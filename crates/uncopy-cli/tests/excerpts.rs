@@ -2345,6 +2345,51 @@ fn decoder_profiles_isolate_cache_and_report_timestamp_progress() {
     assert!(!reference.metrics.fingerprint_worker_time.is_zero());
     assert_eq!(reference.metrics.decode_jobs, 2);
 
+    events.lock().unwrap().clear();
+    let limited_cold = scan_excerpts_with_decoder(
+        &paths,
+        options,
+        Some(&root.join("limited-cache")),
+        CacheValidation::Strict,
+        ScanExecution {
+            jobs: 2,
+            progress: Some(&observe),
+        },
+        DecodeOptions {
+            decode_jobs: Some(1),
+            ..Default::default()
+        },
+    );
+    assert!(limited_cold.issues.is_empty(), "{:?}", limited_cold.issues);
+    assert_eq!(limited_cold.metrics.decode_jobs, 1);
+    assert_eq!(limited_cold.cache.as_ref().unwrap().decode_attempts, 2);
+    assert_eq!(
+        format!("{:?}", limited_cold.matches),
+        format!("{:?}", reference.matches)
+    );
+    {
+        let events = events.lock().unwrap();
+        let mut active = 0;
+        let mut peak = 0;
+        for event in events.iter() {
+            match event {
+                ScanProgress::FileStarted {
+                    stage: "Load/decode fingerprints",
+                    ..
+                } => {
+                    active += 1;
+                    peak = peak.max(active);
+                }
+                ScanProgress::FileFinished {
+                    stage: "Load/decode fingerprints",
+                    ..
+                } => active -= 1,
+                _ => {}
+            }
+        }
+        assert_eq!((active, peak), (0, 1));
+    }
+
     let limited = scan(DecodeOptions {
         decode_jobs: Some(1),
         ..Default::default()
