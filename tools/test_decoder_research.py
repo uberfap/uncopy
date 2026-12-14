@@ -24,3 +24,15 @@ class PacketLab(unittest.TestCase):
         self.assertEqual(plan(windows, [0, 4, 8]), [[2, 6], [10, 13]])
         self.assertEqual(subset([(t, t) for t in range(14)], windows),
                          [(t, t) for t in (2, 3, 5, 10, 11, 12)])
+
+
+class SparseLab(unittest.TestCase):
+    def test_right_angle_offset_and_rejection_of_flat_anchors(self):
+        from decoder_native import orientations, retrieve
+        grid = bytes((n * n + 21 * n) % 256 for n in range(64))
+        variants = list(orientations(grid))
+        self.assertEqual(len(set(variants)), 8)
+        for query in variants:
+            self.assertEqual(retrieve([(16, grid)], [(4.625, query)]), [(11.375, 1)])
+        black = bytes(64)
+        self.assertEqual(retrieve([(16, black)], [(4.625, black)]), [])
