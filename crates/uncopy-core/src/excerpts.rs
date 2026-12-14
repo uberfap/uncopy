@@ -265,6 +265,9 @@ pub struct ExcerptReport {
     /// Inputs whose retained samples all came from a software restart after
     /// NVDEC surface exhaustion. These fingerprints are never cached.
     pub software_fallbacks: Vec<PathBuf>,
+    /// Requested lane for each dispatched source in an explicit mixed scan.
+    /// Includes failed decodes; empty on single-profile scans.
+    pub decoder_assignments: BTreeMap<PathBuf, HardwareAcceleration>,
     /// Present only when a persistent cache was requested.
     pub cache: Option<FingerprintCacheStats>,
     pub issues: Vec<ScanIssue>,
@@ -827,6 +830,25 @@ pub fn scan_excerpts_with_experiments(
 ) -> ExcerptReport {
     let started = std::time::Instant::now();
     let jobs = execution.jobs.clamp(1, 32);
+    let lanes = match decoder.decode_lanes(jobs).and_then(|lanes| {
+        if lanes.len() > 1 && validation == CacheValidation::Fast {
+            Err("mixed decode lanes require strict source validation")
+        } else {
+            Ok(lanes)
+        }
+    }) {
+        Ok(lanes) => lanes,
+        Err(error) => {
+            return ExcerptReport {
+                issues: vec![ScanIssue {
+                    path: PathBuf::from("decoder settings"),
+                    error: io::Error::other(error),
+                }],
+                ..Default::default()
+            };
+        }
+    };
+    let capacities: Vec<_> = lanes.iter().map(|lane| lane.jobs).collect();
     let discovery_stage = Stage::new("Discovery", 0, execution.progress);
     let mut discovery = ScanReport::default();
     let paths = discover(roots, video_extension, &mut discovery);
@@ -835,7 +857,8 @@ pub fn scan_excerpts_with_experiments(
         ..Default::default()
     };
     report.metrics.jobs = jobs;
-    report.metrics.decode_jobs = decoder.effective_decode_jobs(jobs);
+    report.metrics.decode_jobs = capacities.iter().sum();
+    report.metrics.decode_lanes = lanes.clone();
     report.metrics.decoder = decoder;
     report.metrics.discovered_files = paths.len();
     report.metrics.stages.push(discovery_stage.finish());
@@ -851,8 +874,11 @@ pub fn scan_excerpts_with_experiments(
             stats.bypass_reason = Some("crop search requires raw analysis grids".into());
             return None;
         }
-        match cache::Store::open(dir, decoder) {
-            Ok(store) => Some(store),
+        match cache::Store::open_profiles(
+            dir,
+            lanes.iter().map(|lane| decoder.for_lane(*lane)),
+        ) {
+            Ok(stores) => Some(stores),
             Err(error) => {
                 stats.warnings.push(ScanIssue {
                     path: dir.to_owned(),
@@ -869,7 +895,7 @@ pub fn scan_excerpts_with_experiments(
             validation,
             ..Default::default()
         };
-        let result = if let Some(store) = &cache {
+        let result = if let Some(store) = cache.as_ref().and_then(|stores| stores.first()) {
             store
                 .inspect(&path, &mut stats)
                 .map(|(identity, duration, reused)| (duration, Some((identity, reused))))
@@ -904,10 +930,6 @@ pub fn scan_excerpts_with_experiments(
     let total_seconds: f64 = probed.iter().map(|(_, duration, _)| duration).sum();
     fingerprints.video_plan(total_seconds);
     report.metrics.source_video_seconds = total_seconds;
-    let context = DecodeContext {
-        options: decoder,
-        stage: &fingerprints,
-    };
     let hz = report.sampling_hz;
     // Keep byte-identical content in the same worker group. That lets the
     // first path populate the cache before a second path attempts reuse.
@@ -926,46 +948,56 @@ pub fn scan_excerpts_with_experiments(
         }
     }
     execution::prioritize_decode_groups(&mut groups, |item| item.1);
-    let mut decoded: Vec<_> = parallel_map(groups, report.metrics.decode_jobs, |group| {
-        group
-            .into_iter()
-            .map(|(path, duration, identity)| {
-                fingerprints.start(&path);
-                let mut stats = FingerprintCacheStats {
-                    validation,
-                    ..Default::default()
-                };
-                let strict_identity = identity
-                    .as_ref()
-                    .filter(|_| validation == CacheValidation::Strict)
-                    .map(|(identity, _)| *identity);
-                let result = if let (Some(store), Some((identity, reused))) = (&cache, identity) {
-                    store.get_or_decode(
+    let mut decoded: Vec<_> = execution::parallel_lanes(
+        groups,
+        &capacities,
+        |group| group.iter().map(|item| item.1).fold(0.0_f64, f64::max),
+        |lane, group| {
+            let context = DecodeContext {
+                options: decoder.for_lane(lanes[lane]),
+                stage: &fingerprints,
+            };
+            let store = cache.as_ref().map(|stores| &stores[lane]);
+            group
+                .into_iter()
+                .map(|(path, duration, identity)| {
+                    fingerprints.start(&path);
+                    let mut stats = FingerprintCacheStats {
+                        validation,
+                        ..Default::default()
+                    };
+                    let strict_identity = identity
+                        .as_ref()
+                        .filter(|_| validation == CacheValidation::Strict)
+                        .map(|(identity, _)| *identity);
+                    let result = if let (Some(store), Some((identity, reused))) = (store, identity) {
+                        store.get_or_decode(
+                            &path,
+                            (identity, reused),
+                            duration,
+                            hz,
+                            &mut stats,
+                            &context,
+                        )
+                    } else {
+                        if cache_requested {
+                            stats.bypassed += 1;
+                            stats.decode_attempts += 1;
+                        }
+                        decode(path.clone(), duration, hz, options.crop_search, &context)
+                    };
+                    fingerprints.video_complete(
                         &path,
-                        (identity, reused),
                         duration,
-                        hz,
-                        &mut stats,
-                        &context,
-                    )
-                } else {
-                    if cache_requested {
-                        stats.bypassed += 1;
-                        stats.decode_attempts += 1;
-                    }
-                    decode(path.clone(), duration, hz, options.crop_search, &context)
-                };
-                fingerprints.video_complete(
-                    &path,
-                    duration,
-                    result.as_ref().is_ok_and(|d| d.partial.is_none()),
-                    result.as_ref().is_ok_and(|d| d.partial.is_some()),
-                );
-                fingerprints.complete(&path);
-                (path, duration, result, stats, strict_identity)
-            })
-            .collect::<Vec<_>>()
-    })
+                        result.as_ref().is_ok_and(|d| d.partial.is_none()),
+                        result.as_ref().is_ok_and(|d| d.partial.is_some()),
+                    );
+                    fingerprints.complete(&path);
+                    (path, duration, result, stats, strict_identity, lanes[lane].hardware)
+                })
+                .collect::<Vec<_>>()
+        },
+    )
     .into_iter()
     .flatten()
     .collect();
@@ -973,7 +1005,10 @@ pub fn scan_excerpts_with_experiments(
     decoded.sort_by(|a, b| a.0.cmp(&b.0));
     let mut clips = Vec::new();
     let mut crop_sources = Vec::new();
-    for (path, duration, result, stats, strict_identity) in decoded {
+    for (path, duration, result, stats, strict_identity, hardware) in decoded {
+        if lanes.len() > 1 {
+            report.decoder_assignments.insert(path.clone(), hardware);
+        }
         if let Some(total) = &mut report.cache {
             total.merge(stats);
         }

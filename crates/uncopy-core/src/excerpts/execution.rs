@@ -87,6 +87,8 @@ pub struct ScanMetrics {
     pub jobs: usize,
     /// Configured independent visual decode worker ceiling.
     pub decode_jobs: usize,
+    /// Configured requested decoder lanes; not hardware execution attestation.
+    pub decode_lanes: Vec<super::DecodeLane>,
     pub decoder: super::DecodeOptions,
     pub discovered_files: usize,
     pub fingerprint_samples: usize,
@@ -365,7 +367,10 @@ pub(super) fn parallel_map<T: Send, R: Send>(
 /// Stable lane routing from already prioritized groups. Duration is a cost
 /// proxy; dividing assigned work by capacity assumes equal worker speeds.
 /// Never steal across profiles: completion timing must not change evidence.
-pub(super) fn lane_assignments(costs: impl IntoIterator<Item = f64>, capacities: &[usize]) -> Vec<usize> {
+pub(super) fn lane_assignments(
+    costs: impl IntoIterator<Item = f64>,
+    capacities: &[usize],
+) -> Vec<usize> {
     assert!(!capacities.is_empty() && capacities.iter().all(|n| *n > 0));
     let mut loads = vec![0.0_f64; capacities.len()];
     costs
@@ -462,7 +467,7 @@ mod tests {
         let capacities = [2, 1, 1];
         let costs = [90.0, 60.0, 40.0, 30.0, 20.0, 10.0, 5.0, 1.0];
         let assigned = lane_assignments(costs, &capacities);
-        assert_eq!(assigned, [0, 1, 2, 2, 0, 0, 1, 0]);
+        assert_eq!(assigned, [0, 1, 2, 2, 0, 0, 0, 1]);
         let active = std::array::from_fn::<_, 3, _>(|_| AtomicUsize::new(0));
         let peak = std::array::from_fn::<_, 3, _>(|_| AtomicUsize::new(0));
         let result = parallel_lanes(
@@ -477,10 +482,7 @@ mod tests {
                 (lane, cost)
             },
         );
-        assert_eq!(
-            result,
-            assigned.into_iter().zip(costs).collect::<Vec<_>>()
-        );
+        assert_eq!(result, assigned.into_iter().zip(costs).collect::<Vec<_>>());
         for lane in 0..3 {
             assert!((1..=capacities[lane]).contains(&peak[lane].load(Ordering::SeqCst)));
             assert_eq!(active[lane].load(Ordering::SeqCst), 0);
