@@ -58,9 +58,7 @@ impl Timeline {
     // First actual frame at or after the exact start of this sampling bucket.
     // The eligibility bound and maximum duration keep all products in u64.
     fn pts(self, bucket: u64, hz: u32) -> u64 {
-        (bucket * self.time_base)
-            .div_ceil(u64::from(hz) * self.frame_ticks)
-            * self.frame_ticks
+        (bucket * self.time_base).div_ceil(u64::from(hz) * self.frame_ticks) * self.frame_ticks
     }
 }
 
@@ -337,7 +335,9 @@ fn parse_eligibility(text: &str, duration: f64) -> io::Result<Timeline> {
         .ok_or_else(|| invalid("unsupported resumable stream timebase"))?;
     let tick_numerator = time_base * denominator;
     if !tick_numerator.is_multiple_of(numerator) {
-        return Err(invalid("frame period is not an integer number of stream ticks"));
+        return Err(invalid(
+            "frame period is not an integer number of stream ticks",
+        ));
     }
     let frames = field("nb_frames")
         .parse::<u64>()
@@ -371,10 +371,7 @@ fn token<'a>(line: &'a str, label: &str) -> Option<&'a str> {
     line.split_once(label)?.1.split_whitespace().next()
 }
 
-fn collect_window_times(
-    mut input: impl std::io::BufRead,
-    window: Window,
-) -> io::Result<Vec<f64>> {
+fn collect_window_times(mut input: impl std::io::BufRead, window: Window) -> io::Result<Vec<f64>> {
     let time_base = window.timeline.time_base;
     use std::io::BufRead;
     let mut times = Vec::with_capacity(window.count());

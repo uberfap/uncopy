@@ -3037,7 +3037,11 @@ fn rational_cfr_checkpoints_preserve_fractional_tail_and_exact_fingerprints() {
             };
             let reference = scan(None, &reference_cache);
             let resumed = scan(Some(5), &resume_cache);
-            assert!(reference.issues.is_empty(), "{rate}: {:?}", reference.issues);
+            assert!(
+                reference.issues.is_empty(),
+                "{rate}: {:?}",
+                reference.issues
+            );
             assert!(resumed.issues.is_empty(), "{rate}: {:?}", resumed.issues);
             assert!(!reference.matches.is_empty(), "{rate}");
             assert_eq!(resumed.metrics.decoder_processes, 2);
