@@ -372,3 +372,33 @@ eligible annotation, and both conflicting destination reviews and the
 source session remain untouched. The native picker is simulated; the
 strict-cache generated-media regression separately verifies actual
 source and alignment identity export.
+
+### Hands-on preview feedback (#55)
+
+The native Windows preview exposed narrow scan content, undersized text
+and gallery cards, an inert review-queue toggle in library mode, duplicate
+non-dismissible scope banners and unnecessary source selection after
+a scan. The first polish batch retains the existing color tokens, raises
+the desktop base text from 14 to 16 CSS pixels, increases control and
+gallery sizes, uses a responsive wide scan grid and independent library
+and review queue toggles, and provides one report-scoped warning that can
+be dismissed and restored without changing scope diagnostics.
+
+Opening a digest-admitted local job through **Scan history → Open results**
+now registers its available local canonical media paths within the original
+native-selected file/folder scope. It does not recursively search elsewhere,
+use arbitrary imported report paths, or hash every file during report open.
+When historical hashes are present, gallery preview/playback verifies the
+source bytes before using them; older scan jobs remain explicitly unverified.
+Missing, moved, nonlocal or out-of-scope media still need manual selection.
+A report opened through the ordinary JSON picker still does not grant
+automatic filesystem access. No rescan is needed for existing admitted
+jobs with unchanged paths. The old film/play-style app icon is replaced
+by two offset outlined source frames; the native PNG/ICO assets are
+reproducible with `node desktop/tools/generate-icon.mjs`.
+
+The browser regression checks queue toggling, warning dismiss/restore,
+and automatic registration of mock scan media in the report-opening
+response; a Rust test separately checks selection scope and historical
+digest mismatch. Physical Windows appearance and interaction still need
+verification on the new exact candidate.

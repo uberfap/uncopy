@@ -132,8 +132,18 @@ async function invoke(command,args) {
       const opened=await backend(["open",nextPath,sessions]);
       assert.equal(opened.key,job.report.session_key);
       assert.equal(opened.evidence_hash,job.report.evidence_hash);
-      return {value:{...opened,warning:"This scan produced incomplete visual evidence."}};
+      const sources=Object.keys(opened.report.videos).slice(0,2);
+      return {value:{...opened,warning:"This scan produced incomplete visual evidence.",
+        media:sources.map((path,i)=>({path,id:i+1000,historical_identity:false}))}};
     }
+    case "forget_library_media":
+      assert.ok(args.ids.every(id=>id===1000||id===1001));
+      return {value:null};
+    case "library_thumbnail":
+      assert.ok(args.id===1000||args.id===1001);
+      // The fixture uses no real media. Thumbnail failure is per-tile.
+      return {value:null};
+    case "cancel_library_thumbnail": return {value:null};
     case "plugin:event|listen": return {value:1};
     case "plugin:event|unlisten": return {value:null};
     default: throw Error("Unexpected IPC in unlinked fixture: "+command);
@@ -280,6 +290,17 @@ try {
   const openResults=page.getByRole("button",{name:"Open results",exact:true});
   await openResults.click();
   await page.getByRole("heading",{name:"Media library",exact:true}).waitFor();
+  await page.getByRole("alert").filter({hasText:"This scan produced incomplete visual evidence."}).waitFor();
+  await page.getByText("2 original scan files linked automatically.",{exact:false}).waitFor();
+  const queue=page.getByRole("button",{name:"Toggle review queue",exact:true});
+  await queue.click();
+  await page.getByText("Review queue",{exact:true}).waitFor();
+  assert.equal(await queue.getAttribute("aria-pressed"),"true");
+  await queue.click();
+  await page.getByText("Review queue",{exact:true}).waitFor({state:"hidden"});
+  await page.getByRole("button",{name:"Dismiss report warning",exact:true}).click();
+  assert.equal(await page.getByRole("alert").filter({hasText:"This scan produced incomplete visual evidence."}).count(),0);
+  await page.getByRole("button",{name:"Show report warning",exact:true}).click();
   await page.getByRole("alert").filter({hasText:"This scan produced incomplete visual evidence."}).waitFor();
   assert.match(await status.textContent(),/Restored 1 decisions/);
   await page.getByRole("button",{name:"Review alignments",exact:true}).click();

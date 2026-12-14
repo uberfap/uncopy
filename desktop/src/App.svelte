@@ -41,8 +41,6 @@
   import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, label, type Session, type Decision, type Verdict } from "./reviews";
   let warningHidden = $state(false);
   let librarySidebar = $state(false);
-  let showQueue = $derived(libraryMode ? librarySidebar : sidebar);
-  let scopeSummary = $derived(report && (report.incomplete.length || report.suppressed_lookups || report.suppressed_rate_groups) ? "Incomplete report · " + report.incomplete.length + " affected inputs · " + report.suppressed_lookups.toLocaleString() + " suppressed lookups · " + report.suppressed_rate_groups.toLocaleString() + " suppressed rate groups" : "");
   function toggleScopeWarning(hidden:boolean) {
     warningHidden=hidden;
     try { localStorage.setItem("uncopy:hide-warning:" + key,hidden ? "1" : "0"); } catch { /* Session-only. */ }
@@ -80,6 +78,8 @@
     inspector = $state(false),
     notes = $state(false),
     loading = $state(false);
+  let showQueue = $derived(libraryMode ? librarySidebar : sidebar);
+  let scopeSummary = $derived(report && (report.incomplete.length || report.suppressed_lookups || report.suppressed_rate_groups) ? "Incomplete report · " + report.incomplete.length + " affected inputs · " + report.suppressed_lookups.toLocaleString() + " suppressed lookups · " + report.suppressed_rate_groups.toLocaleString() + " suppressed rate groups" : "");
   const themePreference = matchMedia("(prefers-color-scheme: dark)");
   let appearance = $state<"light" | "dark" | "system">("system");
   try {

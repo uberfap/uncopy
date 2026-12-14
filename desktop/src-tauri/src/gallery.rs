@@ -384,7 +384,7 @@ mod tests {
         let bytes = serde_json::to_vec(&value).unwrap();
         let report = uncopy_review::model::load_reader(&bytes[..]).unwrap();
         let gallery = Gallery::default();
-        let choices = gallery.register_scan(&[inside.clone()], &report).unwrap();
+        let choices = gallery.register_scan(std::slice::from_ref(&inside), &report).unwrap();
         assert_eq!(choices.len(), 1);
         assert!(choices[0].historical_identity);
         assert_eq!(choices[0].path, a);
