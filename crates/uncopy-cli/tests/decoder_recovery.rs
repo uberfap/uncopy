@@ -283,7 +283,11 @@ fi
     let release = root.join("release");
     let command = |cache: &Path, mode: &str, label: &str, batch: Option<u8>| {
         let destination = root.join(format!("{label}.json"));
-        let threads = if label.contains("-threaded-") { "4" } else { "1" };
+        let threads = if label.contains("-threaded-") {
+            "4"
+        } else {
+            "1"
+        };
         let mut command = Command::new(env!("CARGO_BIN_EXE_uncopy"));
         command
             .env("EXPECTED_THREADS", threads)
