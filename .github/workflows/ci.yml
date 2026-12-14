@@ -90,6 +90,16 @@ jobs:
           fi
           python3 tools/validate_pair_report.py "$fixture/limited.json"
           python3 tools/decoder_benchmark.py --uncopy target/debug/uncopy --output-dir "$fixture" --profiles software software-threads2 software-threads4 --jobs 1 2 --warm -- "$a" "$b"
+      - name: Generated whole-stream identity research controls
+        if: runner.os == 'Linux'
+        run: python3 tools/decoder_stream_identity.py --output decoder-stream-identity.json
+      - name: Upload generated stream identity results
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: decoder-stream-identity
+          path: decoder-stream-identity.json
+          if-no-files-found: ignore
       - name: Install Windows visual reference tools
         if: runner.os == 'Windows'
         shell: pwsh
