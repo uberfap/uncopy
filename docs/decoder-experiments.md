@@ -161,3 +161,37 @@ decoding. This host had no exposed GPU, so the Windows hardware gate remains ope
 - [NVDEC programming guide](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvdec-video-decoder-api-prog-guide/index.html) and [FFmpeg licensing](https://ffmpeg.org/legal.html)
 - [PyAV reformatting](https://pyav.org/docs/stable/api/video.html), [ffmpeg-next](https://docs.rs/ffmpeg-next/) and [rsmpeg](https://docs.rs/rsmpeg/)
 - [Video Similarity Dataset and Challenge](https://arxiv.org/abs/2306.09489) and [Video Similarity and Alignment Learning on Partial Video Copy Detection](https://arxiv.org/abs/2108.01817) motivate measuring localization separately from candidate detection.
+
+## Parallel segments and resumable grid checkpoints (#70)
+
+```sh
+python tools/decoder_segments.py --output decoder-segments.json --repeat 2
+```
+
+The generated-only lab compares full sequential decoding with four
+six-second seek windows on 24-second zero-origin CFR H.264 fixtures at
+two resolutions and GOP lengths. It runs one, two and four concurrent
+FFmpeg processes and requires exact ordered PTS/grid hashes, including
+the final window. Windows are sampling-bucket aligned; FFmpeg seeks to
+codec dependencies. The plan does not assume all keyframes are independent
+in real media. No claim is made for open GOPs, VFR, discontinuous origins,
+reinitialization or arbitrary display metadata.
+
+The resume control publishes two complete segment hash records atomically,
+corrupts one, then reuses only the intact segment and decodes the missing
+ones. A warm replay must decode zero segments. Records are checksummed,
+size-bounded and keyed by source hash, tool versions, decoder/filter and
+interval. Source identity is checked before, after and following new
+decodes. This is a generated hash-only prototype, not a persistent visual
+fingerprint cache: it cannot reconstruct thumbnails or border/crop evidence,
+does not provide crash durability guarantees for directory metadata, and
+must not be used to skip media in the shipping scanner.
+
+Preliminary manual local control (FFmpeg 7.1.5, 12 s 640×360 H.264,
+closed GOP 48, 24 fps, 8 Hz RGB grids, four 3 s windows): all 96 hashes
+and timestamps matched full sequential decode. One uninterrupted run
+took 0.300 s, serial windows 0.553 s, two workers 0.303 s and four
+workers 0.179 s. These single-run timings exclude fixture generation,
+source hashing and matching; they are not a measured Uncopy speedup.
+The generated matrix above is intended to characterize this trade-off,
+not automatically choose segment mode.
