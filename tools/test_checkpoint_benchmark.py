@@ -1,13 +1,42 @@
 """Checkpoint measurement contract without running media subprocesses."""
+import copy
 import tempfile
 from pathlib import Path
 import unittest
 
-from checkpoint_benchmark import (candidate_profiles, estimate_remaining, main,
+from checkpoint_benchmark import (candidate_profiles, eligible_metadata, estimate_remaining, main,
                                   payloads, validate_checkpoint)
 
 
 class CheckpointBenchmarkTests(unittest.TestCase):
+    def test_exact_cfr_metadata_prefilter(self):
+        fixture = {"streams": [{
+            "codec_name": "h264", "r_frame_rate": "30000/1001",
+            "avg_frame_rate": "30000/1001", "time_base": "1/30000",
+            "start_time": "0.000000", "duration_ts": 3003000,
+            "duration": "100.100000", "nb_frames": "3000"}],
+            "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+                       "start_time": "0.000000", "duration": "100.100000"}}
+        self.assertTrue(eligible_metadata(fixture, 65, 180, 60))
+        self.assertFalse(eligible_metadata(fixture, 65, 180, 120))
+        for field, value in (("codec_name", "hevc"), ("avg_frame_rate", "30/1"),
+                             ("time_base", "1/1000"), ("duration_ts", 3003001),
+                             ("nb_frames", "2999"), ("start_time", "0.100"),
+                             ("duration", "100.101"), ("side_data_list", [])):
+            with self.subTest(field=field):
+                bad = copy.deepcopy(fixture)
+                bad["streams"][0][field] = value
+                self.assertFalse(eligible_metadata(bad, 65, 180, 60))
+        for field, value in (("duration", "100.103"), ("start_time", "0.001"),
+                             ("format_name", "matroska,webm")):
+            with self.subTest(field=field):
+                bad = copy.deepcopy(fixture)
+                bad["format"][field] = value
+                self.assertFalse(eligible_metadata(bad, 65, 180, 60))
+        bad = copy.deepcopy(fixture)
+        bad["streams"].append(copy.deepcopy(bad["streams"][0]))
+        self.assertFalse(eligible_metadata(bad, 65, 180, 60))
+
     def test_matrix_selection(self):
         self.assertEqual(candidate_profiles(), [(1, False), (4, False)])
         self.assertEqual(candidate_profiles(continuous=True),
