@@ -15,6 +15,8 @@ from statistics import median
 import subprocess
 import tempfile
 import time
+import threading
+import sys
 
 from decoder_benchmark import fingerprint, tool_version, summarize
 from decoder_fixtures import encode
@@ -89,7 +91,8 @@ def validate_checkpoint(checkpoint, batch, phase):
     return []
 
 
-def measured(exe, files, directory, seconds, batch, jobs, phase, continuous=False):
+def measured(exe, files, directory, seconds, batch, jobs, phase, continuous=False,
+             progress=False):
     destination = directory / (phase + ".json")
     cache = directory / "cache"
     args = [str(exe), "find-excerpts", "--sampling", "dense", "--jobs", str(jobs),
@@ -100,9 +103,24 @@ def measured(exe, files, directory, seconds, batch, jobs, phase, continuous=Fals
         if continuous:
             args.append("--checkpoint-continuous")
     start = time.monotonic()
-    with (directory / (phase + ".log")).open("xb") as log:
-        result = subprocess.run(args + list(map(str, files)), stdout=log,
-                                stderr=subprocess.STDOUT, check=False)
+    stop = threading.Event()
+
+    def heartbeat():
+        while not stop.wait(10):
+            print(f"  Scan still running: {time.monotonic() - start:.0f}s elapsed",
+                  file=sys.stderr, flush=True)
+
+    worker = threading.Thread(target=heartbeat, daemon=True)
+    if progress:
+        worker.start()
+    try:
+        with (directory / (phase + ".log")).open("xb") as log:
+            result = subprocess.run(args + list(map(str, files)), stdout=log,
+                                    stderr=subprocess.STDOUT, check=False)
+    finally:
+        stop.set()
+        if progress:
+            worker.join()
     row = dict(batch=batch, continuous=continuous, phase=phase, wall_seconds=time.monotonic() - start,
                exit_code=result.returncode, problems=[])
     if result.returncode or not destination.is_file():
@@ -162,9 +180,18 @@ def main(argv=None):
     parser.add_argument("--seconds", type=int, default=60, choices=range(5, 121))
     parser.add_argument("--batch", type=int, nargs="+", default=[1, 4])
     parser.add_argument("--jobs", type=int, default=2, choices=range(1, 33))
-    parser.add_argument("--repeat", type=int, default=2, choices=range(1, 11))
+    parser.add_argument("--repeat", type=int, choices=range(1, 11))
+    parser.add_argument("--preset", choices=("quick", "standard", "exhaustive"),
+                        help="quick: continuous B4; standard: segmented and continuous B4; exhaustive: both B1/B4")
+    parser.add_argument("--profiles", nargs="+",
+                        help="explicit candidates, e.g. continuous:4 segmented:1 (ordinary is always included)")
+    parser.add_argument("--progress", action="store_true", help="print pass progress and elapsed heartbeat to stderr")
     parser.add_argument("files", nargs="*", type=Path)
     args = parser.parse_args(argv)
+    if args.repeat is None:
+        args.repeat = 1 if args.preset in ("quick", "standard") else 2
+    if args.preset and args.profiles:
+        parser.error("choose either preset or explicit profiles")
     if (not args.batch or 1 not in args.batch or len(set(args.batch)) != len(args.batch)
             or any(not 1 <= b <= 8 for b in args.batch)):
         parser.error("unique batch sizes 1..8 including 1 required")
@@ -195,6 +222,25 @@ def main(argv=None):
     candidates = [(batch, False) for batch in args.batch]
     if args.continuous:
         candidates += [(batch, True) for batch in args.batch]
+    if args.preset:
+        candidates = {
+            "quick": [(4, True)],
+            "standard": [(4, False), (4, True)],
+            "exhaustive": [(1, False), (4, False), (1, True), (4, True)],
+        }[args.preset]
+    if args.profiles:
+        candidates = []
+        for profile in args.profiles:
+            mode, sep, value = profile.partition(":")
+            if not sep or mode not in ("segmented", "continuous") or value not in tuple(map(str, range(1, 9))):
+                parser.error("profiles must be segmented:N or continuous:N with N in 1..8")
+            candidates.append((int(value), mode == "continuous"))
+        if len(set(candidates)) != len(candidates):
+            parser.error("duplicate profiles")
+    total = args.repeat * (1 + len(candidates)) * 2
+    suite_start = time.monotonic()
+    result["planned_passes"] = total
+    save()
     for trial in range(1, args.repeat + 1):
         # Independent caches for every profile and trial. Reverse candidate
         # order every other trial; each trial establishes its own reference.
@@ -205,10 +251,14 @@ def main(argv=None):
             directory.mkdir()
             cold_row, cold = None, None
             for phase in ("cold", "warm"):
+                if args.progress:
+                    mode = "ordinary" if batch is None else f"{'continuous' if continuous else 'segmented'}:{batch}"
+                    print(f"[{len(result['rows']) + 1}/{total}] Trial {trial} {mode} {phase}",
+                          file=sys.stderr, flush=True)
                 if identity != [fingerprint(p) for p in (exe, *files)]:
                     raise ValueError("executable or input changed before benchmark pass")
                 row, report = measured(exe, files, directory, args.seconds,
-                                       batch, args.jobs, phase, continuous)
+                                       batch, args.jobs, phase, continuous, args.progress)
                 row["trial"] = trial
                 if identity != [fingerprint(p) for p in (exe, *files)]:
                     raise ValueError("executable or input changed during benchmark pass")
@@ -224,6 +274,10 @@ def main(argv=None):
                     compare_pass(row, report, cold_row, cold)
                 result["rows"].append(row)
                 save()
+                if args.progress:
+                    print(f"  {'FAIL' if row['problems'] else 'OK'}: {row['wall_seconds']:.2f}s; "
+                          f"suite elapsed {time.monotonic() - suite_start:.0f}s; "
+                          f"{len(result['rows'])}/{total} complete", file=sys.stderr, flush=True)
     result["valid"] = all(not row["problems"] for row in result["rows"])
     if result["valid"]:
         result["aggregates"] = []
