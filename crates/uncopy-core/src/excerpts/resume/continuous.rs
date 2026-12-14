@@ -71,11 +71,12 @@ fn produce_times(input: impl Read, window: Window, sender: SyncSender<io::Result
     let _ = sender.send(result.map(|()| None));
 }
 
-fn receive<T>(
+fn receive_with_timeout<T>(
     reader: &Receiver<io::Result<Option<T>>>,
     missing: &'static str,
+    idle: std::time::Duration,
 ) -> io::Result<Option<T>> {
-    match reader.recv_timeout(crate::media_process::DECODE_IDLE) {
+    match reader.recv_timeout(idle) {
         Ok(value) => value,
         Err(RecvTimeoutError::Timeout) => Err(io::Error::new(
             io::ErrorKind::TimedOut,
@@ -83,6 +84,13 @@ fn receive<T>(
         )),
         Err(RecvTimeoutError::Disconnected) => Err(invalid(missing)),
     }
+}
+
+fn receive<T>(
+    reader: &Receiver<io::Result<Option<T>>>,
+    missing: &'static str,
+) -> io::Result<Option<T>> {
+    receive_with_timeout(reader, missing, crate::media_process::DECODE_IDLE)
 }
 
 fn receive_sample<T>(
@@ -403,6 +411,31 @@ mod tests {
             sender,
         );
         assert!(receive_sample(&receiver, "missing test timestamp").is_err());
+    }
+
+    #[test]
+    fn stalled_diagnostic_pipe_times_out_and_raw_backpressure_unblocks() {
+        let (raw_sender, raw_reader) = mpsc::sync_channel(1);
+        let (time_sender, time_reader) = mpsc::sync_channel::<io::Result<Option<f64>>>(1);
+        let producer = std::thread::spawn(move || {
+            // Simulate a misbehaving child writing RGB ahead of all stderr.
+            produce_raw(Cursor::new(vec![3; GRID_BYTES * 8]), 8, raw_sender);
+        });
+        assert_eq!(
+            receive_sample(&raw_reader, "missing test grid").unwrap()[0],
+            3
+        );
+        let error = receive_with_timeout(
+            &time_reader,
+            "missing test timestamp",
+            std::time::Duration::from_millis(50),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        drop(raw_reader);
+        drop(time_reader);
+        drop(time_sender);
+        producer.join().unwrap();
     }
 
     #[test]
