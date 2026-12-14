@@ -19,10 +19,36 @@ jobs:
           node-version: 22
       - run: npm ci
         working-directory: desktop
-      - run: node --experimental-strip-types --test tests/review.test.mjs tests/playback.test.mjs tests/verification.test.mjs
+      - run: node --experimental-strip-types --test tests/review.test.mjs tests/review-migration.test.mjs tests/playback.test.mjs tests/verification.test.mjs tests/pair-report.test.mjs tests/pair-reviews.test.mjs tests/pair-spatial.test.mjs tests/library-index.test.mjs tests/gallery.test.mjs
         working-directory: desktop
       - run: npm run build
         working-directory: desktop
       - run: cargo +stable clippy --locked --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml
+      - name: Exercise generated gallery and spatial playback fixtures
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml -- --ignored gallery::tests::generated_ spatial_replay::tests::generated_
       - run: cargo +stable test --locked --manifest-path gui/Cargo.toml
+      - name: Build the same-version scan worker
+        run: cargo +stable build --locked -p uncopy
+      - name: Exercise contained scan worker protocol
+        shell: pwsh
+        run: |
+          $env:UNCOPY_SCAN_TEST_CLI = (Resolve-Path target/debug/uncopy.exe).Path
+          cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib -- --ignored scan_worker::tests::real_cli_worker scan_controller::tests::real_cli_controller
+      - name: Build the archive browser test bridge
+        run: cargo +stable build --locked --manifest-path desktop/src-tauri/Cargo.toml --example library_archive_bridge
+      - name: Install the pinned browser test runner
+        working-directory: desktop
+        run: |
+          npm install --no-save --package-lock=false playwright@1.51.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx playwright install chromium
+      - name: Exercise large synthetic library archive and review navigation
+        working-directory: desktop
+        run: node tools/library-archive-smoke.mjs

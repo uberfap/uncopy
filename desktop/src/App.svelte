@@ -14,20 +14,72 @@
     Sun,
     Moon,
     StickyNote,
+    X,
   } from "@lucide/svelte";
-  import Frames from "./Frames.svelte";
+  import LibraryPlayback from "./LibraryPlayback.svelte";
+  import { linkMedia, type Bindings, type Choice } from "./gallery";
+  import PairWorkspace from "./PairWorkspace.svelte";
+  import LibraryWorkspace from "./LibraryWorkspace.svelte";
+  import ScanWorkspace from "./ScanWorkspace.svelte";
+  let scanMode = $state(false);
+  let jobScopeWarning = $state("");
+  let libraryMode = $state(true);
+  import { parsePairView, type PairView } from "./pair-report";
+  import { emptyPairReview, validatePairReview, editPairReview, type PairReview, type PairDecision } from "./pair-reviews";
+  let pairView = $state.raw<PairView>();
+  let pairReview = $state.raw<PairReview>();
+  let pairRevision = $state(0), pairSaving = $state(false), pairDirty = $state(false);
+  let pairExported = $state(false);
+  let pairImportPending = $state.raw<PairReview>();
+  type OpenedPair = {report:unknown;key:string;saved:{revision:number;data:unknown}|null};
   import { loadVerification, type Verification } from "./verification";
   import VerificationPanel from "./VerificationPanel.svelte";
   import { nameOf, clock, sessionKey, type Report } from "./report";
-  import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, label, pairFor, type Session, type Decision, type Verdict } from "./reviews";
+  import { clusterAlignments, alignmentPositions, clusterPositions } from "./alignment-clusters";
+  import { pairForRecord, reviewCounts } from "./library-index";
+  import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, label, type Session, type Decision, type Verdict } from "./reviews";
   let warningHidden = $state(false);
+  let librarySidebar = $state(false);
+  let advancedOpen = $state(false);
+  function toggleScopeWarning(hidden:boolean) {
+    warningHidden=hidden;
+    try { localStorage.setItem("uncopy:hide-warning:" + key,hidden ? "1" : "0"); } catch { /* Session-only. */ }
+  }
   let report = $state.raw<Report>();
+  let bindings = $state.raw<Bindings>(new Map());
+  let linkedMessage = $state("");
+  function forget(ids: number[]) {
+    if (ids.length) void invoke("forget_library_media",{ids}).catch(() => {});
+  }
+  function clearMedia() {
+    forget([...bindings.values()].map(item => item.id));
+    bindings = new Map();
+    linkedMessage = "";
+  }
+  async function chooseMedia(path?: string) {
+    if (!report || loading || importPending || discardPending) return;
+    loading = true;
+    try {
+      const choices = await invoke<Choice[]>("choose_library_media",{single:path !== undefined});
+      if (!choices.length) return;
+      const paths = new Set([...Object.keys(report.videos),...report.incomplete]);
+      const result = linkMedia(paths,bindings,choices,path);
+      bindings = result.bindings;
+      forget(result.unused);
+      const skipped = choices.length - result.matched;
+      linkedMessage = skipped ? skipped+" selections had no exact path match. Select a recording to link it manually." : "";
+      error = "";
+    } catch(e) { error = String(e); }
+    finally { loading = false; }
+  }
   let selected = $state(0),
     query = $state("");
   let sidebar = $state(true),
     inspector = $state(false),
     notes = $state(false),
     loading = $state(false);
+  let showQueue = $derived(libraryMode ? librarySidebar : sidebar);
+  let scopeSummary = $derived(report && (report.incomplete.length || report.suppressed_lookups || report.suppressed_rate_groups) ? "Incomplete report · " + report.incomplete.length + " affected inputs · " + report.suppressed_lookups.toLocaleString() + " suppressed lookups · " + report.suppressed_rate_groups.toLocaleString() + " suppressed rate groups" : "");
   const themePreference = matchMedia("(prefers-color-scheme: dark)");
   let appearance = $state<"light" | "dark" | "system">("system");
   try {
@@ -46,36 +98,67 @@
   }
   let error = $state(""),
     key = $state("");
-  type Opened = { report: Report; path: string; key: string; evidence_hash: string; saved: { revision: number; data: unknown } | null; nearby_review: unknown; warning: string | null };
+  type Opened = { report: Report; path: string; key: string; evidence_hash: string; saved: { revision: number; data: unknown } | null; nearby_review: unknown; warning: string | null; media?: Choice[] };
   let evidenceHash = $state("");
+  let archiving = $state(false);
+  async function compressReport() {
+    if (!report || archiving || loading || !source || !evidenceHash) return;
+    const openedKey = key;
+    archiving = true;
+    try {
+      // Source is the report picker result. No paths inside the JSON are used.
+      const bytes = await invoke<number|null>("compress_library_report", {
+        source, expected: evidenceHash
+      });
+      if (key === openedKey && bytes !== null) {
+        status = "Verified compressed copy saved · " + (bytes / (1024 * 1024)).toFixed(2) + " MiB";
+      }
+    } catch (e) {
+      if (key === openedKey) error = String(e);
+    } finally {
+      archiving = false;
+    }
+  }
   let verification = $state.raw<Map<number, Verification> | null>(null);
   let decisions = $state<Record<number, Decision>>({});
   let unrelated = $state<Record<number, string>>({});
   let source = $state(""), revision = $state(0), saving = $state(false), dirty = $state(false);
   let status = $state(""), importPending = $state<Session | null>(null);
   let importVersionNotice = $state("");
+  import { planMigration, type MigrationPlan } from "./review-migration";
+  let migrationPending = $state.raw<MigrationPlan>();
+  let migrationPage = $state(0);
+  const migrationPageSize = 25;
   let exportedUnsaved = $state(false), discardPending = $state(false);
   let editGeneration = 0;
   let match = $derived(report?.matches[selected]);
-  let currentPair = $derived(report && match ? pairFor(report, match) : -1);
+  let currentPair = $derived(report ? pairForRecord(report, selected) : -1);
   let pairs = $derived(
-    report?.pairs.filter((p) =>
+    report?.pairs.map((p, index) => ({ p, index })).filter(({p}) =>
       p.search.toLowerCase().includes(query.trim().toLowerCase()),
     ) ?? [],
   );
-  let pair = $derived(
-    report?.pairs.find(
-      (p) => p.left === match?.left && p.right === match?.right,
-    ),
-  );
+  let pair = $derived(report?.pairs[currentPair]);
+  let pairCounts = $derived(report && showQueue ? reviewCounts(report, decisions, unrelated) : []);
   const pageSize = 100;
-  let candidates = $derived(
+  let grouped = $state(false);
+  let allCandidates = $derived(
     pair?.groups.flatMap((group, index) =>
       group.members.map((id) => ({ id, group: index + 1 })),
     ) ?? [],
   );
+  let clusters = $derived(grouped && !libraryMode && report ? clusterAlignments(report.matches, allCandidates) : []);
+  let clusterByRecord = $derived(clusterPositions(clusters));
+  let clusterIndex = $derived(clusterByRecord.get(selected) ?? -1);
+  let clusterStart = $derived(Math.max(0, Math.floor(clusterIndex / pageSize) * pageSize));
+  let candidates = $derived(grouped && clusterIndex >= 0 ? clusters[clusterIndex].members : allCandidates);
+  function chooseCluster(index: number) {
+    const first = clusters[index]?.members[0];
+    if (first) choose(first.id);
+  }
+  let positionByRecord = $derived(alignmentPositions(candidates));
   let page = $derived(
-    Math.floor(candidates.findIndex((item) => item.id === selected) / pageSize),
+    Math.floor((positionByRecord.get(selected) ?? 0) / pageSize),
   );
   let start = $derived(page * pageSize);
   let reviewed = $derived(
@@ -87,9 +170,9 @@
     let dispose: (() => void) | undefined;
     let stopped = false;
     getCurrentWindow().onCloseRequested(event => {
-      if (saving || dirty || loading || discardPending) {
+      if (saving || dirty || loading || archiving || discardPending || pairSaving || pairDirty) {
         event.preventDefault();
-        error = saving || loading ? "Finish the current operation before closing." : "Unsaved review changes. Retry saving or export them before closing.";
+        error = saving || loading || archiving ? "Finish the current operation before closing." : "Unsaved review changes. Retry saving or export them before closing.";
       }
     }).then(unlisten => {
       if (stopped) unlisten();
@@ -142,19 +225,107 @@
       saving = false;
     }
   }
-  async function open() {
-    if (loading || saving || dirty || importPending) return;
+  async function persistPair() {
+    if (pairSaving || !pairReview || !pairDirty) return;
+    pairSaving = true;
+    try {
+      while (pairDirty && pairReview) {
+        const data = pairReview;
+        pairDirty = false;
+        try {
+          pairRevision = await invoke<number>("save_pair_review", {key:data.report_hash,revision:pairRevision,data});
+          error = "";
+        } catch (e) {
+          pairDirty = true;
+          error = "Pair review not saved: "+String(e);
+          break;
+        }
+      }
+    } finally { pairSaving = false; }
+  }
+  function changePair(i: number, patch: PairDecision) {
+    if (!pairView || !pairReview || loading || pairImportPending) return;
+    try {
+      pairReview = editPairReview(pairReview,pairView,i,patch);
+      pairDirty = true;
+      pairExported = false;
+      void persistPair();
+    } catch (e) { error = String(e); }
+  }
+  async function exportPair() {
+    if (!pairReview || pairSaving || loading) return;
+    const data = pairReview;
+    loading = true;
+    try {
+      if (await invoke<boolean>("export_reviews",{data}) && data===pairReview) pairExported = true;
+    } catch (e) { error = String(e); }
+    finally { loading = false; }
+  }
+  async function importPair() {
+    if (!pairView || !pairReview || pairSaving || pairDirty || loading || pairImportPending) return;
+    loading = true;
+    try {
+      const raw = await invoke<unknown>("import_reviews");
+      if (raw !== null) pairImportPending = validatePairReview(raw,pairReview.report_hash,pairView);
+    } catch (e) { error = String(e); }
+    finally { loading = false; }
+  }
+  function acceptPairImport() {
+    if (!pairImportPending || pairSaving || pairDirty || loading) return;
+    pairReview = pairImportPending;
+    pairImportPending = undefined;
+    pairDirty = true;
+    pairExported = false;
+    void persistPair();
+  }
+  function closePair() {
+    if (loading || pairSaving || pairDirty || pairImportPending) return;
+    pairView = undefined;
+    pairReview = undefined;
+    error = "";
+  }
+  function discardExportedPair() {
+    if (!pairExported || pairSaving || loading) return;
+    pairDirty = false;
+    closePair();
+  }
+  async function openPair() {
+    if (loading || archiving || saving || dirty || importPending || discardPending || pairSaving || pairDirty || pairImportPending) return;
     loading = true;
     error = "";
     try {
-      const next = await invoke<Opened | null>("open_report");
+      const raw = await invoke<OpenedPair | null>("open_pair_report");
+      if (raw === null) return;
+      const view = parsePairView(raw.report);
+      const review = raw.saved ? validatePairReview(raw.saved.data,raw.key,view) : emptyPairReview(raw.key);
+      pairRevision = raw.saved?.revision ?? 0;
+      pairReview = review;
+      pairView = view;
+      pairDirty = false;
+      pairExported = false;
+    } catch (e) {
+      error = String(e);
+    } finally {
+      loading = false;
+    }
+  }
+  async function open(jobId?: string) {
+    if (loading || archiving || saving || dirty || importPending || discardPending) return;
+    loading = true;
+    error = "";
+    let pendingMedia: Choice[] = [];
+    try {
+      const next = jobId === undefined
+        ? await invoke<Opened | null>("open_report")
+        : await invoke<Opened>("open_scan_report", {id: jobId});
       if (!next) return;
+      pendingMedia = next.media ?? [];
       let s = emptySession(next.report.pairs[0]?.groups[0]?.representative ?? 0);
       let migrate = false;
       let warning = next.warning ?? "";
       if (next.saved) {
         s = validateSession(next.saved.data, next.report);
-      } else {
+      } else if (jobId === undefined) {
         try {
           const oldKey = await sessionKey(next.report);
           const old = localStorage.getItem(oldKey);
@@ -177,7 +348,18 @@
           }
         }
       }
+      clearMedia();
       report = next.report;
+      if (pendingMedia.length) {
+        const linked = linkMedia(Object.keys(next.report.videos),bindings,pendingMedia);
+        bindings = linked.bindings;
+        forget(linked.unused);
+        pendingMedia = [];
+        linkedMessage = linked.matched + " original scan files linked automatically. Files without historical hashes remain unverified.";
+      }
+      libraryMode = true;
+      scanMode = false;
+      jobScopeWarning = jobId === undefined ? "" : next.warning ?? "";
       evidenceHash = next.evidence_hash;
       verification = null;
       try { warningHidden = localStorage.getItem("uncopy:hide-warning:" + next.key) === "1"; } catch { warningHidden = false; }
@@ -187,11 +369,12 @@
       query = "";
       apply(s);
       status = next.saved || migrate ? `Restored ${Object.values(s.decisions).filter(d => d.verdict).length} decisions and ${Object.keys(s.unrelated).length} pair labels` : "Reviews save automatically";
-      error = warning;
+      error = jobId === undefined ? warning : "";
       if (migrate) changed();
     } catch (e) {
       error = String(e);
     } finally {
+      forget(pendingMedia.map(item=>item.id));
       loading = false;
     }
   }
@@ -246,9 +429,9 @@
       if (raw === null) return;
       const pending = importReview(raw, report, true);
       const oldVersion = (raw as { uncopy_version: string }).uncopy_version;
-      importVersionNotice = oldVersion === report.version ? "" :
-        "Migrating reviews from " + oldVersion + " to " + report.version +
-        ". All annotated alignment identities were checked. Whole-pair labels refer to the same paths; recheck them if source contents changed.";
+      migrationPending = undefined;
+      importVersionNotice = "Portable review import validates record indices and recorded geometry, not historical source content. Only import if you have verified that the sources and evidence correspond." +
+        (oldVersion === report.version ? "" : " Report producer version differs (" + oldVersion + " → " + report.version + ").");
       importPending = pending;
     } catch (e) {
       error = String(e);
@@ -256,11 +439,49 @@
       loading = false;
     }
   }
-  function acceptImport() {
-    if (!importPending) return;
-    apply(importPending);
+  async function importMigration() {
+    if (!report || loading || archiving || dirty || saving || importPending || discardPending) return;
+    if (!report.source_blake3 || !Object.keys(report.source_blake3).length) {
+      error = "This report has no historical source identities. Cross-scan migration is unavailable; exact-report review restoration still works.";
+      return;
+    }
+    const destination = report;
+    const destinationKey = key;
+    loading = true;
+    error = "";
+    try {
+      // The native picker loads the old report and its exact-byte local
+      // session. Never auto-import nearby or legacy annotations here.
+      const previous = await invoke<Opened | null>("open_report");
+      if (!previous) return;
+      if (previous.key === destinationKey) throw new Error("This is the same report. Its reviews already share the original session identity.");
+      if (!previous.saved) throw new Error("The selected report has no saved local review. Open and save its review first.");
+      if (!previous.report.source_blake3 || !Object.keys(previous.report.source_blake3).length) {
+        throw new Error("The earlier report has no historical source identities; migration cannot be verified.");
+      }
+      if (key !== destinationKey || report !== destination || dirty || saving) {
+        throw new Error("Destination review changed. Reopen the migration preview.");
+      }
+      const plan = planMigration(previous.report,previous.saved.data,destination,snapshot());
+      migrationPending = plan;
+      migrationPage = 0;
+      importPending = plan.session;
+    } catch (e) {
+      error = String(e);
+    } finally {
+      loading = false;
+    }
+  }
+  function cancelImport() {
     importPending = null;
     importVersionNotice = "";
+    migrationPending = undefined;
+  }
+  function acceptImport() {
+    if (!importPending || (migrationPending && !migrationPending.additions.length)) return;
+    const next = importPending;
+    cancelImport();
+    apply(next);
     changed();
   }
   async function exportFile() {
@@ -278,9 +499,15 @@
 </script>
 
 <div class="window" class:dark>
-  {#if sidebar}
+  {#if pairView && pairReview}
+    <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} importPending={pairImportPending} onimport={importPair} onacceptimport={acceptPairImport} oncancelimport={()=>pairImportPending=undefined} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance}/>
+  {:else if scanMode}
+    <ScanWorkspace disabled={loading} openError={error} onopen={id=>open(id)}
+      onback={()=>{scanMode=false;error="";}} ontheme={toggleAppearance}/>
+  {:else}
+  {#if showQueue && report}
     <aside>
-      <h2><Film color="var(--blue)" size={27} />Uncopy</h2>
+      <h2><svg aria-hidden="true" width="34" height="34" viewBox="0 0 128 128"><rect x="3" y="3" width="122" height="122" rx="26" fill="#181f2a"/><rect x="51" y="23" width="54" height="54" rx="9" fill="none" stroke="#6eb0ff" stroke-width="8.4"/><rect x="23" y="51" width="54" height="54" rx="9" fill="#181f2a" stroke="#f1f6fc" stroke-width="8.4"/></svg>Uncopy</h2>
       <div class="row"><b>Review queue</b><span>{pairs.length}</span></div>
       <label>
         <Search size={16} /><input
@@ -290,18 +517,18 @@
         />
       </label>
       <nav>
-        {#each pairs as p}
+        {#each pairs as {p, index} (index)}
           {@const id = p.groups[0].representative}
           <button
             class:active={p === pair}
             title={p.left + " ↔ " + p.right}
-            onclick={() => choose(id)}
+            onclick={() => { libraryMode=false; sidebar=true; choose(id); }}
           >
             <Film size={19} /><span>
               <strong>{nameOf(p.left)}</strong><small>{nameOf(p.right)}</small>
             </span>
-            {#if report && report.pairs.indexOf(p) in unrelated}<small class="pair-negative">Unrelated</small>
-            {:else if p.groups.some(g => g.members.some(i => decisions[i]?.verdict))}<Check size={16}/>{/if}
+            {#if index in unrelated}<small class="pair-negative">Unrelated</small>
+            {:else if pairCounts[index]?.reviewed}<Check size={16}/>{/if}
           </button>
         {:else}<small>
             {report ? "No matching pairs" : "Open a report to get started"}
@@ -314,15 +541,24 @@
   {/if}
   <main>
     <header>
-      <button title="Toggle queue" onclick={() => (sidebar = !sidebar)}>
+      <button title="Toggle queue" aria-label="Toggle review queue" aria-pressed={showQueue} disabled={!report} class:active={showQueue} onclick={() => {if(libraryMode)librarySidebar=!librarySidebar;else sidebar=!sidebar;}}>
         <PanelLeft size={18} />
       </button>
-      <button disabled={loading || saving || dirty || !!importPending} onclick={open}>
+      <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={() => open()}>
         <FolderOpen size={18} />{loading ? "Opening…" : "Open report"}
       </button>
+      <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={()=>{scanMode=true;error="";}}>Scan library</button>
+      <button disabled={!report?.matches.length || loading || !!importPending || discardPending} class:active={!libraryMode} onclick={() => libraryMode=!libraryMode}>{libraryMode?"Review alignments":"Media library"}</button>
       <button disabled={!report || loading || saving || dirty || !!importPending} onclick={importFile}>Import reviews</button>
+      <button disabled={!report || loading || archiving || saving || dirty || !!importPending || discardPending} onclick={importMigration}>Migrate reviews…</button>
       <button disabled={!report || loading || !!importPending} onclick={exportFile}>Export reviews</button>
-      <button disabled={!report || loading || !!importPending || discardPending} onclick={importDetail}>Load verification</button>
+      <details class="advanced-actions" bind:open={advancedOpen}>
+        <summary title="Advanced report actions">More <span aria-hidden="true">⌄</span></summary>
+        <div class="advanced-menu">
+          <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={()=>{advancedOpen=false;void openPair();}}>Open pair report</button>
+          <button disabled={!report || loading || !!importPending || discardPending} onclick={()=>{advancedOpen=false;void importDetail();}}>Load verification</button>
+        </div>
+      </details>
       <div class="spacer"></div>
       <button title="Toggle appearance" onclick={toggleAppearance}>
         {#if dark}<Sun size={18} />{:else}<Moon size={18} />{/if}
@@ -330,7 +566,7 @@
       {#if appearance !== "system"}<button title="Follow system appearance" onclick={followSystem}>Auto</button>{/if}
       <button
         title="Inspect alignment"
-        disabled={!match}
+        disabled={!match || libraryMode}
         class:active={inspector}
         onclick={() => (inspector = !inspector)}
       >
@@ -338,9 +574,22 @@
       </button>
     </header>
     {#if error}<p role="alert">{error}</p>{/if}
+    {#if report && (jobScopeWarning || scopeSummary) && !warningHidden}
+      <div class="scope-banner" role="alert">
+        <Info size={20}/>
+        <div><strong>{scopeSummary || "Incomplete visual evidence"}</strong><span>{jobScopeWarning || "Absence of a reported match does not establish uniqueness."}</span></div>
+        <button aria-label="Dismiss report warning" title="Dismiss for this report" onclick={()=>toggleScopeWarning(true)}><X size={20}/></button>
+      </div>
+    {/if}
     {#if report}
       <div class="session-status" role="status">
         {saving ? "Saving review…" : dirty ? "Unsaved review" : status}
+        {#if warningHidden && (jobScopeWarning || scopeSummary)}<button class="scope-reopen" onclick={()=>toggleScopeWarning(false)}>Show report warning</button>{/if}
+        {#if libraryMode && !dirty && !saving && !importPending}
+          <button style="margin-left:auto;padding:3px 7px;color:var(--blue)" onclick={compressReport} disabled={loading || archiving} title="Save a lossless .json.gz copy of this report. Your reviews stay separate.">
+            {archiving ? "Compressing…" : "Save compressed copy…"}
+          </button>
+        {/if}
         {#if dirty && !saving && !discardPending}<button onclick={persist}>Retry save</button>
           {#if exportedUnsaved}<button onclick={() => discardPending = true}>Discard exported unsaved changes</button>{/if}
         {/if}
@@ -349,32 +598,45 @@
     {#if discardPending}
       <div class="details import-confirm">
         Close this review without saving its exported changes to local session storage? The export remains intact.
-        <div class="row"><button onclick={() => discardPending = false}>Cancel</button><button onclick={() => { discardPending = false; dirty = false; report = undefined; verification = null; evidenceHash = ""; decisions = {}; unrelated = {}; key = ""; status = ""; error = ""; }}>Discard and close report</button></div>
+        <div class="row"><button onclick={() => discardPending = false}>Cancel</button><button onclick={() => { discardPending = false; dirty = false; clearMedia(); report = undefined; verification = null; evidenceHash = ""; decisions = {}; unrelated = {}; key = ""; status = ""; error = ""; }}>Discard and close report</button></div>
       </div>
     {/if}
     {#if importPending}
       <div class="details import-confirm">
-        Replace this report's current reviews with {Object.values(importPending.decisions).filter(d => d.verdict).length} imported decisions and {Object.keys(importPending.unrelated).length} pair labels?
-        {#if importVersionNotice}<small>{importVersionNotice}</small>{/if}
-        <div class="row"><button onclick={() => { importPending = null; importVersionNotice = ""; }}>Cancel</button><button class="primary" onclick={acceptImport}>Replace and save</button></div>
+        {#if migrationPending}
+          <strong>Review migration preview</strong>
+          <p>{migrationPending.additions.length.toLocaleString()} proposed additions · {migrationPending.skipped.length.toLocaleString()} skipped · {migrationPending.deferredPairLabels} whole-pair labels deferred</p>
+          <small>Only uniquely corresponding alignments with matching historical source and evidence digests are proposed. Existing annotations are preserved. Nothing is saved until you confirm.</small>
+          {#each (["identity_unavailable","no_exact_alignment","ambiguous_correspondence","destination_conflict","already_present"] as const) as reason}
+            {@const count = migrationPending.skipped.filter(item=>item.reason===reason).length}
+            {#if count}<small>{reason.replaceAll("_"," ")}: {count.toLocaleString()}</small>{/if}
+          {/each}
+          {#if migrationPending.additions.length}
+            <details>
+              <summary>Proposed original alignment mappings</summary>
+              {#each migrationPending.additions.slice(migrationPage*migrationPageSize,(migrationPage+1)*migrationPageSize) as item}
+                <small>#{item.from+1} → #{item.to+1} · {label(item.decision.verdict) || "Note only"}</small>
+              {/each}
+              <div class="row">
+                <button disabled={migrationPage===0} onclick={()=>migrationPage--}>Previous</button>
+                <small>Page {migrationPage+1} of {Math.ceil(migrationPending.additions.length/migrationPageSize)}</small>
+                <button disabled={(migrationPage+1)*migrationPageSize>=migrationPending.additions.length} onclick={()=>migrationPage++}>Next</button>
+              </div>
+            </details>
+          {/if}
+          <div class="row"><button onclick={cancelImport}>Cancel</button><button class="primary" disabled={!migrationPending.additions.length} onclick={acceptImport}>Apply additions and save</button></div>
+        {:else}
+          Replace this report's current reviews with {Object.values(importPending.decisions).filter(d => d.verdict).length} imported decisions and {Object.keys(importPending.unrelated).length} pair labels?
+          {#if importVersionNotice}<small>{importVersionNotice}</small>{/if}
+          <div class="row"><button onclick={cancelImport}>Cancel</button><button class="primary" onclick={acceptImport}>Replace and save</button></div>
+        {/if}
       </div>
     {/if}
-    {#if report && match && pair}
+    {#if report && libraryMode}
+      <LibraryWorkspace {report} {bindings} {linkedMessage} onlink={chooseMedia} onclear={clearMedia} {decisions} {unrelated} disabled={loading || !!importPending || discardPending} onchoose={i=>{libraryMode=false;choose(i);}}/>
+    {:else if report && match && pair}
       <article>
-        {#if report.incomplete.length || report.suppressed_lookups || report.suppressed_rate_groups}
-          {@const summary = "Incomplete report · " + report.incomplete.length + " affected inputs · " + report.suppressed_lookups.toLocaleString() + " suppressed lookups · " + report.suppressed_rate_groups.toLocaleString() + " suppressed rate groups"}
-          {#if !warningHidden}
-            <p class="row" role="alert">
-              {summary}
-              <button aria-label="Dismiss report warning" title="Dismiss for this report" onclick={() => {
-                warningHidden = true;
-                try { localStorage.setItem("uncopy:hide-warning:" + key, "1"); } catch { /* Session-only dismissal. */ }
-              }}>✕</button>
-            </p>
-          {:else if inspector}
-            <div class="details">{summary}</div>
-          {/if}
-        {/if}
+        {#if warningHidden && inspector && scopeSummary}<div class="details">{scopeSummary}</div>{/if}
         <div class="row title">
           <div>
             <h1>{match.relationship.replace(/([a-z])([A-Z])/g, "$1 $2")}</h1>
@@ -401,7 +663,7 @@
               value={selected}
               onchange={(e) => choose(Number(e.currentTarget.value))}
             >
-              {#each candidates.slice(start, start + pageSize) as item}
+              {#each candidates.slice(start, start + pageSize) as item (item.id)}
                 <option value={item.id}>
                   {decisions[item.id]?.verdict ? label(decisions[item.id]?.verdict) + " · " : ""}Group {item.group} · Rank {report.matches[item.id].review
                     .pair_rank} · #{item.id + 1}
@@ -419,6 +681,32 @@
             {/if}
           </div>
         </div>
+        <div class="row">
+          <button aria-pressed={grouped} onclick={() => grouped = !grouped}
+            title="Group only records with identical geometry and time mapping that overlap on both timelines. All records remain available.">
+            {grouped ? "Show all alignments" : "Group overlapping alignments"}
+          </button>
+          {#if grouped && clusterIndex >= 0}
+            <span>{clusters.length.toLocaleString()} groups · {allCandidates.length.toLocaleString()} records</span>
+            {#if clusters.length > pageSize}
+              <button aria-label="Previous overlap group page" disabled={clusterStart === 0}
+                onclick={() => chooseCluster(clusterStart - pageSize)}><ChevronLeft size={16}/></button>
+            {/if}
+            <select aria-label="Overlap group" value={clusterIndex}
+              onchange={e => chooseCluster(Number(e.currentTarget.value))}>
+              {#each clusters.slice(clusterStart, clusterStart + pageSize) as cluster, i}
+                <option value={clusterStart + i}>Overlap group {clusterStart + i + 1} · {cluster.members.length} records · #{cluster.members[0].id + 1}</option>
+              {/each}
+            </select>
+            {#if clusters.length > pageSize}
+              <button aria-label="Next overlap group page" disabled={clusterStart + pageSize >= clusters.length}
+                onclick={() => chooseCluster(clusterStart + pageSize)}><ChevronRight size={16}/></button>
+            {/if}
+          {/if}
+        </div>
+        {#if grouped}
+          <div class="details">Presentation groups only. Select each original alignment separately; reviews and coverage are unchanged.</div>
+        {/if}
         {#if inspector}<div class="details">
             Left → right · {match.transform} · {match.spatial_match} · {match.sampling_hz}
             Hz · {match.rate.toFixed(4)}× · Offset {match.offset_seconds.toFixed(
@@ -426,7 +714,9 @@
             )} s · RGB error {match.mean_rgb_error.toFixed(2)} / 255 · Review score
             {match.review.score.toFixed(3)}
           </div>{#if verification}<VerificationPanel value={verification.get(selected)} />{/if}{/if}
-        {#key selected + key}<Frames {match} />{/key}
+        {#key match}
+          <LibraryPlayback {match} {bindings} onlink={chooseMedia} disabled={loading || !!importPending || discardPending}/>
+        {/key}
         <div class="tracks">
           {#each [match.left, match.right] as path, i}
             {@const interval = i ? match.right_interval : match.left_interval}
@@ -489,14 +779,25 @@
       <div class="empty">
         <Film size={48} color="var(--blue)" />
         <h1>{report ? "No visual matches" : "Review matching footage"}</h1>
-        <span>Open a local Uncopy visual evidence report.</span><button
+        <span>Open a local Uncopy visual report (.json or .json.gz).</span><button
           class="primary"
-          onclick={open}
+          onclick={() => open()}
           disabled={loading || saving || dirty || !!importPending}
         >
           Choose JSON report
         </button>
+        <button disabled={loading || saving || dirty || !!importPending} onclick={()=>{scanMode=true;error="";}}>Start a library scan</button>
       </div>
     {/if}
   </main>
+  {/if}
 </div>
+
+<style>
+  .advanced-actions {position:relative;flex-shrink:0;}
+  .advanced-actions > summary {cursor:pointer;list-style:none;padding:10px 12px;border-radius:9px;font-weight:500;white-space:nowrap;}
+  .advanced-actions > summary::-webkit-details-marker {display:none;}
+  .advanced-actions > summary:hover,.advanced-actions[open] > summary {background:var(--line);}
+  .advanced-menu {position:absolute;z-index:20;right:0;top:calc(100% + 6px);min-width:220px;padding:6px;border:1px solid var(--line);border-radius:12px;background:var(--side);box-shadow:0 12px 30px #0003;}
+  .advanced-menu button {width:100%;text-align:left;white-space:nowrap;}
+</style>

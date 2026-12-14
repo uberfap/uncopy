@@ -1,14 +1,18 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use uncopy_desktop::{library_input, sessions, strict_json};
 use uncopy_review::{frame, model};
 
 mod decoder;
+mod gallery;
 mod inspection;
-mod sessions;
+mod pair_import;
+mod scan_commands;
+mod spatial_replay;
 
 use serde::Serialize;
 use serde_json::Value;
-use std::{fs::File, io::BufReader, path::PathBuf};
+use std::path::PathBuf;
 use tauri::Manager;
 
 #[derive(Serialize)]
@@ -20,6 +24,7 @@ struct Opened {
     saved: Option<sessions::Stored>,
     nearby_review: Option<Value>,
     warning: Option<String>,
+    media: Vec<gallery::Choice>,
 }
 
 fn session_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -32,7 +37,7 @@ fn session_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 #[tauri::command]
 async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
     let Some(file) = rfd::AsyncFileDialog::new()
-        .add_filter("Visual evidence", &["json"])
+        .add_filter("Visual evidence", &["json", "gz"])
         .pick_file()
         .await
     else {
@@ -41,10 +46,7 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
     let root = session_root(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let path = file.path();
-        let file = File::open(path).map_err(|e| e.to_string())?;
-        let mut reader = sessions::HashReader::new(file);
-        let report = model::load_reader(BufReader::new(&mut reader))?;
-        let (key, evidence_hash) = reader.finish();
+        let (report, key, evidence_hash) = library_input::load(path)?;
         let saved = sessions::read(&root, &key)?;
         let mut warning = None;
         let nearby_review = if saved.is_none() {
@@ -71,7 +73,93 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
             saved,
             nearby_review,
             warning,
+            media: Vec::new(),
         }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize)]
+struct OpenedPair {
+    report: Value,
+    key: String,
+    saved: Option<sessions::Stored>,
+}
+
+fn pair_session_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|p| p.join("pair-reviews-v1"))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_pair_report(app: tauri::AppHandle) -> Result<Option<OpenedPair>, String> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .add_filter("Unified pair evidence", &["json"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let root = pair_session_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (report, key) = pair_import::load(file.path())?;
+        let saved = sessions::read(&root, &key)?;
+        Ok(Some(OpenedPair { report, key, saved }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn save_pair_review(
+    app: tauri::AppHandle,
+    key: String,
+    revision: u64,
+    data: Value,
+) -> Result<u64, String> {
+    if data["schema"].as_u64() != Some(1) || data["report_hash"].as_str() != Some(key.as_str()) {
+        return Err("Pair review identity mismatch.".into());
+    }
+    let root = pair_session_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || sessions::save(&root, &key, revision, data))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn locate_pair_source(
+    expected_hash: String,
+    expected_bytes: u64,
+) -> Result<Option<String>, String> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("Choose source matching the report")
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        pair_import::verify_source(file.path(), &expected_hash, expected_bytes).map(Some)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn revalidate_pair_source(
+    path: String,
+    expected_hash: String,
+    expected_bytes: u64,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pair_import::verify_source(
+            PathBuf::from(path).as_path(),
+            &expected_hash,
+            expected_bytes,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -116,6 +204,23 @@ async fn import_verification() -> Result<Option<Value>, String> {
     tauri::async_runtime::spawn_blocking(move || sessions::read_json(file.path()).map(Some))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn compress_library_report(source: String, expected: String) -> Result<Option<u64>, String> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_file_name("uncopy-library.json.gz")
+        .add_filter("Compressed visual evidence", &["gz"])
+        .save_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        library_input::compress(std::path::Path::new(&source), file.path(), &expected).map(Some)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -264,10 +369,106 @@ async fn quality(path: String, start: f64, end: f64) -> Result<Value, String> {
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn choose_library_media(single: bool) -> Result<Vec<gallery::Choice>, String> {
+    let picker = rfd::AsyncFileDialog::new().set_title(
+        "Choose local videos for previews. Legacy reports cannot verify the original bytes.",
+    );
+    let files = if single {
+        picker.pick_file().await.into_iter().collect()
+    } else {
+        picker.pick_files().await.unwrap_or_default()
+    };
+    let paths = files
+        .into_iter()
+        .map(|file| file.path().to_path_buf())
+        .collect();
+    tauri::async_runtime::spawn_blocking(move || gallery::GALLERY.register(paths))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn forget_library_media(ids: Vec<u32>) {
+    gallery::GALLERY.forget(&ids);
+}
+
+#[tauri::command]
+async fn library_playback(ids: [u32; 2]) -> Result<[String; 2], String> {
+    tauri::async_runtime::spawn_blocking(move || gallery::GALLERY.playback(ids))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn library_thumbnail(
+    app: tauri::AppHandle,
+    id: u32,
+    job: String,
+) -> Result<tauri::ipc::Response, String> {
+    let root = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("gallery-v1");
+    let bytes =
+        tauri::async_runtime::spawn_blocking(move || gallery::GALLERY.thumbnail(id, job, &root))
+            .await
+            .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn cancel_library_thumbnail(job: String) {
+    gallery::GALLERY.cancel(&job);
+}
+
+#[tauri::command]
+async fn spatial_samples(
+    request: spatial_replay::Replay,
+) -> Result<Vec<[spatial_replay::Raster; 2]>, String> {
+    tauri::async_runtime::spawn_blocking(move || request.render())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 fn main() {
     tauri::Builder::default()
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main")
+                && let Some(icon) = app.default_window_icon()
+            {
+                window.set_icon(icon.clone())?;
+            }
+            Ok(())
+        })
+        .manage(scan_commands::ScanState::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.state::<scan_commands::ScanState>().blocks_close()
+            {
+                api.prevent_close();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             open_report,
+            scan_commands::scan_status,
+            scan_commands::scan_history,
+            scan_commands::scan_detail,
+            scan_commands::start_scan,
+            scan_commands::cancel_scan,
+            scan_commands::open_scan_report,
+            compress_library_report,
+            choose_library_media,
+            forget_library_media,
+            library_playback,
+            library_thumbnail,
+            cancel_library_thumbnail,
+            open_pair_report,
+            spatial_samples,
+            save_pair_review,
+            locate_pair_source,
+            revalidate_pair_source,
             preview,
             stop_preview,
             still,

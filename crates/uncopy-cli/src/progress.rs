@@ -7,11 +7,30 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) fn run<T>(jobs: usize, scan: impl FnOnce(ScanExecution<'_>) -> T) -> T {
+// The desktop starts the CLI with piped stdin. Before any scan, log or cache
+// operation, identify the protocol and wait until the supervisor has placed
+// the worker in an OS-managed process tree. EOF or an invalid byte fails closed.
+pub(super) fn wait_for_worker_start() -> bool {
+    use std::io::Read;
+    eprintln!("uncopy-worker-v1 {}", env!("CARGO_PKG_VERSION"));
+    let mut permission = [0];
+    if std::io::stdin().lock().read_exact(&mut permission).is_err() || permission != *b"1" {
+        eprintln!("uncopy: desktop worker start was not authorized");
+        return false;
+    }
+    true
+}
+
+pub(super) fn run<T>(
+    jobs: usize,
+    json_progress: bool,
+    scan: impl FnOnce(ScanExecution<'_>) -> T,
+) -> T {
     std::thread::scope(|scope| {
         let (send, receive) = mpsc::channel();
         let display = scope.spawn(move || {
             let mut state = Display::new(jobs);
+            state.json_progress = json_progress;
             loop {
                 match receive.recv_timeout(Duration::from_secs(2)) {
                     Ok(event) => state.update(event),
@@ -38,6 +57,7 @@ pub(super) fn run<T>(jobs: usize, scan: impl FnOnce(ScanExecution<'_>) -> T) -> 
 struct Display {
     stage: &'static str,
     jobs: usize,
+    json_progress: bool,
     total: usize,
     completed: usize,
     active: BTreeSet<PathBuf>,
@@ -92,6 +112,7 @@ impl Display {
         Self {
             stage: "Starting",
             jobs,
+            json_progress: false,
             total: 0,
             completed: 0,
             active: BTreeSet::new(),
@@ -235,10 +256,57 @@ impl Display {
             ScanProgress::StageFinished { stage, elapsed } => {
                 self.finished = true;
                 eprintln!("uncopy: {stage} finished in {:.2}s", elapsed.as_secs_f64());
+                self.emit_snapshot("stage_finished", elapsed.as_secs_f64(), None);
             }
         }
         if !self.finished && self.last_print.elapsed() >= Duration::from_secs(2) {
             self.print();
+        }
+    }
+
+    // A snapshot describes observed work in one stage, never report validity
+    // or overall job success. Paths and free-form diagnostics are deliberately
+    // excluded. Consumers must still check exit status and validate the report.
+    fn snapshot(&self, kind: &str, elapsed: f64, eta: Option<f64>) -> serde_json::Value {
+        let video = if self.total_video > 0.0 {
+            let active_seconds: f64 = self.video.values().map(|v| v.seconds).sum();
+            let resolved = (self.resolved_video + active_seconds).min(self.total_video);
+            let fraction = if self.completed == self.total {
+                1.0
+            } else {
+                (resolved / self.total_video).clamp(0.0, 0.999)
+            };
+            serde_json::json!({
+                "planned_seconds": self.total_video,
+                "resolved_seconds": resolved,
+                "work_fraction": fraction,
+                "timestamp_rate": self.video_rate,
+                "sampled_fps": self.sample_rate,
+                "complete_files": self.completed_video,
+                "partial_files": self.partial_video,
+                "failed_files": self.failed_video,
+            })
+        } else {
+            serde_json::Value::Null
+        };
+        serde_json::json!({
+            "schema": 1,
+            "kind": kind,
+            "stage": self.stage,
+            "workers": self.jobs,
+            "completed": self.completed,
+            "total": self.total,
+            "elapsed_seconds": elapsed,
+            "eta_seconds": eta,
+            "active_files": self.active.len(),
+            "active_queries": self.matching.len(),
+            "video": video,
+        })
+    }
+
+    fn emit_snapshot(&self, kind: &str, elapsed: f64, eta: Option<f64>) {
+        if self.json_progress {
+            eprintln!("uncopy-progress-v1 {}", self.snapshot(kind, elapsed, eta));
         }
     }
 
@@ -254,8 +322,8 @@ impl Display {
             .map(|p| display_path(p))
             .collect::<Vec<_>>()
             .join(" | ");
-        if self.total_video > 0.0 {
-            self.print_video(seconds);
+        let eta_seconds = if self.total_video > 0.0 {
+            self.print_video(seconds)
         } else if self.stage.starts_with("Match ") {
             let percent = if self.total == 0 {
                 100.0
@@ -273,11 +341,13 @@ impl Display {
             for (path, phase, completed, total) in self.matching.values().take(3) {
                 eprintln!("  {phase} {completed}/{total} | {}", display_path(path));
             }
+            None
         } else if self.total == 0 {
             eprintln!(
                 "uncopy: {} | {:.1}s elapsed | {} workers configured",
                 self.stage, seconds, self.jobs
             );
+            None
         } else {
             let filled = self
                 .completed
@@ -286,15 +356,10 @@ impl Display {
                 .checked_div(self.total)
                 .unwrap_or(0);
             let bar = format!("{}{}", "#".repeat(filled), "-".repeat(20 - filled));
-            let eta = if self.completed == 0 {
-                "estimating".to_owned()
-            } else {
-                format!(
-                    "{:.0}s",
-                    seconds / self.completed as f64
-                        * self.total.saturating_sub(self.completed) as f64
-                )
-            };
+            let eta_seconds = (self.completed != 0).then(|| {
+                seconds / self.completed as f64 * self.total.saturating_sub(self.completed) as f64
+            });
+            let eta = eta_seconds.map_or_else(|| "estimating".to_owned(), |v| format!("{v:.0}s"));
             eprintln!(
                 "uncopy: {} [{bar}] {}/{} | {:.1}s elapsed | ETA {eta} | {} active{}",
                 self.stage,
@@ -308,11 +373,13 @@ impl Display {
                     format!(" | {active}")
                 }
             );
-        }
+            eta_seconds
+        };
+        self.emit_snapshot("progress", seconds, eta_seconds);
         self.last_print = Instant::now();
     }
 
-    fn print_video(&mut self, elapsed: f64) {
+    fn print_video(&mut self, elapsed: f64) -> Option<f64> {
         let active_seconds: f64 = self.video.values().map(|v| v.seconds).sum();
         let decoded = self.decoded_video + self.video.values().map(|v| v.work_seconds).sum::<f64>();
         let samples = self.decoded_samples + self.video.values().map(|v| v.samples).sum::<usize>();
@@ -350,12 +417,17 @@ impl Display {
             .video
             .values()
             .any(|v| v.updated.elapsed() < Duration::from_secs(10));
-        let eta = if self.completed == self.total {
-            "0s".to_owned()
+        let eta_seconds = if self.completed == self.total {
+            Some(0.0)
         } else if advancing && self.video_rate > 0.01 && recent && resolved < self.total_video {
-            format!("~{:.0}s", (self.total_video - resolved) / self.video_rate)
+            Some((self.total_video - resolved) / self.video_rate)
         } else {
-            "estimating".to_owned()
+            None
+        };
+        let eta = match eta_seconds {
+            Some(0.0) => "0s".to_owned(),
+            Some(v) => format!("~{v:.0}s"),
+            None => "estimating".to_owned(),
         };
         eprintln!(
             "uncopy: {} [{bar}] {:.1}% duration-weighted work | {}/{} files | {:.1}s elapsed | decode ETA {eta} | {:.1}x timestamp advance | {:.1} sampled fps | {} active | {} complete | {} partial | {} failed",
@@ -388,6 +460,7 @@ impl Display {
         if !self.video.is_empty() && !recent {
             eprintln!("  No recent decoded timestamps; workers may still be busy.");
         }
+        eta_seconds
     }
 }
 
@@ -438,6 +511,30 @@ mod tests {
         assert_eq!(display.decoded_samples, 720);
         assert_eq!(display.partial_video, 1);
         assert_eq!(display.failed_video, 0);
+    }
+
+    #[test]
+    fn machine_snapshot_is_stage_scoped_and_excludes_paths() {
+        let mut display = Display::new(4);
+        display.stage = "Load/decode fingerprints";
+        display.total = 2;
+        display.completed = 1;
+        display.total_video = 100.0;
+        display.resolved_video = 25.0;
+        display.partial_video = 1;
+        display.active.insert("private-input.mp4".into());
+        let record = display.snapshot("progress", 3.0, None);
+        assert_eq!(record["schema"], 1);
+        assert_eq!(record["completed"], 1);
+        assert_eq!(record["total"], 2);
+        assert_eq!(record["video"]["work_fraction"], 0.25);
+        assert_eq!(record["video"]["partial_files"], 1);
+        assert!(record["eta_seconds"].is_null());
+        assert!(!record.to_string().contains("private-input"));
+        assert_eq!(
+            display.snapshot("stage_finished", 4.0, None)["kind"],
+            "stage_finished"
+        );
     }
 
     #[test]

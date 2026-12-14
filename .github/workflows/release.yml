@@ -52,8 +52,11 @@ jobs:
   spatial:
     needs: version
     uses: ./.github/workflows/spatial-research.yml
+  installer:
+    needs: version
+    uses: ./.github/workflows/windows-installer.yml
   publish:
-    needs: [version, checks, packaging, native-gui, desktop, spatial]
+    needs: [version, checks, packaging, native-gui, desktop, spatial, installer]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -65,6 +68,27 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: uncopy-windows-installer-${{ github.sha }}
+          path: release-installer
+      - name: Validate installer provenance
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path("release-installer")
+          manifest = json.loads((root / "package-manifest.json").read_text())
+          assert manifest["schema"] == 1
+          assert manifest["commit"] == os.environ["GITHUB_SHA"]
+          assert manifest["version"] == os.environ["TAG"][1:]
+          assert manifest["host"] == "x86_64-pc-windows-msvc"
+          installers = list(root.glob("*.exe"))
+          assert len(installers) == 1 and installers[0].is_file()
+          assert installers[0].name == manifest["installer_name"] == "uncopy-windows-x64-setup.exe"
+          with installers[0].open("rb") as stream:
+              assert hashlib.file_digest(stream, "sha256").hexdigest() == manifest["installer_sha256"]
+          PY
       - name: Tag the tested release commit
         run: |
           if git show-ref --verify --quiet "refs/tags/$TAG"; then
@@ -86,7 +110,7 @@ jobs:
           assert notes
           Path("release-notes.md").write_text(
               notes + "\n\nRelease gates: Linux and Windows workspace and native GUI checks, "
-              "crate packaging, Windows Tauri desktop checks, and spatial raster and encoded-media regression gates. macOS compatibility is not verified.\n",
+              "crate packaging, Windows Tauri desktop checks, verified Windows NSIS installation and bundled CLI, and spatial raster and encoded-media regression gates. The Windows installer is unsigned; FFmpeg and ffprobe are external requirements. macOS compatibility is not verified.\n",
               encoding="utf-8")
           PY
       - name: Publish GitHub release
@@ -99,4 +123,6 @@ jobs:
           if [[ "${TAG%%+*}" == *-* ]]; then
             flags+=(--prerelease --latest=false)
           fi
-          gh release create "$TAG" "${flags[@]}"
+          installers=(release-installer/*.exe)
+          test "${#installers[@]}" -eq 1
+          gh release create "$TAG" "${flags[@]}" "${installers[0]}" release-installer/package-manifest.json

@@ -4,6 +4,33 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.0-beta.2 — Unreleased
+
+- Add a dedicated pair review workspace with independent evidence timelines,
+  explicit local source binding, retention observations and portable reviews.
+- Add a responsive media library with direct relationship navigation,
+  cancellable thumbnails and content-bound local thumbnail caching.
+- Replay verified spatial assignments with registered, overlay and difference
+  views; keep sampled evidence distinct from continuous playback.
+- Stream lossless gzip visual library reports with unchanged review identity.
+- Add optional complete-link alignment grouping without merging evidence or
+  review decisions, plus a synthetic archive and navigation regression harness.
+- Add a Windows scan workspace with native media selection, typed sampling and
+  decoder options, live stage progress, contained cancellation, bounded
+  diagnostics, durable job history and interrupted-job recovery.
+- Open admitted scan results directly, automatically linking available local
+  files within the original selection scope. Historical source hashes are
+  checked on use where present; older and manually linked media are unverified.
+- Add optional strict-cache historical source and alignment digests and
+  explicit, conservative one-to-one review migration between trusted reports.
+  Never overwrite destination annotations or infer historical identity by name;
+  legacy reports and whole-pair labels are not automatically migrated.
+- Improve UI scale, responsive scan layout, review-queue navigation and
+  dismissible report warnings without changing underlying evidence.
+- Replace the native application icon and distribute a same-revision Windows
+  NSIS installer with verified CLI identity and installation/uninstall tests.
+  The installer is unsigned; FFmpeg and ffprobe remain external requirements.
+
 ## 0.6.0-beta.1 — 2026-12-13
 
 Analyze two files together while keeping visual, audio, track and sampled spatial evidence separate. Existing matching commands remain available.

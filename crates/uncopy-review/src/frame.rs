@@ -94,7 +94,20 @@ pub fn decode(
     capture(command, limit, exact)
 }
 
-pub fn capture(mut command: Command, limit: usize, exact: bool) -> Result<Vec<u8>, String> {
+pub fn capture(command: Command, limit: usize, exact: bool) -> Result<Vec<u8>, String> {
+    capture_cancellable(command, limit, exact, || false)
+}
+
+/// Cancel a stale preview without leaving a decoder process or reader running.
+pub fn capture_cancellable(
+    mut command: Command,
+    limit: usize,
+    exact: bool,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>, String> {
+    if cancelled() {
+        return Err("Preview cancelled.".into());
+    }
     let mut child = command
         .arg("pipe:1")
         .spawn()
@@ -109,6 +122,7 @@ pub fn capture(mut command: Command, limit: usize, exact: bool) -> Result<Vec<u8
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
+            Ok(None) if cancelled() => break Err("Preview cancelled.".to_owned()),
             Ok(None) if started.elapsed() < TIMEOUT => {
                 std::thread::sleep(Duration::from_millis(20));
             }

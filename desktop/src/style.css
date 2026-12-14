@@ -11,10 +11,11 @@ h2 {
 .window {
   display: flex;
   height: 100vh;
+  overflow: hidden;
   background: var(--bg);
   color: var(--text);
   font:
-    14px/1.45 Inter,
+    16px/1.48 Inter,
     -apple-system,
     BlinkMacSystemFont,
     "Segoe UI",
@@ -28,12 +29,14 @@ article,
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
 }
 aside {
   background: var(--side);
-  width: clamp(222px, 21vw, 310px);
+  flex-shrink: 0;
+  width: clamp(260px, 22vw, 340px);
   border-right: 1px solid var(--line);
-  padding: 20px 14px;
+  padding: 22px 16px;
   gap: 15px;
 }
 main,
@@ -60,7 +63,7 @@ h2 {
   padding: 0 6px 21px;
 }
 h1 {
-  font-size: clamp(24px, 2.4vw, 36px);
+  font-size: clamp(30px, 2.6vw, 42px);
   letter-spacing: -0.04em;
   line-height: 1.2;
   margin-bottom: 6px;
@@ -82,7 +85,7 @@ button,
 select,
 label,
 textarea {
-  padding: 8px 12px;
+  padding: 10px 14px;
   border-radius: 9px;
 }
 button,
@@ -154,7 +157,7 @@ label,
   color: var(--muted);
 }
 small {
-  font-size: 13px;
+  font-size: 14px;
 }
 .active,
 .active:hover {
@@ -163,7 +166,8 @@ small {
 }
 header,
 footer {
-  padding: 12px 22px;
+  flex-shrink: 0;
+  padding: 12px 20px;
 }
 header {
   border-bottom: 1px solid var(--line);
@@ -173,8 +177,8 @@ footer {
   padding-block: 18px;
 }
 article {
-  padding: clamp(18px, 2.5vw, 44px);
-  gap: 22px;
+  padding: clamp(18px, 2vw, 34px);
+  gap: 24px;
 }
 .load {
   align-self: center;
@@ -217,18 +221,30 @@ i {
   justify-content: center;
   gap: 14px;
 }
-.details,
-p {
+.details {
   background: var(--side);
   padding: 14px;
   border-radius: 10px;
   overflow-wrap: anywhere;
 }
-p {
-  margin: 0;
+p { margin: 0; overflow-wrap: anywhere; }
+p[role="alert"] {
+  padding: 14px;
   color: var(--warning);
   background: var(--warning-bg);
+  border-radius: 10px;
 }
+.scope-banner {
+  display:flex;align-items:center;gap:14px;flex-shrink:0;
+  margin:10px 18px 0;padding:12px 16px;border-radius:12px;
+  background:var(--warning-bg);color:var(--warning);
+}
+.scope-banner > div {flex:1;min-width:0;}
+.scope-banner strong,.scope-banner span {white-space:normal;}
+.scope-banner span {font-size:14px;}
+.scope-banner button {flex-shrink:0;color:inherit;}
+.scope-reopen {color:var(--warning);padding:4px 8px;}
+body {overflow:hidden;}
 @media (max-width: 980px) {
   footer,
   header {
@@ -243,7 +259,7 @@ p {
   }
 }
 
-.session-status { display:flex; align-items:center; gap:8px; padding: 5px 22px; color: var(--muted); font-size:12px; border-bottom:1px solid var(--line); }
+.session-status { display:flex; align-items:center; gap:8px; padding: 5px 22px; color: var(--muted); font-size:14px; flex-shrink:0; border-bottom:1px solid var(--line); }
 .pair-negative { color:var(--danger); }
 .import-confirm { margin: 8px 22px; }
 .import-confirm .row { margin-top: 8px; justify-content: flex-end; }

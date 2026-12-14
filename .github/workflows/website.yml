@@ -1,9 +1,9 @@
 name: Website checks
 on:
   push:
-    paths: ['docs/**', 'tools/test_website.py', '.github/workflows/website.yml']
+    paths: ['docs/**', 'tools/test_website.py', 'tools/test_download.mjs', '.github/workflows/website.yml']
   pull_request:
-    paths: ['docs/**', 'tools/test_website.py', '.github/workflows/website.yml']
+    paths: ['docs/**', 'tools/test_website.py', 'tools/test_download.mjs', '.github/workflows/website.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,3 +14,5 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 tools/test_website.py
       - run: node --check docs/assets/site.js
+      - run: node --check docs/assets/download.js
+      - run: node --test tools/test_download.mjs

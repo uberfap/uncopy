@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { onDestroy } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import {
     Play,
     Pause,
@@ -62,6 +62,9 @@
     playing = false;
     busy = false;
   }
+  // Both entry points mount this component only after an explicit comparison
+  // request and a fresh check of the selected local sources.
+  onMount(() => { void run(false); });
   onDestroy(stop);
 
   function draw(canvas: HTMLCanvasElement, image: ImageBitmap) {

@@ -1,0 +1,336 @@
+<script lang="ts">
+  import { ArrowLeft, FolderOpen, Sun, Moon, Film, Layers, Info, CheckCircle } from "@lucide/svelte";
+  import { invoke } from "@tauri-apps/api/core";
+  import { nameOf, clock, displayPath, type Match } from "./report";
+  import Frames from "./Frames.svelte";
+  import SpatialInspector from "./SpatialInspector.svelte";
+  import { retention } from "./pair-retention";
+  import { bindPlayback } from "./pair-report";
+  import type { PairView, PairCoverage, PairSide, VisualCandidate } from "./pair-report";
+  import type { PairReview, PairDecision, PairVerdict } from "./pair-reviews";
+
+  let { view, review, dark, error, loading, reviewSaving, reviewDirty, reviewExported, importPending, onimport, onacceptimport, oncancelimport, onreview, onretry, onexport, ondiscard, onopen, onclose, ontheme }: {
+    view: PairView; dark: boolean; error: string; loading: boolean;
+    review:PairReview; reviewSaving:boolean; reviewDirty:boolean; reviewExported:boolean;
+    importPending:PairReview|undefined; onimport:()=>void; onacceptimport:()=>void; oncancelimport:()=>void;
+    onreview:(i:number,patch:PairDecision)=>void; onretry:()=>void; onexport:()=>void; ondiscard:()=>void;
+    onopen: () => void; onclose: () => void; ontheme: () => void;
+  } = $props();
+  let located = $state<Partial<Record<PairSide,string>>>({});
+  let locating = $state<PairSide | null>(null);
+  let confirmDiscard = $state(false);
+  const verdictLabels: Record<PairVerdict,string> = {confirmed:"Confirm match",uncertain:"Uncertain",false_positive:"False positive"};
+  let locateError = $state("");
+  let viewerMatch = $state.raw<Match>();
+  let checking = $state(false);
+  async function locate(side: PairSide) {
+    if (locating !== null || loading || checking) return;
+    viewerMatch = undefined;
+    locating = side;
+    locateError = "";
+    const expected = view[side];
+    try {
+      const result = await invoke<string | null>("locate_pair_source", {
+        expectedHash: expected.blake3, expectedBytes: expected.size_bytes
+      });
+      if (result !== null) located = {...located, [side]:result};
+    } catch (e) {
+      locateError = String(e);
+    } finally {
+      locating = null;
+    }
+  }
+  let selected = $state<number | null>(null);
+  let keep = $state<PairSide>("left");
+  let retained = $derived(retention(view,keep));
+  let filter = $state<"all" | VisualCandidate["priority"]>("priority");
+  let page = $state(0);
+  const pageSize = 50;
+  let candidates = $derived(view.visual.filter(c => filter === "all" || c.priority === filter));
+  let current = $derived(view.visual.find(c => c.index === selected));
+  async function startViewer() {
+    if (!current || !located.left || !located.right || checking || locating !== null || loading) return;
+    const candidate = current;
+    const paths = {left:located.left,right:located.right};
+    checking = true;
+    viewerMatch = undefined;
+    locateError = "";
+    try {
+      const confirmed = await Promise.allSettled((["left","right"] as const).map(side =>
+        invoke<string>("revalidate_pair_source", {
+          path:paths[side], expectedHash:view[side].blake3, expectedBytes:view[side].size_bytes
+        })
+      ));
+      if (confirmed[0].status !== "fulfilled" || confirmed[1].status !== "fulfilled") {
+        located = {};
+        throw Error("Source verification failed. Locate both source files again. " +
+          confirmed.map(result=>result.status==="rejected" ? String(result.reason) : "").join(" "));
+      }
+      viewerMatch = bindPlayback(candidate,{left:confirmed[0].value,right:confirmed[1].value}) ?? undefined;
+    } catch (e) {
+      locateError = String(e);
+    } finally {
+      checking = false;
+    }
+  }
+  let pages = $derived(Math.max(1, Math.ceil(candidates.length / pageSize)));
+  let visible = $derived(candidates.slice(page * pageSize, (page + 1) * pageSize));
+  $effect(() => {
+    // A replacement report must not inherit an index from the last pair.
+    const first = view.visual[0];
+    selected = first?.index ?? null;
+    located = {};
+    viewerMatch = undefined;
+    locateError = "";
+    filter = view.visual.some(c => c.priority === "priority") ? "priority" : "all";
+    page = 0;
+  });
+  const scopeLabels: Record<string,string> = {
+    not_requested: "Not analyzed", scope_unknown: "Scope unknown",
+    incomplete: "Incomplete search", reported_profile: "Reported profile",
+    unavailable: "Unavailable"
+  };
+  const scopeLabel = (scope: string) => scopeLabels[scope] ?? scope;
+  const findingLabels: Record<string,string> = {
+    same_file_content: "Same file content", no_same_kind_stream_reported: "No same-kind stream reported",
+    counterparts_unverified: "Potential counterparts · unverified", unknown_kind: "Unknown stream type",
+    equal_samples: "Equal decoded samples", no_equal_samples_reported: "No equal samples reported",
+    no_audio_stream_reported: "No audio stream reported", incomplete: "Incomplete comparison"
+  };
+  const findingLabel = (status: string) => findingLabels[status] ?? status;
+  const seconds = (value: number | null) => value === null ? "Unknown" : clock(value);
+  const bytes = (value: number) => value >= 1e9 ? (value/1e9).toFixed(2)+" GB" : (value/1e6).toFixed(2)+" MB";
+  const extent = (c: PairCoverage) => c.duration ?? (c.spans[c.spans.length-1]?.end ?? 0);
+  const sideLabel = (side: PairSide) => side === "left" ? "Left" : "Right";
+</script>
+
+<main class="pair-workspace">
+  <header class="pair-toolbar">
+    <button onclick={onclose} disabled={loading || locating !== null || checking || reviewSaving || reviewDirty || !!importPending}><ArrowLeft size={17}/> Library review</button>
+    <div class="spacer"></div>
+    <span class="mode"><Layers size={15}/> Pair evidence</span>
+    <div class="spacer"></div>
+    <button onclick={onopen} disabled={loading || locating !== null || checking || reviewSaving || reviewDirty || !!importPending}><FolderOpen size={17}/> {loading ? "Opening…" : "Open pair"}</button>
+    <button title="Toggle appearance" onclick={ontheme}>{#if dark}<Sun size={18}/>{:else}<Moon size={18}/>{/if}</button>
+  </header>
+  {#if error}<p role="alert">{error}</p>{/if}
+  <div class="session-status" role="status">
+    {Object.values(review.decisions).filter(d=>d.verdict).length} reviewed · {reviewSaving ? "Saving…" : reviewDirty ? "Unsaved changes" : "Reviews saved locally"}
+    {#if reviewDirty && !reviewSaving}<button onclick={onretry}>Retry save</button>{/if}
+    <button disabled={reviewSaving || loading || !!importPending} onclick={onexport}>Export review</button>
+    <button disabled={reviewSaving || reviewDirty || loading || !!importPending || checking || locating!==null} onclick={onimport}>Import review</button>
+    {#if reviewDirty && reviewExported && !reviewSaving}
+      <button onclick={() => confirmDiscard=true}>Discard exported changes</button>
+      {#if confirmDiscard}<button onclick={ondiscard}>Confirm discard &amp; close</button><button onclick={() => confirmDiscard=false}>Cancel</button>{/if}
+    {/if}
+  </div>
+  {#if importPending}
+    <div class="details import-confirm">
+      Replace the current review with {Object.keys(importPending.decisions).length} imported annotations? The report hash and all record indices match exactly.
+      <div class="row"><button onclick={oncancelimport}>Cancel</button><button class="primary" onclick={onacceptimport}>Replace and save</button></div>
+    </div>
+  {/if}
+  <article class="pair-content">
+    <div class="eyebrow">UNCOPY / COMPARISON</div>
+    <h1>Shared content</h1>
+    <div class="subheading">Read-only evidence overview · locate files to verify their reported byte identities.</div>
+    {#if locateError}<p role="alert">{locateError}</p>{/if}
+    <div class="sources">
+      {#each (["left","right"] as const) as side}
+        {@const source = view[side]}
+        <section class="source">
+          <div class="source-icon"><Film size={23}/></div>
+          <div class="source-name">
+            <small>{sideLabel(side)} source</small>
+            <strong title={displayPath(source.path)}>{nameOf(source.path)}</strong>
+            <small title={displayPath(located[side] ?? source.path)}>{displayPath(located[side] ?? source.path)}</small>
+            {#if located[side]}<span class="verified"><CheckCircle size={13}/> Verified at selection</span>{/if}
+          </div>
+          <div class="source-action"><span class="size">{bytes(source.size_bytes)}</span><button disabled={locating!==null || loading || checking} onclick={() => locate(side)}>{locating===side ? "Verifying…" : located[side] ? "Relocate" : "Locate"}</button></div>
+        </section>
+      {/each}
+    </div>
+    <section class="panel">
+      <div class="panel-heading"><h3>Temporal evidence</h3><span>{view.visual.length.toLocaleString()} visual records</span></div>
+      {#each (["visual","acoustic"] as const) as modality}
+        <div class="modality">{modality === "visual" ? "Visual" : "Acoustic"} <small>{modality === "visual" ? "Container timeline" : "Decoded PCM timeline"}</small></div>
+        {#each (["left","right"] as const) as side}
+          {@const c = view.coverage[side][modality]}
+          {@const end = extent(c)}
+          <div class="timeline-row">
+            <span class="side-label">{sideLabel(side)}</span>
+            <div class="timeline-body">
+              <div class="timeline-meta"><span>{scopeLabel(c.scope)}</span><span>{c.duration === null ? "Total duration unknown" : seconds(c.duration)}</span></div>
+              {#if end > 0}
+                <svg class="timeline" viewBox="0 0 1000 18" preserveAspectRatio="none" role="img" aria-label={sideLabel(side)+" "+modality+" evidence timeline"}>
+                  {#if c.duration !== null}<rect width="1000" height="18" rx="4" fill="var(--line)"/>{/if}
+                  {#each c.spans as span}
+                    <rect x={span.start/end*1000} width={(span.end-span.start)/end*1000} height="18" fill={span.status==="ambiguous" ? "var(--warning)" : span.status==="observed" ? "var(--blue)" : "var(--line)"}/>
+                  {/each}
+                </svg>
+              {:else}<div class="no-extent">No reported temporal extent</div>{/if}
+              <div class="timeline-meta"><span>Observed {seconds(c.observed)} · Ambiguous {seconds(c.ambiguous)}</span><span>Unconfirmed {seconds(c.unconfirmed)}</span></div>
+            </div>
+          </div>
+        {/each}
+      {/each}
+      <div class="legend"><span><i class="swatch observed"></i>Observed</span><span><i class="swatch ambiguous"></i>Ambiguous</span><span><i class="swatch gap"></i>Unconfirmed</span></div>
+      <small class="note">Observed coverage includes competing records. Unknown duration is never shown as a complete timeline.</small>
+    </section>
+    <section class="panel">
+      <div class="panel-heading"><h3>Visual alignments</h3><span>Original evidence indices retained</span></div>
+      <div class="filters">
+        {#each (["priority","competing","unranked","all"] as const) as kind}
+          <button class:active={filter===kind} aria-pressed={filter===kind} onclick={() => {filter=kind;page=0;}}>
+            {kind === "all" ? "All" : kind[0].toUpperCase()+kind.slice(1)} <span>{kind === "all" ? view.visual.length : view.visual.filter(c=>c.priority===kind).length}</span>
+          </button>
+        {/each}
+      </div>
+      {#if current}
+        <div class="selection">
+          <small>SELECTED · RECORD #{current.index}</small>
+          <div class="selection-times"><strong>{clock(current.left[0])} – {clock(current.left[1])}</strong><span>↔</span><strong>{clock(current.right[0])} – {clock(current.right[1])}</strong></div>
+          <div class="subheading">{current.originalTransform} · {current.originalSpatialMatch} · {current.rate.toFixed(5)}× · {current.ambiguous ? "Ambiguous" : "Observed"}</div>
+          {#if current.swapped}<small>Geometry shown in original report direction (right → left).</small>{/if}
+          <button class="primary" disabled={!located.left || !located.right || checking || locating!==null || loading} onclick={startViewer}>{checking ? "Revalidating sources…" : viewerMatch ? "Reload comparison" : "Compare synchronized media"}</button>
+          {#if !located.left || !located.right}<small>Locate both sources before opening playback.</small>{/if}
+          <div class="review-actions">
+            {#each (["false_positive","uncertain","confirmed"] as const) as verdict}
+              <button class:active={review.decisions[current.index]?.verdict===verdict} aria-pressed={review.decisions[current.index]?.verdict===verdict} disabled={loading || !!importPending} onclick={() => onreview(current!.index,{verdict:review.decisions[current!.index]?.verdict===verdict ? undefined : verdict})}>{verdictLabels[verdict]}</button>
+            {/each}
+          </div>
+          <textarea aria-label="Alignment review note" placeholder="Add a review note…" maxlength="8192" rows="2" value={review.decisions[current.index]?.note ?? ""} disabled={loading || !!importPending} oninput={e=>onreview(current!.index,{note:e.currentTarget.value})}></textarea>
+          <small class="note">Manual decisions annotate the original evidence; they do not change coverage or authorize deletion.</small>
+        </div>
+      {/if}
+      {#if viewerMatch}
+        <div class="viewer-heading"><small>Playback follows the original record direction. Source identities checked at opening; concurrent changes are not continuously checked.</small><button onclick={() => viewerMatch=undefined}>Close viewer</button></div>
+        {#key viewerMatch}<Frames match={viewerMatch}/>{/key}
+      {/if}
+      <div class="candidate-list">
+        {#each visible as c (c.index)}
+          <button class="candidate" class:active={selected===c.index} aria-pressed={selected===c.index} disabled={checking} onclick={() => {viewerMatch=undefined;selected=c.index;}}>
+            <span class="index">#{c.index}{review.decisions[c.index]?.verdict ? " ✓" : ""}</span><span>{clock(c.left[0])} – {clock(c.left[1])}</span><span>↔</span><span>{clock(c.right[0])} – {clock(c.right[1])}</span><small>{c.originalTransform}</small>
+          </button>
+        {:else}<div class="no-extent">No alignments in this category.</div>{/each}
+      </div>
+      <div class="pagination"><button disabled={page===0} onclick={() => page--}>Previous</button><small>{page+1} / {pages}</small><button disabled={page+1>=pages} onclick={() => page++}>Next</button></div>
+    </section>
+    <section class="panel">
+      <div class="panel-heading"><h3>Track inspection</h3><span>Decoded audio · {scopeLabel(view.audioTrackStatus)}</span></div>
+      <div class="sources">
+        {#each (["left","right"] as const) as side}
+          {@const inv = view.tracks[side]}
+          <div class="inventory">
+            <div class="panel-heading"><b>{sideLabel(side)} tracks</b><small>{scopeLabel(inv.status)}</small></div>
+            {#each inv.streams as stream (stream.index)}
+              <div class="stream">
+                <div class="stream-heading"><strong>#{stream.index} · {stream.kind}</strong><span>{stream.codec ?? "Unknown codec"}</span></div>
+                <small>{stream.attachedPicture ? "Attached picture · " : ""}{stream.duration === null ? "Duration unknown" : seconds(stream.duration)}{stream.channels === null ? "" : " · "+stream.channels+" ch"}{stream.sampleRate === null ? "" : " · "+stream.sampleRate+" Hz"}</small>
+                <span class="finding">{stream.metadata ? findingLabel(stream.metadata.status) : "Metadata correspondence not established"}</span>
+                {#if stream.metadata?.counterparts.length}<small>Potential streams: {stream.metadata.counterparts.map(c=>"#"+c.index).join(", ")}</small>{/if}
+                {#if stream.audio}
+                  <span class="audio-finding">{findingLabel(stream.audio.status)} · {stream.audio.decodeStatus.replaceAll("_"," ")}</span>
+                  {#each stream.audio.counterparts as c}
+                    <small>#{c.index} · {c.equality === "samples_layout_unknown" ? "Layout unknown" : "Reported layout agrees"}</small>
+                  {/each}
+                {/if}
+              </div>
+            {:else}<div class="no-extent">{inv.status==="reported_profile" ? "No streams reported" : "No inventory available"}</div>{/each}
+          </div>
+        {/each}
+      </div>
+      <small class="note">Track metadata is not content equality. Equal decoded audio samples do not establish timing or metadata retention. No equal samples reported does not rule out edited or re-encoded audio.</small>
+    </section>
+    {#key view}<SpatialInspector spatial={view.spatial} {view} {located}/>{/key}
+    <section class="panel">
+      <div class="panel-heading"><h3>If retaining only one file</h3><span>Hypothetical evidence inventory</span></div>
+      <div class="filters">
+        {#each (["left","right"] as const) as side}
+          <button class:active={keep===side} aria-pressed={keep===side} onclick={()=>keep=side}>Retain {sideLabel(side)}</button>
+        {/each}
+      </div>
+      <small class="note">Inspecting the source not retained: {nameOf(view[retained.other].path)}. No files are modified.</small>
+      <div class="sources">
+        {#each (["visual","acoustic"] as const) as modality}
+          {@const c=retained[modality]}
+          <div class="stream">
+            <strong>{modality==="visual"?"Visual":"Acoustic"} evidence</strong>
+            <small>{scopeLabel(c.scope)}</small>
+            <span>Observed: {seconds(c.observed)}</span>
+            <span>Ambiguous within observed: {seconds(c.ambiguous)}</span>
+            <span>Unconfirmed: {seconds(c.unconfirmed)}</span>
+          </div>
+        {/each}
+      </div>
+      <b>Streams in the source not retained</b>
+      {#each retained.tracks as track (track.index)}
+        <div class="stream"><div class="stream-heading"><strong>#{track.index} · {track.kind}</strong><span>{track.codec??"Unknown codec"}</span></div><small>{track.status==="equal_decoded_samples"?"Equal decoded samples reported":track.status==="unverified"?"Content retention unverified":findingLabel(track.status)}</small></div>
+      {:else}<small class="note">{scopeLabel(retained.inventoryStatus)} · no stream details available.</small>{/each}
+      <small class="note">Unconfirmed time is not proven unique. Equal samples and observed footage do not establish identical quality, timing, metadata or full content retention. Manual reviews do not alter this inventory.</small>
+    </section>
+    <div class="panel limitations"><Info size={19}/><div><strong>Evidence, not a deletion decision</strong><small>Exact analysis: {scopeLabel(view.exactStatus)} · Spatial analysis: {scopeLabel(view.spatialStatus)}</small><span>Unconfirmed content is not proven unique. Spatial samples do not certify continuous coverage.</span></div></div>
+  </article>
+</main>
+
+<style>
+  .pair-workspace { min-height:0; }
+  .pair-toolbar { justify-content:space-between; }
+  .mode { display:flex; align-items:center; gap:7px; color:var(--muted); font-weight:600; }
+  .pair-content { width:100%; max-width:1420px; margin:0 auto; gap:18px; }
+  .eyebrow { color:var(--muted); font-size:11px; font-weight:700; letter-spacing:1.6px; margin-bottom:-12px; }
+  h1 { font-size:clamp(28px,3vw,42px); margin-bottom:-13px; }
+  .subheading { color:var(--muted); font-size:13px; }
+  .sources { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+  .source { background:var(--side); border:1px solid var(--line); border-radius:14px; padding:16px; display:flex; align-items:center; gap:12px; min-width:0; }
+  .source-icon { background:var(--tint); color:var(--blue); border-radius:12px; padding:12px; display:flex; }
+  .source-name { min-width:0; flex:1; }
+  .source-name strong { font-size:16px; }
+  .source-action { display:grid; justify-items:end; gap:4px; }
+  .source-action button { background:var(--bg); border:1px solid var(--line); font-size:12px; }
+  .verified { display:flex; align-items:center; gap:5px; font-size:11px; color:var(--blue); margin-top:4px; }
+  .size { font-variant-numeric:tabular-nums; color:var(--muted); font-size:12px; white-space:nowrap; }
+  .panel { border:1px solid var(--line); border-radius:15px; padding:18px; display:flex; flex-direction:column; gap:12px; background:var(--bg); }
+  .panel-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+  h3 { margin:0; font-size:17px; letter-spacing:-.3px; }
+  .panel-heading span { font-size:12px; color:var(--muted); }
+  .modality { display:flex; align-items:baseline; gap:9px; font-weight:650; padding-top:7px; }
+  .modality small { font-weight:400; }
+  .timeline-row { display:flex; align-items:center; gap:14px; }
+  .side-label { width:42px; color:var(--muted); }
+  .timeline-body { flex:1; min-width:0; }
+  .timeline { width:100%; height:18px; border-radius:5px; background:var(--side); display:block; }
+  .timeline-meta { display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px 12px; font-size:11px; color:var(--muted); padding:3px 0; font-variant-numeric:tabular-nums; }
+  .no-extent { color:var(--muted); background:var(--side); padding:9px 12px; border-radius:7px; font-size:12px; }
+  .legend { display:flex; gap:16px; flex-wrap:wrap; font-size:12px; color:var(--muted); }
+  .legend span { display:flex; align-items:center; gap:6px; }
+  .swatch { position:static; height:10px; width:10px; border-radius:3px; }
+  .observed { background:var(--blue); }.ambiguous { background:var(--warning); }.gap { background:var(--line); }
+  .note { white-space:normal; }
+  .filters { display:flex; gap:4px; background:var(--side); border-radius:10px; padding:4px; flex-wrap:wrap; }
+  .filters button { font-size:12px; }
+  .filters span { color:var(--muted); font-variant-numeric:tabular-nums; }
+  .selection { background:var(--side); padding:14px; border-radius:11px; display:grid; gap:7px; }
+  .selection-times { display:flex; flex-wrap:wrap; align-items:center; gap:12px; font-variant-numeric:tabular-nums; }
+  .selection-times strong { font-size:18px; }
+  .review-actions { display:flex; flex-wrap:wrap; gap:5px; }
+  .review-actions button { background:var(--bg); border:1px solid var(--line); }
+  .review-actions button.active { background:var(--tint); }
+  .viewer-heading { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .viewer-heading small { white-space:normal; }
+  .candidate-list { display:flex; flex-direction:column; gap:3px; }
+  .candidate { display:grid; grid-template-columns:65px minmax(0,1fr) 24px minmax(0,1fr) minmax(80px,.7fr); text-align:left; font-variant-numeric:tabular-nums; font-size:12px; gap:8px; }
+  .index { color:var(--muted); }
+  .pagination { display:flex; justify-content:center; align-items:center; gap:8px; }
+  .inventory { display:flex; flex-direction:column; gap:9px; min-width:0; }
+  .stream { display:grid; gap:5px; background:var(--side); border-radius:10px; padding:12px; }
+  .stream-heading { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .stream-heading span { font-size:12px; color:var(--muted); }
+  .stream small { white-space:normal; }
+  .finding { font-size:12px; color:var(--muted); }
+  .audio-finding { font-size:12px; color:var(--blue); }
+  .limitations { flex-direction:row; background:var(--side); align-items:flex-start; color:var(--muted); }
+  .limitations div { display:grid; gap:5px; min-width:0; }
+  .limitations strong { color:var(--text); }.limitations small { white-space:normal; }
+  @media(max-width:780px) { .sources { grid-template-columns:1fr; } .candidate { grid-template-columns:45px 1fr 16px 1fr; } .candidate small { grid-column:2 / -1; } .size { display:none; } }
+</style>

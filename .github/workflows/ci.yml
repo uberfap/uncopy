@@ -164,6 +164,10 @@ jobs:
           name: local-retrieval-stress
           path: local-stress-*.json
           if-no-files-found: ignore
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: 22
       - name: CLI and shared reader report contract
         if: runner.os == 'Linux'
         shell: bash
@@ -178,3 +182,4 @@ jobs:
           cargo +stable run --locked -p uncopy-review --example check_report -- "$fixture/evidence.json"
           cargo +stable run --locked -p uncopy -- analyze-pair "$fixture/media/a.mp4" "$fixture/media/b.mp4" --visual --tracks --json-report "$fixture/pair.json"
           python3 tools/validate_pair_report.py "$fixture/pair.json"
+          node --experimental-strip-types desktop/tests/check-generated-pair.mjs "$fixture/pair.json"

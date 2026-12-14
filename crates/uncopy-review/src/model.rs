@@ -63,12 +63,16 @@ pub struct Candidate {
     #[serde(default)]
     pub motion: Option<serde_json::Value>,
     pub review: Review,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alignment_evidence_blake3: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct Video {
     path: String,
     duration_seconds: f64,
+    #[serde(default)]
+    source_blake3: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -114,6 +118,8 @@ pub struct Evidence {
     pub version: String,
     pub hz: u32,
     pub videos: BTreeMap<String, f64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_blake3: BTreeMap<String, String>,
     pub incomplete: BTreeSet<String>,
     pub matches: Vec<Candidate>,
     pub pairs: Vec<Pair>,
@@ -225,6 +231,13 @@ fn valid_path(path: &str, potentially_lossy: bool) -> bool {
     !path.is_empty() && !path.contains('\0') && !(potentially_lossy && path.contains('\u{fffd}'))
 }
 
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn build(raw: Raw) -> Result<Evidence, String> {
     if raw.schema_version != 1 || !raw.visual_evidence_only {
         return Err("Unsupported evidence format (expected visual schema 1).".into());
@@ -251,7 +264,14 @@ fn build(raw: Raw) -> Result<Evidence, String> {
         return Err("Invalid or potentially lossy source path. Re-export using a lossless report and valid Unicode filenames.".into());
     }
     let mut videos = BTreeMap::new();
+    let mut source_blake3 = BTreeMap::new();
     for v in raw.videos {
+        if let Some(hash) = v.source_blake3 {
+            if !valid_digest(&hash) || raw.paths_may_be_lossy {
+                return Err("Invalid historical source identity.".into());
+            }
+            source_blake3.insert(v.path.clone(), hash);
+        }
         if !v.duration_seconds.is_finite()
             || v.duration_seconds <= 0.0
             || videos.insert(v.path, v.duration_seconds).is_some()
@@ -276,6 +296,11 @@ fn build(raw: Raw) -> Result<Evidence, String> {
             || !m.review.score.is_finite()
             || m.review.pair_rank == 0
             || m.sampling_hz == 0
+            || m.alignment_evidence_blake3.as_ref().is_some_and(|digest| {
+                !valid_digest(digest)
+                    || !source_blake3.contains_key(&m.left)
+                    || !source_blake3.contains_key(&m.right)
+            })
         {
             return Err(format!("Invalid match record #{}.", i + 1));
         }
@@ -299,6 +324,7 @@ fn build(raw: Raw) -> Result<Evidence, String> {
         version: raw.uncopy_version,
         hz: raw.sampling_hz,
         videos,
+        source_blake3,
         incomplete: raw
             .partial_videos
             .into_iter()
@@ -339,6 +365,27 @@ mod tests {
             "partial_videos":[{"path":"a.mp4"}],"issues":[],"suppressed_lookups":2,
             "review_groups":[{"member_match_indices":[9999]}]
         })
+    }
+
+    #[test]
+    fn migration_identity_is_optional_and_validated() {
+        let mut value = fixture();
+        value["paths_may_be_lossy"] = json!(false);
+        let legacy = build(serde_json::from_value(value.clone()).unwrap()).unwrap();
+        assert!(legacy.source_blake3.is_empty());
+        assert!(legacy.matches[0].alignment_evidence_blake3.is_none());
+        let hash = "a".repeat(64);
+        value["videos"][0]["source_blake3"] = json!(hash);
+        value["videos"][1]["source_blake3"] = json!("b".repeat(64));
+        value["matches"][0]["alignment_evidence_blake3"] = json!("c".repeat(64));
+        let report = build(serde_json::from_value(value.clone()).unwrap()).unwrap();
+        assert_eq!(report.source_blake3["a.mp4"], "a".repeat(64));
+        assert_eq!(
+            report.matches[0].alignment_evidence_blake3.as_deref(),
+            Some("c".repeat(64).as_str())
+        );
+        value["videos"][0]["source_blake3"] = json!("bad");
+        assert!(build(serde_json::from_value(value).unwrap()).is_err());
     }
 
     #[test]

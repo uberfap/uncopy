@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "vite",
     "build": "svelte-check && vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "package:windows": "node tools/package-windows.mjs"
   },
   "dependencies": {
     "svelte": "^5.0.0",

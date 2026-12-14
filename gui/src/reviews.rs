@@ -452,6 +452,7 @@ mod tests {
             version: "test".into(),
             hz: 8,
             videos: Default::default(),
+            source_blake3: Default::default(),
             incomplete: Default::default(),
             matches: vec![candidate],
             pairs: vec![crate::model::Pair {

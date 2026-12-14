@@ -1,2 +1,4 @@
 /target/
 /gui/target/
+
+/desktop/src-tauri/binaries/

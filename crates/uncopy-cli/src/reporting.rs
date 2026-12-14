@@ -431,10 +431,14 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
         }
         write!(
             out,
-            "{{\"path\":{},\"duration_seconds\":{}}}",
+            "{{\"path\":{},\"duration_seconds\":{}",
             json_path(path),
             number(*duration)
         )?;
+        if let Some(hash) = report.source_blake3.get(path) {
+            write!(out, ",\"source_blake3\":{}", quoted(hash))?;
+        }
+        write!(out, "}}")?;
     }
     writeln!(out, "],\"partial_videos\":[")?;
     for (i, (path, partial)) in report.partial_videos.iter().enumerate() {
@@ -500,6 +504,30 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
             )?;
         } else {
             write!(out, "null")?;
+        }
+        // Bind the exact exported alignment timestamps and overlay evidence.
+        // This is correspondence evidence, not a proof of source identity.
+        if report.source_blake3.contains_key(&m.left) && report.source_blake3.contains_key(&m.right)
+        {
+            let mut hash = blake3::Hasher::new();
+            hash.update(b"uncopy-alignment-evidence-v1");
+            hash.update(&(m.aligned_positions.len() as u64).to_le_bytes());
+            for &(a, b) in &m.aligned_positions {
+                hash.update(&a.to_bits().to_le_bytes());
+                hash.update(&b.to_bits().to_le_bytes());
+            }
+            if let Some(overlay) = m.overlay {
+                hash.update(&[1]);
+                hash.update(&(overlay.differing_tiles as u64).to_le_bytes());
+                hash.update(&overlay.retained_mean_rgb_error.to_bits().to_le_bytes());
+            } else {
+                hash.update(&[0]);
+            }
+            write!(
+                out,
+                ",\"alignment_evidence_blake3\":{}",
+                quoted(hash.finalize().to_hex().as_ref())
+            )?;
         }
         write!(out, ",\"aligned_positions\":[")?;
         for (j, &(a, b)) in m.aligned_positions.iter().enumerate() {
@@ -848,6 +876,22 @@ mod tests {
             union_seconds(vec![range(2.0, 5.0), range(1.0, 4.0), range(7.0, 8.0)]),
             5.0
         );
+    }
+
+    #[test]
+    fn historical_identity_is_optional_and_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("evidence.json");
+        let mut report = ExcerptReport::default();
+        report.video_durations.insert("a.mp4".into(), 1.0);
+        report.video_durations.insert("b.mp4".into(), 1.0);
+        let hash = blake3::hash(b"source bytes").to_hex().to_string();
+        report.source_blake3.insert("a.mp4".into(), hash.clone());
+        export(&path, &report).unwrap();
+        let data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(data["videos"][0]["source_blake3"], hash);
+        assert!(data["videos"][1].get("source_blake3").is_none());
     }
 
     #[test]

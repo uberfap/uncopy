@@ -4,7 +4,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, BufReader, Read, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
@@ -65,25 +65,30 @@ fn location(root: &Path, key: &str) -> Result<PathBuf, String> {
 }
 
 pub fn read_json(path: &Path) -> Result<Value, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_SESSION_BYTES {
+    read_file(File::open(path).map_err(|e| e.to_string())?)
+}
+
+fn read_file(file: File) -> Result<Value, String> {
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() > MAX_SESSION_BYTES {
+        return Err("Expected a regular review file of at most 64 MiB.".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_SESSION_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_SESSION_BYTES {
         return Err("Review JSON exceeds the 64 MiB limit.".into());
     }
-    serde_json::from_reader(BufReader::new(file.take(MAX_SESSION_BYTES + 1)))
-        .map_err(|e| e.to_string())
+    crate::strict_json::parse(&bytes)
 }
 
 pub fn read(root: &Path, key: &str) -> Result<Option<Stored>, String> {
     let path = location(root, key)?;
     match File::open(path) {
-        Ok(file) => {
-            if file.metadata().map_err(|e| e.to_string())?.len() > MAX_SESSION_BYTES {
-                return Err("Saved review session exceeds the size limit.".into());
-            }
-            serde_json::from_reader(BufReader::new(file.take(MAX_SESSION_BYTES + 1)))
-                .map(Some)
-                .map_err(|e| format!("Saved review session could not be read: {e}"))
-        }
+        Ok(file) => serde_json::from_value(read_file(file)?)
+            .map(Some)
+            .map_err(|e| format!("Saved review session could not be read: {e}")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
     }
@@ -122,14 +127,22 @@ pub fn save(root: &Path, key: &str, expected: u64, data: Value) -> Result<u64, S
 }
 
 pub fn export(path: &Path, data: &Value) -> Result<(), String> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| format!("Could not create export (existing files are protected): {e}"))?;
-    serde_json::to_writer_pretty(&mut file, data).map_err(|e| e.to_string())?;
+    // Only publish complete exports that the importer can reopen.
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut file = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(data).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 + 1 > MAX_SESSION_BYTES {
+        return Err("Review export exceeds the 64 MiB import limit.".into());
+    }
+    file.write_all(&bytes).map_err(|e| e.to_string())?;
     file.write_all(b"\n").map_err(|e| e.to_string())?;
-    file.sync_all().map_err(|e| e.to_string())
+    file.as_file().sync_all().map_err(|e| e.to_string())?;
+    file.persist_noclobber(path)
+        .map_err(|e| format!("Could not create export (existing files are protected): {e}"))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -189,6 +202,18 @@ mod tests {
         fs::write(&path, "broken").unwrap();
         assert!(save(dir.path(), &key, 0, json!({})).is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), "broken");
+    }
+
+    #[test]
+    fn ambiguous_saved_reviews_are_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "a".repeat(64);
+        let path = location(dir.path(), &key).unwrap();
+        let bytes = br#"{"revision":1,"data":{"decisions":{"1":{},"1":{}}}}"#;
+        fs::write(&path, bytes).unwrap();
+        assert!(read_json(&path).is_err());
+        assert!(save(dir.path(), &key, 1, json!({})).is_err());
+        assert_eq!(fs::read(path).unwrap(), bytes);
     }
 
     #[test]

@@ -1,0 +1,65 @@
+name: Windows installer
+on:
+  workflow_call:
+  pull_request:
+    paths: ['desktop/**', 'crates/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/windows-installer.yml']
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: desktop
+      - name: Build same-commit CLI and NSIS installer
+        working-directory: desktop
+        run: npm run package:windows
+      - name: Install and verify the actual packaged worker
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifest = Get-Content desktop/src-tauri/binaries/package-manifest.json -Raw | ConvertFrom-Json
+          if ($manifest.commit -ne (git rev-parse HEAD)) { throw 'Wrong packaging commit' }
+          $bundle = Join-Path $manifest.release_directory 'bundle/nsis'
+          $installers = @(Get-ChildItem $bundle -Filter '*.exe' -File)
+          if ($installers.Count -ne 1) { throw 'Expected exactly one NSIS installer' }
+          $destination = Join-Path $env:RUNNER_TEMP 'uncopy-installer-smoke'
+          if (Test-Path $destination) { throw 'Expected new install directory' }
+          $installer = Start-Process -FilePath $installers[0].FullName -ArgumentList "/S /D=$destination" -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Installer exit: $($installer.ExitCode)" }
+          $worker = Join-Path $destination 'uncopy.exe'
+          $app = Join-Path $destination 'uncopy-desktop.exe'
+          if (!(Test-Path $app -PathType Leaf)) { throw 'Desktop executable missing' }
+          if (!(Test-Path $worker -PathType Leaf)) { throw 'Bundled sibling worker missing' }
+          if ((Get-FileHash $worker -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.worker_sha256) { throw 'Worker hash mismatch' }
+          if ((& $worker --version) -ne "uncopy $($manifest.version)" -or $LASTEXITCODE -ne 0) { throw 'Worker version mismatch' }
+          $env:UNCOPY_SCAN_TEST_CLI = $worker
+          cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib -- --ignored scan_worker::tests::real_cli_worker scan_controller::tests::real_cli_controller
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $artifact = Join-Path $env:RUNNER_TEMP 'uncopy-installer-artifact'
+          New-Item -ItemType Directory -Path $artifact | Out-Null
+          $assetName = 'uncopy-windows-x64-setup.exe'
+          if ($manifest.host -ne 'x86_64-pc-windows-msvc') { throw 'Unexpected installer architecture' }
+          $asset = Join-Path $artifact $assetName
+          Copy-Item $installers[0].FullName $asset
+          $installerHash = (Get-FileHash $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant() -ne $installerHash) { throw 'Installer copy hash mismatch' }
+          $manifest | Add-Member -NotePropertyName installer_name -NotePropertyValue $assetName
+          $manifest | Add-Member -NotePropertyName installer_sha256 -NotePropertyValue $installerHash
+          $manifest | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $artifact 'package-manifest.json')
+          Write-Host "Installer SHA-256: $installerHash"
+          $uninstaller = Join-Path $destination 'uninstall.exe'
+          if (!(Test-Path $uninstaller -PathType Leaf)) { throw 'Uninstaller missing' }
+          $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw "Uninstaller exit: $($uninstall.ExitCode)" }
+          if (Test-Path $worker) { throw 'Worker remains after uninstall' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uncopy-windows-installer-${{ github.sha }}
+          path: ${{ runner.temp }}/uncopy-installer-artifact/
+          if-no-files-found: error
