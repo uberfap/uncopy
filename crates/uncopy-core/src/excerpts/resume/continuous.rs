@@ -121,7 +121,7 @@ fn run_session(
 ) -> io::Result<()> {
     let expected = window.count();
     let _timer = context.stage.decoder_timer();
-    let mut child = window_command(path, window)
+    let mut child = window_command(path, window, context.options.effective_decoder_threads())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
