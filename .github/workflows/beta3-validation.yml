@@ -1,0 +1,59 @@
+name: Beta.3 full HD validation
+on:
+  push:
+    branches: [experiment/integrated-checkpoint-matrix]
+    paths: ['.github/workflows/beta3-validation.yml']
+permissions:
+  contents: read
+jobs:
+  matrix:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1c285d4eb1e21de416cf9bb2d31069401abbffb2
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable build --release --locked -p uncopy
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Exercise automatic selection and the 60-second boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "1c285d4eb1e21de416cf9bb2d31069401abbffb2"
+          mkdir clips
+          ffmpeg -nostdin -v error -f lavfi -i "testsrc2=size=1920x1080:rate=30:duration=90" -vf "hue=H=2*t+sin(7*t)" -c:v libx264 -threads 3 -preset veryfast -crf 20 -g 90 -bf 3 -sc_threshold 0 clips/source.mp4
+          ffmpeg -nostdin -v error -i clips/source.mp4 -an -c:v libx264 -threads 3 -preset veryfast -crf 25 -g 240 -bf 3 -sc_threshold 0 clips/reencoded.mp4
+          exe=target/release/uncopy
+          py=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; py=python; fi
+          "$py" tools/checkpoint_matrix.py --uncopy "$exe" --library clips --output-dir measurements > result.json
+          "$py" - <<'PY'
+          import json
+          s=json.load(open("result.json"))
+          assert s["valid"] and s["status"]=="complete" and len(s["rows"])==8
+          for row in s["rows"]:
+              assert row["matches"]>0 and not row["problems"]
+              if row["phase"]=="cold" and row["continuous"]:
+                  assert row["checkpoint"]["decodes"]==4
+          print(s["aggregates"])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-hd-${{ runner.os }}
+          path: measurements/matrix-*/summary.json
+          if-no-files-found: error
