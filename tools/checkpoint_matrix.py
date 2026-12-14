@@ -225,7 +225,8 @@ def main(argv=None):
                 raise ValueError("library must be a directory")
             if not args.quiet:
                 print("Selecting eligible inputs...", file=sys.stderr, flush=True)
-            files = select_inputs(library, args.count, args.min_duration, args.max_duration, seconds)
+            files = select_inputs(library, args.count, args.min_duration, args.max_duration,
+                                  seconds, not args.quiet)
         if not args.generated and (len(files) < 2 or len(set(files)) != len(files)
                                    or not all(p.is_file() for p in files)):
             raise ValueError("provide at least two distinct regular files")
