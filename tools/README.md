@@ -772,3 +772,57 @@ The generated CI smoke test passes `--library-example` and the executable
 path to `tools/spatial_cache_bench.py`. It requires cold/warm candidate
 and native output equality, both expected occurrences, no accepted
 unrelated target, and zero scheduled decodes on the warm run.
+
+
+## Resumable decoder checkpoint benchmark
+
+Compare ordinary decoding with isolated fresh checkpoint caches, then verify
+each warm scan against its cold reference. Use a release executable, FFmpeg and
+ffprobe on PATH. The tool does not control OS file caches or competing workloads.
+
+```powershell
+python tools/checkpoint_benchmark.py --uncopy target/release/uncopy.exe --output-dir bench --generated --seconds 5 --preset quick --progress
+```
+
+Presets: quick (ordinary and continuous B4, one repeat, four passes);
+standard (ordinary, segmented B4 and continuous B4, one repeat, six passes);
+exhaustive (ordinary and segmented/continuous B1/B4, two repeats, twenty
+passes). Override repeats explicitly if needed. Alternatively use
+`--profiles segmented:1 continuous:4`. Presets and explicit profiles are
+mutually exclusive with legacy `--batch` and `--continuous` flags.
+
+For a real-media quick test, replace `--generated --seconds 5` with
+`--library PATH --seconds 60`. Automatic selection uses a conservative
+H264 MP4 metadata prefilter, two files and a 65–180 second duration range
+by default. It cannot certify eligibility; the actual decoder and evidence
+gates remain authoritative. Use `--count`, `--min-duration`, and
+`--max-duration` to change selection, or pass explicit file paths after
+`--` instead.
+
+The summary is updated atomically after each pass. `status: running` and
+`valid: false` indicate an unfinished suite, not necessarily a failed
+pass. Inspect individual problems. The rough remaining time uses measured
+cold/warm pass costs, including hashing and validation, with phase medians
+for profiles not yet measured. It is not a guarantee and does not include
+setup or all report-writing overhead. A complete valid suite has exact
+matching evidence and fingerprint-payload parity within each trial.
+Keep input paths, logs and reports private. Do not compare concurrent runs
+as controlled performance measurements.
+
+
+Compare two completed benchmark suites (the summary files and their
+adjacent per-pass JSON reports must be retained):
+
+```powershell
+python tools/checkpoint_compare.py path/to/baseline/summary.json path/to/candidate/summary.json
+```
+
+The comparator requires identical input hashes and sizes, tool versions,
+platform, checkpoint settings, repeat count and complete profile matrices.
+It compares each pair of evidence reports, invariant counters and recorded
+fingerprint payload digests before showing timing comparisons. Generated
+controls use their known fixture names rather than their temporary directory
+paths. Exit 2 means incomparable or incomplete input; exit 1 means parity
+failed; exit 0 means the compared evidence and recorded payload digests agree.
+Timing comparisons include each build's own ordinary baseline and are
+observational, not controlled hardware performance claims.
