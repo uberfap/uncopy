@@ -808,3 +808,21 @@ setup or all report-writing overhead. A complete valid suite has exact
 matching evidence and fingerprint-payload parity within each trial.
 Keep input paths, logs and reports private. Do not compare concurrent runs
 as controlled performance measurements.
+
+
+Compare two completed benchmark suites (the summary files and their
+adjacent per-pass JSON reports must be retained):
+
+```powershell
+python tools/checkpoint_compare.py path/to/baseline/summary.json path/to/candidate/summary.json
+```
+
+The comparator requires identical input hashes and sizes, tool versions,
+platform, checkpoint settings, repeat count and complete profile matrices.
+It compares each pair of evidence reports, invariant counters and recorded
+fingerprint payload digests before showing timing comparisons. Generated
+controls use their known fixture names rather than their temporary directory
+paths. Exit 2 means incomparable or incomplete input; exit 1 means parity
+failed; exit 0 means the compared evidence and recorded payload digests agree.
+Timing comparisons include each build's own ordinary baseline and are
+observational, not controlled hardware performance claims.
