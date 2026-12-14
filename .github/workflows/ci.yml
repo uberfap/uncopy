@@ -137,6 +137,7 @@ jobs:
         run: |
           python3 tools/checkpoint_benchmark.py --uncopy target/release/uncopy --output-dir checkpoint-measurements --generated --seconds 5 --batch 1 4 --repeat 2 --continuous
           python3 tools/checkpoint_benchmark.py --uncopy target/release/uncopy --output-dir checkpoint-threaded-measurements --generated --seconds 5 --preset quick --decoder-threads 4 --progress
+          python3 tools/checkpoint_matrix.py --uncopy target/release/uncopy --output-dir checkpoint-matrix-measurements --generated
       - name: Upload generated checkpoint measurements
         if: runner.os == 'Linux' && always()
         uses: actions/upload-artifact@v4
@@ -145,6 +146,7 @@ jobs:
           path: |
             checkpoint-measurements/checkpoint-*/summary.json
             checkpoint-threaded-measurements/checkpoint-*/summary.json
+            checkpoint-matrix-measurements/matrix-*/summary.json
           if-no-files-found: ignore
       - name: Windows visual transformation coverage and alpha.9 parity
         if: runner.os == 'Windows'
