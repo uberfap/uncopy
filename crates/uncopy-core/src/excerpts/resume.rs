@@ -859,6 +859,59 @@ mod tests {
     }
 
     #[test]
+    fn pending_batch_publishes_only_after_full_source_verification() {
+        let root = tempfile::tempdir().unwrap();
+        let key = blake3::hash(b"strict source");
+        let plan = CheckpointPlan {
+            root: root.path().join("records"),
+            key,
+            windows: plan(cfr24(12), 5, 8).unwrap(),
+        };
+        let mut pending = PendingBatch::default();
+        for &window in &plan.windows[..2] {
+            pending.push(window, record(window));
+        }
+        let mut stats = FingerprintCacheStats::default();
+        assert!(
+            pending
+                .flush(&plan, &mut stats, &mut |_| Err(invalid("source changed")))
+                .is_err()
+        );
+        assert!(!plan.root.exists());
+        assert_eq!(stats.segment_writes, 0);
+        assert_eq!(stats.segment_verification_batches, 0);
+        let mut checks = 0;
+        pending
+            .flush(&plan, &mut stats, &mut |_| {
+                checks += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(checks, 1);
+        assert_eq!(stats.segment_writes, 2);
+        assert_eq!(stats.segment_verification_batches, 1);
+        assert!(pending.windows.is_empty());
+        assert_eq!(pending.bytes, 0);
+        for &window in &plan.windows[..2] {
+            let got = read_record(&checkpoint_path(&plan.root, window), key, window).unwrap();
+            assert_eq!(got.raw, record(window).raw);
+        }
+        assert!(stats.segment_bytes < stats.segment_unpacked_bytes);
+    }
+
+    #[test]
+    fn pending_batch_cap_limits_large_windows() {
+        let windows = plan(cfr24(360), 120, 8).unwrap();
+        let mut pending = PendingBatch::default();
+        assert!(!pending.would_exceed(windows[0]));
+        pending.push(windows[0], record(windows[0]));
+        assert!(pending.would_exceed(windows[1]));
+        let previous = pending.windows[0].1.tail(8);
+        assert_eq!(previous.times.len(), 8);
+        assert_eq!(previous.raw.len(), 8 * GRID_BYTES);
+    }
+
+    #[test]
     fn overlap_and_assembly_preserve_exact_global_grids() {
         let windows = plan(cfr24(13), 5, 8).unwrap();
         let mut times = Vec::new();

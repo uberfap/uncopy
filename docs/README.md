@@ -329,7 +329,8 @@ are one input thread and file-backed output. Each non-default thread count
 and the experimental transport have separate cache keys. To roll back, omit
 the flags. No existing fingerprints need conversion. Rust users with
 exhaustive `DecodeOptions` literals should add `decoder_threads: 1`,
-`stream_grids: false`, `decode_jobs: None` and `checkpoint_seconds: None` or use `..DecodeOptions::default()`.
+`stream_grids: false`, `decode_jobs: None` and `checkpoint_seconds: None`,
+`checkpoint_batch_windows: None` or use `..DecodeOptions::default()`.
 
 Streaming reads 64×64 RGB grids while another reader collects timestamps.
 With no possible stable border after at most eight frames, it keeps only

@@ -2898,7 +2898,7 @@ fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
         ]);
     }
     let inputs = [root.join("a-source.mp4"), root.join("b-padded.mp4")];
-    let scan = |checkpoint_seconds, dir: &str| {
+    let scan = |checkpoint_seconds, checkpoint_batch_windows, dir: &str| {
         scan_excerpts_with_decoder(
             &inputs,
             ExcerptOptions {
@@ -2910,14 +2910,15 @@ fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
             Default::default(),
             DecodeOptions {
                 checkpoint_seconds,
+                checkpoint_batch_windows,
                 ..Default::default()
             },
         )
     };
-    let reference = scan(None, "reference");
+    let reference = scan(None, None, "reference");
     assert!(reference.issues.is_empty(), "{:?}", reference.issues);
     assert!(!reference.matches.is_empty());
-    let resumed = scan(Some(5), "resumable");
+    let resumed = scan(Some(5), None, "resumable");
     assert!(resumed.issues.is_empty(), "{:?}", resumed.issues);
     assert_eq!(resumed.metrics.decoder_processes, 6);
     let stats = resumed.cache.as_ref().unwrap();
@@ -2952,13 +2953,24 @@ fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
         data
     };
     assert_eq!(payloads("reference"), payloads("resumable"));
+    let batched = scan(Some(5), Some(3), "batched");
+    assert!(batched.issues.is_empty(), "{:?}", batched.issues);
+    assert_eq!(payloads("reference"), payloads("batched"));
+    assert_eq!(
+        format!("{:?}", reference.matches),
+        format!("{:?}", batched.matches)
+    );
+    let batch_stats = batched.cache.as_ref().unwrap();
+    assert_eq!(stats.segment_verification_batches, 6);
+    assert_eq!(batch_stats.segment_verification_batches, 2);
+    assert_eq!(stats.source_hashes - batch_stats.source_hashes, 4);
     assert_eq!(
         std::fs::read_dir(root.join("resumable/raw-checkpoints-v2"))
             .unwrap()
             .count(),
         0
     );
-    let warm = scan(Some(5), "resumable");
+    let warm = scan(Some(5), Some(3), "resumable");
     assert!(warm.issues.is_empty());
     assert_eq!(warm.metrics.decoder_processes, 0);
     assert_eq!(warm.cache.as_ref().unwrap().hits, 2);

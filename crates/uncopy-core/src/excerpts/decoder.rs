@@ -570,6 +570,27 @@ mod tests {
             ..Default::default()
         };
         assert!(options.validate_checkpoint(true, true, false).is_ok());
+        let batched = DecodeOptions {
+            checkpoint_batch_windows: Some(4),
+            ..options
+        };
+        assert!(batched.validate_checkpoint(true, true, false).is_ok());
+        assert!(
+            DecodeOptions {
+                checkpoint_seconds: None,
+                ..batched
+            }
+            .validate_checkpoint(true, true, false)
+            .is_err()
+        );
+        assert!(
+            DecodeOptions {
+                checkpoint_batch_windows: Some(9),
+                ..options
+            }
+            .validate_checkpoint(true, true, false)
+            .is_err()
+        );
         assert!(options.validate_checkpoint(false, true, false).is_err());
         assert!(options.validate_checkpoint(true, false, false).is_err());
         assert!(options.validate_checkpoint(true, true, true).is_err());
@@ -598,6 +619,7 @@ mod tests {
             options.signature(&mut hash);
             hash.finalize()
         };
+        assert_eq!(key(options), key(batched));
         assert_ne!(key(options), key(DecodeOptions::default()));
         assert_ne!(
             key(options),

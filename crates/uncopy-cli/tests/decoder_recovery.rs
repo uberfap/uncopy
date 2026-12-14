@@ -226,7 +226,7 @@ done
     );
     let ready = root.join("ready");
     let release = root.join("release");
-    let command = |cache: &Path, mode: &str, label: &str| {
+    let command = |cache: &Path, mode: &str, label: &str, batch: Option<u8>| {
         let destination = root.join(format!("{label}.json"));
         let mut command = Command::new(env!("CARGO_BIN_EXE_uncopy"));
         command
@@ -250,11 +250,21 @@ done
             .arg("--json-report")
             .arg(&destination)
             .arg(&source);
+        if let Some(batch) = batch {
+            command
+                .arg("--checkpoint-batch-windows")
+                .arg(batch.to_string());
+        }
         (command, destination)
     };
     let records = |cache: &Path| -> Vec<PathBuf> {
         let mut paths = Vec::new();
-        for entry in fs::read_dir(cache.join("raw-checkpoints-v2")).unwrap() {
+        let directory = match fs::read_dir(cache.join("raw-checkpoints-v2")) {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return paths,
+            Err(error) => panic!("{error}"),
+        };
+        for entry in directory {
             for file in fs::read_dir(entry.unwrap().path()).unwrap() {
                 let path = file.unwrap().path();
                 if path.extension().is_some_and(|ext| ext == "ucrg") {
@@ -265,10 +275,10 @@ done
         paths.sort();
         paths
     };
-    let interrupted = |cache: &Path, label: &str| {
+    let interrupted = |cache: &Path, label: &str, batch: Option<u8>, expected: usize| {
         let _ = fs::remove_file(&ready);
         let _ = fs::remove_file(&release);
-        let (mut command, destination) = command(cache, "stop", label);
+        let (mut command, destination) = command(cache, "stop", label, batch);
         let mut child = command
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -288,7 +298,7 @@ done
         child.wait().unwrap();
         assert!(reached, "scanner never reached its third window");
         assert!(!destination.exists());
-        assert_eq!(records(cache).len(), 2);
+        assert_eq!(records(cache).len(), expected);
         assert!(!fs::read_dir(cache).unwrap().any(|entry| {
             entry
                 .unwrap()
@@ -297,8 +307,8 @@ done
                 .is_some_and(|ext| ext == "ucfp")
         }));
     };
-    let run = |cache: &Path, mode: &str, label: &str, success: bool| {
-        let (mut command, destination) = command(cache, mode, label);
+    let run = |cache: &Path, mode: &str, label: &str, success: bool, batch: Option<u8>| {
+        let (mut command, destination) = command(cache, mode, label, batch);
         let output = command.output().unwrap();
         assert_eq!(
             output.status.success(),
@@ -311,8 +321,8 @@ done
     };
 
     let cache = root.join("cache");
-    interrupted(&cache, "aborted");
-    let resumed = run(&cache, "good", "resumed", true);
+    interrupted(&cache, "aborted", None, 2);
+    let resumed = run(&cache, "good", "resumed", true, None);
     assert_eq!(resumed["checkpoint"]["hits"], 2);
     assert_eq!(resumed["checkpoint"]["decodes"], 1);
     assert!(
@@ -323,20 +333,20 @@ done
     assert_eq!(resumed["metrics"]["fingerprint_samples"], 96);
     assert_eq!(resumed["videos"].as_array().unwrap().len(), 1);
     assert!(records(&cache).is_empty());
-    let warm = run(&cache, "good", "warm", true);
+    let warm = run(&cache, "good", "warm", true, Some(4));
     assert_eq!(warm["metrics"]["decoder_processes"], 0);
     assert_eq!(warm["videos"], resumed["videos"]);
 
     let damaged = root.join("damaged");
-    interrupted(&damaged, "aborted-damaged");
+    interrupted(&damaged, "aborted-damaged", None, 2);
     fs::write(&records(&damaged)[0], b"truncated").unwrap();
-    let repaired = run(&damaged, "good", "repaired", true);
+    let repaired = run(&damaged, "good", "repaired", true, None);
     assert_eq!(repaired["checkpoint"]["hits"], 1);
     assert_eq!(repaired["checkpoint"]["decodes"], 2);
     assert_eq!(repaired["videos"], resumed["videos"]);
 
     let mismatch = root.join("mismatch");
-    let failed = run(&mismatch, "mismatch", "overlap-failed", false);
+    let failed = run(&mismatch, "mismatch", "overlap-failed", false, None);
     assert_eq!(failed["videos"], serde_json::json!([]));
     assert_eq!(failed["checkpoint"]["writes"], 1);
     assert!(
@@ -346,6 +356,28 @@ done
             .contains("overlap")
     );
     assert_eq!(records(&mismatch).len(), 1);
+
+    // A verified group of two survives termination. A group of three is
+    // still pending when the third decoder starts, so none may be reused.
+    let pair = root.join("pair-batch");
+    interrupted(&pair, "aborted-pair", Some(2), 2);
+    let restored = run(&pair, "good", "restored-pair", true, Some(2));
+    assert_eq!(restored["checkpoint"]["hits"], 2);
+    assert_eq!(restored["checkpoint"]["verification_batches"], 1);
+
+    let triple = root.join("triple-batch");
+    interrupted(&triple, "aborted-triple", Some(3), 0);
+    let restored = run(&triple, "good", "restored-triple", true, Some(3));
+    assert_eq!(restored["checkpoint"]["hits"], 0);
+    assert_eq!(restored["checkpoint"]["decodes"], 3);
+    assert_eq!(restored["checkpoint"]["writes"], 3);
+    assert_eq!(restored["checkpoint"]["verification_batches"], 1);
+    assert_eq!(restored["videos"], resumed["videos"]);
+
+    let mismatch_batch = root.join("mismatch-batch");
+    let failed = run(&mismatch_batch, "mismatch", "batched-overlap", false, Some(3));
+    assert_eq!(failed["checkpoint"]["writes"], 0);
+    assert!(records(&mismatch_batch).is_empty());
     assert_eq!(fs::read(source).unwrap(), b"immutable source bytes");
 }
 
