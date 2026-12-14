@@ -29,6 +29,9 @@
   let decoder = $state<Decoder>("software");
   let workers = $state<number | undefined>(4);
   let recoverPartial = $state(false);
+  let decoderThreads = $state(1);
+  let streamGrids = $state(false);
+  let requestedThreads = $derived((workers ?? 0) * decoderThreads);
   let page = $state(0);
   const pageSize = 30;
   let active = $derived(status?.active);
@@ -91,7 +94,7 @@
     try {
       const id=await invoke<string|null>("start_scan",{kind,options:{
         sampling,decoder,workers,recover_partial:recoverPartial
-      }});
+      },tuning:{decoder_threads:decoderThreads,stream_grids:streamGrids}});
       if (!stopped && id) {selection=id;detail=undefined;request++;page=0;}
     } catch(e) {if (!stopped) error=String(e);}
     finally {busy=false;void refresh(true);}
@@ -155,7 +158,28 @@
         <label>Workers<input type="number" min="1" max="32" step="1" bind:value={workers} disabled={busy || !!active || disabled}/></label>
       </div>
       <label class="check"><input type="checkbox" bind:checked={recoverPartial} disabled={busy || !!active || disabled}/>Retain safely paired partial decodes (incomplete evidence)</label>
-      <small>Hardware decoding is experimental; software is the reference profile. Choose a directory to scan it recursively, or select individual files.</small>
+      <details class="tuning">
+        <summary>Decoder settings <small>{decoderThreads} {decoderThreads===1?"thread":"threads"} per worker{streamGrids?" · Streaming":""}</small></summary>
+        <div class="tuning-controls">
+          <label>Threads per worker
+            <select bind:value={decoderThreads} disabled={busy || !!active || disabled}>
+              {#each [1,2,3,4,5,6,7,8] as count}
+                <option value={count}>{count===1?"1 (default)":count}</option>
+              {/each}
+            </select>
+          </label>
+          {#if Number.isInteger(workers) && (workers ?? 0)>0 && (workers ?? 0)<=32}
+            <small>{workers} workers × {decoderThreads} = {requestedThreads} requested decoder threads.
+              {#if navigator.hardwareConcurrency && requestedThreads>navigator.hardwareConcurrency}
+                This exceeds the {navigator.hardwareConcurrency} logical processors reported by the app. Fewer threads may be faster.
+              {/if}
+            </small>
+          {/if}
+          <label class="check"><input type="checkbox" bind:checked={streamGrids} disabled={busy || !!active || disabled}/>Stream fingerprints to reduce temporary file use</label>
+          <small>Extra threads and streaming are experimental. Each combination uses a separate cache. Videos with borders may still need temporary files.</small>
+        </div>
+      </details>
+      <small>Software is the reference decoder. Hardware decoding is experimental. Choose a folder to scan it recursively, or select individual files.</small>
       <div class="actions">
         <button class="primary" disabled={!canStart} onclick={()=>start("folder")}><FolderOpen size={17}/>Choose folder and scan</button>
         <button disabled={!canStart} onclick={()=>start("files")}><Film size={17}/>Choose files and scan</button>
@@ -239,6 +263,11 @@
   .options label,.stats div {display:flex;flex-direction:column;align-items:stretch;gap:6px;}
   .check {display:flex;align-items:center;gap:8px;}
   .check input {width:auto;}
+  .tuning {border-block:1px solid var(--line);padding:12px 0;}
+  .tuning summary small {margin-inline-start:8px;color:var(--muted);}
+  .tuning-controls {display:grid;gap:12px;padding-top:14px;}
+  .tuning-controls select {min-height:36px;margin-inline-start:8px;}
+  .tuning-controls small {line-height:1.45;color:var(--muted);}
   .options select,.options input {min-width:0;max-width:100%;}
   progress {width:100%;height:12px;accent-color:var(--blue);}
   .job {border-bottom:1px solid var(--line);padding-bottom:8px;}

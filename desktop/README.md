@@ -51,6 +51,21 @@ single-alignment verdicts.
 Run npm run build to check the frontend and npm run tauri build -- --no-bundle
 to compile the native executable.
 
+### Experimental decoder settings in beta.3
+
+In **Scan library → Decoder settings**, the input decoder thread count applies
+to each worker. Four workers at four threads request up to sixteen input
+threads, in addition to filtering and output. Start small and keep the
+worker count fixed when comparing thread counts. The displayed processor
+count comes from the WebView and may differ from available CPU capacity.
+
+Streaming can reduce temporary storage on full-frame videos. It keeps the
+same timestamp and border checks. Both settings start at the reference
+values (one thread, streaming off) and use separate caches when changed.
+They apply only to the current launch and appear in the resulting visual
+report. The job history format stays compatible with beta.2. The worker
+does not resume jobs interrupted before a report was written.
+
 ### Review playback
 
 Click Play or press Space outside an input or button to play both sources

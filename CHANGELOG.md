@@ -16,6 +16,8 @@ and [the technical reference](docs/README.md) for algorithm history.
   identity; the one-thread reference remains unchanged.
 - Add experimental `--stream-grids` with a separate cache identity and
   report logical temporary grid bytes. Existing scans keep the file transport.
+- Offer per-worker threads and streaming under desktop decoder settings.
+  Keep both experimental, with the original defaults and job history format.
 - Rust callers with exhaustive `DecodeOptions` literals must add
   `decoder_threads: 1` and `stream_grids: false` or use
   `..DecodeOptions::default()`. `ScanMetrics` gains `grid_spool_bytes`.

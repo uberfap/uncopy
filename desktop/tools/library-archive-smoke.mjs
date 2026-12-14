@@ -108,9 +108,10 @@ async function invoke(command,args) {
     case "start_scan": {
       assert.equal(workerAvailable,true);
       assert.equal(activeScan,null);
-      assert.deepEqual(Object.keys(args).sort(),["kind","options"]);
+      assert.deepEqual(Object.keys(args).sort(),["kind","options","tuning"]);
       assert.equal(args.kind,"folder");
       assert.deepEqual(args.options,{sampling:"adaptive",decoder:"software",workers:4,recover_partial:false});
+      assert.deepEqual(args.tuning,pickerCanceled ? {decoder_threads:1,stream_grids:false} : {decoder_threads:2,stream_grids:true});
       if(pickerCanceled) {pickerCanceled=false;return {value:null};}
       activeScan={id:"job-00000000000"+(jobs.length+1),schema:1,engine_version:"0.6.0-beta.2",
         created_unix_seconds:1700000000+jobs.length,updated_unix_seconds:1700000000+jobs.length,
@@ -318,6 +319,11 @@ try {
   // First picker is canceled: no durable job is created.
   await page.waitForFunction(()=>!document.querySelector("button.primary")?.disabled);
   assert.equal(jobs.length,0);
+  await configuration.locator("summary").click();
+  await configuration.getByRole("combobox",{name:"Threads per worker"}).selectOption({label:"2"});
+  await configuration.getByRole("checkbox",{name:/Stream fingerprints/}).check();
+  await configuration.getByText(/8 requested decoder threads/).waitFor();
+  await configuration.locator("summary").click();
   await startScan.click();
   await page.getByRole("region",{name:"Active scan",exact:true}).waitFor();
   await page.getByText("50.0% of current stage · not whole-scan completion",{exact:true}).waitFor();
