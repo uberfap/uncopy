@@ -288,7 +288,7 @@ fn publish_record(
         let mut output = BufWriter::with_capacity(256 * 1024, temporary.as_file_mut());
         output.write_all(&header)?;
         digest.update(&header);
-        for time in record.times.iter() {
+        for time in &*record.times {
             let bytes = time.to_le_bytes();
             output.write_all(&bytes)?;
             digest.update(&bytes);
@@ -1037,16 +1037,43 @@ mod tests {
     #[test]
     fn pending_batch_cap_uses_prepared_bytes_not_raw_size() {
         let windows = plan(cfr24(360), 120, 8).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let plan = CheckpointPlan {
+            root: root.path().join("records"),
+            key: blake3::hash(b"large compressible source"),
+            windows,
+        };
         let mut pending = PendingBatch::default();
-        assert!(windows[0].bytes() + windows[1].bytes() > MAX_PENDING_BYTES);
-        for &window in &windows {
-            let prepared = PreparedRecord::new(window, record(window)).unwrap();
-            assert!(prepared.packed);
-            assert!(!pending.would_exceed(&prepared));
-            pending.push(window, prepared).unwrap();
+        let mut stats = FingerprintCacheStats::default();
+        let mut checks = 0;
+        assert!(plan.windows[0].bytes() + plan.windows[1].bytes() > MAX_PENDING_BYTES);
+        for &window in &plan.windows {
+            pending
+                .enqueue(window, record(window), 4, &plan, &mut stats, &mut |_| {
+                    checks += 1;
+                    Ok(())
+                })
+                .unwrap();
         }
         assert_eq!(pending.windows.len(), 3);
+        assert!(pending.windows.iter().all(|(_, record)| record.packed));
         assert!(pending.bytes <= MAX_PENDING_BYTES);
+        assert_eq!(checks, 0);
+        assert!(!plan.root.exists());
+        pending
+            .flush(&plan, &mut stats, &mut |_| {
+                checks += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(checks, 1);
+        assert_eq!(stats.segment_verification_batches, 1);
+        assert_eq!(stats.segment_writes, 3);
+        for &window in &plan.windows {
+            let restored = read_record(&checkpoint_path(&plan.root, window), plan.key, window)
+                .unwrap();
+            assert_eq!(restored.raw, record(window).raw);
+        }
     }
 
     #[test]
