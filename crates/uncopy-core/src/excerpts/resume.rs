@@ -15,8 +15,8 @@ pub(super) const MIN_WINDOW: u32 = 5;
 pub(super) const MAX_WINDOW: u32 = 120;
 const MAX_DURATION: u32 = 6 * 60 * 60;
 pub(super) const MAX_BATCH_WINDOWS: u8 = 8;
-// Bound raw pending records, not just compressed output. At 120-second
-// windows a single record fits and the cap forces per-window verification.
+// Bound retained prepared record payloads, including timestamps and framing.
+// A current raw window and its compression scratch are outside this budget.
 const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
 
 /// A bounded exact CFR timeline derived from integer stream metadata.
@@ -245,17 +245,40 @@ fn read_record(path: &Path, key: blake3::Hash, window: Window) -> io::Result<Rec
     Ok(record)
 }
 
+/// A validated, unpublished record. Boxed slices retain only their exact
+/// contents instead of the growing Vec capacity of the raw decoder.
+struct PreparedRecord {
+    times: Box<[f64]>,
+    data: Box<[u8]>,
+    packed: bool,
+}
+
+impl PreparedRecord {
+    fn new(window: Window, record: Record) -> io::Result<Self> {
+        record.validate(window)?;
+        let packed = packing::pack(&record.raw);
+        let is_packed = packed.is_some();
+        let data = packed.unwrap_or(record.raw).into_boxed_slice();
+        Ok(Self {
+            times: record.times.into_boxed_slice(),
+            data,
+            packed: is_packed,
+        })
+    }
+
+    fn bytes(&self) -> usize {
+        HEADER_BYTES + self.times.len() * 8 + self.data.len() + CHECKSUM_BYTES
+    }
+}
+
 fn publish_record(
     root: &Path,
     key: blake3::Hash,
     window: Window,
-    record: &Record,
+    record: &PreparedRecord,
 ) -> io::Result<u64> {
-    record.validate(window)?;
-    let packed = packing::pack(&record.raw);
-    let data = packed.as_deref().unwrap_or(&record.raw);
     let mut header = window.header(key);
-    if packed.is_some() {
+    if record.packed {
         header[..8].copy_from_slice(PACKED_MAGIC);
     }
     fs::create_dir_all(root)?;
@@ -265,13 +288,13 @@ fn publish_record(
         let mut output = BufWriter::with_capacity(256 * 1024, temporary.as_file_mut());
         output.write_all(&header)?;
         digest.update(&header);
-        for time in &record.times {
+        for time in record.times.iter() {
             let bytes = time.to_le_bytes();
             output.write_all(&bytes)?;
             digest.update(&bytes);
         }
-        output.write_all(data)?;
-        digest.update(data);
+        output.write_all(&record.data)?;
+        digest.update(&record.data);
         output.write_all(digest.finalize().as_bytes())?;
         output.flush()?;
     }
@@ -605,23 +628,46 @@ impl CheckpointPlan {
     }
 }
 
-/// Pending windows are kept only in memory until a full-source hash
-/// succeeds. A killed process cannot leave an unverified reusable record.
+/// Pending windows are prepared losslessly in memory before verification.
+/// No reusable record can be published until a full-source hash succeeds.
 #[derive(Default)]
 struct PendingBatch {
-    windows: Vec<(Window, Record)>,
+    windows: Vec<(Window, PreparedRecord)>,
     bytes: usize,
 }
 
 impl PendingBatch {
-    fn would_exceed(&self, window: Window) -> bool {
-        self.bytes + window.bytes() > MAX_PENDING_BYTES
+    fn would_exceed(&self, record: &PreparedRecord) -> bool {
+        self.bytes + record.bytes() > MAX_PENDING_BYTES
     }
 
-    fn push(&mut self, window: Window, record: Record) {
-        debug_assert!(!self.would_exceed(window));
-        self.bytes += window.bytes();
+    fn push(&mut self, window: Window, record: PreparedRecord) -> io::Result<()> {
+        if self.would_exceed(&record) {
+            return Err(invalid("prepared checkpoint batch exceeds memory bound"));
+        }
+        self.bytes += record.bytes();
         self.windows.push((window, record));
+        Ok(())
+    }
+
+    fn enqueue(
+        &mut self,
+        window: Window,
+        record: Record,
+        batch_limit: usize,
+        plan: &CheckpointPlan,
+        stats: &mut FingerprintCacheStats,
+        check_source: &mut impl FnMut(&mut FingerprintCacheStats) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let prepared = PreparedRecord::new(window, record)?;
+        if self.would_exceed(&prepared) {
+            self.flush(plan, stats, check_source)?;
+        }
+        self.push(window, prepared)?;
+        if self.windows.len() >= batch_limit {
+            self.flush(plan, stats, check_source)?;
+        }
+        Ok(())
     }
 
     fn flush(
@@ -684,9 +730,6 @@ pub(super) fn decode(
                         error,
                     });
                 }
-                if pending.would_exceed(window) {
-                    pending.flush(plan, stats, &mut check_source)?;
-                }
                 stats.segment_decodes += 1;
                 context.stage.video_attempt(path, duration);
                 let record = decode_window(path, window, context)?;
@@ -719,10 +762,7 @@ pub(super) fn decode(
         // retain an extra full record while accumulating pending windows.
         previous = Some(current.tail(window.hz));
         if fresh {
-            pending.push(window, current);
-            if pending.windows.len() >= batch_limit {
-                pending.flush(plan, stats, &mut check_source)?;
-            }
+            pending.enqueue(window, current, batch_limit, plan, stats, &mut check_source)?;
         }
     }
     let expected = windows[0].timeline.samples(windows[0].hz) as usize;
@@ -892,7 +932,8 @@ mod tests {
         let key = blake3::hash(b"source profile cadence");
         let window = plan(cfr24(12), 5, 8).unwrap()[0];
         let expected = record(window);
-        let size = publish_record(root.path(), key, window, &expected).unwrap();
+        let prepared = PreparedRecord::new(window, record(window)).unwrap();
+        let size = publish_record(root.path(), key, window, &prepared).unwrap();
         let path = checkpoint_path(root.path(), window);
         assert!(size < window.bytes() as u64);
         assert_eq!(fs::metadata(&path).unwrap().len(), size);
@@ -933,7 +974,15 @@ mod tests {
             state ^= state << 5;
             *value = state as u8;
         }
-        let size = publish_record(root.path(), key, window, &expected).unwrap();
+        let prepared = PreparedRecord::new(
+            window,
+            Record {
+                times: expected.times.clone(),
+                raw: expected.raw.clone(),
+            },
+        )
+        .unwrap();
+        let size = publish_record(root.path(), key, window, &prepared).unwrap();
         assert_eq!(size, window.bytes() as u64);
         assert_eq!(&fs::read(&path).unwrap()[..8], MAGIC);
         let got = read_record(&path, key, window).unwrap();
@@ -952,7 +1001,9 @@ mod tests {
         };
         let mut pending = PendingBatch::default();
         for &window in &plan.windows[..2] {
-            pending.push(window, record(window));
+            pending
+                .push(window, PreparedRecord::new(window, record(window)).unwrap())
+                .unwrap();
         }
         let mut stats = FingerprintCacheStats::default();
         assert!(
@@ -983,15 +1034,44 @@ mod tests {
     }
 
     #[test]
-    fn pending_batch_cap_limits_large_windows() {
+    fn pending_batch_cap_uses_prepared_bytes_not_raw_size() {
         let windows = plan(cfr24(360), 120, 8).unwrap();
         let mut pending = PendingBatch::default();
-        assert!(!pending.would_exceed(windows[0]));
-        pending.push(windows[0], record(windows[0]));
-        assert!(pending.would_exceed(windows[1]));
-        let previous = pending.windows[0].1.tail(8);
-        assert_eq!(previous.times.len(), 8);
-        assert_eq!(previous.raw.len(), 8 * GRID_BYTES);
+        assert!(windows[0].bytes() + windows[1].bytes() > MAX_PENDING_BYTES);
+        for &window in &windows {
+            let prepared = PreparedRecord::new(window, record(window)).unwrap();
+            assert!(prepared.packed);
+            assert!(!pending.would_exceed(&prepared));
+            pending.push(window, prepared).unwrap();
+        }
+        assert_eq!(pending.windows.len(), 3);
+        assert!(pending.bytes <= MAX_PENDING_BYTES);
+    }
+
+    #[test]
+    fn incompressible_prepared_records_still_obey_pending_bound() {
+        let windows = plan(cfr24(360), 120, 8).unwrap();
+        let prepare = |window: Window| {
+            let mut raw = record(window);
+            let mut state = 0x1234_5678_u32;
+            for value in &mut raw.raw {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                *value = state as u8;
+            }
+            PreparedRecord::new(window, raw).unwrap()
+        };
+        let mut pending = PendingBatch::default();
+        let first = prepare(windows[0]);
+        assert!(!first.packed);
+        assert_eq!(first.bytes(), windows[0].bytes());
+        pending.push(windows[0], first).unwrap();
+        let second = prepare(windows[1]);
+        assert!(!second.packed);
+        assert!(pending.would_exceed(&second));
+        assert!(pending.push(windows[1], second).is_err());
+        assert_eq!(pending.windows.len(), 1);
     }
 
     #[test]
