@@ -207,3 +207,19 @@ until registry confirmation. #49 and #55 retain physical follow-up;
 ## Beta.2 publication complete
 
 The [v0.6.0-beta.2 prerelease](https://github.com/uberfap/uncopy/releases/tag/v0.6.0-beta.2) was published at `a9eb44ffea56d425a51139267f33a40a81c8052c`. All ten [production release jobs](https://github.com/uberfap/uncopy/actions/runs/49192871897) passed, including installed Windows worker verification and installer provenance. The public release contains `uncopy-windows-x64-setup.exe` and its SHA-256 manifest. Trusted Publishing passed for [core](https://github.com/uberfap/uncopy/actions/runs/49194493904) and [CLI](https://github.com/uberfap/uncopy/actions/runs/49194512653), in dependency order. [Fresh registry installation](https://github.com/uberfap/uncopy/actions/runs/49194661392) passed on Linux and Windows. Public version pins now use beta.2. The user confirmed the installed taskbar icon was corrected by refreshing the Windows icon cache; no binary hotfix is required. PR #56 adds installed-icon regression coverage separately. Remaining physical validation is tracked in #49/#55; beta.3 performance and reliability in #51.
+
+## Beta.3 publication complete
+
+The [v0.6.0-beta.3 prerelease](https://github.com/uberfap/uncopy/releases/tag/v0.6.0-beta.3) points to `5327af788c5cc48c29a04d7e1d6db578c6507afa`.
+All ten [release jobs](https://github.com/uberfap/uncopy/actions/runs/49382577337) passed.
+The public installer and manifest digests matched the verified Windows artifact.
+Trusted Publishing completed for [uncopy-core](https://github.com/uberfap/uncopy/actions/runs/49385619861)
+and then [uncopy](https://github.com/uberfap/uncopy/actions/runs/49385735944).
+[Fresh installations](https://github.com/uberfap/uncopy/actions/runs/49385918993)
+on Windows and Linux passed the version, help and duplicate-file checks.
+
+PRs #102 and #103 integrated the decoder changes. PR #104 repaired the
+documentation capture and stabilized the watchdog fixture. The
+[1080p control results](https://github.com/uberfap/uncopy/issues/51#issuecomment-7711958441)
+cover generated media. The owner's separate focused library matrix remains
+pending. Keep the software defaults unchanged. macOS remains unverified.
