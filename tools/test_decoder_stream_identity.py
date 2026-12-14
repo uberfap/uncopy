@@ -51,7 +51,7 @@ class StreamIdentityTests(unittest.TestCase):
         self.assertNotEqual(signatures(a)[1], signatures(b)[1])
 
     def test_missing_and_unknown_fields_refuse(self):
-        for field in ("extradata_hash", "time_base", "start_pts", "width"):
+        for field in ("extradata_hash", "time_base", "start_pts", "width", "sample_aspect_ratio"):
             a = fixture()
             del a["streams"][0][field]
             self.assertIsNone(signatures(a)[1])

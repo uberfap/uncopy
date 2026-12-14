@@ -137,7 +137,7 @@ def probe(path):
 
 
 def fixtures(root, size):
-    source = scenes(root / "source.mp4", 314, 12, 48, size)
+    source = scenes(root / "source.mp4", 314, 12, 48, size, square_pixels=True)
     audio = encode(root / "audio.mp4", "-i", source, "-f", "lavfi", "-i",
                    "sine=frequency=375:duration=12", "-map", "0:v:0", "-map", "1:a:0",
                    "-c:v", "copy", "-c:a", "aac")
