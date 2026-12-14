@@ -12,6 +12,8 @@ and [the technical reference](docs/README.md) for algorithm history.
   and fingerprint-construction worker times alongside stage wall time.
 - Add an experimental bounded input-decoder thread count with isolated cache
   identity; the one-thread reference remains unchanged.
+- Introduce opt-in CUDA thumbnail selection before GPU scaling and transfer;
+  hardware support and evidence parity remain experimental.
 
 ## 0.6.0-beta.2 — 2026-12-14
 

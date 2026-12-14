@@ -466,11 +466,20 @@ have separate cache keys; use a consistent local device/driver setup
 and a separate experimental cache when comparing results. Hardware
 execution is not validated on CI GPU hardware.
 
+The CLI-only experimental `--hwaccel cuda-thumbnail-selected` moves the
+same timestamp selection before GPU scaling and download, rather than
+scaling every decoded frame. It keeps its own cache namespace. CUDA must
+still decode inter-frame dependencies; the experiment only targets downstream
+filter and transfer work. Hardware frame negotiation, orientation, evidence
+parity and throughput require testing on the target FFmpeg/CUDA build.
+Unsupported graphs are errors, not an automatic fallback. The prior
+`cuda-thumbnail` profile and all reference defaults are unchanged.
+
 For beta.3, compare an exact candidate executable against a retained published
 executable on a small, explicitly selected media subset:
 
 ```sh
-python tools/decoder_benchmark.py --uncopy ./candidate/uncopy --reference ./beta2/uncopy --output-dir ./bench --profiles software software-threads2 software-threads4 cuda cuda-thumbnail --jobs 2 4 --warm -- ./a.mp4 ./b.mp4
+python tools/decoder_benchmark.py --uncopy ./candidate/uncopy --reference ./beta2/uncopy --output-dir ./bench --profiles software software-threads2 software-threads4 cuda cuda-thumbnail cuda-thumbnail-selected --jobs 2 4 --warm -- ./a.mp4 ./b.mp4
 ```
 
 Each build/profile/worker combination owns a separate fresh fingerprint cache.
@@ -478,7 +487,8 @@ Warm passes require zero decodes. The summary records executable and input
 hashes, FFmpeg version, stage wall times, cumulative overlapping decoder and
 fingerprint worker times when available, and exact evidence differences.
 Only matching evidence receives reference speed ratios. Threaded candidates
-are compared against the reference binary's one-thread base decoder.
+are compared against the reference binary's one-thread base decoder;
+selected CUDA thumbnails use the old CUDA thumbnail profile as reference.
 OS file-cache warmth,
 GPU identity and driver utilization are not controlled by this harness; record
 those separately. Reports, logs and input hashes are local/private artifacts.

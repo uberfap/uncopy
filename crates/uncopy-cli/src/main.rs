@@ -229,6 +229,8 @@ enum HardwareArg {
     CudaFallback,
     /// Experimental CUDA scaling and small-frame transfer.
     CudaThumbnail,
+    /// Experimental selection before GPU resizing and download.
+    CudaThumbnailSelected,
     Vaapi,
 }
 
@@ -242,6 +244,7 @@ impl From<HardwareArg> for HardwareAcceleration {
             HardwareArg::Cuda => Self::Cuda,
             HardwareArg::CudaFallback => Self::CudaFallback,
             HardwareArg::CudaThumbnail => Self::CudaThumbnail,
+            HardwareArg::CudaThumbnailSelected => Self::CudaThumbnailSelected,
             HardwareArg::Vaapi => Self::Vaapi,
         }
     }

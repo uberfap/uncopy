@@ -15,6 +15,8 @@ pub enum HardwareAcceleration {
     CudaFallback,
     /// Keep decoded surfaces on CUDA and download only 64x64 YUV grids.
     CudaThumbnail,
+    /// Experimental timestamp selection before CUDA scaling and transfer.
+    CudaThumbnailSelected,
     Vaapi,
 }
 
@@ -29,6 +31,7 @@ impl HardwareAcceleration {
             Self::Cuda => "cuda",
             Self::CudaFallback => "cuda-fallback",
             Self::CudaThumbnail => "cuda-thumbnail",
+            Self::CudaThumbnailSelected => "cuda-thumbnail-selected",
             Self::Vaapi => "vaapi",
         }
     }
@@ -88,7 +91,7 @@ impl DecodeOptions {
     pub(super) fn configure(self, command: &mut Command) {
         match self.hardware {
             HardwareAcceleration::Software => {}
-            HardwareAcceleration::CudaThumbnail => {
+            HardwareAcceleration::CudaThumbnail | HardwareAcceleration::CudaThumbnailSelected => {
                 command.args(["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]);
             }
             other => {
@@ -98,15 +101,17 @@ impl DecodeOptions {
     }
 
     pub(super) fn filter(self, hz: u32, preserve_timeline: bool) -> String {
-        // Keep the software timestamp selection on ordinary CPU frames.
-        // Transfer tiny NV12 surfaces, not full-resolution decoded frames.
-        // Explicit profile: different resampling, no silent fallback/cache mixing.
+        // The original CUDA thumbnail profile selects after downloading.
+        // The experimental selected profile attempts selection on hardware
+        // frames first; unsupported filter graphs must fail, not silently mix caches.
         let prefix = if self.hardware == HardwareAcceleration::CudaThumbnail {
             "scale_cuda=64:64:format=nv12:interp_algo=lanczos,hwdownload,format=nv12,"
         } else {
             ""
         };
-        let scale = if self.hardware == HardwareAcceleration::CudaThumbnail {
+        let scale = if self.hardware == HardwareAcceleration::CudaThumbnailSelected {
+            "scale_cuda=64:64:format=nv12:interp_algo=lanczos,hwdownload,format=nv12,format=rgb24"
+        } else if self.hardware == HardwareAcceleration::CudaThumbnail {
             "format=rgb24"
         } else if self.scale_first {
             "scale=64:64:flags=area,format=rgb24"
@@ -353,6 +358,39 @@ mod tests {
                 .filter(8, false)
                 .contains("scale_cuda")
         );
+    }
+
+    #[test]
+    fn cuda_selected_profile_filters_before_scale_and_has_separate_cache() {
+        let options = |hardware| DecodeOptions {
+            hardware,
+            ..Default::default()
+        };
+        let selected = options(HardwareAcceleration::CudaThumbnailSelected);
+        let mut command = Command::new("ffmpeg");
+        selected.configure(&mut command);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
+        );
+        for preserve in [false, true] {
+            let filter = selected.filter(8, preserve);
+            assert!(filter.find("select=").unwrap() < filter.find("scale_cuda=").unwrap());
+            assert!(filter.find("scale_cuda=").unwrap() < filter.find("hwdownload").unwrap());
+            assert!(filter.ends_with(",format=rgb24,showinfo=checksum=0"));
+            assert!(filter.contains("floor(t*8)"));
+            assert_eq!(filter.contains("setpts=PTS-STARTPTS"), !preserve);
+        }
+        let signature = |options: DecodeOptions| {
+            let mut hash = blake3::Hasher::new();
+            options.signature(&mut hash);
+            hash.finalize()
+        };
+        assert_ne!(
+            signature(selected),
+            signature(options(HardwareAcceleration::CudaThumbnail))
+        );
+        assert_ne!(signature(selected), signature(DecodeOptions::default()));
     }
 
     #[test]

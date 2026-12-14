@@ -140,6 +140,19 @@ class DecoderBenchmark(unittest.TestCase):
         row["requested_decoder_threads"] = 1
         self.assertFalse(benchmark.check_run(row, report, self.files))
 
+    def test_selected_cuda_candidate_compares_to_reference_thumbnail(self):
+        reference = self.root / "reference.exe"
+        reference.touch()
+        args = ["--uncopy", __file__, "--reference", str(reference),
+                "--output-dir", str(self.root), "--profiles", "cuda-thumbnail-selected",
+                "--", *map(str, self.files)]
+        with patch.object(benchmark, "run", self.fake):
+            self.assertEqual(benchmark.main(args), 0)
+        rows = self.rows()
+        self.assertEqual([r["profile"] for r in rows],
+                         ["cuda-thumbnail", "cuda-thumbnail-selected"])
+        self.assertTrue(rows[1]["reference_comparison"]["evidence_equal"])
+
     def test_reference_evidence_drift_is_not_a_validated_speedup(self):
         reference = self.root / "reference.exe"
         reference.touch()

@@ -20,7 +20,8 @@ from evidence import compare, read_json, report_schema
 DEFAULT_PROFILES = ("software", "cuda", "cuda-thumbnail")
 PROFILES = (*DEFAULT_PROFILES, "software-scale-first", "cuda-scale-first",
             "d3d11va", "qsv", "vaapi", "software-threads2",
-            "software-threads4", "software-threads8", "cuda-threads2", "cuda-threads4")
+            "software-threads4", "software-threads8", "cuda-threads2", "cuda-threads4",
+            "cuda-thumbnail-selected")
 
 
 def profile_settings(profile):
@@ -232,7 +233,11 @@ def main(argv=None):
         directory.mkdir()
         # Beta.2 has no thread-count option. Compare threaded candidates
         # against the same base decoder with its one-thread reference.
-        run_profile = profile.partition("-threads")[0] if role == "reference" else profile
+        run_profile = profile
+        if role == "reference":
+            run_profile = profile.partition("-threads")[0]
+            if run_profile == "cuda-thumbnail-selected":
+                run_profile = "cuda-thumbnail"
         cold, report = measured(directory, role, run_profile, jobs, "cold")
         cold["comparison_profile"] = profile
         usable = check_run(cold, report, files)
