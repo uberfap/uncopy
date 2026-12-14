@@ -1,0 +1,120 @@
+"""Adversarial calibration controls: no media or hardware required."""
+import copy
+import unittest
+
+from decoder_benchmark import profile_settings
+from decoder_calibration import recommend
+
+
+def fixture(profiles=("software", "software-threads4"), workers=(2,), warm=True, reference=False):
+    p = dict(repeats=3, profiles=list(profiles), workers=list(workers),
+             executables_sha256={"candidate": "a" * 64},
+             inputs=[dict(sha256="b" * 64, bytes=42), dict(sha256="c" * 64, bytes=21)],
+             generated_controls=True, sampling="dense", warm=warm)
+    if reference:
+        p["executables_sha256"]["reference"] = "d" * 64
+    rows = []
+    for profile in profiles:
+        for jobs in workers:
+            for trial in range(1, 4):
+                for phase in ("cold", "warm") if warm else ("cold",):
+                    for role in p["executables_sha256"]:
+                        actual = profile
+                        if role == "reference":
+                            actual = profile.partition("-threads")[0].removesuffix("-stream")
+                            if actual == "cuda-thumbnail-selected":
+                                actual = "cuda-thumbnail"
+                        hardware, scale, threads = profile_settings(actual)
+                        rows.append(dict(profile=actual, comparison_profile=profile, jobs=jobs,
+                                         trial=trial, phase=phase, build_role=role,
+                                         executable_sha256=p["executables_sha256"][role],
+                                         requested_profile=hardware, requested_scale_first=scale,
+                                         requested_decoder_threads=threads,
+                                         requested_stream_grids="-stream" in actual,
+                                         problems=[], exit_code=0, issues=0, partial_videos=0,
+                                         software_fallbacks=0, analyzed=2,
+                                         metrics=dict(discovered_files=2,
+                                                      decoded_samples=120 if phase == "cold" else 0,
+                                                      decoder_processes=2 if phase == "cold" else 0),
+                                         zero_decode=phase == "warm",
+                                         wall_seconds=(10 if profile == "software" else 5) + trial * 0.1
+                                         if phase == "cold" else 0.5,
+                                         decode_seconds=4 if phase == "cold" else 0,
+                                         software_comparison={"evidence_equal": True},
+                                         cold_comparison={"evidence_equal": True},
+                                         reference_comparison={"evidence_equal": True}))
+    return dict(schema_version=1, provenance=p, runs=rows)
+
+
+class CalibrationTests(unittest.TestCase):
+    def run_fixture(self, data=None, budget=8, jobs=2):
+        return recommend(fixture() if data is None else data, budget, jobs)
+
+    def test_clear_repeated_gain(self):
+        r = self.run_fixture()
+        self.assertEqual(r["status"], "measured_improvement")
+        self.assertEqual(r["recommendation"]["flags"],
+                         ["--jobs", "2", "--hwaccel", "software", "--decoder-threads", "4"])
+        self.assertGreater(r["recommendation"]["median_speedup"], 1.9)
+
+    def test_slow_or_noisy_profile_retains_baseline(self):
+        for elapsed in (12, 10.1, 9.5):
+            data = fixture()
+            for row in data["runs"]:
+                if row["profile"] != "software" and row["phase"] == "cold":
+                    row["wall_seconds"] = elapsed if row["trial"] == 3 else 5
+            self.assertEqual(self.run_fixture(data)["status"], "retain_baseline")
+
+    def test_hardware_scale_first_and_oversubscription_are_diagnostic_only(self):
+        data = fixture(("software", "software-threads4", "cuda", "software-scale-first"))
+        result = self.run_fixture(data, budget=4)
+        self.assertEqual(result["status"], "retain_baseline")
+        self.assertEqual(sum(r["eligible"] for r in result["comparisons"]), 1)
+
+    def test_warm_failure_and_evidence_drift_reject_candidate(self):
+        for phase, key in (("warm", "cold_comparison"), ("cold", "software_comparison")):
+            data = fixture()
+            row = next(r for r in data["runs"] if r["profile"] != "software" and r["phase"] == phase)
+            row[key]["evidence_equal"] = False
+            self.assertEqual(self.run_fixture(data)["status"], "retain_baseline")
+
+    def test_partial_summary_and_failed_baseline(self):
+        data = fixture()
+        data["runs"].pop()
+        self.assertEqual(self.run_fixture(data)["status"], "retain_baseline")
+        data["runs"][0]["problems"] = ["incomplete decode"]
+        result = self.run_fixture(data)
+        self.assertEqual(result["status"], "invalid_baseline")
+        self.assertIsNone(result["recommendation"])
+
+    def test_rejects_mismatched_build_and_reference_evidence(self):
+        data = fixture(reference=True)
+        for key in ("executable_sha256", "reference_comparison"):
+            test = copy.deepcopy(data)
+            row = next(r for r in test["runs"] if r["build_role"] == "candidate"
+                       and r["comparison_profile"] == "software-threads4")
+            row[key] = "wrong" if key == "executable_sha256" else {"evidence_equal": False}
+            self.assertEqual(self.run_fixture(test)["status"], "retain_baseline")
+
+    def test_reference_pass_missing_rejects_profile(self):
+        data = fixture(reference=True)
+        data["runs"] = [r for r in data["runs"] if not (
+            r["build_role"] == "reference" and r["comparison_profile"] == "software-threads4"
+            and r["trial"] == 2)]
+        self.assertEqual(self.run_fixture(data)["status"], "retain_baseline")
+
+    def test_invalid_provenance_and_duplicate_rows(self):
+        data = fixture()
+        data["runs"].append(data["runs"][0])
+        with self.assertRaises(ValueError):
+            self.run_fixture(data)
+        data = fixture()
+        data["provenance"]["repeats"] = 1
+        with self.assertRaises(ValueError):
+            self.run_fixture(data)
+
+    def test_stream_flag_and_tie_break(self):
+        data = fixture(("software", "software-threads4", "software-stream-threads2"))
+        r = self.run_fixture(data)
+        self.assertEqual(r["recommendation"]["profile"], "software-stream-threads2")
+        self.assertIn("--stream-grids", r["recommendation"]["flags"])

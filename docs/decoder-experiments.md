@@ -198,3 +198,38 @@ passes and reports both child wall time and complete pass time (including
 collector shutdown and report loading). It does not impose a universal
 overhead threshold; short clips and unavailable hardware can give noisy
 ratios. Collector shutdown time is also available in each monitored row.
+
+## Evidence-gated calibration (#66)
+
+Rather than treating a single worker/thread count as optimal for every
+codec and machine, use repeated measurements of the same input set.
+This advisory tool does not write settings or launch a scan.
+
+```sh
+python tools/decoder_benchmark.py --uncopy ./candidate/uncopy --generated --output-dir ./bench --profiles software software-threads2 software-threads4 software-stream software-stream-threads2 software-stream-threads4 --jobs 2 4 --repeat 3 --counterbalance --warm
+python tools/decoder_calibration.py ./bench/decoder-REPLACE-WITH-RUN/summary.json --cpu-budget 8 --baseline-jobs 4
+```
+
+Replace the placeholder with the summary path printed by the harness. A
+representative small private subset may be used instead of generated files
+using the existing benchmark syntax. Keep those reports local. The tool
+requires at least three repeats and an ordinary software baseline with
+the specified worker count. It rejects incomplete, failed or drifting
+passes, requires the same executable identity, checks warm-pass evidence
+when requested and reference parity when supplied, and uses an explicit
+input decoder-thread budget (not a total CPU resource cap).
+
+A candidate is recommended only when its slowest cold pass beats the
+fastest baseline pass by at least 10% (configurable). Otherwise retain the
+baseline. Results are advisory, fixture-specific and not statistical
+confidence intervals. Hardware and changed color conversion profiles can
+be measured but are excluded from recommendations; requesting a GPU
+backend or seeing device-wide utilization does not prove execution on
+that backend. Calibration is a precursor to adaptive scheduling, not an
+implementation of dynamic heterogeneous worker queues.
+
+Optional `--counterbalance` reverses the profile/worker combination order
+on even repetitions after the first software evidence reference has been
+established. It reduces a systematic ordering bias, but does not eliminate
+thermal effects or control OS cache state. Paired reference builds still
+run before their candidates. Order is recorded in benchmark provenance.

@@ -237,3 +237,15 @@ class DecoderBenchmark(unittest.TestCase):
             self.assertEqual(benchmark.main(["--resources", *self.args]), 0)
         self.assertTrue(all(r["resources"]["host"]["status"] == "psutil_unavailable"
                             for r in self.rows()))
+
+    def test_counterbalanced_matrix_preserves_initial_software_reference(self):
+        args = ["--uncopy", __file__, "--output-dir", str(self.root),
+                "--profiles", "cuda", "software", "--jobs", "1", "2",
+                "--repeat", "3", "--counterbalance", "--", *map(str, self.files)]
+        with patch.object(benchmark, "run", self.fake):
+            self.assertEqual(benchmark.main(args), 0)
+        rows = self.rows()
+        order = [(r["profile"], r["jobs"]) for r in rows]
+        forward = [("software", 1), ("software", 2), ("cuda", 1), ("cuda", 2)]
+        self.assertEqual(order, forward + list(reversed(forward)) + forward)
+        self.assertTrue(all(r["software_comparison"]["evidence_equal"] for r in rows))
