@@ -288,13 +288,13 @@ done
         assert!(reached, "scanner never reached its third window");
         assert!(!destination.exists());
         assert_eq!(records(cache).len(), 2);
-        assert!(
-            !fs::read_dir(cache).unwrap().any(|entry| entry
+        assert!(!fs::read_dir(cache).unwrap().any(|entry| {
+            entry
                 .unwrap()
                 .path()
                 .extension()
-                .is_some_and(|ext| ext == "ucfp"))
-        );
+                .is_some_and(|ext| ext == "ucfp")
+        }));
     };
     let run = |cache: &Path, mode: &str, label: &str, success: bool| {
         let (mut command, destination) = command(cache, mode, label);
@@ -373,7 +373,12 @@ fn checkpoint_options_refuse_incompatible_scans_before_report_creation() {
         assert!(!report.exists());
     }
     let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
-        .args(["find-excerpts", "--checkpoint-seconds", "5", "--json-report"])
+        .args([
+            "find-excerpts",
+            "--checkpoint-seconds",
+            "5",
+            "--json-report",
+        ])
         .arg(&report)
         .arg(&source)
         .output()
