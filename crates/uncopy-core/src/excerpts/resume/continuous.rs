@@ -204,7 +204,7 @@ pub(super) fn decode(
     let windows = &plan.windows;
     let batch_limit = usize::from(context.options.checkpoint_batch_windows.unwrap_or(1));
     check_source(stats)?;
-    let mut spool = tempfile::tempfile()?;
+    let mut assembly = grids::Collector::new();
     let mut times = Vec::new();
     let mut previous: Option<Record> = None;
     let mut next = 0;
@@ -230,7 +230,9 @@ pub(super) fn decode(
         {
             return Err(invalid("continuous restored checkpoint overlap mismatch"));
         }
-        record.append(window, &mut times, &mut spool)?;
+        record.append(window, &mut times, |raw| {
+            assembly.push_bytes(raw, context.stage)
+        })?;
         previous = Some(record.tail(window.hz));
         stats.segment_hits += 1;
         next += 1;
@@ -269,7 +271,9 @@ pub(super) fn decode(
             if pending.would_exceed(window) {
                 pending.flush(plan, stats, &mut check_source)?;
             }
-            current.append(window, &mut times, &mut spool)?;
+            current.append(window, &mut times, |raw| {
+                assembly.push_bytes(raw, context.stage)
+            })?;
             context
                 .stage
                 .video_coverage(path, duration, times.len() as f64 / f64::from(window.hz));
@@ -294,24 +298,12 @@ pub(super) fn decode(
     if next != windows.len() || times.len() != windows[0].timeline.samples(windows[0].hz) as usize {
         return Err(invalid("incomplete continuous checkpoint assembly"));
     }
-    let bytes = spool.metadata()?.len();
-    decoder::validate_samples(&mut times, bytes, None, false)?;
+    let assembled = assembly.finish(context.stage)?;
+    decoder::validate_samples(&mut times, assembled.decoded_bytes()?, None, false)?;
     pending.flush(plan, stats, &mut check_source)?;
-    context.stage.record_spool(bytes);
+    context.stage.record_spool(assembled.spool_bytes()?);
     check_source(stats)?;
-    replay_grids(
-        path.to_owned(),
-        duration,
-        false,
-        context,
-        GridReplay {
-            spool,
-            named: None,
-            times,
-            partial: None,
-            preserve_timeline: false,
-        },
-    )
+    finish_assembly(path, duration, context, times, assembled)
 }
 
 #[cfg(test)]
