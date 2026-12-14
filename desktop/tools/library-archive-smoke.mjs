@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -20,6 +20,7 @@ const sessions = join(dir,"sessions");
 let browser, server;
 const metrics = [];
 let nextPath = raw, openedKey, openedDigest, mode = "cancel", archiveCalls = 0;
+let migrationPicker = null, migrationFixture = false;
 let releaseCancel;
 const cancelGate = new Promise(resolve=>{releaseCancel=resolve;});
 // Only this scan lifecycle is simulated. The separate Rust CI controller
@@ -65,10 +66,17 @@ async function backend(args, data) {
 async function invoke(command,args) {
   switch(command) {
     case "open_report": {
+      if (migrationPicker) {
+        const picked = migrationPicker;
+        migrationPicker = null;
+        return {value:await backend(["open",picked,sessions])};
+      }
       const opened = await backend(["open",nextPath,sessions]);
-      assert.equal(opened.report.matches.length,counts.records);
-      assert.equal(opened.report.pairs.length,counts.pairs);
-      assert.equal(Object.keys(opened.report.videos).length,counts.files);
+      if (!migrationFixture) {
+        assert.equal(opened.report.matches.length,counts.records);
+        assert.equal(opened.report.pairs.length,counts.pairs);
+        assert.equal(Object.keys(opened.report.videos).length,counts.files);
+      }
       if (openedKey) {
         assert.equal(opened.key,openedKey);
         assert.equal(opened.evidence_hash,openedDigest);
@@ -277,8 +285,62 @@ try {
   await page.getByRole("button",{name:"Review alignments",exact:true}).click();
   assert.equal(await alignment.inputValue(),"1");
   assert.equal(await page.getByRole("button",{name:"Confirm match",exact:true}).getAttribute("aria-pressed"),"true");
+  // Exercise explicit cross-scan approval using two small, separate
+  // report identities and real Rust session persistence. The digests in
+  // this synthetic fixture are tokens; generated-media tests cover the
+  // actual strict-scan source hashing and exported alignment identity.
+  const migrateButton=page.getByRole("button",{name:"Migrate reviews…",exact:true});
+  await migrateButton.click();
+  await page.getByRole("alert").filter({hasText:"This report has no historical source identities"}).waitFor();
+  const oldPath=join(dir,"migration-before.json"), newPath=join(dir,"migration-after.json");
+  const span=start=>({start_seconds:start,end_seconds:start+2,coverage:.2});
+  const match=(start,rank,digest)=>({
+    left:"a.mp4",right:"b.mp4",left_interval:span(start),right_interval:span(start),
+    transform:"Identity",relationship:"SharedMaterial",spatial_match:"FullFrame",sampling_hz:8,
+    rate:1,offset_seconds:0,mean_rgb_error:1,ambiguous:false,
+    review:{pair_rank:rank,score:1,higher_scored_overlap:false},
+    alignment_evidence_blake3:digest.repeat(64),aligned_positions:[[start,start],[start+1,start+1]]
+  });
+  const a=match(0,1,"c"), b=match(4,2,"d");
+  const base={schema_version:1,visual_evidence_only:true,paths_may_be_lossy:false,
+    uncopy_version:"synthetic-migration-smoke",sampling_hz:8,
+    videos:[{path:"a.mp4",duration_seconds:10,source_blake3:"a".repeat(64)},
+      {path:"b.mp4",duration_seconds:10,source_blake3:"b".repeat(64)}],
+    partial_videos:[],issues:[],suppressed_lookups:0};
+  await writeFile(oldPath,JSON.stringify({...base,matches:[a,b]}),{flag:"wx"});
+  await writeFile(newPath,JSON.stringify({...base,matches:[b,a]}),{flag:"wx"});
+  const oldReport=await backend(["open",oldPath,sessions]);
+  const newReport=await backend(["open",newPath,sessions]);
+  assert.notEqual(oldReport.key,newReport.key);
+  const oldReview={schema:1,selected:0,unrelated:{},
+    decisions:{0:{verdict:"confirmed",note:"transfer this"},1:{verdict:"false_positive"}}};
+  const newReview={schema:1,selected:0,unrelated:{},decisions:{0:{note:"preserve destination"}}};
+  assert.equal(await backend(["save",sessions,oldReport.key,"0"],oldReview),1);
+  assert.equal(await backend(["save",sessions,newReport.key,"0"],newReview),1);
+  migrationFixture=true;
+  openedKey=undefined;openedDigest=undefined;nextPath=newPath;
+  await openButton.click();
+  await status.filter({hasText:"Restored 0 decisions"}).waitFor();
+  async function previewMigration(){
+    migrationPicker=oldPath;
+    await migrateButton.click();
+    await page.getByText("Review migration preview",{exact:true}).waitFor();
+    await page.getByText("1 proposed additions · 1 skipped · 0 whole-pair labels deferred",{exact:true}).waitFor();
+    await page.getByText("destination conflict: 1",{exact:true}).waitFor();
+  }
+  await previewMigration();
+  await page.getByRole("button",{name:"Cancel",exact:true}).click();
+  assert.equal((await backend(["open",newPath,sessions])).saved.revision,1);
+  await previewMigration();
+  await page.getByRole("button",{name:"Apply additions and save",exact:true}).click();
+  await saved();
+  const applied=(await backend(["open",newPath,sessions])).saved;
+  assert.equal(applied.revision,2);
+  assert.deepEqual(applied.data.decisions,{0:{note:"preserve destination"},1:{verdict:"confirmed",note:"transfer this"}});
+  assert.equal(applied.data.selected,0);
+  assert.deepEqual((await backend(["open",oldPath,sessions])).saved,{revision:1,data:oldReview});
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({scan_workspace_contract:"passed (simulated scan IPC; real archive/session reopen)",fixture:counts,raw_bytes:(await stat(raw)).size,archive_bytes:(await stat(archive)).size,
+  console.log(JSON.stringify({migration_contract:"passed (simulated picker; real Rust sessions)",scan_workspace_contract:"passed (simulated scan IPC; real archive/session reopen)",fixture:counts,raw_bytes:(await stat(raw)).size,archive_bytes:(await stat(archive)).size,
     heap_before_bytes:heapBefore,raw_gallery:gallery,gzip_gallery:reopened,navigation,backend:metrics,
     node_max_rss_kib:process.resourceUsage().maxRSS,
     limits:"Synthetic data; browser test bridge, not native Tauri IPC or dialogs; gallery paint, not a decoded video frame."},null,2));
