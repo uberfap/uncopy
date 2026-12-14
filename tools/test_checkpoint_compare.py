@@ -101,3 +101,18 @@ class CheckpointCompareTests(unittest.TestCase):
             self.assertFalse(result["valid"])
             self.assertTrue(result["mismatches"][0]["payload_equal"])
             self.assertFalse(result["mismatches"][0]["evidence_equal"])
+
+    def test_mismatched_thread_budgets_are_incomparable(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            a, _ = fixture(root / "before", "1" * 64)
+            b, summary = fixture(root / "after", "2" * 64)
+            summary["decoder_threads"] = 4
+            for row in summary["rows"]:
+                row["requested_decoder_threads"] = 4
+            b.write_text(json.dumps(summary), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "decoder_threads"):
+                compare_suites(a, b)
+            summary["rows"][0]["requested_decoder_threads"] = 2
+            with self.assertRaisesRegex(ValueError, "thread setting"):
+                checked_rows(summary)
