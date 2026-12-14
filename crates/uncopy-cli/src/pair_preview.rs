@@ -37,6 +37,9 @@ pub(super) struct PairArgs {
     /// Experimental scale-before-conversion visual decoder profile.
     #[arg(long, requires = "visual")]
     scale_first: bool,
+    /// Experimental input decoder threads per visual worker (1..=8).
+    #[arg(long, requires = "visual", value_parser = clap::value_parser!(u8).range(1..=8))]
+    decoder_threads: Option<u8>,
     /// Retain safely paired partial visual decodes.
     #[arg(long, requires = "visual")]
     recover_partial: bool,
@@ -358,6 +361,7 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
                 hardware: args.hwaccel.unwrap_or(crate::HardwareArg::Software).into(),
                 scale_first: args.scale_first,
                 recover_partial: args.recover_partial,
+                decoder_threads: args.decoder_threads.unwrap_or(1),
             },
             visual_jobs: usize::from(args.jobs.unwrap_or(1)),
             audio: args.audio,
