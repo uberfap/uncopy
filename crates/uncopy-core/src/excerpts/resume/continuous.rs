@@ -268,9 +268,6 @@ pub(super) fn decode(
                     "continuous decoded overlap differs from saved prefix",
                 ));
             }
-            if pending.would_exceed(window) {
-                pending.flush(plan, stats, &mut check_source)?;
-            }
             current.append(window, &mut times, |raw| {
                 assembly.push_bytes(raw, context.stage)
             })?;
@@ -287,10 +284,7 @@ pub(super) fn decode(
             });
             let complete = std::mem::replace(&mut current, tail);
             stats.segment_decodes += 1;
-            pending.push(window, complete);
-            if pending.windows.len() >= batch_limit {
-                pending.flush(plan, stats, &mut check_source)?;
-            }
+            pending.enqueue(window, complete, batch_limit, plan, stats, &mut check_source)?;
             next += 1;
             Ok(())
         })?;
