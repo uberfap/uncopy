@@ -134,7 +134,10 @@ impl DecodeTuning {
         if !(1..=8).contains(&self.decoder_threads) {
             return Err("Decoder threads must be between 1 and 8.".into());
         }
-        if self.decode_jobs.is_some_and(|jobs| !(1..=32).contains(&jobs)) {
+        if self
+            .decode_jobs
+            .is_some_and(|jobs| !(1..=32).contains(&jobs))
+        {
             return Err("Decode workers must be between 1 and 32.".into());
         }
         Ok(())
