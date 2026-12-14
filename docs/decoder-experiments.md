@@ -423,3 +423,26 @@ at most one per source, and records decoder processes and sampled work.
 No performance aggregate is produced if any evidence/payload comparison
 fails. A valid generated result remains a fixture measurement, not a
 representative library or physical GPU benchmark.
+
+#### Independent transport measurements
+
+The separate research lab #85 (db71e77, Linux run 49335267520) passed
+four real FFmpeg kill/restart controls, including checksum repair and
+zero-decode warm restoration. Each clip was 24 s, 640x360, 24 fps H.264
+with 48- or 192-frame GOP. Exact ordered integer PTS, displayed times
+and RGB-grid digests matched uninterrupted reference in all four cases.
+
+| GOP | Hz | Ordinary (s) | Four segments (s) | Continuous (s) | Resume after two windows (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 48 | 4 | 0.360 | 0.475 | 0.392 | 0.219 |
+| 48 | 8 | 0.331 | 0.477 | 0.355 | 0.224 |
+| 192 | 4 | 0.359 | 0.613 | 0.499 | 0.279 |
+| 192 | 8 | 0.335 | 0.619 | 0.341 | 0.260 |
+
+One trial per configuration. Continuous and resumed include publication
+of raw records and strict source hashing; four independent segments
+exclude checkpoint writes and overlap. Interruption itself is paced
+and not timed as a throughput result. This is a separate Python lab,
+not Rust product wall time or a natural-library speedup. The product
+matrix now also covers continuous mode at five fractional/nonreference
+frame rates and both sampling cadences; its exact-head CI is required.

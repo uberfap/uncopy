@@ -3045,7 +3045,7 @@ fn rational_cfr_checkpoints_preserve_fractional_tail_and_exact_fingerprints() {
         for sampling in [ExcerptSampling::Standard, ExcerptSampling::Dense] {
             let reference_cache = work.join(format!("{sampling:?}-reference"));
             let resume_cache = work.join(format!("{sampling:?}-resume"));
-            let scan = |checkpoint_seconds, cache: &Path| {
+            let scan = |checkpoint_seconds, checkpoint_continuous, cache: &Path| {
                 scan_excerpts_with_decoder(
                     [&source, &duplicate],
                     ExcerptOptions {
@@ -3057,12 +3057,13 @@ fn rational_cfr_checkpoints_preserve_fractional_tail_and_exact_fingerprints() {
                     Default::default(),
                     DecodeOptions {
                         checkpoint_seconds,
+                        checkpoint_continuous,
                         ..Default::default()
                     },
                 )
             };
-            let reference = scan(None, &reference_cache);
-            let resumed = scan(Some(5), &resume_cache);
+            let reference = scan(None, false, &reference_cache);
+            let resumed = scan(Some(5), false, &resume_cache);
             assert!(
                 reference.issues.is_empty(),
                 "{rate}: {:?}",
@@ -3086,7 +3087,25 @@ fn rational_cfr_checkpoints_preserve_fractional_tail_and_exact_fingerprints() {
                 bytes[40..bytes.len() - 32].to_vec()
             };
             assert_eq!(payload(&reference_cache), payload(&resume_cache), "{rate}");
-            let warm = scan(Some(5), &resume_cache);
+            let warm = scan(Some(5), false, &resume_cache);
+            assert!(warm.issues.is_empty());
+            assert_eq!(warm.metrics.decoder_processes, 0);
+
+            let continuous_cache = work.join(format!("{sampling:?}-continuous"));
+            let continuous = scan(Some(5), true, &continuous_cache);
+            assert!(
+                continuous.issues.is_empty(),
+                "{rate}: {:?}",
+                continuous.issues
+            );
+            assert_eq!(continuous.metrics.decoder_processes, 1);
+            assert_eq!(continuous.cache.as_ref().unwrap().segment_decodes, 2);
+            assert_eq!(payload(&reference_cache), payload(&continuous_cache), "{rate}");
+            assert_eq!(
+                format!("{:?}", reference.matches),
+                format!("{:?}", continuous.matches)
+            );
+            let warm = scan(Some(5), true, &continuous_cache);
             assert!(warm.issues.is_empty());
             assert_eq!(warm.metrics.decoder_processes, 0);
         }
