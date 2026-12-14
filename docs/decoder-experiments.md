@@ -233,3 +233,44 @@ on even repetitions after the first software evidence reference has been
 established. It reduces a systematic ordering bias, but does not eliminate
 thermal effects or control OS cache state. Paired reference builds still
 run before their candidates. Order is recorded in benchmark provenance.
+
+## Reconstructible raw-grid checkpoints (#76)
+
+This independent, experimental Rust scan profile is not the earlier
+hash-only Python lab. The explicit CLI flag `--checkpoint-seconds 5..120`
+requires a strict persistent cache, software decoding with one input
+thread, no crop search, no streaming, no changed color conversion and no
+partial recovery. No desktop or pair-CLI integration in this branch.
+Inputs must have zero-origin whole-second H.264 MP4/MOV timelines,
+24 fps declared nominal/average rates, a matching frame count, no
+exposed stream side data and a duration no longer than six hours.
+Unsupported sources fail visibly. Header metadata and finite overlap
+checks cannot prove arbitrary seek equivalence; the profile has a
+separate cache namespace, and must remain opt-in.
+
+```sh
+uncopy find-excerpts --cache-dir ./cache --sampling dense --checkpoint-seconds 60 ./known-supported.mp4
+```
+
+Each completed window stores raw RGB grids and the actual reported
+timestamps, with exact integer-PTS checks during decoding. Adjacent
+windows decode an additional second of overlap and require byte-for-byte
+and timestamp equality there. Only complete records are atomically
+published, checksummed and keyed to the source hash, decoder/tool version,
+cadence, window plan and interval. The source is rehashed before
+publication and again after replay. Missing or corrupt records are
+recomputed; inconsistent overlaps fail without publishing a complete
+fingerprint. The complete sequence uses the ordinary full-video border
+normalization. A successful fingerprint publication removes its known
+raw records; interruption before that leaves reusable windows. Directory
+metadata is not fsynced, and checksums are not authentication against a
+maliciously modified cache. Concurrent runs can lose temporary resume
+opportunities if a sibling publishes a complete fingerprint.
+
+At 8 Hz, uncompressed 64×64 RGB grids cost about 354 MB per hour before
+one-second overlaps and headers. An incomplete six-hour file may retain
+over 2 GB of records, and whole-source rehashing per window adds I/O.
+Report checkpoint counters distinguish decoded and reused windows and
+logical bytes written. Progress during this prototype is per decoder
+attempt; full-file completion remains authoritative. No speed or exact
+evidence claim until generated and representative parity controls pass.

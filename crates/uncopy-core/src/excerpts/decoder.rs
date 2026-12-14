@@ -550,6 +550,33 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_profile_requires_strict_isolated_software_decoding() {
+        let options = DecodeOptions {
+            checkpoint_seconds: Some(60),
+            ..Default::default()
+        };
+        assert!(options.validate_checkpoint(true, true, false).is_ok());
+        assert!(options.validate_checkpoint(false, true, false).is_err());
+        assert!(options.validate_checkpoint(true, false, false).is_err());
+        assert!(options.validate_checkpoint(true, true, true).is_err());
+        for invalid in [
+            DecodeOptions { hardware: HardwareAcceleration::Cuda, ..options },
+            DecodeOptions { recover_partial: true, ..options },
+            DecodeOptions { checkpoint_seconds: Some(1), ..options },
+            DecodeOptions { stream_grids: true, ..options },
+        ] {
+            assert!(invalid.validate_checkpoint(true, true, false).is_err());
+        }
+        let key = |options: DecodeOptions| {
+            let mut hash = blake3::Hasher::new();
+            options.signature(&mut hash);
+            hash.finalize()
+        };
+        assert_ne!(key(options), key(DecodeOptions::default()));
+        assert_ne!(key(options), key(DecodeOptions { checkpoint_seconds: Some(30), ..options }));
+    }
+
+    #[test]
     fn decode_worker_limit_is_bounded_and_does_not_change_fingerprint_identity() {
         let options = |decode_jobs| DecodeOptions {
             decode_jobs,

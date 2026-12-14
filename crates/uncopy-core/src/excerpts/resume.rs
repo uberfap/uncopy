@@ -547,6 +547,37 @@ mod tests {
     }
 
     #[test]
+    fn header_gate_refuses_unknown_timing_and_side_data() {
+        let header = "[STREAM]\ncodec_name=h264\nr_frame_rate=24/1\navg_frame_rate=24/1\ntime_base=1/12288\nstart_time=0.000000\nduration=12.000000\nnb_frames=288\n[/STREAM]\n[FORMAT]\nformat_name=mov,mp4,m4a,3gp,3g2,mj2\nstart_time=0.000000\nduration=12.000000\n[/FORMAT]\n";
+        assert_eq!(parse_eligibility(header, 12.0).unwrap(), 12288);
+        for (old, new) in [
+            ("codec_name=h264", "codec_name=hevc"),
+            ("avg_frame_rate=24/1", "avg_frame_rate=25/1"),
+            ("start_time=0.000000", "start_time=1.000000"),
+            ("nb_frames=288", "nb_frames=287"),
+            ("[/STREAM]", "[SIDE_DATA]\nside_data_type=Display Matrix\n[/SIDE_DATA]\n[/STREAM]"),
+            ("time_base=1/12288", "time_base=1/1000"),
+        ] {
+            assert!(parse_eligibility(&header.replace(old, new), 12.0).is_err());
+        }
+    }
+
+    #[test]
+    fn exact_integer_pts_reject_displacement_and_reinitialization() {
+        let window = Window { start: 0, end: 1, hz: 4 };
+        let mut lines = String::from("[showinfo] config in time_base: 1/24, frame_rate: 24/1\n");
+        for i in 0..4 {
+            lines.push_str(&format!("[showinfo] n: {i} pts: {} pts_time: {}\n", i * 6, f64::from(i) / 4.0));
+        }
+        let parse = |text: &str| collect_window_times(text.as_bytes(), window, 24);
+        assert_eq!(parse(&lines).unwrap(), [0.0, 0.25, 0.5, 0.75]);
+        assert!(parse(&lines.replace("pts: 6 ", "pts: 7 ")).is_err());
+        assert!(parse(&lines.replace("n: 2", "n: 0")).is_err());
+        assert!(parse(&lines.replace("1/24,", "1/48,")).is_err());
+        assert!(parse(&format!("{lines}{lines}")).is_err());
+    }
+
+    #[test]
     fn exact_window_ownership_and_bounds() {
         let windows = plan(13.0, 5, 8).unwrap();
         assert_eq!(windows.len(), 3);

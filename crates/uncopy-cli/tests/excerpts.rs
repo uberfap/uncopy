@@ -2856,3 +2856,71 @@ fn streaming_preserves_every_thumbnail_and_timestamp_with_borders_and_vfr() {
         format!("{:?}", scan(false, true).matches)
     );
 }
+
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
+    use uncopy_core::{CacheValidation, DecodeOptions, scan_excerpts_with_decoder};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    // 96 distinct scenes repeated three times at 24 fps = 12 seconds.
+    write_scenes(root, &[(88171, 96)], 3);
+    for (name, filter) in [
+        ("a-source.mp4", "setsar=1"),
+        ("b-padded.mp4", "pad=128:64:16:0:black,setsar=1"),
+    ] {
+        ffmpeg(&[
+            "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", "96x64",
+            "-framerate", "24", "-i", root.join("source.rgb").to_str().unwrap(),
+            "-vf", filter, "-c:v", "libx264", "-threads", "1",
+            "-pix_fmt", "yuv420p", "-g", "48", "-bf", "3", "-sc_threshold", "0",
+            root.join(name).to_str().unwrap(),
+        ]);
+    }
+    let inputs = [root.join("a-source.mp4"), root.join("b-padded.mp4")];
+    let scan = |checkpoint_seconds, dir: &str| {
+        scan_excerpts_with_decoder(
+            &inputs,
+            ExcerptOptions { sampling: ExcerptSampling::Dense, ..Default::default() },
+            Some(&root.join(dir)),
+            CacheValidation::Strict,
+            Default::default(),
+            DecodeOptions { checkpoint_seconds, ..Default::default() },
+        )
+    };
+    let reference = scan(None, "reference");
+    assert!(reference.issues.is_empty(), "{:?}", reference.issues);
+    assert!(!reference.matches.is_empty());
+    let resumed = scan(Some(5), "resumable");
+    assert!(resumed.issues.is_empty(), "{:?}", resumed.issues);
+    assert_eq!(resumed.metrics.decoder_processes, 6);
+    let stats = resumed.cache.as_ref().unwrap();
+    assert_eq!((stats.segment_hits, stats.segment_decodes, stats.segment_writes), (0, 6, 6));
+    assert!(stats.segment_bytes > 0);
+    assert_eq!(format!("{:?}", reference.matches), format!("{:?}", resumed.matches));
+    assert_eq!(reference.metrics.fingerprint_samples, resumed.metrics.fingerprint_samples);
+    let payloads = |dir: &str| {
+        let mut data = Vec::new();
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|x| x == "ucfp") {
+                let bytes = std::fs::read(path).unwrap();
+                data.push(bytes[40..bytes.len() - 32].to_vec());
+            }
+        }
+        assert_eq!(data.len(), 2);
+        data.sort();
+        data
+    };
+    assert_eq!(payloads("reference"), payloads("resumable"));
+    assert_eq!(
+        std::fs::read_dir(root.join("resumable/raw-checkpoints-v1")).unwrap().count(),
+        0
+    );
+    let warm = scan(Some(5), "resumable");
+    assert!(warm.issues.is_empty());
+    assert_eq!(warm.metrics.decoder_processes, 0);
+    assert_eq!(warm.cache.as_ref().unwrap().hits, 2);
+    assert_eq!(format!("{:?}", warm.matches), format!("{:?}", reference.matches));
+}

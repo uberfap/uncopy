@@ -19,10 +19,13 @@ and [the technical reference](docs/README.md) for algorithm history.
 - Add independent visual decode worker concurrency with unchanged defaults,
   cache identity and deterministic matching order; expose the limit in CLI,
   reports, and desktop decoder settings.
+- Experimental CLI resumable software decode windows retain complete raw grids
+  in strict, isolated checkpoints and replay the whole timeline before matching.
+  Narrow 24fps H.264 eligibility; no default or arbitrary-media parity claim.
 - Offer per-worker threads and streaming under desktop decoder settings.
   Keep both experimental, with the original defaults and job history format.
 - Rust callers with exhaustive `DecodeOptions` literals must add
-  `decoder_threads: 1`, `stream_grids: false` and `decode_jobs: None` or use
+  `decoder_threads: 1`, `stream_grids: false` and `decode_jobs: None`, `checkpoint_seconds: None` or use
   `..DecodeOptions::default()`. `ScanMetrics` gains `grid_spool_bytes` and
   `decode_jobs`.
 - Introduce opt-in CUDA thumbnail selection before GPU scaling and transfer;

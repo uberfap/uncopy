@@ -426,7 +426,24 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
             json_path(path)
         )?;
     }
-    write!(out, "]}},\"videos\":[")?;
+    write!(out, "]")?;
+    if let Some(seconds) = report.metrics.decoder.checkpoint_seconds {
+        write!(out, ",\"checkpoint_seconds\":{seconds}")?;
+    }
+    write!(out, "}},")?;
+    if let Some(cache) = &report.cache
+        && report.metrics.decoder.checkpoint_seconds.is_some()
+    {
+        write!(
+            out,
+            "\"checkpoint\":{{\"hits\":{},\"decodes\":{},\"writes\":{},\"bytes_written\":{}}},",
+            cache.segment_hits,
+            cache.segment_decodes,
+            cache.segment_writes,
+            cache.segment_bytes
+        )?;
+    }
+    write!(out, "\"videos\":[")?;
     for (i, (path, duration)) in report.video_durations.iter().enumerate() {
         if i > 0 {
             write!(out, ",")?;
