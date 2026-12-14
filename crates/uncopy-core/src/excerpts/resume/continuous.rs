@@ -284,7 +284,14 @@ pub(super) fn decode(
             });
             let complete = std::mem::replace(&mut current, tail);
             stats.segment_decodes += 1;
-            pending.enqueue(window, complete, batch_limit, plan, stats, &mut check_source)?;
+            pending.enqueue(
+                window,
+                complete,
+                batch_limit,
+                plan,
+                stats,
+                &mut check_source,
+            )?;
             next += 1;
             Ok(())
         })?;
