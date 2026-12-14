@@ -30,6 +30,8 @@ def checked_rows(summary):
         key = row_key(row)
         require(key not in rows, "duplicate pass")
         require(row["exit_code"] == 0 and row["problems"] == [], "invalid pass")
+        require(row.get("requested_decoder_threads", 1) == summary.get("decoder_threads", 1),
+                "pass decoder thread setting differs from suite")
         require(key[1:] == (None, False, "cold")
                 or (row.get("evidence_equal") is True and row.get("payload_equal") is True),
                 "missing within-suite parity")
@@ -93,6 +95,8 @@ def compare_suites(before_path, after_path):
         require(before[field] == after[field], f"suite provenance differs: {field}")
     require(isinstance(before["inputs"], list) and len(before["inputs"]) >= 2,
             "missing input identities")
+    require(before.get("decoder_threads", 1) == after.get("decoder_threads", 1),
+            "suite provenance differs: decoder_threads")
     a, b = map(checked_rows, (before, after))
     require(set(a) == set(b), "benchmark matrices differ")
     mismatches = []
