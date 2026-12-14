@@ -415,6 +415,13 @@ fn decode_attempt(
         &context.options.effective_decoder_threads().to_string(),
     ]);
     context.options.configure(&mut command);
+    let mut filter = context.options.filter(sampling_hz, preserve_timeline);
+    if context.options.hardware == HardwareAcceleration::Qsv
+        && let Some(surface) = decoder::qsv_surface(&path)?
+    {
+        command.args(["-hwaccel_output_format", "qsv"]);
+        filter = format!("hwdownload,format={surface},{filter}");
+    }
     let process_timer = context.stage.decoder_timer();
     let mut child = command
         .args(["-protocol_whitelist", "file", "-i"])
@@ -426,7 +433,7 @@ fn decode_attempt(
             "-sn",
             "-dn",
             "-vf",
-            &context.options.filter(sampling_hz, preserve_timeline),
+            &filter,
             "-fps_mode",
             "passthrough",
             "-threads",
