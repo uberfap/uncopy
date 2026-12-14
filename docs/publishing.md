@@ -203,3 +203,7 @@ Trusted Publishing must follow in core/CLI dependency order, then fresh
 registry installation verification. Public Cargo examples remain beta.1
 until registry confirmation. #49 and #55 retain physical follow-up;
 #51 tracks beta.3. No full-library rerun required.
+
+## Beta.2 publication complete
+
+The [v0.6.0-beta.2 prerelease](https://github.com/uberfap/uncopy/releases/tag/v0.6.0-beta.2) was published at `a9eb44ffea56d425a51139267f33a40a81c8052c`. All ten [production release jobs](https://github.com/uberfap/uncopy/actions/runs/49192871897) passed, including installed Windows worker verification and installer provenance. The public release contains `uncopy-windows-x64-setup.exe` and its SHA-256 manifest. Trusted Publishing passed for [core](https://github.com/uberfap/uncopy/actions/runs/49194493904) and [CLI](https://github.com/uberfap/uncopy/actions/runs/49194512653), in dependency order. [Fresh registry installation](https://github.com/uberfap/uncopy/actions/runs/49194661392) passed on Linux and Windows. Public version pins now use beta.2. The user confirmed the installed taskbar icon was corrected by refreshing the Windows icon cache; no binary hotfix is required. PR #56 adds installed-icon regression coverage separately. Remaining physical validation is tracked in #49/#55; beta.3 performance and reliability in #51.
