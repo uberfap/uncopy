@@ -17,6 +17,7 @@
     X,
   } from "@lucide/svelte";
   import LibraryPlayback from "./LibraryPlayback.svelte";
+  import brandMark from "../src-tauri/icons/brand.svg";
   import { linkMedia, type Bindings, type Choice } from "./gallery";
   import PairWorkspace from "./PairWorkspace.svelte";
   import LibraryWorkspace from "./LibraryWorkspace.svelte";
@@ -506,7 +507,7 @@
   {:else}
   {#if showQueue && report}
     <aside>
-      <h2><Film color="var(--blue)" size={27} />Uncopy</h2>
+      <h2><img src={brandMark} alt="" width="34" height="34"/>Uncopy</h2>
       <div class="row"><b>Review queue</b><span>{pairs.length}</span></div>
       <label>
         <Search size={16} /><input
