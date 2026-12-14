@@ -634,6 +634,7 @@ pub(super) fn decode(
     let mut times = Vec::new();
     let mut previous = None;
     let mut pending = PendingBatch::default();
+    context.stage.video_coverage(path, duration, 0.0);
     for &window in windows {
         identity.check(path)?;
         let (current, fresh) = match read_record(&checkpoint_path(root, window), key, window) {
@@ -672,6 +673,13 @@ pub(super) fn decode(
             ));
         }
         current.append(window, &mut times, &mut spool)?;
+        // Coverage counts owned samples once, even when restored. Actual
+        // decoder work (including overlap) is recorded independently.
+        context.stage.video_coverage(
+            path,
+            duration,
+            times.len() as f64 / f64::from(window.hz),
+        );
         // Only a one-second tail is needed for the next overlap; do not
         // retain an extra full record while accumulating pending windows.
         previous = Some(current.tail(window.hz));

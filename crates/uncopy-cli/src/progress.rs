@@ -90,6 +90,13 @@ struct VideoProgress {
     updated: Instant,
     attempt: u8,
     work_seconds: f64,
+    coverage_seconds: Option<f64>,
+}
+
+impl VideoProgress {
+    fn resolved_seconds(&self) -> f64 {
+        self.coverage_seconds.unwrap_or(self.seconds)
+    }
 }
 
 pub(super) fn display_path(path: &std::path::Path) -> String {
@@ -209,10 +216,11 @@ impl Display {
                 duration,
                 attempt,
             } => {
-                if let Some(video) = self.video.remove(&path) {
+                let coverage_seconds = self.video.remove(&path).and_then(|video| {
                     self.decoded_video += video.work_seconds;
                     self.decoded_samples += video.samples;
-                }
+                    video.coverage_seconds
+                });
                 self.video.insert(
                     path,
                     VideoProgress {
@@ -222,6 +230,7 @@ impl Display {
                         updated: Instant::now(),
                         attempt,
                         work_seconds: 0.0,
+                        coverage_seconds,
                     },
                 );
             }
@@ -238,6 +247,7 @@ impl Display {
                     updated: Instant::now(),
                     attempt: 1,
                     work_seconds: 0.0,
+                    coverage_seconds: None,
                 });
                 video.work_seconds += (seconds - video.seconds).max(0.0);
                 if samples > video.samples {
@@ -245,6 +255,23 @@ impl Display {
                 }
                 video.seconds = seconds;
                 video.samples = samples;
+            }
+            ScanProgress::VideoCoverage {
+                path,
+                duration,
+                seconds,
+            } => {
+                let video = self.video.entry(path).or_insert_with(|| VideoProgress {
+                    duration,
+                    seconds: 0.0,
+                    samples: 0,
+                    updated: Instant::now(),
+                    attempt: 0,
+                    work_seconds: 0.0,
+                    coverage_seconds: Some(0.0),
+                });
+                let prior = video.coverage_seconds.unwrap_or(0.0);
+                video.coverage_seconds = Some(prior.max(seconds.min(duration)));
             }
             ScanProgress::VideoCompleted {
                 path,
@@ -281,7 +308,7 @@ impl Display {
     // excluded. Consumers must still check exit status and validate the report.
     fn snapshot(&self, kind: &str, elapsed: f64, eta: Option<f64>) -> serde_json::Value {
         let video = if self.total_video > 0.0 {
-            let active_seconds: f64 = self.video.values().map(|v| v.seconds).sum();
+            let active_seconds: f64 = self.video.values().map(VideoProgress::resolved_seconds).sum();
             let resolved = (self.resolved_video + active_seconds).min(self.total_video);
             let fraction = if self.completed == self.total {
                 1.0
@@ -394,7 +421,7 @@ impl Display {
     }
 
     fn print_video(&mut self, elapsed: f64) -> Option<f64> {
-        let active_seconds: f64 = self.video.values().map(|v| v.seconds).sum();
+        let active_seconds: f64 = self.video.values().map(VideoProgress::resolved_seconds).sum();
         let decoded = self.decoded_video + self.video.values().map(|v| v.work_seconds).sum::<f64>();
         let samples = self.decoded_samples + self.video.values().map(|v| v.samples).sum::<usize>();
         let delta = self.last_rate_at.elapsed().as_secs_f64();
@@ -459,14 +486,24 @@ impl Display {
         );
         for path in self.active.iter().take(3) {
             if let Some(v) = self.video.get(path) {
-                eprintln!(
-                    "  {:.1}/{:.1}s | attempt {}{} | {}",
-                    v.seconds,
-                    v.duration,
-                    v.attempt,
-                    if v.attempt > 1 { " (retry)" } else { "" },
-                    display_path(path)
-                );
+                if let Some(coverage) = v.coverage_seconds {
+                    eprintln!(
+                        "  {:.1}/{:.1}s assembled | {} new window attempts | {}",
+                        coverage,
+                        v.duration,
+                        v.attempt,
+                        display_path(path)
+                    );
+                } else {
+                    eprintln!(
+                        "  {:.1}/{:.1}s | attempt {}{} | {}",
+                        v.seconds,
+                        v.duration,
+                        v.attempt,
+                        if v.attempt > 1 { " (retry)" } else { "" },
+                        display_path(path)
+                    );
+                }
             } else {
                 eprintln!("  loading/starting | {}", display_path(path));
             }
@@ -525,6 +562,64 @@ mod tests {
         assert_eq!(display.decoded_samples, 720);
         assert_eq!(display.partial_video, 1);
         assert_eq!(display.failed_video, 0);
+    }
+
+    #[test]
+    fn checkpoint_coverage_preserves_restored_progress_without_inflating_decoder_work() {
+        let mut display = Display::new(1);
+        let path = PathBuf::from("a.mp4");
+        display.total = 1;
+        display.total_video = 100.0;
+        display.update(ScanProgress::VideoCoverage {
+            path: path.clone(),
+            duration: 100.0,
+            seconds: 60.0,
+        });
+        assert_eq!(display.video[&path].resolved_seconds(), 60.0);
+        assert_eq!(display.video[&path].work_seconds, 0.0);
+        display.update(ScanProgress::VideoAttempt {
+            path: path.clone(),
+            duration: 100.0,
+            attempt: 1,
+        });
+        assert_eq!(display.video[&path].resolved_seconds(), 60.0);
+        display.update(ScanProgress::VideoProgress {
+            path: path.clone(),
+            duration: 100.0,
+            seconds: 21.0,
+            samples: 168,
+        });
+        display.update(ScanProgress::VideoCoverage {
+            path: path.clone(),
+            duration: 100.0,
+            seconds: 80.0,
+        });
+        let snapshot = display.snapshot("progress", 1.0, None);
+        assert_eq!(snapshot["video"]["resolved_seconds"], 80.0);
+        assert_eq!(snapshot["video"]["work_fraction"], 0.8);
+        assert_eq!(display.video[&path].work_seconds, 21.0);
+        display.update(ScanProgress::VideoAttempt {
+            path: path.clone(),
+            duration: 100.0,
+            attempt: 2,
+        });
+        assert_eq!(display.video[&path].resolved_seconds(), 80.0);
+        assert_eq!(display.decoded_video, 21.0);
+        assert_eq!(display.decoded_samples, 168);
+        display.update(ScanProgress::VideoCoverage {
+            path: path.clone(),
+            duration: 100.0,
+            seconds: 100.0,
+        });
+        display.update(ScanProgress::VideoCompleted {
+            path,
+            duration: 100.0,
+            success: true,
+            partial: false,
+        });
+        assert_eq!(display.resolved_video, 100.0);
+        assert_eq!(display.decoded_video, 21.0);
+        assert_eq!(display.decoded_samples, 168);
     }
 
     #[test]

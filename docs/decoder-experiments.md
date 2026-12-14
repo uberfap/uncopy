@@ -378,3 +378,17 @@ reason, including cache hits. Unsupported metadata is not evidence that
 a source is damaged. Probe failures, source changes, I/O errors, window
 decode failures and overlap mismatches are not silently downgraded.
 There is no hardware or desktop checkpoint integration here.
+
+### Checkpoint progress semantics
+
+The core emits logical assembled-window coverage separately from actual
+decoder timestamp advance and sample counts. Restored windows advance
+coverage without creating decoder attempts or sampled-fps credit. New
+windows advance cumulative coverage after overlap validation and assembly;
+verification batches may still be pending. This is not a durable saved
+fraction or a proof that a complete fingerprint has been published.
+The CLI no longer resets the displayed video position or labels each
+new window a retry. The machine-readable progress-v1 shape stays unchanged
+for strict desktop readers; only its existing resolved-seconds value uses
+the more accurate logical coverage. The public Rust ScanProgress enum
+gains VideoCoverage; exhaustive downstream matches must handle it.

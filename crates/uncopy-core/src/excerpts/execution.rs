@@ -45,6 +45,13 @@ pub enum ScanProgress {
         seconds: f64,
         samples: usize,
     },
+    /// Logical assembled checkpoint coverage, including restored windows.
+    /// Not decoder throughput or proof of durable publication.
+    VideoCoverage {
+        path: PathBuf,
+        duration: f64,
+        seconds: f64,
+    },
     VideoCompleted {
         path: PathBuf,
         duration: f64,
@@ -250,6 +257,16 @@ impl<'a> Stage<'a> {
             seconds,
             samples,
         });
+    }
+
+    pub(super) fn video_coverage(&self, path: &Path, duration: f64, seconds: f64) {
+        if seconds.is_finite() && seconds >= 0.0 {
+            self.emit(ScanProgress::VideoCoverage {
+                path: path.to_owned(),
+                duration,
+                seconds: seconds.min(duration),
+            });
+        }
     }
 
     pub(super) fn video_complete(&self, path: &Path, duration: f64, success: bool, partial: bool) {
