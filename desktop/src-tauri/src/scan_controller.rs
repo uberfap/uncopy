@@ -21,6 +21,7 @@ pub struct JobSummary {
     pub updated_unix_seconds: u64,
     pub input_count: usize,
     pub state: crate::scan_jobs::JobState,
+    pub exit_code: Option<i32>,
     pub report: Option<ReportIdentity>,
     pub message: String,
 }
@@ -33,6 +34,7 @@ impl From<JobRecord> for JobSummary {
             updated_unix_seconds: job.updated_unix_seconds,
             input_count: job.inputs.len(),
             state: job.state,
+            exit_code: job.exit_code,
             report: job.report,
             message: job.message,
         }

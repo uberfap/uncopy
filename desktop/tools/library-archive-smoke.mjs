@@ -262,6 +262,12 @@ try {
   assert.equal(await page.getByRole("button",{name:"Confirm match",exact:true}).getAttribute("aria-pressed"),"true");
   // Scan-workspace contract: no path IPC, picker cancellation, stage-only
   // progress, cancellation intent versus terminal state, and direct review.
+  const pairAction=page.getByRole("button",{name:"Open pair report",exact:true});
+  assert.equal(await pairAction.isVisible(),false);
+  await page.locator("summary[title=\"Advanced report actions\"]").click();
+  await pairAction.waitFor();
+  await page.locator("summary[title=\"Advanced report actions\"]").click();
+  assert.equal(await pairAction.isVisible(),false);
   await page.getByRole("button",{name:"Scan library",exact:true}).click();
   await page.getByText("Scan worker unavailable",{exact:true}).waitFor();
   const startScan=page.getByRole("button",{name:"Choose folder and scan",exact:true});
@@ -330,6 +336,8 @@ try {
   await startScan.click();
   await page.getByRole("region",{name:"Active scan",exact:true}).waitFor();
   finishScan("incomplete");
+  await page.getByText("Finished with issues",{exact:true}).waitFor();
+  await page.getByText("Worker exit code 1",{exact:true}).first().waitFor();
   const openResults=page.getByRole("button",{name:"Open results",exact:true});
   await openResults.click();
   await page.getByRole("heading",{name:"Media library",exact:true}).waitFor();

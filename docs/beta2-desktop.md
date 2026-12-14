@@ -420,3 +420,23 @@ architecture and manifest schema. The unsigned installer and its build
 manifest are attached only when creating the verified new release.
 Beta.2 remains unreleased until exact-head CI and release readiness
 review; beta.1 remains the public registry installation target.
+
+### Library-first navigation and evidence labels (#55)
+
+The ordinary library workflow no longer exposes pair-report opening as
+a primary toolbar action. Pair evidence and verification are still
+available under More. Windows extended-length prefixes are formatted
+only for display, preserving report keys, native source paths and review
+identities. Recording details show a concise original folder and a
+linked-state indicator instead of duplicating identical full paths.
+Replacement locations remain visible when different; full readable paths
+are available in tooltips.
+
+Scan history retains its durable Incomplete state, but differentiates a
+successful worker with suppression limits (Finished · limited evidence)
+from affected inputs or nonzero worker exit (Finished with issues).
+Legacy or unknown reasons remain Incomplete evidence. History rows and
+job details show the actual available counters and worker exit code.
+A suppressed lookup is not a missed-match count. This is a presentation
+change only: no matching thresholds, report admission or saved job
+classification are changed.
