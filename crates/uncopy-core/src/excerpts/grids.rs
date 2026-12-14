@@ -144,6 +144,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn record_chunks_skip_spool_only_after_border_exclusion() {
+        let stage = Stage::new("fixture", 1, None);
+        let mut collector = Collector::new();
+        assert!(collector.push_bytes(&[0; 3], &stage).is_err());
+        let bright = vec![255; 3 * GRID_BYTES];
+        collector.push_bytes(&bright, &stage).unwrap();
+        let other = vec![42; 9 * GRID_BYTES];
+        collector.push_bytes(&other, &stage).unwrap();
+        let assembled = collector.finish(&stage).unwrap();
+        assert_eq!(assembled.spool_bytes().unwrap(), 0);
+        assert_eq!(assembled.decoded_bytes().unwrap(), 12 * GRID_BYTES as u64);
+        let Grids::Full(samples) = assembled else {
+            panic!()
+        };
+        assert_eq!(samples[0].frame, [255; BYTES]);
+        assert_eq!(samples[11].frame, [42; BYTES]);
+
+        let mut raw = vec![255; 12 * GRID_BYTES];
+        for grid in raw.as_chunks_mut::<GRID_BYTES>().0 {
+            grid[..64 * 8 * 3].fill(0);
+            grid[64 * 56 * 3..].fill(0);
+        }
+        let mut collector = Collector::new();
+        for chunk in raw.chunks(3 * GRID_BYTES) {
+            collector.push_bytes(chunk, &stage).unwrap();
+        }
+        let assembled = collector.finish(&stage).unwrap();
+        assert_eq!(assembled.spool_bytes().unwrap(), raw.len() as u64);
+        assert_eq!(assembled.decoded_bytes().unwrap(), raw.len() as u64);
+        let Grids::Replay(mut file) = assembled else {
+            panic!()
+        };
+        file.rewind().unwrap();
+        let mut recovered = Vec::new();
+        file.read_to_end(&mut recovered).unwrap();
+        assert_eq!(recovered, raw);
+    }
+
+    #[test]
     fn streams_fragmented_grids_and_counts_incomplete_tails() {
         let stage = Stage::new("fixture", 1, None);
         let mut raw = vec![255; GRID_BYTES * 10 + 3];
