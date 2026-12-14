@@ -2320,6 +2320,8 @@ fn decoder_profiles_isolate_cache_and_report_timestamp_progress() {
     assert_eq!(reference.cache.as_ref().unwrap().decode_attempts, 2);
     assert!((reference.metrics.source_video_seconds - 12.0).abs() <= 0.1);
     assert!(reference.metrics.decoded_video_seconds > 11.0);
+    assert!(!reference.metrics.decoder_worker_time.is_zero());
+    assert!(!reference.metrics.fingerprint_worker_time.is_zero());
 
     let scaled = DecodeOptions {
         scale_first: true,
@@ -2341,6 +2343,8 @@ fn decoder_profiles_isolate_cache_and_report_timestamp_progress() {
     let warm = scan(scaled);
     assert_eq!(warm.cache.as_ref().unwrap().hits, 2);
     assert_eq!(warm.metrics.decoded_video_seconds, 0.0);
+    assert!(warm.metrics.decoder_worker_time.is_zero());
+    assert!(warm.metrics.fingerprint_worker_time.is_zero());
     let original = scan(DecodeOptions {
         recover_partial: true,
         ..Default::default()

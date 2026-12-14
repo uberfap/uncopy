@@ -684,7 +684,7 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
     }
     writeln!(
         out,
-        "],\"metrics\":{{\"jobs\":{},\"discovered_files\":{},\"fingerprint_samples\":{},\"fingerprint_bytes\":{},\"elapsed_seconds\":{},\"decoder_processes\":{},\"decoded_samples\":{},\"decoded_video_seconds\":{},\"stages\":[",
+        "],\"metrics\":{{\"jobs\":{},\"discovered_files\":{},\"fingerprint_samples\":{},\"fingerprint_bytes\":{},\"elapsed_seconds\":{},\"decoder_processes\":{},\"decoded_samples\":{},\"decoded_video_seconds\":{},\"source_video_seconds\":{},\"decoder_worker_seconds\":{},\"fingerprint_worker_seconds\":{},\"stages\":[",
         report.metrics.jobs,
         report.metrics.discovered_files,
         report.metrics.fingerprint_samples,
@@ -692,7 +692,10 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
         number(report.metrics.elapsed.as_secs_f64()),
         report.metrics.decoder_processes,
         report.metrics.decoded_samples,
-        number(report.metrics.decoded_video_seconds)
+        number(report.metrics.decoded_video_seconds),
+        number(report.metrics.source_video_seconds),
+        number(report.metrics.decoder_worker_time.as_secs_f64()),
+        number(report.metrics.fingerprint_worker_time.as_secs_f64())
     )?;
     for (i, stage) in report.metrics.stages.iter().enumerate() {
         if i > 0 {

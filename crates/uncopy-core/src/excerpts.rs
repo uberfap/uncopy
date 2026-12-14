@@ -408,6 +408,7 @@ fn decode_attempt(
         "1",
     ]);
     context.options.configure(&mut command);
+    let process_timer = context.stage.decoder_timer();
     let mut child = command
         .args(["-protocol_whitelist", "file", "-i"])
         .arg(&path)
@@ -457,6 +458,7 @@ fn decode_attempt(
             .map_err(|_| io::Error::other("timestamp reader stopped"))?;
         Ok::<_, io::Error>((status?, collected?))
     })?;
+    drop(process_timer);
     // Timeout failures are not eligible for recovery or cache writes.
     let mut times = stream.times;
     let mut diagnostics = stream.diagnostics;
@@ -503,7 +505,10 @@ fn decode_attempt(
         failure,
         context.options.recover_partial,
     )?;
-    let mut reader = BufReader::new(spool);
+    let _fingerprint_timer = context.stage.fingerprint_timer();
+    // A 64x64 RGB grid is larger than BufReader's default capacity.
+    // Read batches of grids instead of issuing a read for every sample.
+    let mut reader = BufReader::with_capacity(GRID_BYTES * 64, spool);
     reader.seek(SeekFrom::Start(0))?;
     let mut detector = BorderDetector::new();
     let mut fringe = crop_search.then(crops::Fringe::new);
@@ -965,6 +970,10 @@ pub fn scan_excerpts_with_experiments(
         report.metrics.decoder_processes,
         report.metrics.decoded_samples,
     ) = fingerprints.decode_work();
+    (
+        report.metrics.decoder_worker_time,
+        report.metrics.fingerprint_worker_time,
+    ) = fingerprints.decode_worker_times();
     report.metrics.stages.push(fingerprints.finish());
     let buffers = clips
         .iter()

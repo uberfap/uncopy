@@ -1286,6 +1286,11 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
         metrics.decoded_samples
     );
     println!(
+        "  Decode worker time: {:.3}s process, {:.3}s fingerprint construction (overlapping workers)",
+        metrics.decoder_worker_time.as_secs_f64(),
+        metrics.fingerprint_worker_time.as_secs_f64()
+    );
+    println!(
         "  Fingerprint buffers: {} samples, {:.2} MiB (estimated; excludes index, FFmpeg and other memory)",
         metrics.fingerprint_samples,
         metrics.fingerprint_bytes as f64 / (1024.0 * 1024.0)

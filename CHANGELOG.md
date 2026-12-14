@@ -8,6 +8,8 @@ and [the technical reference](docs/README.md) for algorithm history.
 
 - Schedule longer visual decode groups first to reduce the long-file tail;
   preserve content-based cache grouping and deterministic matching order.
+- Batch raw-grid spool reads and expose separate cumulative decoder process
+  and fingerprint-construction worker times alongside stage wall time.
 
 ## 0.6.0-beta.2 — 2026-12-14
 

@@ -94,6 +94,11 @@ pub struct ScanMetrics {
     pub decoded_video_seconds: f64,
     pub decoder_processes: usize,
     pub decoded_samples: usize,
+    /// Sum of decoder attempt wall times, including stderr collection and retries.
+    /// Worker times overlap; do not add them to scan wall time.
+    pub decoder_worker_time: Duration,
+    /// Sum of validated spool read and fingerprint construction wall times.
+    pub fingerprint_worker_time: Duration,
     /// Approximate allocated thumbnail sample buffers, not process RSS.
     /// Excludes postings, candidate maps, process overhead and decoder memory.
     pub fingerprint_bytes: usize,
@@ -107,8 +112,22 @@ pub(super) struct Stage<'a> {
     total: usize,
     completed: Mutex<usize>,
     decoded: Mutex<std::collections::BTreeMap<PathBuf, DecodeWork>>,
+    decoder_worker_time: Mutex<Duration>,
+    fingerprint_worker_time: Mutex<Duration>,
     started: Instant,
     observer: Option<&'a ProgressObserver<'a>>,
+}
+
+/// Records elapsed worker time even when the guarded phase fails.
+pub(super) struct WorkerTimer<'a> {
+    total: &'a Mutex<Duration>,
+    started: Instant,
+}
+
+impl Drop for WorkerTimer<'_> {
+    fn drop(&mut self) {
+        *self.total.lock().unwrap() += self.started.elapsed();
+    }
 }
 
 #[derive(Default)]
@@ -131,6 +150,8 @@ impl<'a> Stage<'a> {
             total,
             completed: Mutex::new(0),
             decoded: Mutex::new(std::collections::BTreeMap::new()),
+            decoder_worker_time: Mutex::new(Duration::ZERO),
+            fingerprint_worker_time: Mutex::new(Duration::ZERO),
             started: Instant::now(),
             observer,
         };
@@ -231,6 +252,27 @@ impl<'a> Stage<'a> {
             success,
             partial,
         });
+    }
+
+    pub(super) fn decoder_timer(&self) -> WorkerTimer<'_> {
+        WorkerTimer {
+            total: &self.decoder_worker_time,
+            started: Instant::now(),
+        }
+    }
+
+    pub(super) fn fingerprint_timer(&self) -> WorkerTimer<'_> {
+        WorkerTimer {
+            total: &self.fingerprint_worker_time,
+            started: Instant::now(),
+        }
+    }
+
+    pub(super) fn decode_worker_times(&self) -> (Duration, Duration) {
+        (
+            *self.decoder_worker_time.lock().unwrap(),
+            *self.fingerprint_worker_time.lock().unwrap(),
+        )
     }
 
     pub(super) fn decode_work(&self) -> (f64, usize, usize) {
