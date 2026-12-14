@@ -440,6 +440,9 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
             report.metrics.decoder.checkpoint_batch_windows.unwrap_or(1)
         )?;
     }
+    if report.metrics.decoder.checkpoint_continuous {
+        write!(out, ",\"checkpoint_continuous\":true")?;
+    }
     if let Some(minimum) = report.metrics.decoder.checkpoint_auto_min_seconds {
         write!(out, ",\"checkpoint_auto_min_seconds\":{minimum}")?;
         write!(out, ",\"checkpoint_sequential\":[")?;

@@ -4,6 +4,7 @@ use super::*;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 
+mod continuous;
 mod packing;
 
 const MAGIC: &[u8; 8] = b"UNCPRG02";
@@ -654,6 +655,9 @@ pub(super) fn decode(
     identity: ContentIdentity,
     mut check_source: impl FnMut(&mut FingerprintCacheStats) -> io::Result<()>,
 ) -> io::Result<Decoded> {
+    if context.options.checkpoint_continuous {
+        return continuous::decode(path, duration, plan, stats, context, identity, check_source);
+    }
     let root = &plan.root;
     let key = plan.key;
     let windows = &plan.windows;

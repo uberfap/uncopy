@@ -373,6 +373,7 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
                 checkpoint_seconds: None,
                 checkpoint_batch_windows: None,
                 checkpoint_auto_min_seconds: None,
+                checkpoint_continuous: false,
             },
             visual_jobs: usize::from(args.jobs.unwrap_or(1)),
             audio: args.audio,

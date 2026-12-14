@@ -68,6 +68,8 @@ pub struct DecodeOptions {
     pub checkpoint_batch_windows: Option<u8>,
     /// Opt-in ordinary decoding for short or unsupported checkpoint sources.
     pub checkpoint_auto_min_seconds: Option<u32>,
+    /// Experimental single continuous decoder session per remaining suffix.
+    pub checkpoint_continuous: bool,
 }
 
 impl Default for DecodeOptions {
@@ -82,6 +84,7 @@ impl Default for DecodeOptions {
             checkpoint_seconds: None,
             checkpoint_batch_windows: None,
             checkpoint_auto_min_seconds: None,
+            checkpoint_continuous: false,
         }
     }
 }
@@ -112,6 +115,9 @@ impl DecodeOptions {
         strict_validation: bool,
         crop_search: bool,
     ) -> Result<(), &'static str> {
+        if self.checkpoint_continuous && self.checkpoint_seconds.is_none() {
+            return Err("continuous checkpoints require a checkpoint interval");
+        }
         if let Some(minimum) = self.checkpoint_auto_min_seconds
             && (self.checkpoint_seconds.is_none() || !(1..=21600).contains(&minimum))
         {
@@ -154,6 +160,9 @@ impl DecodeOptions {
         if let Some(seconds) = self.checkpoint_seconds {
             hash.update(b"uncopy-resumable-grid-windows-v2-rational-cfr");
             hash.update(&seconds.to_le_bytes());
+            if self.checkpoint_continuous {
+                hash.update(b"uncopy-continuous-checkpoint-transport-v1");
+            }
         }
         // Preserve the reference software cache namespace.
         if self.scale_first || self.hardware != HardwareAcceleration::Software {

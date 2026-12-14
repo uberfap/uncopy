@@ -207,6 +207,9 @@ struct ExecutionArgs {
     /// Opt in to sequential decoding below this duration or for unsupported timelines.
     #[arg(long, requires = "checkpoint_seconds", value_parser = clap::value_parser!(u32).range(1..=21600))]
     checkpoint_auto_min_seconds: Option<u32>,
+    /// Experimental continuous checkpoint decoder session (software only).
+    #[arg(long, requires = "checkpoint_seconds")]
+    checkpoint_continuous: bool,
     /// Disable live progress on stderr; retain final performance statistics.
     #[arg(long)]
     no_progress: bool,
@@ -298,6 +301,7 @@ impl ExecutionArgs {
             checkpoint_seconds: self.checkpoint_seconds,
             checkpoint_batch_windows: self.checkpoint_batch_windows,
             checkpoint_auto_min_seconds: self.checkpoint_auto_min_seconds,
+            checkpoint_continuous: self.checkpoint_continuous,
         }
     }
 
