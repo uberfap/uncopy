@@ -43,6 +43,7 @@ pub(super) struct Collector {
     prefix: Vec<GridFrame>,
     samples: Vec<Sample>,
     replay: Option<BufWriter<File>>,
+    complete_only: bool,
 }
 
 impl Collector {
@@ -52,12 +53,48 @@ impl Collector {
             prefix: Vec::with_capacity(WINDOW),
             samples: Vec::new(),
             replay: None,
+            complete_only: false,
+        }
+    }
+
+    /// Only checkpoint assembly can use later observations: it rejects
+    /// incomplete input and cannot return a recoverable shorter prefix.
+    pub(super) fn complete() -> Self {
+        Self {
+            complete_only: true,
+            ..Self::new()
         }
     }
 
     pub(super) fn push(&mut self, grid: &GridFrame, stage: &Stage<'_>) -> io::Result<()> {
-        if let Some(file) = &mut self.replay {
-            return file.write_all(grid);
+        if self.replay.is_some() {
+            if self.complete_only {
+                let _timer = stage.fingerprint_timer();
+                self.detector.observe(grid);
+                if self.detector.rules_out_borders() {
+                    let mut spool = self.replay.take().unwrap();
+                    spool.flush()?;
+                    let bytes = spool.get_ref().metadata()?.len();
+                    if !bytes.is_multiple_of(GRID_BYTES as u64) {
+                        return Err(io::Error::other("incomplete assembly spool"));
+                    }
+                    // Convert the already spooled prefix exactly once; stop
+                    // writing raw grids as soon as both axes are excluded.
+                    let file = spool.into_inner().map_err(|e| e.into_error())?;
+                    let mut reader = BufReader::with_capacity(GRID_BYTES * 64, file);
+                    reader.rewind()?;
+                    let mut previous = [0; GRID_BYTES];
+                    for _ in 0..bytes / GRID_BYTES as u64 {
+                        reader.read_exact(&mut previous)?;
+                        self.samples.push(full(&previous));
+                    }
+                    self.samples.push(full(grid));
+                    // Count writes even though the temporary file is dropped.
+                    stage.record_spool(bytes);
+                    return Ok(());
+                }
+            }
+            return self.replay.as_mut().unwrap().write_all(grid);
         }
         let _timer = stage.fingerprint_timer();
         if !self.samples.is_empty() {
@@ -204,6 +241,28 @@ mod tests {
         assert_eq!(bytes.load(Ordering::Relaxed), raw.len() as u64);
         let mut times = (0..10).map(f64::from).collect();
         assert!(decoder::validate_samples(&mut times, bytes.into_inner(), None, true).is_err());
+    }
+
+    #[test]
+    fn complete_assembly_discards_spool_after_late_border_exclusion() {
+        let stage = Stage::new("fixture", 1, None);
+        let mut raw = vec![255; GRID_BYTES * 20];
+        for grid in raw.as_chunks_mut::<GRID_BYTES>().0.iter_mut().take(12) {
+            grid[..64 * 8 * 3].fill(0);
+            grid[64 * 56 * 3..].fill(0);
+        }
+        let mut collector = Collector::complete();
+        collector.push_bytes(&raw, &stage).unwrap();
+        let assembled = collector.finish(&stage).unwrap();
+        assert_eq!(assembled.spool_bytes().unwrap(), 0);
+        assert_eq!(stage.spool_bytes(), 12 * GRID_BYTES as u64);
+        assert_eq!(assembled.decoded_bytes().unwrap(), raw.len() as u64);
+        let Grids::Full(samples) = assembled else {
+            panic!()
+        };
+        for (sample, grid) in samples.iter().zip(raw.as_chunks::<GRID_BYTES>().0) {
+            assert_eq!(sample.frame, full(grid).frame);
+        }
     }
 
     #[test]
