@@ -506,3 +506,28 @@ It compares complete payloads and matching evidence to the single-thread
 ordinary reference. This is a correctness gate, not a throughput estimate.
 Hardware modes, scale-first, crop search, fast validation, streaming grids
 and partial recovery remain incompatible with checkpoints.
+
+
+### Bounded-prefix checkpoint assembly (#90)
+
+Both checkpoint transports now feed their validated, owned RGB grids
+(restored or fresh) to the same bounded-prefix collector as the ordinary
+streaming experiment. It discards lookbehind only after overlap validation.
+If both border axes are ruled out within the initial eight samples, the
+collector keeps only full-frame thumbnails and avoids the final raw
+assembly spool. Otherwise it retains the entire raw sequence and uses
+the existing global border replay. The completed fingerprint format and
+checkpoint identity do not change; this is a transport experiment.
+
+The collector checks full-grid alignment, the final sample count and
+the usual exact timestamp/byte-count contract. Pending records still
+require strict source verification; no completed fingerprint is committed
+before the final verification. Compressed checkpoint records, segmented
+transport spools and the border-candidate assembly spool remain. The
+optimization does not reread shared checkpoint paths after final assembly,
+so it does not introduce a dependency on concurrent cache cleanup.
+
+Generated controls exercise unpadded and padded media, with exact
+fingerprint payload and evidence parity. Zero assembly-spool bytes are
+required for the unpadded continuous control, not for every source.
+No throughput or real-library storage claims until validated.
