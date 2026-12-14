@@ -1296,7 +1296,11 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
     println!("  Decode worker limit: {}", metrics.decode_jobs);
     if metrics.decode_lanes.len() > 1 {
         for lane in &metrics.decode_lanes {
-            println!("    Requested {} lane: {} workers", lane.hardware.profile(), lane.jobs);
+            println!(
+                "    Requested {} lane: {} workers",
+                lane.hardware.profile(),
+                lane.jobs
+            );
         }
     }
     println!("  Decoder profile: {:?}", metrics.decoder);

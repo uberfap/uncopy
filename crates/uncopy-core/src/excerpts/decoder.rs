@@ -120,9 +120,7 @@ impl DecodeOptions {
         ) {
             return Err("mixed decode lanes require an explicit CUDA primary without fallback");
         }
-        if primary.jobs
-            + usize::from(self.software_decode_jobs)
-            + usize::from(self.qsv_decode_jobs)
+        if primary.jobs + usize::from(self.software_decode_jobs) + usize::from(self.qsv_decode_jobs)
             > 32
         {
             return Err("combined decode lane worker limit must not exceed 32");
@@ -601,9 +599,12 @@ mod tests {
             HardwareAcceleration::Qsv,
         ] {
             assert!(
-                DecodeOptions { hardware, ..options }
-                    .decode_lanes(20)
-                    .is_err()
+                DecodeOptions {
+                    hardware,
+                    ..options
+                }
+                .decode_lanes(20)
+                .is_err()
             );
         }
         assert!(
@@ -619,7 +620,10 @@ mod tests {
             options.signature(&mut hash);
             hash.finalize()
         };
-        assert_eq!(key(options.for_lane(lanes[1])), key(DecodeOptions::default()));
+        assert_eq!(
+            key(options.for_lane(lanes[1])),
+            key(DecodeOptions::default())
+        );
         assert_ne!(
             key(options.for_lane(lanes[0])),
             key(options.for_lane(lanes[1]))

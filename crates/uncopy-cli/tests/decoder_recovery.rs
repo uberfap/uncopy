@@ -164,7 +164,7 @@ fi
 dd if=/dev/zero bs=12288 count=16 2>/dev/null
 i=0
 while [ "$i" -lt 16 ]; do
-    echo "[showinfo] n: $i pts_time: $i" >&2
+    echo "[showinfo] n: $i pts_time: $(printf '%d.%03d' "$((i / 8))" "$(((i % 8) * 125))")" >&2
     i=$((i + 1))
 done
 "#,
@@ -189,12 +189,16 @@ done
             .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
             .args([
                 "find-excerpts",
-                "--sampling", "dense",
-                "--jobs", "4",
-                "--decode-jobs", "1",
+                "--sampling",
+                "dense",
+                "--jobs",
+                "4",
+                "--decode-jobs",
+                "1",
                 "--no-progress",
                 "--summary",
-                "--hwaccel", if mixed { "cuda" } else { "software" },
+                "--hwaccel",
+                if mixed { "cuda" } else { "software" },
             ]);
         if mixed {
             command.args(["--software-decode-jobs", "1", "--qsv-decode-jobs", "1"]);
@@ -202,7 +206,12 @@ done
         if cached {
             command.arg("--cache-dir").arg(&cache);
         }
-        let output = command.arg("--json-report").arg(&report).args(&inputs).output().unwrap();
+        let output = command
+            .arg("--json-report")
+            .arg(&report)
+            .args(&inputs)
+            .output()
+            .unwrap();
         assert_eq!(
             output.status.success(),
             mode != "qsv-failure",
@@ -234,7 +243,10 @@ done
 
     let warm = run("mixed-warm", "good", true, true);
     assert_eq!(warm["metrics"]["decoder_processes"], 0);
-    assert_eq!(warm["decoder"]["assignments"], cold["decoder"]["assignments"]);
+    assert_eq!(
+        warm["decoder"]["assignments"],
+        cold["decoder"]["assignments"]
+    );
     assert_eq!(warm["matches"], cold["matches"]);
     assert_eq!(warm["videos"], cold["videos"]);
 
@@ -248,7 +260,10 @@ done
     let failed = run("mixed-failure", "qsv-failure", true, false);
     assert_eq!(failed["issues"].as_array().unwrap().len(), 1);
     assert_eq!(failed["videos"].as_array().unwrap().len(), 3);
-    assert_eq!(failed["decoder"]["software_fallbacks"], serde_json::json!([]));
+    assert_eq!(
+        failed["decoder"]["software_fallbacks"],
+        serde_json::json!([])
+    );
 }
 
 #[test]
@@ -259,8 +274,21 @@ fn invalid_mixed_budgets_are_refused_before_scanning() {
     for args in [
         vec!["--software-decode-jobs", "1"],
         vec!["--hwaccel", "cuda-fallback", "--qsv-decode-jobs", "1"],
-        vec!["--hwaccel", "cuda", "--decode-jobs", "32", "--qsv-decode-jobs", "1"],
-        vec!["--hwaccel", "cuda", "--software-decode-jobs", "1", "--fast-cache"],
+        vec![
+            "--hwaccel",
+            "cuda",
+            "--decode-jobs",
+            "32",
+            "--qsv-decode-jobs",
+            "1",
+        ],
+        vec![
+            "--hwaccel",
+            "cuda",
+            "--software-decode-jobs",
+            "1",
+            "--fast-cache",
+        ],
     ] {
         let destination = dir.path().join("report.json");
         let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))

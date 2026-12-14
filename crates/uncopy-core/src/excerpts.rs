@@ -967,7 +967,8 @@ pub fn scan_excerpts_with_experiments(
                         .as_ref()
                         .filter(|_| validation == CacheValidation::Strict)
                         .map(|(identity, _)| *identity);
-                    let result = if let (Some(store), Some((identity, reused))) = (store, identity) {
+                    let result = if let (Some(store), Some((identity, reused))) = (store, identity)
+                    {
                         store.get_or_decode(
                             &path,
                             (identity, reused),
