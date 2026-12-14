@@ -75,7 +75,7 @@ fn encode_grid(grid: &[u8], previous: Option<&[u8]>, out: &mut Vec<u8>) {
         }
         // The size only increases. No need to evaluate the rest of a grid
         // once this candidate cannot beat the raw alternative.
-        if out.len() >= GRID_BYTES + 1 {
+        if out.len() > GRID_BYTES {
             return;
         }
     }
@@ -101,7 +101,7 @@ pub(super) fn pack(raw: &[u8]) -> Option<Vec<u8>> {
         } else {
             &horizontal
         };
-        if best.len() < GRID_BYTES + 1 {
+        if best.len() <= GRID_BYTES {
             packed.extend_from_slice(best);
         } else {
             packed.push(RAW);
