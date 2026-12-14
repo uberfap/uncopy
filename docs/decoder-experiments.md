@@ -488,3 +488,21 @@ is an implementation detail, but byte-for-byte evidence/payload parity and
 restart controls remain required before integration. Do not claim a disk,
 RAM or end-to-end speed improvement until the exact Rust build and
 generated/product comparisons have been verified on Linux and Windows.
+
+
+### Threaded checkpoint decoding (experimental)
+
+The software checkpoint profiles accept the existing `--decoder-threads 2`,
+`4` or `8` setting. Only the input decoder thread count changes; filter
+and rawvideo encoder thread counts remain one. The default remains one.
+The thread setting is already included in the fingerprint and checkpoint
+cache identity, so do not expect to restore records written by another
+thread profile. Exact CFR admission, integer timestamp checks, overlap
+validation and strict source verification are unchanged.
+
+The rational CFR regression exercises both segmented and continuous
+transport with B-frame H.264 fixtures at integral and fractional rates.
+It compares complete payloads and matching evidence to the single-thread
+ordinary reference. This is a correctness gate, not a throughput estimate.
+Hardware modes, scale-first, crop search, fast validation, streaming grids
+and partial recovery remain incompatible with checkpoints.
