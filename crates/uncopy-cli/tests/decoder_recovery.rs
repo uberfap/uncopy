@@ -222,19 +222,41 @@ if [ "$MODE" = stop ] && [ "$start" = 9 ]; then
     done
     exit 1
 fi
-if { [ "$MODE" = mismatch ] && [ "$start" = 4 ]; } || [ "$MODE" = continuous-mismatch ]; then
-    yes x | head -c "$((count * 12288))"
-else
-    dd if=/dev/zero bs=12288 count="$count" 2>/dev/null
-fi
-echo "[showinfo] config in time_base: 1/24, frame_rate: 24/1" >&2
-i=0
-while [ "$i" -lt "$count" ]; do
-    bucket=$((start * 8 + i))
-    time=$(printf '%d.%03d' "$((bucket / 8))" "$(((bucket % 8) * 125))")
-    echo "[showinfo] n: $i pts: $((bucket * 3)) pts_time: $time" >&2
-    i=$((i + 1))
-done
+case "$MODE" in
+    continuous-*)
+        # The real showinfo filter emits timestamps alongside sampled frames.
+        # An all-stdout-then-all-stderr shim can deadlock any bounded pipe,
+        # so exercise live interleaved output rather than a file-spool mock.
+        echo "[showinfo] config in time_base: 1/24, frame_rate: 24/1" >&2
+        i=0
+        while [ "$i" -lt "$count" ]; do
+            if [ "$MODE" = continuous-mismatch ]; then
+                yes x | head -c 12288
+            else
+                dd if=/dev/zero bs=12288 count=1 2>/dev/null
+            fi
+            bucket=$((start * 8 + i))
+            time=$(printf '%d.%03d' "$((bucket / 8))" "$(((bucket % 8) * 125))")
+            echo "[showinfo] n: $i pts: $((bucket * 3)) pts_time: $time" >&2
+            i=$((i + 1))
+        done
+        ;;
+    *)
+        if [ "$MODE" = mismatch ] && [ "$start" = 4 ]; then
+            yes x | head -c "$((count * 12288))"
+        else
+            dd if=/dev/zero bs=12288 count="$count" 2>/dev/null
+        fi
+        echo "[showinfo] config in time_base: 1/24, frame_rate: 24/1" >&2
+        i=0
+        while [ "$i" -lt "$count" ]; do
+            bucket=$((start * 8 + i))
+            time=$(printf '%d.%03d' "$((bucket / 8))" "$(((bucket % 8) * 125))")
+            echo "[showinfo] n: $i pts: $((bucket * 3)) pts_time: $time" >&2
+            i=$((i + 1))
+        done
+        ;;
+esac
 if [ "$MODE" = continuous-stop ]; then
     touch "$READY"
     i=0
