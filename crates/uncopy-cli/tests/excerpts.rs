@@ -1726,6 +1726,16 @@ fn persistent_fingerprints_reuse_content_and_recover_corrupt_entries() {
     assert!(stats.warnings.is_empty(), "{:?}", stats.warnings);
     assert_eq!(cold.matches.len(), 1);
     let baseline = scan_excerpts_with_options([&a, &b], options);
+    assert!(baseline.source_blake3.is_empty());
+    let expected_hash = blake3::hash(&std::fs::read(&a).unwrap())
+        .to_hex()
+        .to_string();
+    assert_eq!(cold.source_blake3.len(), 2);
+    assert!(
+        cold.source_blake3
+            .values()
+            .all(|hash| hash == &expected_hash)
+    );
     assert_eq!(
         format!("{:?}", cold.matches),
         format!("{:?}", baseline.matches)
@@ -1744,6 +1754,34 @@ fn persistent_fingerprints_reuse_content_and_recover_corrupt_entries() {
         begin.elapsed()
     );
 
+    assert_eq!(warm.source_blake3, cold.source_blake3);
+    let export = |name: &str, fast: bool| {
+        let path = root.join(name);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_uncopy"));
+        command
+            .args(["find-excerpts", "--sampling", "dense", "--cache-dir"])
+            .arg(&cache_dir)
+            .arg("--json-report")
+            .arg(&path);
+        if fast {
+            command.arg("--fast-cache");
+        }
+        let output = command.args([&a, &b]).output().unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap()).unwrap()
+    };
+    let first = export("strict-a.json", false);
+    let second = export("strict-b.json", false);
+    assert_eq!(first["videos"][0]["source_blake3"], expected_hash);
+    assert_eq!(first["videos"][1]["source_blake3"], expected_hash);
+    let identity = first["matches"][0]["alignment_evidence_blake3"]
+        .as_str()
+        .unwrap();
+    assert_eq!(identity.len(), 64);
+    assert_eq!(first["matches"], second["matches"]);
+    let fast = export("fast.json", true);
+    assert!(fast["videos"][0].get("source_blake3").is_none());
+    assert!(fast["matches"][0].get("alignment_evidence_blake3").is_none());
     let renamed = root.join("z-renamed.mp4");
     std::fs::rename(&b, &renamed).unwrap();
     let report = scan_timelines_cached([&a, &renamed], options, &cache_dir);
