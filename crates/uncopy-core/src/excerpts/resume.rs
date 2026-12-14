@@ -195,12 +195,12 @@ impl Record {
         &self,
         window: Window,
         times: &mut Vec<f64>,
-        spool: &mut impl Write,
+        consume: impl FnOnce(&[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
         self.validate(window)?;
         let n = window.overlap();
         times.extend_from_slice(&self.times[n..]);
-        spool.write_all(&self.raw[n * GRID_BYTES..])
+        consume(&self.raw[n * GRID_BYTES..])
     }
 }
 
@@ -665,7 +665,7 @@ pub(super) fn decode(
     let windows = &plan.windows;
     let batch_limit = usize::from(context.options.checkpoint_batch_windows.unwrap_or(1));
     check_source(stats)?;
-    let mut spool = tempfile::tempfile()?;
+    let mut assembly = grids::Collector::new();
     let mut times = Vec::new();
     let mut previous = None;
     let mut pending = PendingBatch::default();
@@ -707,7 +707,9 @@ pub(super) fn decode(
                 "resumable window overlap differs from previous window",
             ));
         }
-        current.append(window, &mut times, &mut spool)?;
+        current.append(window, &mut times, |raw| {
+            assembly.push_bytes(raw, context.stage)
+        })?;
         // Coverage counts owned samples once, even when restored. Actual
         // decoder work (including overlap) is recorded independently.
         context
@@ -727,24 +729,61 @@ pub(super) fn decode(
     if times.len() != expected {
         return Err(invalid("resumable assembly is incomplete"));
     }
-    let bytes = spool.metadata()?.len();
-    decoder::validate_samples(&mut times, bytes, None, false)?;
+    let assembled = assembly.finish(context.stage)?;
+    decoder::validate_samples(&mut times, assembled.decoded_bytes()?, None, false)?;
     pending.flush(plan, stats, &mut check_source)?;
-    context.stage.record_spool(bytes);
+    context.stage.record_spool(assembled.spool_bytes()?);
     check_source(stats)?;
-    replay_grids(
-        path.to_owned(),
-        duration,
-        false,
-        context,
-        GridReplay {
-            spool,
-            named: None,
-            times,
-            partial: None,
-            preserve_timeline: false,
-        },
-    )
+    finish_assembly(path, duration, context, times, assembled)
+}
+
+// Checkpoints cannot be combined with partial recovery or crop search. If
+// both border axes were ruled out, only full-frame thumbnails are needed.
+fn finish_assembly(
+    path: &Path,
+    duration: f64,
+    context: &DecodeContext<'_, '_>,
+    times: Vec<f64>,
+    assembled: grids::Grids,
+) -> io::Result<Decoded> {
+    match assembled {
+        grids::Grids::Replay(spool) => replay_grids(
+            path.to_owned(),
+            duration,
+            false,
+            context,
+            GridReplay {
+                spool,
+                named: None,
+                times,
+                partial: None,
+                preserve_timeline: false,
+            },
+        ),
+        grids::Grids::Full(mut samples) => {
+            if samples.len() != times.len() {
+                return Err(invalid("incomplete assembly thumbnails"));
+            }
+            let _timer = context.stage.fingerprint_timer();
+            samples.shrink_to_fit();
+            for (sample, time) in samples.iter_mut().zip(times) {
+                sample.time = time;
+            }
+            Ok(Decoded {
+                software_fallback: false,
+                timeline_recovered: false,
+                partial: None,
+                clips: vec![Clip {
+                    path: path.to_owned(),
+                    duration,
+                    region: VisualRegion::FULL,
+                    is_crop: false,
+                    samples,
+                }],
+                crop_source: None,
+            })
+        }
+    }
 }
 
 pub(super) fn cleanup(root: &Path, windows: &[Window]) {
@@ -966,7 +1005,9 @@ mod tests {
             if let Some(previous) = &previous {
                 assert!(current.matches_overlap(previous, window));
             }
-            current.append(window, &mut times, &mut raw).unwrap();
+            current
+                .append(window, &mut times, |bytes| raw.write_all(bytes))
+                .unwrap();
             previous = Some(current);
         }
         let expected = record(Window {
