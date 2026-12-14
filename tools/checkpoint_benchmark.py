@@ -15,6 +15,8 @@ from statistics import median
 import subprocess
 import tempfile
 import time
+import threading
+import sys
 
 from decoder_benchmark import fingerprint, tool_version, summarize
 from decoder_fixtures import encode
@@ -39,6 +41,40 @@ def generated(root):
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", 2,
                     "-g", 192, "-bf", 3, "-sc_threshold", 0)
     return [source, padded]
+
+
+def select_inputs(root, count, minimum, maximum, seconds):
+    """Deterministic, conservative prefilter; the decoder remains authoritative."""
+    eligible = []
+    rates = {"24/1", "25/1", "30/1", "50/1", "60/1",
+             "24000/1001", "30000/1001", "60000/1001"}
+    for path in sorted(root.rglob("*.mp4"), key=lambda p: str(p).casefold()):
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            probe = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "V:0",
+                 "-show_streams", "-show_format", "-of", "json", str(path)],
+                capture_output=True, text=True, timeout=15, check=True)
+            data = json.loads(probe.stdout)
+            stream = data["streams"][0]
+            fmt = data["format"]
+            duration = float(fmt["duration"])
+            if (stream["codec_name"] != "h264" or not minimum <= duration <= maximum
+                    or duration <= seconds
+                    or stream["r_frame_rate"] not in rates
+                    or stream["r_frame_rate"] != stream["avg_frame_rate"]
+                    or float(stream["start_time"]) != 0
+                    or float(fmt["start_time"]) != 0
+                    or not str(stream.get("nb_frames", "")).isdigit()
+                    or stream.get("side_data_list")):
+                continue
+        except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
+            continue
+        eligible.append(path.resolve())
+        if len(eligible) == count:
+            return eligible
+    raise ValueError(f"Only {len(eligible)} eligible MP4s found; need {count}")
 
 
 def payloads(cache):
@@ -89,7 +125,8 @@ def validate_checkpoint(checkpoint, batch, phase):
     return []
 
 
-def measured(exe, files, directory, seconds, batch, jobs, phase, continuous=False):
+def measured(exe, files, directory, seconds, batch, jobs, phase, continuous=False,
+             progress=False):
     destination = directory / (phase + ".json")
     cache = directory / "cache"
     args = [str(exe), "find-excerpts", "--sampling", "dense", "--jobs", str(jobs),
@@ -100,9 +137,24 @@ def measured(exe, files, directory, seconds, batch, jobs, phase, continuous=Fals
         if continuous:
             args.append("--checkpoint-continuous")
     start = time.monotonic()
-    with (directory / (phase + ".log")).open("xb") as log:
-        result = subprocess.run(args + list(map(str, files)), stdout=log,
-                                stderr=subprocess.STDOUT, check=False)
+    stop = threading.Event()
+
+    def heartbeat():
+        while not stop.wait(10):
+            print(f"  Scan still running: {time.monotonic() - start:.0f}s elapsed",
+                  file=sys.stderr, flush=True)
+
+    worker = threading.Thread(target=heartbeat, daemon=True)
+    if progress:
+        worker.start()
+    try:
+        with (directory / (phase + ".log")).open("xb") as log:
+            result = subprocess.run(args + list(map(str, files)), stdout=log,
+                                    stderr=subprocess.STDOUT, check=False)
+    finally:
+        stop.set()
+        if progress:
+            worker.join()
     row = dict(batch=batch, continuous=continuous, phase=phase, wall_seconds=time.monotonic() - start,
                exit_code=result.returncode, problems=[])
     if result.returncode or not destination.is_file():
@@ -152,26 +204,110 @@ def compare_pass(row, report, baseline_row, baseline):
         row["problems"].append("changed evidence or fingerprint payload")
 
 
+def candidate_profiles(batch=None, continuous=False, preset=None, profiles=None):
+    """Validate the entire matrix before touching input or output files."""
+    if preset and profiles is not None:
+        raise ValueError("choose either preset or explicit profiles")
+    if (preset or profiles is not None) and (batch is not None or continuous):
+        raise ValueError("preset/profiles cannot be combined with --batch or --continuous")
+    if preset:
+        return {
+            "quick": [(4, True)],
+            "standard": [(4, False), (4, True)],
+            "exhaustive": [(1, False), (4, False), (1, True), (4, True)],
+        }[preset]
+    if profiles is not None:
+        candidates = []
+        for profile in profiles:
+            mode, sep, value = profile.partition(":")
+            if not sep or mode not in ("segmented", "continuous") or value not in tuple(map(str, range(1, 9))):
+                raise ValueError("profiles must be segmented:N or continuous:N with N in 1..8")
+            candidates.append((int(value), mode == "continuous"))
+        if not candidates or len(set(candidates)) != len(candidates):
+            raise ValueError("empty or duplicate profiles")
+        return candidates
+    batch = [1, 4] if batch is None else batch
+    if (not batch or 1 not in batch or len(set(batch)) != len(batch)
+            or any(not 1 <= b <= 8 for b in batch)):
+        raise ValueError("unique batch sizes 1..8 including 1 required")
+    candidates = [(b, False) for b in batch]
+    if continuous:
+        candidates += [(b, True) for b in batch]
+    return candidates
+
+
+def estimate_remaining(rows, candidates, repeats):
+    """Estimate using complete pass costs, including hashing and validation.
+
+    Prefer same-profile/phase observations; fall back to phase medians.
+    Unknown phases are not extrapolated from cold or warm counterparts.
+    """
+    remaining = 0.0
+    for batch, continuous in [(None, False), *candidates]:
+        for phase in ("cold", "warm"):
+            matching = [r for r in rows if (r["batch"], r["continuous"], r["phase"])
+                        == (batch, continuous, phase)]
+            count = repeats - len(matching)
+            if count <= 0:
+                continue
+            observed = [r["pass_seconds"] for r in matching
+                        if not r["problems"] and "pass_seconds" in r]
+            if not observed:
+                observed = [r["pass_seconds"] for r in rows if r["phase"] == phase
+                            and not r["problems"] and "pass_seconds" in r]
+            if not observed:
+                return None
+            remaining += count * median(observed)
+    return remaining
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uncopy", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--generated", action="store_true")
+    parser.add_argument("--library", type=Path, help="automatically select eligible H264 MP4 files")
+    parser.add_argument("--count", type=int, default=2, choices=range(2, 9))
+    parser.add_argument("--min-duration", type=int, default=65)
+    parser.add_argument("--max-duration", type=int, default=180)
     parser.add_argument("--continuous", action="store_true",
                         help="also measure continuous checkpoint transport for each batch size")
     parser.add_argument("--seconds", type=int, default=60, choices=range(5, 121))
-    parser.add_argument("--batch", type=int, nargs="+", default=[1, 4])
+    parser.add_argument("--batch", type=int, nargs="+", help="legacy batch sizes (default: 1 4)")
     parser.add_argument("--jobs", type=int, default=2, choices=range(1, 33))
-    parser.add_argument("--repeat", type=int, default=2, choices=range(1, 11))
+    parser.add_argument("--repeat", type=int, choices=range(1, 11))
+    parser.add_argument("--preset", choices=("quick", "standard", "exhaustive"),
+                        help="quick: continuous B4; standard: segmented and continuous B4; exhaustive: both B1/B4")
+    parser.add_argument("--profiles", nargs="+",
+                        help="explicit candidates, e.g. continuous:4 segmented:1 (ordinary is always included)")
+    parser.add_argument("--progress", action="store_true", help="print pass progress and elapsed heartbeat to stderr")
     parser.add_argument("files", nargs="*", type=Path)
     args = parser.parse_args(argv)
-    if (not args.batch or 1 not in args.batch or len(set(args.batch)) != len(args.batch)
-            or any(not 1 <= b <= 8 for b in args.batch)):
-        parser.error("unique batch sizes 1..8 including 1 required")
-    if args.generated and args.files:
-        parser.error("choose generated or explicit files")
+    if args.repeat is None:
+        args.repeat = 1 if args.preset in ("quick", "standard") else 2
+    try:
+        candidates = candidate_profiles(args.batch, args.continuous, args.preset, args.profiles)
+    except ValueError as error:
+        parser.error(str(error))
+    if sum((args.generated, bool(args.files), args.library is not None)) != 1:
+        parser.error("choose generated, library, or explicit files")
+    if not 0 < args.min_duration <= args.max_duration:
+        parser.error("invalid duration bounds")
     exe = args.uncopy.resolve(strict=True)
     files = [p.resolve(strict=True) for p in args.files]
+    if args.library is not None:
+        library = args.library.resolve(strict=True)
+        if not library.is_dir():
+            parser.error("library must be a directory")
+        if args.progress:
+            print("Selecting eligible inputs...", file=sys.stderr, flush=True)
+        try:
+            files = select_inputs(library, args.count, args.min_duration,
+                                  args.max_duration, args.seconds)
+        except ValueError as error:
+            parser.error(str(error))
+        if args.progress:
+            print(f"Selected {len(files)} inputs", file=sys.stderr, flush=True)
     if not args.generated and (len(files) < 2 or len(set(files)) != len(files)
                                or not all(p.is_file() for p in files)):
         parser.error("provide at least two distinct regular files")
@@ -192,9 +328,12 @@ def main(argv=None):
                              encoding="utf-8")
         os.replace(temporary, root / "summary.json")
 
-    candidates = [(batch, False) for batch in args.batch]
-    if args.continuous:
-        candidates += [(batch, True) for batch in args.batch]
+    total = args.repeat * (1 + len(candidates)) * 2
+    suite_start = time.monotonic()
+    result["planned_passes"] = total
+    result["planned_profiles"] = [dict(batch=b, continuous=c) for b, c in [(None, False), *candidates]]
+    result["status"] = "running"
+    save()
     for trial in range(1, args.repeat + 1):
         # Independent caches for every profile and trial. Reverse candidate
         # order every other trial; each trial establishes its own reference.
@@ -205,10 +344,15 @@ def main(argv=None):
             directory.mkdir()
             cold_row, cold = None, None
             for phase in ("cold", "warm"):
+                pass_start = time.monotonic()
+                if args.progress:
+                    mode = "ordinary" if batch is None else f"{'continuous' if continuous else 'segmented'}:{batch}"
+                    print(f"[{len(result['rows']) + 1}/{total}] Trial {trial} {mode} {phase}",
+                          file=sys.stderr, flush=True)
                 if identity != [fingerprint(p) for p in (exe, *files)]:
                     raise ValueError("executable or input changed before benchmark pass")
                 row, report = measured(exe, files, directory, args.seconds,
-                                       batch, args.jobs, phase, continuous)
+                                       batch, args.jobs, phase, continuous, args.progress)
                 row["trial"] = trial
                 if identity != [fingerprint(p) for p in (exe, *files)]:
                     raise ValueError("executable or input changed during benchmark pass")
@@ -222,9 +366,20 @@ def main(argv=None):
                     cold_row, cold = row, report
                 else:
                     compare_pass(row, report, cold_row, cold)
+                row["pass_seconds"] = time.monotonic() - pass_start
                 result["rows"].append(row)
+                result["estimated_remaining_seconds"] = estimate_remaining(result["rows"], candidates, args.repeat)
                 save()
-    result["valid"] = all(not row["problems"] for row in result["rows"])
+                if args.progress:
+                    print(f"  {'FAIL' if row['problems'] else 'OK'}: {row['wall_seconds']:.2f}s; "
+                          f"suite elapsed {time.monotonic() - suite_start:.0f}s; "
+                          f"{len(result['rows'])}/{total} complete", file=sys.stderr, flush=True)
+                    eta = result["estimated_remaining_seconds"]
+                    if eta is not None and len(result["rows"]) < total:
+                        print(f"  Rough remaining time: {eta / 60:.1f} min (observed pass costs)",
+                              file=sys.stderr, flush=True)
+    result["valid"] = len(result["rows"]) == total and all(not row["problems"] for row in result["rows"])
+    result["status"] = "complete"
     if result["valid"]:
         result["aggregates"] = []
         for batch, continuous in [(None, False), *candidates]:
