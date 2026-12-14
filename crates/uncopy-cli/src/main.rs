@@ -201,6 +201,9 @@ struct ExecutionArgs {
     /// Experimental resumable software windows, strict cache and supported CFR media only.
     #[arg(long, value_parser = clap::value_parser!(u32).range(5..=120))]
     checkpoint_seconds: Option<u32>,
+    /// Verify multiple pending windows per full-source hash (default 1; bounded memory).
+    #[arg(long, requires = "checkpoint_seconds", value_parser = clap::value_parser!(u8).range(1..=8))]
+    checkpoint_batch_windows: Option<u8>,
     /// Disable live progress on stderr; retain final performance statistics.
     #[arg(long)]
     no_progress: bool,
@@ -290,6 +293,7 @@ impl ExecutionArgs {
             stream_grids: self.stream_grids,
             decode_jobs: self.decode_jobs,
             checkpoint_seconds: self.checkpoint_seconds,
+            checkpoint_batch_windows: self.checkpoint_batch_windows,
         }
     }
 
@@ -1089,6 +1093,7 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
             cache.inventory_writes
         );
         if report.metrics.decoder.checkpoint_seconds.is_some() {
+            println!("  Checkpoint verification batches: {}", cache.segment_verification_batches);
             println!(
                 "  Raw checkpoints: {} reused windows, {} decoded windows, {} writes, {} logical bytes committed ({} uncompressed)",
                 cache.segment_hits,

@@ -428,7 +428,11 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
     }
     write!(out, "]")?;
     if let Some(seconds) = report.metrics.decoder.checkpoint_seconds {
-        write!(out, ",\"checkpoint_seconds\":{seconds}")?;
+        write!(
+            out,
+            ",\"checkpoint_seconds\":{seconds},\"checkpoint_batch_windows\":{}",
+            report.metrics.decoder.checkpoint_batch_windows.unwrap_or(1)
+        )?;
     }
     write!(out, "}},")?;
     if let Some(cache) = &report.cache
@@ -436,12 +440,13 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
     {
         write!(
             out,
-            "\"checkpoint\":{{\"hits\":{},\"decodes\":{},\"writes\":{},\"bytes_written\":{},\"unpacked_bytes\":{}}},",
+            "\"checkpoint\":{{\"hits\":{},\"decodes\":{},\"writes\":{},\"bytes_written\":{},\"unpacked_bytes\":{},\"verification_batches\":{}}},",
             cache.segment_hits,
             cache.segment_decodes,
             cache.segment_writes,
             cache.segment_bytes,
-            cache.segment_unpacked_bytes
+            cache.segment_unpacked_bytes,
+            cache.segment_verification_batches
         )?;
     }
     write!(out, "\"videos\":[")?;

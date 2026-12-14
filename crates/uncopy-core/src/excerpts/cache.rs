@@ -43,6 +43,8 @@ pub struct FingerprintCacheStats {
     pub segment_bytes: u64,
     /// Size those same records would occupy in the uncompressed v2 format.
     pub segment_unpacked_bytes: u64,
+    /// Full-source validation batches that passed before checkpoint publication.
+    pub segment_verification_batches: usize,
     pub bypass_reason: Option<String>,
     /// Nonfatal cache read/write failures; matching can still succeed.
     pub warnings: Vec<ScanIssue>,
@@ -69,6 +71,7 @@ impl FingerprintCacheStats {
         self.segment_unpacked_bytes = self
             .segment_unpacked_bytes
             .saturating_add(other.segment_unpacked_bytes);
+        self.segment_verification_batches += other.segment_verification_batches;
         self.warnings.extend(other.warnings);
     }
 }
@@ -213,7 +216,7 @@ impl Store {
             None
         };
         let decoded = if let Some(plan) = &checkpoint {
-            resume::decode(path, duration, plan, stats, context, |stats| {
+            resume::decode(path, duration, plan, stats, context, identity, |stats| {
                 if measured_identity(path, stats)? != identity {
                     return Err(io::Error::other("source changed during resumable decoding"));
                 }

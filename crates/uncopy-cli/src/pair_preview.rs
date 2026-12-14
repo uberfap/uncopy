@@ -371,6 +371,7 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
                 stream_grids: args.stream_grids,
                 decode_jobs: args.decode_jobs,
                 checkpoint_seconds: None,
+                checkpoint_batch_windows: None,
             },
             visual_jobs: usize::from(args.jobs.unwrap_or(1)),
             audio: args.audio,

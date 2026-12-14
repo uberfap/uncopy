@@ -314,3 +314,22 @@ The JSON checkpoint counters expose actual `bytes_written` and equivalent
 `unpacked_bytes` for newly written windows. They are logical bytes, not
 physical disk usage. Older experimental readers do not understand v3
 packed records and will recompute them rather than use incorrect data.
+
+### Optional bounded verification batching
+
+`--checkpoint-batch-windows N` (1..8, default 1) controls how many new
+windows can be held in memory before rehashing the full source and
+publishing verified records. Pending uncompressed records are capped at
+16 MiB per active worker, with additional bounded current-window,
+packing and one-second overlap buffers. A batch that would exceed the
+cap is committed first. The default retains per-window publication.
+Every window checks source metadata before reading/decoding and after
+a new decode; full source content is verified before publishing any
+batch and before returning a completed fingerprint. No pending record
+is written to disk before that full hash passes. A process kill can
+lose the entire unverified batch; with 60-second windows and N=4 this
+can mean up to four minutes of logical work plus seek dependencies,
+subject to the memory cap. This is a deliberate opt-in tradeoff, not
+metadata-only validation. Batch size is excluded from fingerprint keys.
+`checkpoint.verification_batches` counts successful batch hash guards,
+not all source hashes (initial/final verification is separate).

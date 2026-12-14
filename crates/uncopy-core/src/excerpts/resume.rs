@@ -13,6 +13,10 @@ const CHECKSUM_BYTES: usize = 32;
 pub(super) const MIN_WINDOW: u32 = 5;
 pub(super) const MAX_WINDOW: u32 = 120;
 const MAX_DURATION: u32 = 6 * 60 * 60;
+pub(super) const MAX_BATCH_WINDOWS: u8 = 8;
+// Bound raw pending records, not just compressed output. At 120-second
+// windows a single record fits and the cap forces per-window verification.
+const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
 
 /// A bounded exact CFR timeline derived from integer stream metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,6 +180,14 @@ impl Record {
                 && self.times[..n] == previous.times[previous.times.len() - n..]
                 && self.raw[..n * GRID_BYTES]
                     == previous.raw[previous.raw.len() - n * GRID_BYTES..])
+    }
+
+    fn tail(&self, hz: u32) -> Self {
+        let n = self.times.len().min(hz as usize);
+        Self {
+            times: self.times[self.times.len() - n..].to_vec(),
+            raw: self.raw[self.raw.len() - n * GRID_BYTES..].to_vec(),
+        }
     }
 
     fn append(
@@ -560,26 +572,73 @@ impl CheckpointPlan {
     }
 }
 
+/// Pending windows are kept only in memory until a full-source hash
+/// succeeds. A killed process cannot leave an unverified reusable record.
+#[derive(Default)]
+struct PendingBatch {
+    windows: Vec<(Window, Record)>,
+    bytes: usize,
+}
+
+impl PendingBatch {
+    fn would_exceed(&self, window: Window) -> bool {
+        self.bytes + window.bytes() > MAX_PENDING_BYTES
+    }
+
+    fn push(&mut self, window: Window, record: Record) {
+        debug_assert!(!self.would_exceed(window));
+        self.bytes += window.bytes();
+        self.windows.push((window, record));
+    }
+
+    fn flush(
+        &mut self,
+        plan: &CheckpointPlan,
+        stats: &mut FingerprintCacheStats,
+        check_source: &mut impl FnMut(&mut FingerprintCacheStats) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if self.windows.is_empty() {
+            return Ok(());
+        }
+        check_source(stats)?;
+        stats.segment_verification_batches += 1;
+        for (window, record) in self.windows.drain(..) {
+            let written = publish_record(&plan.root, plan.key, window, &record)?;
+            stats.segment_writes += 1;
+            stats.segment_bytes = stats.segment_bytes.saturating_add(written);
+            stats.segment_unpacked_bytes = stats
+                .segment_unpacked_bytes
+                .saturating_add(window.bytes() as u64);
+        }
+        self.bytes = 0;
+        Ok(())
+    }
+}
+
 pub(super) fn decode(
     path: &Path,
     duration: f64,
     plan: &CheckpointPlan,
     stats: &mut FingerprintCacheStats,
     context: &DecodeContext<'_, '_>,
+    identity: ContentIdentity,
     mut check_source: impl FnMut(&mut FingerprintCacheStats) -> io::Result<()>,
 ) -> io::Result<Decoded> {
     let root = &plan.root;
     let key = plan.key;
     let windows = &plan.windows;
+    let batch_limit = usize::from(context.options.checkpoint_batch_windows.unwrap_or(1));
     check_source(stats)?;
     let mut spool = tempfile::tempfile()?;
     let mut times = Vec::new();
     let mut previous = None;
+    let mut pending = PendingBatch::default();
     for &window in windows {
-        let current = match read_record(&checkpoint_path(root, window), key, window) {
+        identity.check(path)?;
+        let (current, fresh) = match read_record(&checkpoint_path(root, window), key, window) {
             Ok(record) => {
                 stats.segment_hits += 1;
-                record
+                (record, false)
             }
             Err(error) => {
                 if error.kind() != io::ErrorKind::NotFound {
@@ -588,43 +647,37 @@ pub(super) fn decode(
                         error,
                     });
                 }
+                if pending.would_exceed(window) {
+                    pending.flush(plan, stats, &mut check_source)?;
+                }
                 stats.segment_decodes += 1;
                 context.stage.video_attempt(path, duration);
                 let record = decode_window(path, window, context)?;
-                // Check the source before publishing any durable media-derived
-                // bytes. A failed or interrupted decode never publishes a window.
-                check_source(stats)?;
-                if let Some(previous) = &previous
-                    && !record.matches_overlap(previous, window)
-                {
-                    return Err(invalid(
-                        "resumable window overlap differs from previous window",
-                    ));
-                }
-                let written = publish_record(root, key, window, &record)?;
-                stats.segment_writes += 1;
-                stats.segment_bytes = stats.segment_bytes.saturating_add(written);
-                stats.segment_unpacked_bytes = stats
-                    .segment_unpacked_bytes
-                    .saturating_add(window.bytes() as u64);
+                identity.check(path)?;
                 context.stage.video_progress(
                     path,
                     duration,
                     window.count() as f64 / f64::from(window.hz),
                     window.count(),
                 );
-                record
+                (record, true)
             }
         };
         if let Some(previous) = &previous
             && !current.matches_overlap(previous, window)
         {
-            return Err(invalid(
-                "resumable cached overlap differs from previous window",
-            ));
+            return Err(invalid("resumable window overlap differs from previous window"));
         }
         current.append(window, &mut times, &mut spool)?;
-        previous = Some(current);
+        // Only a one-second tail is needed for the next overlap; do not
+        // retain an extra full record while accumulating pending windows.
+        previous = Some(current.tail(window.hz));
+        if fresh {
+            pending.push(window, current);
+            if pending.windows.len() >= batch_limit {
+                pending.flush(plan, stats, &mut check_source)?;
+            }
+        }
     }
     let expected = windows[0].timeline.samples(windows[0].hz) as usize;
     if times.len() != expected {
@@ -632,6 +685,7 @@ pub(super) fn decode(
     }
     let bytes = spool.metadata()?.len();
     decoder::validate_samples(&mut times, bytes, None, false)?;
+    pending.flush(plan, stats, &mut check_source)?;
     context.stage.record_spool(bytes);
     check_source(stats)?;
     replay_grids(

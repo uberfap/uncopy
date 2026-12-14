@@ -63,6 +63,9 @@ pub struct DecodeOptions {
     pub decode_jobs: Option<u8>,
     /// Experimental resumable software windows (5..=120 seconds).
     pub checkpoint_seconds: Option<u32>,
+    /// Verify at most this many new windows per full-source hash (default 1).
+    /// Runtime-only, subject to a bounded pending-memory limit.
+    pub checkpoint_batch_windows: Option<u8>,
 }
 
 impl Default for DecodeOptions {
@@ -75,6 +78,7 @@ impl Default for DecodeOptions {
             stream_grids: false,
             decode_jobs: None,
             checkpoint_seconds: None,
+            checkpoint_batch_windows: None,
         }
     }
 }
@@ -96,6 +100,12 @@ impl DecodeOptions {
         strict_validation: bool,
         crop_search: bool,
     ) -> Result<(), &'static str> {
+        if let Some(windows) = self.checkpoint_batch_windows
+            && (self.checkpoint_seconds.is_none()
+                || !(1..=resume::MAX_BATCH_WINDOWS).contains(&windows))
+        {
+            return Err("checkpoint batch windows require a checkpoint interval and a value of 1..=8");
+        }
         if let Some(seconds) = self.checkpoint_seconds {
             if !(resume::MIN_WINDOW..=resume::MAX_WINDOW).contains(&seconds) {
                 return Err("checkpoint window must be 5..=120 seconds");
