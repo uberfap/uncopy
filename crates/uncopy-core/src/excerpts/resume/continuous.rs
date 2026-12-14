@@ -85,6 +85,7 @@ fn run_session(
             return Err(invalid("continuous decoder output exceeds planned bound"));
         }
         drain_diagnostics(&mut diagnostics, &mut validator, finished)?;
+        let before = consumed;
         while consumed < validator.times.len() && (consumed as u64 + 1) * GRID_BYTES as u64 <= bytes {
             raw.read_exact(&mut grid)?;
             consume(validator.times[consumed], &grid)?;
@@ -92,12 +93,14 @@ fn run_session(
         }
         // Only paired frames reset the idle watchdog. Cache restoration,
         // source hashing and diagnostic noise are not sampled-frame work.
-        context.stage.video_progress(
-            path,
-            duration,
-            consumed as f64 / f64::from(window.hz),
-            consumed,
-        );
+        if consumed != before {
+            context.stage.video_progress(
+                path,
+                duration,
+                consumed as f64 / f64::from(window.hz),
+                consumed,
+            );
+        }
         if finished && (consumed != expected || bytes != raw_limit) {
             return Err(invalid("incomplete continuous decoder output"));
         }

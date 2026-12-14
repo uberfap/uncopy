@@ -392,3 +392,26 @@ new window a retry. The machine-readable progress-v1 shape stays unchanged
 for strict desktop readers; only its existing resolved-seconds value uses
 the more accurate logical coverage. The public Rust ScanProgress enum
 gains VideoCoverage; exhaustive downstream matches must handle it.
+
+### Continuous Rust checkpoint transport (#86)
+
+Add `--checkpoint-continuous` to an explicit checkpoint profile to request
+one FFmpeg child for the missing contiguous suffix. The transport has a
+separate cache signature from independently decoded windows; it uses the
+same validated raw record layout, packing, strict source hash guards, batch
+limits and ordinary full-video fingerprint replay. After the first missing
+or damaged record, later records are recomputed. The first resumed window
+must match the saved prefix's actual decoded one-second overlap. Subsequent
+records in the same session inherit their lookbehind from that session.
+
+The current implementation uses independent growing temporary raw and
+diagnostic file spools, with checked plan-derived lengths and an idle
+watchdog based on paired samples. It also retains the full assembly spool:
+for a long file, the additional transport spool can approach 2 GiB at 8 Hz.
+Checks are polling bounds, not an OS-enforced file quota. Publication and
+strict source hashes are included in the observed session timer, and
+`checkpoint.decodes` counts newly reconstructed windows, not subprocesses.
+The decoder-process and sampled-work metrics count actual session output.
+Pending unverified batches are never durable. A failed child can retain
+only already published verified records; the complete fingerprint is not
+published. No default, VFR, hardware or desktop promotion is implied.

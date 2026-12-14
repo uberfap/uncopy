@@ -203,6 +203,15 @@ case "$start" in
     9) count=24 ;;
     *) exit 2 ;;
 esac
+case "$MODE" in
+    continuous-*)
+        count=$(((12 - start) * 8))
+        if [ "$MODE" = continuous-stop ]; then
+            [ "$start" = 0 ]
+            count=80
+        fi
+        ;;
+esac
 if [ "$MODE" = stop ] && [ "$start" = 9 ]; then
     touch "$READY"
     # Bound orphan lifetime even if the test runner itself is interrupted.
@@ -213,7 +222,7 @@ if [ "$MODE" = stop ] && [ "$start" = 9 ]; then
     done
     exit 1
 fi
-if [ "$MODE" = mismatch ] && [ "$start" = 4 ]; then
+if { [ "$MODE" = mismatch ] && [ "$start" = 4 ]; } || [ "$MODE" = continuous-mismatch ]; then
     yes x | head -c "$((count * 12288))"
 else
     dd if=/dev/zero bs=12288 count="$count" 2>/dev/null
@@ -226,6 +235,15 @@ while [ "$i" -lt "$count" ]; do
     echo "[showinfo] n: $i pts: $((bucket * 3)) pts_time: $time" >&2
     i=$((i + 1))
 done
+if [ "$MODE" = continuous-stop ]; then
+    touch "$READY"
+    i=0
+    while [ ! -f "$RELEASE" ] && [ "$i" -lt 100 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    exit 1
+fi
 "#,
     );
     let ready = root.join("ready");
@@ -262,6 +280,9 @@ done
         if label.starts_with("auto-") {
             command.args(["--checkpoint-auto-min-seconds", "10"]);
         }
+        if label.starts_with("continuous-") {
+            command.arg("--checkpoint-continuous");
+        }
         (command, destination)
     };
     let records = |cache: &Path| -> Vec<PathBuf> {
@@ -285,20 +306,25 @@ done
     let interrupted = |cache: &Path, label: &str, batch: Option<u8>, expected: usize| {
         let _ = fs::remove_file(&ready);
         let _ = fs::remove_file(&release);
-        let (mut command, destination) = command(cache, "stop", label, batch);
+        let mode = if label.starts_with("continuous-") {
+            "continuous-stop"
+        } else {
+            "stop"
+        };
+        let (mut command, destination) = command(cache, mode, label, batch);
         let mut child = command
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let start = Instant::now();
-        while !ready.exists()
+        while (!ready.exists() || records(cache).len() != expected)
             && start.elapsed() < Duration::from_secs(8)
             && child.try_wait().unwrap().is_none()
         {
             std::thread::sleep(Duration::from_millis(20));
         }
-        let reached = ready.exists();
+        let reached = ready.exists() && records(cache).len() == expected;
         // Only terminate the child we own, never a PID inferred from a log.
         let _ = child.kill();
         fs::write(&release, b"exit").unwrap();
@@ -418,6 +444,41 @@ done
         failed["decoder"]["checkpoint_sequential"],
         serde_json::json!([])
     );
+    let continuous = root.join("continuous");
+    interrupted(&continuous, "continuous-aborted", None, 2);
+    let restored = run(&continuous, "continuous-good", "continuous-resumed", true, None);
+    assert_eq!(restored["decoder"]["checkpoint_continuous"], true);
+    assert_eq!(restored["checkpoint"]["hits"], 2);
+    assert_eq!(restored["checkpoint"]["decodes"], 1);
+    assert_eq!(restored["metrics"]["decoder_processes"], 1);
+    assert_eq!(restored["metrics"]["decoded_samples"], 24);
+    assert_eq!(restored["videos"], resumed["videos"]);
+
+    let continuous_fresh = root.join("continuous-fresh");
+    let fresh = run(&continuous_fresh, "continuous-good", "continuous-fresh", true, Some(3));
+    assert_eq!(fresh["metrics"]["decoder_processes"], 1);
+    assert_eq!(fresh["metrics"]["decoded_samples"], 96);
+    assert_eq!(fresh["checkpoint"]["decodes"], 3);
+    assert_eq!(fresh["checkpoint"]["verification_batches"], 1);
+    assert_eq!(fresh["videos"], resumed["videos"]);
+    let warm = run(&continuous_fresh, "continuous-good", "continuous-warm", true, None);
+    assert_eq!(warm["metrics"]["decoder_processes"], 0);
+
+    let continuous_damaged = root.join("continuous-damaged");
+    interrupted(&continuous_damaged, "continuous-aborted-damaged", None, 2);
+    fs::write(&records(&continuous_damaged)[0], b"truncated").unwrap();
+    let repaired = run(&continuous_damaged, "continuous-good", "continuous-repaired", true, None);
+    assert_eq!(repaired["checkpoint"]["hits"], 0);
+    assert_eq!(repaired["checkpoint"]["decodes"], 3);
+    assert_eq!(repaired["metrics"]["decoder_processes"], 1);
+    assert_eq!(repaired["videos"], resumed["videos"]);
+
+    let continuous_mismatch = root.join("continuous-mismatch");
+    interrupted(&continuous_mismatch, "continuous-aborted-mismatch", None, 2);
+    let failed = run(&continuous_mismatch, "continuous-mismatch", "continuous-failed", false, None);
+    assert_eq!(failed["videos"], serde_json::json!([]));
+    assert_eq!(failed["checkpoint"]["writes"], 0);
+    assert!(failed["issues"][0]["error"].as_str().unwrap().contains("overlap"));
     assert_eq!(fs::read(source).unwrap(), b"immutable source bytes");
 }
 

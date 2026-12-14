@@ -2898,7 +2898,7 @@ fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
         ]);
     }
     let inputs = [root.join("a-source.mp4"), root.join("b-padded.mp4")];
-    let scan = |checkpoint_seconds, checkpoint_batch_windows, dir: &str| {
+    let scan = |checkpoint_seconds, checkpoint_batch_windows, checkpoint_continuous, dir: &str| {
         scan_excerpts_with_decoder(
             &inputs,
             ExcerptOptions {
@@ -2911,14 +2911,15 @@ fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
             DecodeOptions {
                 checkpoint_seconds,
                 checkpoint_batch_windows,
+                checkpoint_continuous,
                 ..Default::default()
             },
         )
     };
-    let reference = scan(None, None, "reference");
+    let reference = scan(None, None, false, "reference");
     assert!(reference.issues.is_empty(), "{:?}", reference.issues);
     assert!(!reference.matches.is_empty());
-    let resumed = scan(Some(5), None, "resumable");
+    let resumed = scan(Some(5), None, false, "resumable");
     assert!(resumed.issues.is_empty(), "{:?}", resumed.issues);
     assert_eq!(resumed.metrics.decoder_processes, 6);
     let stats = resumed.cache.as_ref().unwrap();
@@ -2953,7 +2954,7 @@ fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
         data
     };
     assert_eq!(payloads("reference"), payloads("resumable"));
-    let batched = scan(Some(5), Some(3), "batched");
+    let batched = scan(Some(5), Some(3), false, "batched");
     assert!(batched.issues.is_empty(), "{:?}", batched.issues);
     assert_eq!(payloads("reference"), payloads("batched"));
     assert_eq!(
@@ -2970,7 +2971,20 @@ fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
             .count(),
         0
     );
-    let warm = scan(Some(5), Some(3), "resumable");
+    let continuous = scan(Some(5), Some(3), true, "continuous");
+    assert!(continuous.issues.is_empty(), "{:?}", continuous.issues);
+    assert_eq!(continuous.metrics.decoder_processes, 2);
+    assert_eq!(continuous.metrics.decoded_samples, 192);
+    assert_eq!(continuous.cache.as_ref().unwrap().segment_decodes, 6);
+    assert_eq!(payloads("reference"), payloads("continuous"));
+    assert_eq!(
+        format!("{:?}", reference.matches),
+        format!("{:?}", continuous.matches)
+    );
+    let continuous_warm = scan(Some(5), Some(3), true, "continuous");
+    assert!(continuous_warm.issues.is_empty());
+    assert_eq!(continuous_warm.metrics.decoder_processes, 0);
+    let warm = scan(Some(5), Some(3), false, "resumable");
     assert!(warm.issues.is_empty());
     assert_eq!(warm.metrics.decoder_processes, 0);
     assert_eq!(warm.cache.as_ref().unwrap().hits, 2);

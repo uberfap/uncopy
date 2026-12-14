@@ -104,6 +104,7 @@ impl DecodeOptions {
             checkpoint_seconds: None,
             checkpoint_batch_windows: None,
             checkpoint_auto_min_seconds: None,
+            checkpoint_continuous: false,
             ..self
         }
     }
@@ -662,6 +663,21 @@ mod tests {
             .validate_checkpoint(true, true, false)
             .is_err()
         );
+        let continuous = DecodeOptions {
+            checkpoint_continuous: true,
+            ..automatic
+        };
+        assert!(continuous.validate_checkpoint(true, true, false).is_ok());
+        assert!(
+            DecodeOptions {
+                checkpoint_seconds: None,
+                ..continuous
+            }
+            .validate_checkpoint(true, true, false)
+            .is_err()
+        );
+        assert_ne!(key(continuous), key(options));
+        assert_eq!(key(continuous.without_checkpoints()), key(DecodeOptions::default()));
         assert_eq!(key(automatic), key(options));
         assert_eq!(
             key(automatic.without_checkpoints()),
