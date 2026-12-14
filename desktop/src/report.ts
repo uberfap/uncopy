@@ -39,6 +39,21 @@ export type Report = {
   }[];
 };
 export const nameOf = (path: string) => path.split(/[\\/]/).pop() || path;
+// Presentation only; never use these labels for identity or filesystem access.
+export function displayPath(path: string): string {
+  const extended = "\\\\?\\";
+  const unc = "\\\\?\\UNC\\";
+  if (path.startsWith(unc)) return "\\\\" + path.slice(unc.length);
+  if (path.startsWith(extended) && /^[a-zA-Z]:[\\/]/.test(path.slice(extended.length))) {
+    return path.slice(extended.length);
+  }
+  return path;
+}
+export function displayFolder(path: string): string {
+  const readable = displayPath(path);
+  const end = Math.max(readable.lastIndexOf("/"), readable.lastIndexOf("\\"));
+  return end < 0 ? "" : readable.slice(0, end + 1);
+}
 export function clock(seconds: number) {
   const ticks = Math.round(seconds * 100);
   return (

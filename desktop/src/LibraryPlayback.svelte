@@ -2,7 +2,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { FolderOpen, Play } from "@lucide/svelte";
   import Frames from "./Frames.svelte";
-  import { nameOf, type Match } from "./report";
+  import { nameOf, displayPath, type Match } from "./report";
   import type { Bindings } from "./gallery";
 
   let {
@@ -59,10 +59,10 @@
       {@const linked = bindings.get(path)}
       <div class="source-row">
         <div>
-          <strong title={path}>{i ? "B" : "A"} · {nameOf(path)}</strong><small
-            title={linked?.path ?? path}
+          <strong title={displayPath(path)}>{i ? "B" : "A"} · {nameOf(path)}</strong><small
+            title={displayPath(linked?.path ?? path)}
           >
-            {linked?.path ?? "No local file selected"}
+            {linked ? displayPath(linked.path) : "No local file selected"}
           </small>
         </div>
         <button disabled={disabled || checking} onclick={() => onlink(path)}>

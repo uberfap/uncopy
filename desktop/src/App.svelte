@@ -40,6 +40,7 @@
   import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, label, type Session, type Decision, type Verdict } from "./reviews";
   let warningHidden = $state(false);
   let librarySidebar = $state(false);
+  let advancedOpen = $state(false);
   function toggleScopeWarning(hidden:boolean) {
     warningHidden=hidden;
     try { localStorage.setItem("uncopy:hide-warning:" + key,hidden ? "1" : "0"); } catch { /* Session-only. */ }
@@ -546,13 +547,18 @@
       <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={() => open()}>
         <FolderOpen size={18} />{loading ? "Opening…" : "Open report"}
       </button>
-      <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={openPair}>Open pair report</button>
       <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={()=>{scanMode=true;error="";}}>Scan library</button>
       <button disabled={!report?.matches.length || loading || !!importPending || discardPending} class:active={!libraryMode} onclick={() => libraryMode=!libraryMode}>{libraryMode?"Review alignments":"Media library"}</button>
       <button disabled={!report || loading || saving || dirty || !!importPending} onclick={importFile}>Import reviews</button>
       <button disabled={!report || loading || archiving || saving || dirty || !!importPending || discardPending} onclick={importMigration}>Migrate reviews…</button>
       <button disabled={!report || loading || !!importPending} onclick={exportFile}>Export reviews</button>
-      <button disabled={!report || loading || !!importPending || discardPending} onclick={importDetail}>Load verification</button>
+      <details class="advanced-actions" bind:open={advancedOpen}>
+        <summary title="Advanced report actions">More <span aria-hidden="true">⌄</span></summary>
+        <div class="advanced-menu">
+          <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={()=>{advancedOpen=false;void openPair();}}>Open pair report</button>
+          <button disabled={!report || loading || !!importPending || discardPending} onclick={()=>{advancedOpen=false;void importDetail();}}>Load verification</button>
+        </div>
+      </details>
       <div class="spacer"></div>
       <button title="Toggle appearance" onclick={toggleAppearance}>
         {#if dark}<Sun size={18} />{:else}<Moon size={18} />{/if}
@@ -786,3 +792,12 @@
   </main>
   {/if}
 </div>
+
+<style>
+  .advanced-actions {position:relative;flex-shrink:0;}
+  .advanced-actions > summary {cursor:pointer;list-style:none;padding:10px 12px;border-radius:9px;font-weight:500;white-space:nowrap;}
+  .advanced-actions > summary::-webkit-details-marker {display:none;}
+  .advanced-actions > summary:hover,.advanced-actions[open] > summary {background:var(--line);}
+  .advanced-menu {position:absolute;z-index:20;right:0;top:calc(100% + 6px);min-width:220px;padding:6px;border:1px solid var(--line);border-radius:12px;background:var(--side);box-shadow:0 12px 30px #0003;}
+  .advanced-menu button {width:100%;text-align:left;white-space:nowrap;}
+</style>

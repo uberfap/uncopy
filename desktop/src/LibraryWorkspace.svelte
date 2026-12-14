@@ -16,7 +16,7 @@
     reviewCounts,
     type LibraryAsset,
   } from "./library-index";
-  import { nameOf, clock, type Report } from "./report";
+  import { nameOf, clock, displayPath, displayFolder, type Report } from "./report";
   import type { Decision } from "./reviews";
   let {
     report,
@@ -210,7 +210,7 @@
             class="asset"
             class:active={selected === a.path}
             aria-pressed={selected === a.path}
-            title={a.path}
+            title={displayPath(a.path)}
             onclick={() => (selected = selected === a.path ? null : a.path)}
           >
             <span class="asset-name">
@@ -223,7 +223,7 @@
               </span>
               <span class="label">
                 <strong>{nameOf(a.path)}</strong>
-                {#if !grid}<small>{a.path}</small>{/if}
+                {#if !grid}<small title={displayPath(a.path)}>{displayFolder(a.path) || displayPath(a.path)}</small>{/if}
                 {#if a.incomplete}<small class="affected">
                     Incomplete input
                   </small>{/if}
@@ -274,9 +274,18 @@
             <X size={16} />
           </button>
         </div>
-        <h3 title={asset.path}>{nameOf(asset.path)}</h3>
-        <div class="path">{asset.path}</div>
-        {#if linked}<small class="path">Linked to {linked.path}</small>{/if}
+        <h3 class="recording-name" title={displayPath(asset.path)}>{nameOf(asset.path)}</h3>
+        <div class="source-location">
+          <small>Original location</small>
+          <div class="path" title={displayPath(asset.path)}>{displayFolder(asset.path) || displayPath(asset.path)}</div>
+          {#if linked}
+            <small class="linked-status"><Link2 size={15}/> Media linked{linked.historical_identity ? " · hash available" : ""}</small>
+            {#if displayPath(linked.path) !== displayPath(asset.path)}
+              <small>Selected replacement</small>
+              <div class="path" title={displayPath(linked.path)}>{displayPath(linked.path)}</div>
+            {/if}
+          {:else}<small>Media not linked</small>{/if}
+        </div>
         <button
           class="link-button"
           {disabled}
@@ -574,11 +583,31 @@
     margin: 0;
     overflow-wrap: anywhere;
   }
+  .recording-name {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.3;
+  }
+  .source-location {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+  }
   .path {
     font-size: 14px;
-    overflow-wrap: anywhere;
     color: var(--muted);
-    white-space: normal;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .linked-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--blue);
   }
   .link-button {
     color: var(--blue);

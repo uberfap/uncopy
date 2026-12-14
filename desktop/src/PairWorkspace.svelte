@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ArrowLeft, FolderOpen, Sun, Moon, Film, Layers, Info, CheckCircle } from "@lucide/svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { nameOf, clock, type Match } from "./report";
+  import { nameOf, clock, displayPath, type Match } from "./report";
   import Frames from "./Frames.svelte";
   import SpatialInspector from "./SpatialInspector.svelte";
   import { retention } from "./pair-retention";
@@ -142,8 +142,8 @@
           <div class="source-icon"><Film size={23}/></div>
           <div class="source-name">
             <small>{sideLabel(side)} source</small>
-            <strong title={source.path}>{nameOf(source.path)}</strong>
-            <small title={located[side] ?? source.path}>{located[side] ?? source.path}</small>
+            <strong title={displayPath(source.path)}>{nameOf(source.path)}</strong>
+            <small title={displayPath(located[side] ?? source.path)}>{displayPath(located[side] ?? source.path)}</small>
             {#if located[side]}<span class="verified"><CheckCircle size={13}/> Verified at selection</span>{/if}
           </div>
           <div class="source-action"><span class="size">{bytes(source.size_bytes)}</span><button disabled={locating!==null || loading || checking} onclick={() => locate(side)}>{locating===side ? "Verifying…" : located[side] ? "Relocate" : "Locate"}</button></div>

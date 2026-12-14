@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { linkMedia, ThumbnailQueue } from "../src/gallery.ts";
 import { setImmediate as tick } from "node:timers/promises";
+import { displayPath, displayFolder } from "../src/report.ts";
 
 test("only explicit selections, no basename inference or ambiguous paths", () => {
   const path = String.raw`C:\video\clip.mp4`;
@@ -83,4 +84,16 @@ test("failed thumbnail frees its slot and reports only a tile failure", async ()
     );
   await tick();
   assert.deepEqual(results, [null, null, null, null]);
+});
+
+test("Windows extended prefixes are removed only in display labels", () => {
+  const native = "\\\\?\\C:\\media\\clip.mp4";
+  const plain = "C:\\media\\clip.mp4";
+  assert.equal(displayPath(native), plain);
+  assert.equal(displayFolder(native), "C:\\media\\");
+  assert.equal(displayPath("\\\\?\\UNC\\server\\share\\clip.mp4"), "\\\\server\\share\\clip.mp4");
+  assert.equal(displayPath("\\\\?\\Volume{test}\\clip.mp4"), "\\\\?\\Volume{test}\\clip.mp4");
+  assert.equal(displayPath("/media/clip.mp4"), "/media/clip.mp4");
+  assert.equal(displayFolder("clip.mp4"), "");
+  assert.equal(linkMedia([native], new Map(), [{id:1,path:plain}]).bindings.get(native).id,1);
 });
