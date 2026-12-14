@@ -3100,7 +3100,11 @@ fn rational_cfr_checkpoints_preserve_fractional_tail_and_exact_fingerprints() {
             );
             assert_eq!(continuous.metrics.decoder_processes, 1);
             assert_eq!(continuous.cache.as_ref().unwrap().segment_decodes, 2);
-            assert_eq!(payload(&reference_cache), payload(&continuous_cache), "{rate}");
+            assert_eq!(
+                payload(&reference_cache),
+                payload(&continuous_cache),
+                "{rate}"
+            );
             assert_eq!(
                 format!("{:?}", reference.matches),
                 format!("{:?}", continuous.matches)
