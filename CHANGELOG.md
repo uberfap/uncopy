@@ -4,7 +4,7 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
-## 0.6.0-beta.3 — Unreleased
+## 0.6.0-beta.3 — 2026-12-14
 
 - Reuse verified inventory durations on strict warm scans, skipping redundant
   probes and rewrites while retaining full source hashes.
@@ -31,10 +31,15 @@ and [the technical reference](docs/README.md) for algorithm history.
   for the missing contiguous suffix, with independent profile keys.
 - Offer per-worker threads and streaming under desktop decoder settings.
   Keep both experimental, with the original defaults and job history format.
-- Rust callers with exhaustive `DecodeOptions` literals must add
-  `decoder_threads: 1`, `stream_grids: false` and `decode_jobs: None`, `checkpoint_seconds: None`, `checkpoint_batch_windows: None`, `checkpoint_auto_min_seconds: None`, `checkpoint_continuous: false` or use
-  `..DecodeOptions::default()`. `ScanMetrics` gains `grid_spool_bytes` and
-  `decode_jobs`.
+- Rust callers constructing `DecodeOptions` can use `..DecodeOptions::default()`
+  for the new fields, or specify `decoder_threads: 1`, `stream_grids: false`,
+  `decode_jobs: None`, `checkpoint_seconds: None`, `checkpoint_batch_windows: None`,
+  `checkpoint_auto_min_seconds: None` and `checkpoint_continuous: false`.
+- Update exhaustive Rust matches for `HardwareAcceleration::CudaThumbnailSelected`
+  and `ScanProgress::VideoCoverage`. Coverage includes restored windows.
+  `ScanMetrics` gains `grid_spool_bytes`, `decode_jobs`, `decoder_worker_time`
+  and `fingerprint_worker_time`. `FingerprintCacheStats` adds checkpoint
+  counters and the `checkpoint_sequential` map.
 - Introduce opt-in CUDA thumbnail selection before GPU scaling and transfer;
   hardware support and evidence parity remain experimental.
 - Continuous checkpoints use bounded RGB and timestamp channels rather than
@@ -50,7 +55,12 @@ and [the technical reference](docs/README.md) for algorithm history.
   selection; isolate the revised profile cache. Generated Windows H.264
   controls passed evidence parity, not a general hardware acceleration claim.
 - Add checkpoint benchmark presets, input selection, progress, ETA, thread
-  budgets and fail-closed cross-build evidence comparison.
+  budgets and fail-closed cross-build evidence comparison. The focused matrix
+  checks ordinary and continuous scans with one and four decoder threads,
+  including exact fingerprint, match, diagnostic and invariant-counter parity.
+  Linux and Windows generated controls exercise a positive match. Performance
+  depends on the source and hardware. Software decoding with one input thread
+  remains the default.
 
 ## 0.6.0-beta.2 — 2026-12-14
 
