@@ -89,7 +89,15 @@ jobs:
             exit 1
           fi
           python3 tools/validate_pair_report.py "$fixture/limited.json"
-          python3 tools/decoder_benchmark.py --uncopy target/debug/uncopy --output-dir "$fixture" --profiles software software-threads2 software-threads4 --jobs 1 2 --warm -- "$a" "$b"
+          python3 tools/decoder_benchmark.py --uncopy target/debug/uncopy --output-dir "$fixture" --profiles software software-threads2 software-threads4 --jobs 1 2 --repeat 3 --warm -- "$a" "$b"
+          python3 tools/decoder_calibration.py "$fixture"/decoder-*/summary.json --cpu-budget 8 --baseline-jobs 2 --output decoder-calibration.json
+      - name: Upload generated decoder calibration
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: decoder-calibration
+          path: decoder-calibration.json
+          if-no-files-found: ignore
       - name: Generated decoder resource monitoring controls
         if: runner.os == 'Linux'
         run: python3 tools/decoder_resource_controls.py --uncopy target/debug/uncopy --output decoder-resource-controls.json
