@@ -1070,8 +1070,8 @@ mod tests {
         assert_eq!(stats.segment_verification_batches, 1);
         assert_eq!(stats.segment_writes, 3);
         for &window in &plan.windows {
-            let restored = read_record(&checkpoint_path(&plan.root, window), plan.key, window)
-                .unwrap();
+            let restored =
+                read_record(&checkpoint_path(&plan.root, window), plan.key, window).unwrap();
             assert_eq!(restored.raw, record(window).raw);
         }
     }
