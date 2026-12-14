@@ -239,7 +239,16 @@ try {
   // cannot race an immediate cancellation.
   await page.getByRole("button",{name:"Compressing…",exact:true}).waitFor();
   assert.equal(await openButton.isDisabled(),true);
-  assert.equal(await page.getByRole("button",{name:"Open pair report",exact:true}).isDisabled(),true);
+  // Pair-report access lives in More. Reveal it while the picker is
+  // held, and retain the original busy-state protection assertion.
+  const advancedMenu=page.locator('summary[title="Advanced report actions"]');
+  const pairAction=page.getByRole("button",{name:"Open pair report",exact:true});
+  assert.equal(await pairAction.isVisible(),false);
+  await advancedMenu.click();
+  await pairAction.waitFor();
+  assert.equal(await pairAction.isDisabled(),true);
+  await advancedMenu.click();
+  assert.equal(await pairAction.isVisible(),false);
   releaseCancel();
   await page.waitForFunction(n=>performance.getEntriesByName("uncopy-test-compress-library-report").length>n,beforeCancel);
   await archiveButton.waitFor();
@@ -262,11 +271,11 @@ try {
   assert.equal(await page.getByRole("button",{name:"Confirm match",exact:true}).getAttribute("aria-pressed"),"true");
   // Scan-workspace contract: no path IPC, picker cancellation, stage-only
   // progress, cancellation intent versus terminal state, and direct review.
-  const pairAction=page.getByRole("button",{name:"Open pair report",exact:true});
   assert.equal(await pairAction.isVisible(),false);
-  await page.locator("summary[title=\"Advanced report actions\"]").click();
+  await advancedMenu.click();
   await pairAction.waitFor();
-  await page.locator("summary[title=\"Advanced report actions\"]").click();
+  assert.equal(await pairAction.isDisabled(),false);
+  await advancedMenu.click();
   assert.equal(await pairAction.isVisible(),false);
   await page.getByRole("button",{name:"Scan library",exact:true}).click();
   await page.getByText("Scan worker unavailable",{exact:true}).waitFor();
