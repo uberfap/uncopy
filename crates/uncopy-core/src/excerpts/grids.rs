@@ -67,12 +67,11 @@ impl Collector {
     }
 
     pub(super) fn push(&mut self, grid: &GridFrame, stage: &Stage<'_>) -> io::Result<()> {
-        if self.replay.is_some() {
+        if let Some(mut spool) = self.replay.take() {
             if self.complete_only {
                 let _timer = stage.fingerprint_timer();
                 self.detector.observe(grid);
                 if self.detector.rules_out_borders() {
-                    let mut spool = self.replay.take().unwrap();
                     spool.flush()?;
                     let bytes = spool.get_ref().metadata()?.len();
                     if !bytes.is_multiple_of(GRID_BYTES as u64) {
@@ -94,7 +93,9 @@ impl Collector {
                     return Ok(());
                 }
             }
-            return self.replay.as_mut().unwrap().write_all(grid);
+            spool.write_all(grid)?;
+            self.replay = Some(spool);
+            return Ok(());
         }
         let _timer = stage.fingerprint_timer();
         if !self.samples.is_empty() {
