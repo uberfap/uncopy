@@ -434,6 +434,14 @@ async fn spatial_samples(
 
 fn main() {
     tauri::Builder::default()
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main")
+                && let Some(icon) = app.default_window_icon()
+            {
+                window.set_icon(icon.clone())?;
+            }
+            Ok(())
+        })
         .manage(scan_commands::ScanState::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
