@@ -6,6 +6,10 @@
   <img src="docs/assets/banner.svg" alt="Uncopy — Find the footage, not just the file. Local media discovery and duplicate analysis." width="100%">
 </picture>
 
+<a href="https://uberfap.github.io/uncopy/#download"><img src="docs/assets/download-windows.svg" alt="Download for Windows" width="246" height="46"></a>
+
+<sub>Windows x64 · <a href="https://github.com/uberfap/uncopy/releases">All releases</a> · <a href="https://github.com/uberfap/uncopy">Star on GitHub</a></sub>
+
 [![GitHub stars](https://img.shields.io/github/stars/uberfap/uncopy?style=flat-square&logo=github&label=Stars)](https://github.com/uberfap/uncopy)
 [![Latest release](https://img.shields.io/github/v/release/uberfap/uncopy?include_prereleases&sort=semver&style=flat-square&logo=github&label=Release)](https://github.com/uberfap/uncopy/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-0066ee?style=flat-square)](LICENSE)
@@ -19,10 +23,6 @@
 [![Rust API](https://img.shields.io/docsrs/uncopy-core/0.6.0-beta.1?style=flat-square&label=Rust%20API)](https://docs.rs/uncopy-core/0.6.0-beta.1/uncopy_core/)
 
 **[Website](https://uberfap.github.io/uncopy/) · [Quick start](#quick-start) · [Features](#features) · [Desktop](#desktop-reviewer) · [Rust API](#rust-api) · [Documentation](#documentation)**
-
-[![Download for Windows](https://img.shields.io/badge/Download%20for%20Windows-x64-0066ee?style=for-the-badge)](https://uberfap.github.io/uncopy/#download) · [All releases](https://github.com/uberfap/uncopy/releases)
-
-[![Star Uncopy on GitHub](https://img.shields.io/badge/Star%20on%20GitHub-24292f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/uberfap/uncopy)
 
 </div>
 
