@@ -461,6 +461,21 @@ have separate cache keys; use a consistent local device/driver setup
 and a separate experimental cache when comparing results. Hardware
 execution is not validated on CI GPU hardware.
 
+For beta.3, compare an exact candidate executable against a retained published
+executable on a small, explicitly selected media subset:
+
+```sh
+python tools/decoder_benchmark.py --uncopy ./candidate/uncopy --reference ./beta2/uncopy --output-dir ./bench --profiles software cuda cuda-thumbnail software-scale-first --jobs 2 4 --warm ./a.mp4 ./b.mp4
+```
+
+Each build/profile/worker combination owns a separate fresh fingerprint cache.
+Warm passes require zero decodes. The summary records executable and input
+hashes, FFmpeg version, stage wall times, cumulative overlapping decoder and
+fingerprint worker times when available, and exact evidence differences.
+Only matching evidence receives reference speed ratios. OS file-cache warmth,
+GPU identity and driver utilization are not controlled by this harness; record
+those separately. Reports, logs and input hashes are local/private artifacts.
+
 ### Parallel matching
 
 The ordinary full-frame and black-border matching passes use the same

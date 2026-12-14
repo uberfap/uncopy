@@ -1,4 +1,4 @@
-"""Compare software and CUDA thumbnail decoding on explicitly chosen files.
+"""Compare decoder profiles and optional reference builds on chosen files.
 
 Run after other scans finish. Every profile/worker combination uses a fresh
 cache; the optional warm pass reuses only its own cache. Reports are retained
@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,7 +17,23 @@ import time
 from evidence import compare, read_json, report_schema
 
 
-PROFILES = ("software", "cuda", "cuda-thumbnail")
+DEFAULT_PROFILES = ("software", "cuda", "cuda-thumbnail")
+PROFILES = (*DEFAULT_PROFILES, "software-scale-first", "cuda-scale-first",
+            "d3d11va", "qsv", "vaapi")
+
+
+def profile_settings(profile):
+    suffix = "-scale-first"
+    return profile.removesuffix(suffix), profile.endswith(suffix)
+
+
+def tool_version(name):
+    try:
+        result = subprocess.run([name, "-version"], capture_output=True, text=True,
+                                errors="replace", timeout=10, check=False)
+        return result.stdout.splitlines()[0] if result.returncode == 0 and result.stdout else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 def fingerprint(path):
@@ -35,6 +52,9 @@ def summarize(report):
     return dict(
         uncopy_version=report["uncopy_version"],
         requested_profile=decoder.get("hardware_requested"),
+        requested_scale_first=decoder.get("scale_first"),
+        decoder_worker_seconds=metrics.get("decoder_worker_seconds"),
+        fingerprint_worker_seconds=metrics.get("fingerprint_worker_seconds"),
         software_fallbacks=len(decoder.get("software_fallbacks", [])),
         surface_errors=sum("No decoder surfaces left" in issue.get("error", "")
                            for issue in report["issues"]),
@@ -48,9 +68,11 @@ def summarize(report):
 def run(exe, files, directory, profile, jobs, phase):
     destination = directory / (phase + ".json")
     log = directory / (phase + ".log")
+    hardware, scale_first = profile_settings(profile)
     command = [
         str(exe), "find-excerpts", "--sampling", "dense",
-        "--hwaccel", profile, "--jobs", str(jobs), "--summary",
+        "--hwaccel", hardware, "--jobs", str(jobs), "--summary",
+        *(["--scale-first"] if scale_first else []),
         "--cache-dir", str(directory / "cache"),
         "--json-report", str(destination), *map(str, files),
     ]
@@ -80,7 +102,9 @@ def run(exe, files, directory, profile, jobs, phase):
 
 def check_run(row, report, files):
     problems = row["problems"] = []
-    if row.get("software_fallbacks") or row.get("requested_profile") not in (None, row["profile"]):
+    hardware, scale_first = profile_settings(row["profile"])
+    if (row.get("software_fallbacks") or row.get("requested_profile") != hardware
+            or row.get("requested_scale_first") is not scale_first):
         problems.append("unexpected decoder profile or fallback")
     if row["exit_code"]:
         problems.append("command failed")
@@ -95,14 +119,18 @@ def check_run(row, report, files):
         row["zero_decode"] = all(row["metrics"][key] == 0 for key in ("decoder_processes", "decoded_samples"))
         if not row["zero_decode"]:
             problems.append("warm pass decoded media")
+        if any(row.get(key) not in (None, 0) for key in
+               ("decoder_worker_seconds", "fingerprint_worker_seconds")):
+            problems.append("warm pass recorded decoder worker time")
     return not problems
 
 
-def checkpoint(root, rows):
+def checkpoint(root, rows, provenance):
     # Keep the last complete pass even if the next process is interrupted.
     temporary = root / "summary.tmp"
     with temporary.open("w", encoding="utf-8") as output:
-        json.dump({"schema_version": 1, "runs": rows}, output, indent=2, allow_nan=False)
+        json.dump({"schema_version": 1, "provenance": provenance, "runs": rows},
+                  output, indent=2, allow_nan=False)
         output.write("\n")
     os.replace(temporary, root / "summary.json")
 
@@ -111,8 +139,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uncopy", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--reference", type=Path, help="published reference executable")
     parser.add_argument("--jobs", nargs="+", type=int, default=[4])
-    parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=list(PROFILES))
+    parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=list(DEFAULT_PROFILES))
     parser.add_argument("--warm", action="store_true")
     parser.add_argument("files", nargs="+", type=Path)
     args = parser.parse_args(argv)
@@ -121,6 +150,9 @@ def main(argv=None):
     if len(set(args.jobs)) != len(args.jobs) or len(set(args.profiles)) != len(args.profiles):
         parser.error("duplicate jobs or profiles")
     exe = args.uncopy.resolve(strict=True)
+    reference = args.reference.resolve(strict=True) if args.reference else None
+    if reference == exe:
+        parser.error("reference and candidate must be distinct executables")
     files = [p.resolve(strict=True) for p in args.files]
     if len(files) < 2 or len(set(files)) != len(files) or not all(p.is_file() for p in files):
         parser.error("provide at least two distinct regular files, not a whole library directory")
@@ -128,49 +160,102 @@ def main(argv=None):
     root = Path(tempfile.mkdtemp(prefix="decoder-", dir=args.output_dir.resolve()))
     # Hash outside the timed interval. These are fresh fingerprint caches,
     # not a claim that the operating system file cache is cold.
-    expected = [fingerprint(p) for p in [exe, *files]]
+    binaries = {"candidate": exe}
+    if reference is not None:
+        binaries["reference"] = reference
+    expected = {role: fingerprint(binary) for role, binary in binaries.items()}
+    inputs = [fingerprint(p) for p in files]
+    provenance = {
+        "executables_sha256": expected,
+        "inputs": [{"sha256": digest, "bytes": p.stat().st_size}
+                   for p, digest in zip(files, inputs)],
+        "platform": platform.platform(),
+        "logical_cpus": os.cpu_count(),
+        "ffmpeg_version": tool_version("ffmpeg"),
+        "ffprobe_version": tool_version("ffprobe"),
+        "cache_definition": "fresh fingerprint cache; OS file cache not controlled",
+    }
 
-    def measured(directory, profile, jobs, phase):
-        if [fingerprint(p) for p in [exe, *files]] != expected:
+    def measured(directory, role, profile, jobs, phase):
+        binary = binaries[role]
+
+        def unchanged():
+            return (fingerprint(binary) == expected[role]
+                    and [fingerprint(p) for p in files] == inputs)
+
+        if not unchanged():
             parser.error("executable or input changed before benchmark pass")
-        row, report = run(exe, files, directory, profile, jobs, phase)
-        row["executable_sha256"] = expected[0]
-        if [fingerprint(p) for p in [exe, *files]] != expected:
+        row, report = run(binary, files, directory, profile, jobs, phase)
+        row.update(build_role=role, executable_sha256=expected[role])
+        if not unchanged():
             parser.error("executable or input changed during benchmark pass")
         return row, report
 
     rows = []
     baseline = None
     failed = False
-    # Establish the software reference before any requested GPU run,
-    # even when the caller supplied --profiles cuda software.
+
+    def compare_reference(row, report, reference_runs):
+        if reference is None:
+            return
+        previous = reference_runs.get(row["phase"])
+        if previous is None or previous[0]["problems"]:
+            row["problems"].append("reference pass unavailable")
+            return
+        ref_row, ref_report = previous
+        comparison = compare(ref_report, report)
+        row["reference_comparison"] = comparison
+        if not comparison["evidence_equal"]:
+            row["problems"].append("different evidence from reference build")
+        if not row["problems"]:
+            for key, label in (("wall_seconds", "wall"), ("decode_seconds", "decode")):
+                before, after = ref_row.get(key), row.get(key)
+                if before is not None and before > 0 and after is not None and after > 0:
+                    row[f"reference_{label}_speedup"] = before / after
+
+    def record(row):
+        nonlocal failed
+        failed |= bool(row["problems"])
+        rows.append(row)
+        checkpoint(root, rows, provenance)
+
+    def passes(role, profile, jobs, reference_runs):
+        nonlocal baseline
+        name = f"{profile}-j{jobs}"
+        directory = root / (name if role == "candidate" else "reference-" + name)
+        directory.mkdir()
+        cold, report = measured(directory, role, profile, jobs, "cold")
+        usable = check_run(cold, report, files)
+        if usable and role == "candidate":
+            if profile == "software" and baseline is None:
+                baseline = report
+            if baseline is not None:
+                cold["software_comparison"] = compare(baseline, report)
+                if not cold["software_comparison"]["evidence_equal"]:
+                    cold["problems"].append("different evidence from software")
+            elif "software" in args.profiles:
+                cold["problems"].append("software reference unavailable")
+            compare_reference(cold, report, reference_runs)
+        record(cold)
+        results = {"cold": (cold, report)}
+        if args.warm and usable:
+            warm, second = measured(directory, role, profile, jobs, "warm")
+            if check_run(warm, second, files):
+                warm["cold_comparison"] = compare(report, second)
+                if not warm["cold_comparison"]["evidence_equal"]:
+                    warm["problems"].append("different evidence from cold pass")
+                if role == "candidate":
+                    compare_reference(warm, second, reference_runs)
+            record(warm)
+            results["warm"] = (warm, second)
+        return results
+
+    # The candidate software reference is established first. Each requested
+    # published-build pass uses its own fresh cache; no cross-build reuse.
     for profile in sorted(args.profiles, key=lambda p: p != "software"):
         for jobs in args.jobs:
-            directory = root / f"{profile}-j{jobs}"
-            directory.mkdir()
-            cold, report = measured(directory, profile, jobs, "cold")
-            usable = check_run(cold, report, files)
-            if usable:
-                if profile == "software" and baseline is None:
-                    baseline = report
-                if baseline is not None:
-                    cold["software_comparison"] = compare(baseline, report)
-                    if not cold["software_comparison"]["evidence_equal"]:
-                        cold["problems"].append("different evidence from software")
-                elif "software" in args.profiles:
-                    cold["problems"].append("software reference unavailable")
-            failed |= bool(cold["problems"])
-            rows.append(cold)
-            checkpoint(root, rows)
-            if args.warm and usable:
-                warm, second = measured(directory, profile, jobs, "warm")
-                if check_run(warm, second, files):
-                    warm["cold_comparison"] = compare(report, second)
-                    if not warm["cold_comparison"]["evidence_equal"]:
-                        warm["problems"].append("different evidence from cold pass")
-                failed |= bool(warm["problems"])
-                rows.append(warm)
-                checkpoint(root, rows)
+            reference_runs = passes("reference", profile, jobs, {}) if reference else {}
+            passes("candidate", profile, jobs, reference_runs)
     for row in rows:
         if row["problems"]:
             print(row["profile"], row["jobs"], row["phase"], " / ".join(row["problems"]))
