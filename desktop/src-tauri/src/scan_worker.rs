@@ -109,12 +109,14 @@ pub(crate) fn validate_inputs(inputs: &[PathBuf], options: &ScanOptions) -> Resu
 }
 
 /// Runtime-only knobs. Job schema 1 rejects unknown fields, so do not
-/// serialize these into history. The CLI records both in the evidence report.
+/// serialize these into history. The CLI records these in the evidence report.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DecodeTuning {
     pub decoder_threads: u8,
     pub stream_grids: bool,
+    #[serde(default)]
+    pub decode_jobs: Option<u8>,
 }
 
 impl Default for DecodeTuning {
@@ -122,6 +124,7 @@ impl Default for DecodeTuning {
         Self {
             decoder_threads: 1,
             stream_grids: false,
+            decode_jobs: None,
         }
     }
 }
@@ -130,6 +133,12 @@ impl DecodeTuning {
     pub fn validate(self) -> Result<(), String> {
         if !(1..=8).contains(&self.decoder_threads) {
             return Err("Decoder threads must be between 1 and 8.".into());
+        }
+        if self
+            .decode_jobs
+            .is_some_and(|jobs| !(1..=32).contains(&jobs))
+        {
+            return Err("Decode workers must be between 1 and 32.".into());
         }
         Ok(())
     }
@@ -184,6 +193,9 @@ impl ScanPlan {
         }
         if self.tuning.stream_grids {
             command.arg("--stream-grids");
+        }
+        if let Some(jobs) = self.tuning.decode_jobs {
+            command.arg("--decode-jobs").arg(jobs.to_string());
         }
         if self.options.recover_partial {
             command.arg("--recover-partial");
@@ -478,6 +490,12 @@ mod tests {
         assert!(!args.contains(&std::ffi::OsStr::new("--fast-cache")));
         assert!(!args.contains(&std::ffi::OsStr::new("--decoder-threads")));
         assert!(!args.contains(&std::ffi::OsStr::new("--stream-grids")));
+        assert!(!args.contains(&std::ffi::OsStr::new("--decode-jobs")));
+        for jobs in [0, 33] {
+            plan.tuning.decode_jobs = Some(jobs);
+            assert!(plan.command(&exe).is_err());
+        }
+        plan.tuning.decode_jobs = None;
         for threads in [0, 9] {
             plan.tuning.decoder_threads = threads;
             assert!(plan.command(&exe).is_err());
@@ -485,6 +503,7 @@ mod tests {
         plan.tuning = DecodeTuning {
             decoder_threads: 4,
             stream_grids: true,
+            decode_jobs: Some(2),
         };
         let tuned = plan.command(&exe).unwrap();
         let args: Vec<_> = tuned.get_args().collect();
@@ -492,6 +511,7 @@ mod tests {
             args.windows(3)
                 .any(|w| w == ["--decoder-threads", "4", "--stream-grids"])
         );
+        assert!(args.windows(2).any(|w| w == ["--decode-jobs", "2"]));
         assert_eq!(args[args.len() - 2], "--");
         assert_eq!(args[args.len() - 1], input.as_os_str());
         plan.options.workers = 0;
@@ -520,6 +540,7 @@ mod tests {
             tuning: DecodeTuning {
                 decoder_threads: 2,
                 stream_grids: true,
+                decode_jobs: Some(1),
             },
         };
         let output = Mutex::new(ScanOutput::default());
@@ -543,6 +564,7 @@ mod tests {
         assert_eq!(data["schema_version"], 1);
         assert_eq!(data["decoder"]["decoder_threads"], 2);
         assert_eq!(data["decoder"]["stream_grids"], true);
+        assert_eq!(data["metrics"]["decode_jobs"], 1);
         assert!(output.into_inner().unwrap().progress.is_some());
     }
 }

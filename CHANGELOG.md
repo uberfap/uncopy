@@ -16,11 +16,15 @@ and [the technical reference](docs/README.md) for algorithm history.
   identity; the one-thread reference remains unchanged.
 - Add experimental `--stream-grids` with a separate cache identity and
   report logical temporary grid bytes. Existing scans keep the file transport.
+- Add independent visual decode worker concurrency with unchanged defaults,
+  cache identity and deterministic matching order; expose the limit in CLI,
+  reports, and desktop decoder settings.
 - Offer per-worker threads and streaming under desktop decoder settings.
   Keep both experimental, with the original defaults and job history format.
 - Rust callers with exhaustive `DecodeOptions` literals must add
-  `decoder_threads: 1` and `stream_grids: false` or use
-  `..DecodeOptions::default()`. `ScanMetrics` gains `grid_spool_bytes`.
+  `decoder_threads: 1`, `stream_grids: false` and `decode_jobs: None` or use
+  `..DecodeOptions::default()`. `ScanMetrics` gains `grid_spool_bytes` and
+  `decode_jobs`.
 - Introduce opt-in CUDA thumbnail selection before GPU scaling and transfer;
   hardware support and evidence parity remain experimental.
 

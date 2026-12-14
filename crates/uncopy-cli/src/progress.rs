@@ -23,6 +23,7 @@ pub(super) fn wait_for_worker_start() -> bool {
 
 pub(super) fn run<T>(
     jobs: usize,
+    decode_jobs: usize,
     json_progress: bool,
     scan: impl FnOnce(ScanExecution<'_>) -> T,
 ) -> T {
@@ -30,6 +31,7 @@ pub(super) fn run<T>(
         let (send, receive) = mpsc::channel();
         let display = scope.spawn(move || {
             let mut state = Display::new(jobs);
+            state.decode_jobs = decode_jobs;
             state.json_progress = json_progress;
             loop {
                 match receive.recv_timeout(Duration::from_secs(2)) {
@@ -57,6 +59,7 @@ pub(super) fn run<T>(
 struct Display {
     stage: &'static str,
     jobs: usize,
+    decode_jobs: usize,
     json_progress: bool,
     total: usize,
     completed: usize,
@@ -112,6 +115,7 @@ impl Display {
         Self {
             stage: "Starting",
             jobs,
+            decode_jobs: jobs,
             json_progress: false,
             total: 0,
             completed: 0,
@@ -133,6 +137,14 @@ impl Display {
             last_rate_samples: 0,
             video_rate: 0.0,
             sample_rate: 0.0,
+        }
+    }
+
+    fn stage_workers(&self) -> usize {
+        if self.stage == "Load/decode fingerprints" {
+            self.decode_jobs
+        } else {
+            self.jobs
         }
     }
 
@@ -293,7 +305,7 @@ impl Display {
             "schema": 1,
             "kind": kind,
             "stage": self.stage,
-            "workers": self.jobs,
+            "workers": self.stage_workers(),
             "completed": self.completed,
             "total": self.total,
             "elapsed_seconds": elapsed,
@@ -345,7 +357,9 @@ impl Display {
         } else if self.total == 0 {
             eprintln!(
                 "uncopy: {} | {:.1}s elapsed | {} workers configured",
-                self.stage, seconds, self.jobs
+                self.stage,
+                seconds,
+                self.stage_workers()
             );
             None
         } else {
@@ -516,6 +530,9 @@ mod tests {
     #[test]
     fn machine_snapshot_is_stage_scoped_and_excludes_paths() {
         let mut display = Display::new(4);
+        display.decode_jobs = 2;
+        display.stage = "Inspect/hash/probe";
+        assert_eq!(display.snapshot("progress", 0.0, None)["workers"], 4);
         display.stage = "Load/decode fingerprints";
         display.total = 2;
         display.completed = 1;
@@ -525,6 +542,7 @@ mod tests {
         display.active.insert("private-input.mp4".into());
         let record = display.snapshot("progress", 3.0, None);
         assert_eq!(record["schema"], 1);
+        assert_eq!(record["workers"], 2);
         assert_eq!(record["completed"], 1);
         assert_eq!(record["total"], 2);
         assert_eq!(record["video"]["work_fraction"], 0.25);

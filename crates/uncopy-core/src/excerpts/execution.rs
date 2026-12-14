@@ -85,6 +85,8 @@ pub struct StageTiming {
 #[derive(Debug, Default)]
 pub struct ScanMetrics {
     pub jobs: usize,
+    /// Configured independent visual decode worker ceiling.
+    pub decode_jobs: usize,
     pub decoder: super::DecodeOptions,
     pub discovered_files: usize,
     pub fingerprint_samples: usize,

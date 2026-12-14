@@ -255,6 +255,9 @@ fn document(report: &Analysis) -> io::Result<Value> {
                 },
                 "execution": {
                     "workers": r.metrics.jobs,
+                    "decode_workers": r.metrics.decode_jobs,
+                    "decoder_threads": r.metrics.decoder.effective_decoder_threads(),
+                    "stream_grids": r.metrics.decoder.stream_grids,
                     "hardware_requested": r.metrics.decoder.hardware.profile(),
                     "scale_first": r.metrics.decoder.scale_first,
                     "recover_partial": r.metrics.decoder.recover_partial,

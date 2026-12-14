@@ -58,6 +58,9 @@ pub struct DecodeOptions {
     pub decoder_threads: u8,
     /// Experimental streaming of ordinary visual grids. Crop search retains its spool.
     pub stream_grids: bool,
+    /// Independent visual decode worker limit (1..=32). None follows scan jobs.
+    /// Scheduling only: deliberately excluded from the fingerprint cache signature.
+    pub decode_jobs: Option<u8>,
 }
 
 impl Default for DecodeOptions {
@@ -68,6 +71,7 @@ impl Default for DecodeOptions {
             recover_partial: false,
             decoder_threads: 1,
             stream_grids: false,
+            decode_jobs: None,
         }
     }
 }
@@ -75,6 +79,11 @@ impl Default for DecodeOptions {
 impl DecodeOptions {
     pub fn effective_decoder_threads(self) -> u8 {
         self.decoder_threads.clamp(1, 8)
+    }
+
+    /// Configured worker ceiling, not the number of active decoder processes.
+    pub fn effective_decode_jobs(self, scan_jobs: usize) -> usize {
+        self.decode_jobs.map_or(scan_jobs, usize::from).clamp(1, 32)
     }
 
     pub(super) fn signature(self, hash: &mut blake3::Hasher) {
@@ -505,6 +514,25 @@ mod tests {
         assert_ne!(key(options(2)), key(options(1)));
         assert_ne!(key(options(4)), key(options(2)));
         assert_eq!(key(options(255)), key(options(8)));
+    }
+
+    #[test]
+    fn decode_worker_limit_is_bounded_and_does_not_change_fingerprint_identity() {
+        let options = |decode_jobs| DecodeOptions {
+            decode_jobs,
+            ..Default::default()
+        };
+        let key = |options: DecodeOptions| {
+            let mut hash = blake3::Hasher::new();
+            options.signature(&mut hash);
+            hash.finalize()
+        };
+        assert_eq!(options(None).effective_decode_jobs(20), 20);
+        assert_eq!(options(Some(2)).effective_decode_jobs(20), 2);
+        assert_eq!(options(Some(16)).effective_decode_jobs(4), 16);
+        assert_eq!(options(Some(0)).effective_decode_jobs(4), 1);
+        assert_eq!(options(Some(255)).effective_decode_jobs(4), 32);
+        assert_eq!(key(options(None)), key(options(Some(4))));
     }
 
     #[test]

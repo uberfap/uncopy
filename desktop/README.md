@@ -54,7 +54,9 @@ to compile the native executable.
 ### Experimental decoder settings in beta.3
 
 In **Scan library → Decoder settings**, the input decoder thread count applies
-to each worker. Four workers at four threads request up to sixteen input
+to each decode worker. Decode workers may independently be set from 1 to 32;
+otherwise they follow the general worker count. Four decode workers at four
+threads request up to sixteen input
 threads, in addition to filtering and output. Start small and keep the
 worker count fixed when comparing thread counts. The displayed processor
 count comes from the WebView and may differ from available CPU capacity.
@@ -178,3 +180,7 @@ for the verified alignment only. The exact report BLAKE3 digest is required; old
 sidecars without it must be regenerated. Imports are read-only and do not alter reviews,
 ranking or playback. Do not treat corroboration categories as deletion decisions or
 calibrated probabilities. Load the sidecar again after reopening the application.
+
+Changing only the decode worker limit leaves the fingerprint cache unchanged.
+The setting is per-launch; the report records the configured decode limit and
+job history keeps its original schema.
