@@ -5,18 +5,15 @@
 use super::*;
 use std::io::BufRead;
 
-struct SessionSpools {
-    raw: tempfile::NamedTempFile,
-    diagnostics: tempfile::NamedTempFile,
-}
-
-impl SessionSpools {
-    fn new() -> io::Result<Self> {
-        Ok(Self {
-            raw: tempfile::NamedTempFile::new()?,
-            diagnostics: tempfile::NamedTempFile::new()?,
-        })
-    }
+/// Independent reader/writer file offsets. Remove the temporary name before
+/// the child starts, so abrupt scanner termination cannot strand a named
+/// session spool. The OS releases storage after the last open handle closes.
+fn anonymous_pair() -> io::Result<(File, File)> {
+    let temporary = tempfile::NamedTempFile::new()?;
+    let reader = temporary.reopen()?;
+    let writer = temporary.reopen()?;
+    temporary.close()?;
+    Ok((reader, writer))
 }
 
 /// A growing file may end in a partial diagnostic line. Leave that line
@@ -62,10 +59,11 @@ fn run_session(
     context: &DecodeContext<'_, '_>,
     mut consume: impl FnMut(f64, &[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
-    let spools = SessionSpools::new()?;
-    // Reopen independent handles, not duplicated shared seek positions.
-    let mut raw = BufReader::with_capacity(GRID_BYTES * 8, spools.raw.reopen()?);
-    let mut diagnostics = BufReader::new(spools.diagnostics.reopen()?);
+    // Independent offsets, with no persistent temporary name.
+    let (raw_reader, raw_writer) = anonymous_pair()?;
+    let (diagnostic_reader, diagnostic_writer) = anonymous_pair()?;
+    let mut raw = BufReader::with_capacity(GRID_BYTES * 8, raw_reader);
+    let mut diagnostics = BufReader::new(diagnostic_reader);
     let expected = window.count();
     let raw_limit = expected as u64 * GRID_BYTES as u64;
     let diagnostic_limit = expected as u64 * 2048 + 256 * 1024;
@@ -74,13 +72,13 @@ fn run_session(
     let mut grid = [0; GRID_BYTES];
     let _timer = context.stage.decoder_timer();
     let mut child = window_command(path, window)
-        .stdout(Stdio::from(spools.raw.reopen()?))
-        .stderr(Stdio::from(spools.diagnostics.reopen()?))
+        .stdout(Stdio::from(raw_writer))
+        .stderr(Stdio::from(diagnostic_writer))
         .spawn()?;
     context.stage.video_attempt(path, duration);
     let mut pump = |finished| -> io::Result<u64> {
-        let bytes = spools.raw.as_file().metadata()?.len();
-        let diagnostics_bytes = spools.diagnostics.as_file().metadata()?.len();
+        let bytes = raw.get_ref().metadata()?.len();
+        let diagnostics_bytes = diagnostics.get_ref().metadata()?.len();
         if bytes > raw_limit || diagnostics_bytes > diagnostic_limit {
             return Err(invalid("continuous decoder output exceeds planned bound"));
         }
@@ -247,6 +245,21 @@ pub(super) fn decode(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn anonymous_pair_has_independent_offsets_and_remains_readable() {
+        let (mut reader, mut writer) = anonymous_pair().unwrap();
+        writer.write_all(b"first").unwrap();
+        writer.flush().unwrap();
+        let mut bytes = [0; 5];
+        reader.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"first");
+        writer.write_all(b"again").unwrap();
+        writer.flush().unwrap();
+        reader.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"again");
+        assert_eq!(reader.metadata().unwrap().len(), 10);
+    }
 
     #[test]
     fn growing_diagnostic_line_is_not_accepted_until_complete() {

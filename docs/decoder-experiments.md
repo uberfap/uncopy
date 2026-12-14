@@ -446,3 +446,10 @@ and not timed as a throughput result. This is a separate Python lab,
 not Rust product wall time or a natural-library speedup. The product
 matrix now also covers continuous mode at five fractional/nonreference
 frame rates and both sampling cadences; its exact-head CI is required.
+
+The continuous transport opens independent reader/writer handles and
+removes temporary directory entries before starting the child. Failure
+to establish anonymous spools refuses the continuous attempt. Open
+handles can retain space until the decoder exits, so a standalone
+scanner killed without its process tree still needs OS child cleanup;
+this is not a process-tree cancellation guarantee.
