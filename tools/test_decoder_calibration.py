@@ -118,3 +118,17 @@ class CalibrationTests(unittest.TestCase):
         r = self.run_fixture(data)
         self.assertEqual(r["recommendation"]["profile"], "software-stream-threads2")
         self.assertIn("--stream-grids", r["recommendation"]["flags"])
+
+    def test_independent_decode_ceiling_uses_actual_input_thread_budget(self):
+        data = fixture(("software", "software-decode4"), workers=(2,))
+        for row in data["runs"]:
+            if row["profile"] == "software-decode4":
+                row["requested_decode_jobs"] = 4
+        result = self.run_fixture(data, budget=4)
+        self.assertEqual(result["status"], "measured_improvement")
+        self.assertIn("--decode-jobs", result["recommendation"]["flags"])
+        self.assertEqual(self.run_fixture(data, budget=2)["status"], "retain_baseline")
+        for row in data["runs"]:
+            if row["profile"] == "software-decode4":
+                row["requested_decode_jobs"] = 2
+        self.assertEqual(self.run_fixture(data, budget=4)["status"], "retain_baseline")

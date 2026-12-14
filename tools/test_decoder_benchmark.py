@@ -249,3 +249,62 @@ class DecoderBenchmark(unittest.TestCase):
         forward = [("software", 1), ("software", 2), ("cuda", 1), ("cuda", 2)]
         self.assertEqual(order, forward + list(reversed(forward)) + forward)
         self.assertTrue(all(r["software_comparison"]["evidence_equal"] for r in rows))
+
+    def test_explicit_worker_profiles_and_reference_mapping(self):
+        self.assertEqual(benchmark.extra_worker_flags("software-decode2"),
+                         ["--decode-jobs", "2"])
+        self.assertEqual(benchmark.reference_profile("software-decode2"), "software")
+        self.assertEqual(benchmark.reference_profile("mixed-cuda2-software2"), "software")
+        self.assertEqual(benchmark.extra_worker_flags("mixed-cuda2-software2-qsv2"),
+                         ["--decode-jobs", "2", "--software-decode-jobs", "2",
+                          "--qsv-decode-jobs", "2"])
+        row, report = self.fake(None, None, None, "software-decode2", 4, "cold")
+        row["requested_decode_jobs"] = 2
+        self.assertTrue(benchmark.check_run(row, report, self.files))
+        row["requested_decode_jobs"] = 4
+        self.assertFalse(benchmark.check_run(row, report, self.files))
+
+    def test_mixed_metadata_rejects_missing_lane_duplicate_paths_and_split_identity(self):
+        profile = "mixed-cuda2-software2"
+        row, report = self.fake(None, None, None, profile, 4, "cold")
+        row.update(requested_profile="mixed", requested_decode_jobs=4,
+                   requested_lanes=benchmark.expected_lanes(profile))
+        report["videos"] = [{"path": "a", "source_blake3": "a" * 64},
+                            {"path": "b", "source_blake3": "b" * 64}]
+        report["decoder"] = {"assignments": [
+            {"path": "a", "hardware_requested": "cuda"},
+            {"path": "b", "hardware_requested": "software"}]}
+        self.assertTrue(benchmark.check_run(row, report, self.files))
+        self.assertEqual(row["assigned_profiles"], {"cuda": 1, "software": 1})
+        report["videos"][1]["source_blake3"] = "a" * 64
+        self.assertFalse(benchmark.check_run(row, report, self.files))
+        report["videos"][1]["source_blake3"] = "b" * 64
+        report["decoder"]["assignments"][1]["hardware_requested"] = "cuda"
+        self.assertFalse(benchmark.check_run(row, report, self.files))
+        report["decoder"]["assignments"][1]["path"] = "a"
+        self.assertFalse(benchmark.check_run(row, report, self.files))
+
+    def test_mixed_profile_requires_ordinary_software_baseline(self):
+        with self.assertRaises(SystemExit):
+            benchmark.main(["--uncopy", __file__, "--output-dir", str(self.root),
+                            "--profiles", "mixed-cuda2-software2", "--", *map(str, self.files)])
+
+    def test_mixed_assignment_drift_invalidates_warm_pass(self):
+        profile = "mixed-cuda2-software2"
+        def run(exe, files, directory, actual, jobs, phase):
+            row, report = self.fake(exe, files, directory, actual, jobs, phase)
+            report["videos"] = [{"path": "a", "source_blake3": "a" * 64},
+                                {"path": "b", "source_blake3": "b" * 64}]
+            if actual == profile:
+                row.update(requested_profile="mixed", requested_decode_jobs=4,
+                           requested_lanes=benchmark.expected_lanes(profile))
+                backends = ["cuda", "software"] if phase == "cold" else ["software", "cuda"]
+                report["decoder"] = {"assignments": [
+                    {"path": path, "hardware_requested": hardware}
+                    for path, hardware in zip(("a", "b"), backends)]}
+            return row, report
+        args = ["--uncopy", __file__, "--output-dir", str(self.root),
+                "--profiles", "software", profile, "--warm", *map(str, self.files)]
+        with patch.object(benchmark, "run", run):
+            self.assertEqual(benchmark.main(args), 1)
+        self.assertIn("mixed lane assignments changed on warm pass", self.rows()[-1]["problems"])

@@ -233,3 +233,27 @@ on even repetitions after the first software evidence reference has been
 established. It reduces a systematic ordering bias, but does not eliminate
 thermal effects or control OS cache state. Paired reference builds still
 run before their candidates. Order is recorded in benchmark provenance.
+
+## Independent and mixed worker profiles (#72, #74)
+
+The decoder benchmark accepts fixed, explicit split profiles
+`software-decode1`, `software-decode2`, `software-decode4`,
+`cuda-decode2` and `cuda-decode4`, with `--jobs` controlling the
+general worker count independently. Experimental mixed profiles are
+`mixed-cuda2-software2`, `mixed-cuda2-qsv2`,
+`mixed-cuda2-software2-qsv2` and `mixed-cuda4-software2`.
+For example, on a machine with confirmed compatible devices:
+
+```sh
+python tools/decoder_benchmark.py --uncopy ./candidate/uncopy --generated --output-dir ./bench --profiles software cuda-decode2 mixed-cuda2-software2 --jobs 4 --repeat 3 --warm --counterbalance --resources
+```
+
+Mixed comparisons require a software baseline, exact evidence, complete
+requested profile assignment coverage, all configured lanes exercised,
+stable cold/warm assignments and zero warm decode work. The reference
+build, if provided, uses software for mixed candidates. Assignment counts
+and a digest (not source paths) are retained in the summary; actual
+hardware execution is still unverified. Mixed profiles remain diagnostic
+only in the calibration selector, even if they outperform software.
+Independent software decode ceilings participate in calibration with
+their actual requested input thread budget. No default changes.

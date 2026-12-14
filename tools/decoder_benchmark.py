@@ -20,19 +20,103 @@ from evidence import compare, read_json, report_schema
 
 
 DEFAULT_PROFILES = ("software", "cuda", "cuda-thumbnail")
+SPLIT_PROFILES = {"software-decode1": ("software", 1),
+                  "software-decode2": ("software", 2),
+                  "software-decode4": ("software", 4),
+                  "cuda-decode2": ("cuda", 2),
+                  "cuda-decode4": ("cuda", 4)}
+MIXED_PROFILES = {
+    "mixed-cuda2-software2": (("cuda", 2), ("software", 2)),
+    "mixed-cuda2-qsv2": (("cuda", 2), ("qsv", 2)),
+    "mixed-cuda2-software2-qsv2": (("cuda", 2), ("software", 2), ("qsv", 2)),
+    "mixed-cuda4-software2": (("cuda", 4), ("software", 2)),
+}
 PROFILES = (*DEFAULT_PROFILES, "software-scale-first", "cuda-scale-first",
             "d3d11va", "qsv", "vaapi", "software-threads2",
             "software-threads4", "software-threads8", "cuda-threads2", "cuda-threads4",
             "cuda-thumbnail-selected", "software-stream", "software-stream-threads2",
-            "software-stream-threads4", "cuda-stream", "cuda-thumbnail-selected-stream")
+            "software-stream-threads4", "cuda-stream", "cuda-thumbnail-selected-stream",
+            *SPLIT_PROFILES, *MIXED_PROFILES)
 
 
 def profile_settings(profile):
+    if profile in MIXED_PROFILES:
+        return "cuda", False, 1
+    if profile in SPLIT_PROFILES:
+        return SPLIT_PROFILES[profile][0], False, 1
     base, marker, value = profile.partition("-threads")
     base = base.removesuffix("-stream")
     threads = int(value) if marker else 1
     suffix = "-scale-first"
     return base.removesuffix(suffix), base.endswith(suffix), threads
+
+
+def reference_profile(profile):
+    if profile in MIXED_PROFILES:
+        return "software"
+    if profile in SPLIT_PROFILES:
+        return SPLIT_PROFILES[profile][0]
+    base = profile.partition("-threads")[0].removesuffix("-stream")
+    return "cuda-thumbnail" if base == "cuda-thumbnail-selected" else base
+
+
+def configured_decode_jobs(profile, jobs):
+    if profile in MIXED_PROFILES:
+        return sum(n for _, n in MIXED_PROFILES[profile])
+    return SPLIT_PROFILES.get(profile, (None, jobs))[1]
+
+
+def extra_worker_flags(profile):
+    if profile in SPLIT_PROFILES:
+        return ["--decode-jobs", str(SPLIT_PROFILES[profile][1])]
+    if profile in MIXED_PROFILES:
+        lanes = MIXED_PROFILES[profile]
+        result = ["--decode-jobs", str(lanes[0][1])]
+        for hardware, jobs in lanes[1:]:
+            result += [f"--{hardware}-decode-jobs", str(jobs)]
+        return result
+    return []
+
+
+def expected_lanes(profile):
+    return [{"hardware_requested": hardware, "workers": jobs}
+            for hardware, jobs in MIXED_PROFILES.get(profile, ())]
+
+
+def mixed_assignments(report):
+    """Check complete path coverage and source-hash grouping; export counts only."""
+    decoder = report.get("decoder", {})
+    rows = decoder.get("assignments")
+    videos = report.get("videos")
+    if not isinstance(rows, list) or not isinstance(videos, list):
+        return None
+    assignments = {}
+    counts = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        path, hardware = row.get("path"), row.get("hardware_requested")
+        if (not isinstance(path, str) or not path or path in assignments
+                or not isinstance(hardware, str) or not hardware):
+            return None
+        assignments[path] = hardware
+        counts[hardware] = counts.get(hardware, 0) + 1
+    identities = {}
+    seen = set()
+    for video in videos:
+        if not isinstance(video, dict):
+            return None
+        path, identity = video.get("path"), video.get("source_blake3")
+        if (not isinstance(path, str) or path in seen or path not in assignments
+                or not isinstance(identity, str) or len(identity) != 64):
+            return None
+        seen.add(path)
+        if identities.setdefault(identity, assignments[path]) != assignments[path]:
+            return None
+    if seen != set(assignments):
+        return None
+    encoded = json.dumps(assignments, sort_keys=True, ensure_ascii=True).encode()
+    return counts, hashlib.sha256(encoded).hexdigest()
 
 
 def tool_version(name):
@@ -63,6 +147,8 @@ def summarize(report):
         requested_scale_first=decoder.get("scale_first"),
         requested_decoder_threads=decoder.get("decoder_threads", 1),
         requested_stream_grids=decoder.get("stream_grids", False),
+        requested_decode_jobs=metrics.get("decode_jobs"),
+        requested_lanes=decoder.get("lanes"),
         grid_spool_bytes=metrics.get("grid_spool_bytes"),
         decoder_worker_seconds=metrics.get("decoder_worker_seconds"),
         fingerprint_worker_seconds=metrics.get("fingerprint_worker_seconds"),
@@ -86,6 +172,7 @@ def run(exe, files, directory, profile, jobs, phase, resources=False):
         *(["--stream-grids"] if "-stream" in profile else []),
         *(["--scale-first"] if scale_first else []),
         *(["--decoder-threads", str(threads)] if threads != 1 else []),
+        *extra_worker_flags(profile),
         "--cache-dir", str(directory / "cache"),
         "--json-report", str(destination), *map(str, files),
     ]
@@ -124,7 +211,8 @@ def run(exe, files, directory, profile, jobs, phase, resources=False):
 def check_run(row, report, files):
     problems = row["problems"] = []
     hardware, scale_first, threads = profile_settings(row["profile"])
-    if (row.get("software_fallbacks") or row.get("requested_profile") != hardware
+    requested = "mixed" if row["profile"] in MIXED_PROFILES else hardware
+    if (row.get("software_fallbacks") or row.get("requested_profile") != requested
             or row.get("requested_scale_first") is not scale_first
             or row.get("requested_stream_grids", False) != ("-stream" in row["profile"])
             or row.get("requested_decoder_threads", 1) != threads):
@@ -134,6 +222,18 @@ def check_run(row, report, files):
     if report is None:
         problems.append("no report")
         return False
+    profile, jobs = row["profile"], row["jobs"]
+    if extra_worker_flags(profile):
+        if row.get("requested_decode_jobs") != configured_decode_jobs(profile, jobs):
+            problems.append("unexpected decode worker ceiling")
+    if profile in MIXED_PROFILES:
+        assignments = mixed_assignments(report)
+        expected = expected_lanes(profile)
+        if (row.get("requested_lanes") != expected or assignments is None
+                or set(assignments[0]) != {lane["hardware_requested"] for lane in expected}):
+            problems.append("mixed lane metadata incomplete or not all lanes exercised")
+        else:
+            row["assigned_profiles"], row["assignment_sha256"] = assignments
     if row["issues"] or row["partial_videos"]:
         problems.append("incomplete decode")
     if row["analyzed"] != len(files) or row["metrics"]["discovered_files"] != len(files):
@@ -217,6 +317,8 @@ def main(argv=None):
         parser.error("jobs must be 1..32")
     if len(set(args.jobs)) != len(args.jobs) or len(set(args.profiles)) != len(args.profiles):
         parser.error("duplicate jobs or profiles")
+    if any(p in MIXED_PROFILES for p in args.profiles) and "software" not in args.profiles:
+        parser.error("mixed profiles require an ordinary software baseline")
     exe = args.uncopy.resolve(strict=True)
     reference = args.reference.resolve(strict=True) if args.reference else None
     if reference == exe:
@@ -310,9 +412,7 @@ def main(argv=None):
         # against the same base decoder with its one-thread reference.
         run_profile = profile
         if role == "reference":
-            run_profile = profile.partition("-threads")[0].removesuffix("-stream")
-            if run_profile == "cuda-thumbnail-selected":
-                run_profile = "cuda-thumbnail"
+            run_profile = reference_profile(profile)
         cold, report = measured(directory, role, run_profile, jobs, "cold")
         cold["comparison_profile"] = profile
         usable = check_run(cold, report, files)
@@ -334,6 +434,9 @@ def main(argv=None):
             if check_run(warm, second, files):
                 if cold["problems"]:
                     warm["problems"].append("cold pass failed evidence checks")
+                if profile in MIXED_PROFILES and role == "candidate":
+                    if cold.get("assignment_sha256") != warm.get("assignment_sha256"):
+                        warm["problems"].append("mixed lane assignments changed on warm pass")
                 warm["cold_comparison"] = compare(report, second)
                 if not warm["cold_comparison"]["evidence_equal"]:
                     warm["problems"].append("different evidence from cold pass")

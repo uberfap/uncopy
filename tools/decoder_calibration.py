@@ -10,7 +10,9 @@ from pathlib import Path
 import re
 from statistics import median
 
-from decoder_benchmark import PROFILES, profile_settings
+from decoder_benchmark import (MIXED_PROFILES, PROFILES, configured_decode_jobs,
+                               expected_lanes, extra_worker_flags, profile_settings,
+                               reference_profile)
 
 MAX_SUMMARY_BYTES = 64 * 1024 * 1024
 
@@ -71,10 +73,9 @@ def validate_provenance(data):
 def check_row(row, profile, jobs, phase, role, p):
     expected_profile = profile
     if role == "reference":
-        expected_profile = profile.partition("-threads")[0].removesuffix("-stream")
-        if expected_profile == "cuda-thumbnail-selected":
-            expected_profile = "cuda-thumbnail"
+        expected_profile = reference_profile(profile)
     hardware, scale_first, threads = profile_settings(expected_profile)
+    requested = "mixed" if expected_profile in MIXED_PROFILES else hardware
     metrics = row.get("metrics")
     if (row.get("problems") != [] or row.get("exit_code") != 0
             or row.get("partial_videos") != 0 or row.get("issues") != 0
@@ -84,12 +85,24 @@ def check_row(row, profile, jobs, phase, role, p):
             or metrics.get("discovered_files") != len(p["inputs"])
             or row.get("executable_sha256") != p["executables_sha256"][role]
             or row.get("profile") != expected_profile
-            or row.get("requested_profile") != hardware
+            or row.get("requested_profile") != requested
             or row.get("requested_scale_first") is not scale_first
             or row.get("requested_decoder_threads", 1) != threads
             or row.get("requested_stream_grids", False) != ("-stream" in expected_profile)
             or row.get("jobs") != jobs or not positive(row.get("wall_seconds"))):
         return False
+    if extra_worker_flags(expected_profile):
+        if row.get("requested_decode_jobs") != configured_decode_jobs(expected_profile, jobs):
+            return False
+    if expected_profile in MIXED_PROFILES:
+        counts = row.get("assigned_profiles")
+        lanes = expected_lanes(expected_profile)
+        if (row.get("requested_lanes") != lanes or not isinstance(counts, dict)
+                or set(counts) != {lane["hardware_requested"] for lane in lanes}
+                or any(not integer(n, 1, len(p["inputs"])) for n in counts.values())
+                or sum(counts.values()) != len(p["inputs"])
+                or not digest(row.get("assignment_sha256"))):
+            return False
     if phase == "cold":
         if not positive(row.get("decode_seconds")) or not positive(metrics.get("decoded_samples")):
             return False
@@ -113,7 +126,7 @@ def flags(profile, jobs):
         result.append("--stream-grids")
     if scale_first:
         result.append("--scale-first")
-    return result
+    return result + extra_worker_flags(profile)
 
 
 def recommend(data, cpu_budget, baseline_jobs=4, minimum_gain=0.1):
@@ -144,8 +157,9 @@ def recommend(data, cpu_budget, baseline_jobs=4, minimum_gain=0.1):
     for profile in p["profiles"]:
         for jobs in p["workers"]:
             hardware, scale_first, threads = profile_settings(profile)
-            item = {"profile": profile, "jobs": jobs,
-                    "requested_input_threads": jobs * threads, "eligible": False}
+            decode_jobs = configured_decode_jobs(profile, jobs)
+            item = {"profile": profile, "jobs": jobs, "decode_jobs": decode_jobs,
+                    "requested_input_threads": decode_jobs * threads, "eligible": False}
             comparisons.append(item)
             rows = []
             valid = True
@@ -168,7 +182,7 @@ def recommend(data, cpu_budget, baseline_jobs=4, minimum_gain=0.1):
                 item["reason"] = "hardware execution unverified; diagnostic only"
             elif scale_first:
                 item["reason"] = "alternative pixel conversion; diagnostic only"
-            elif jobs * threads > cpu_budget:
+            elif decode_jobs * threads > cpu_budget:
                 item["reason"] = "requested input decoder threads exceed budget"
             else:
                 item["eligible"] = True
