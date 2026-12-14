@@ -9,6 +9,13 @@ const [modelPath, outputPath] = process.argv.slice(2);
 if (!modelPath || !outputPath) throw Error("usage: node tools/capture.mjs MODEL OUTPUT");
 const report = JSON.parse(await readFile(modelPath, "utf8"));
 const paths = new Set(Object.keys(report.videos));
+// Only IDs issued for this generated fixture can be resolved by the bridge.
+const media = Array.from(paths, (path, i) => ({ id: i + 1, path }));
+function fixturePath(id) {
+  const item = media.find(entry => entry.id === id);
+  if (!item) throw Error("unknown capture media ID");
+  return item.path;
+}
 const output = resolve(outputPath);
 await mkdir(output, { recursive: true });
 
@@ -48,10 +55,22 @@ async function frame(request, format) {
 async function invoke(command, args) {
   switch (command) {
     case "open_report": return { value: {
-      report, path: "generated-evidence.json", key: "documentation-capture",
+      report, media, path: "generated-evidence.json", key: "documentation-capture",
       evidence_hash: "synthetic-documentation-capture", saved: null,
       nearby_review: null, warning: null
     }};
+    case "library_playback": {
+      const { ids } = args;
+      if (!Array.isArray(ids) || ids.length !== 2 || ids[0] === ids[1])
+        throw Error("expected two distinct capture media IDs");
+      return { value: ids.map(fixturePath) };
+    }
+    case "library_thumbnail": {
+      const image = await frame({ path: fixturePath(args.id), seconds: 0, transform: "Identity" }, "thumb");
+      return { binary: image.toString("base64") };
+    }
+    case "cancel_library_thumbnail":
+    case "forget_library_media": return { value: null };
     case "preview": {
       const r = args.request;
       if (r.count !== 1) throw Error("documentation bridge only captures paused frames");
@@ -114,7 +133,9 @@ try {
     await page.getByTitle("Follow system appearance").click();
     if (await palette() !== expected) throw Error("system theme was not restored");
     await page.getByRole("button", { name: "Open report", exact: true }).click();
-    await page.getByRole("button", { name: "Load frames", exact: true }).click();
+    await page.getByRole("button", { name: "Review alignments", exact: true }).click();
+    await page.getByRole("button", { name: "Open comparison", exact: true }).click();
+    // Frames loads both previews on mount. The retry button disappears on success.
     await page.waitForFunction(() => {
       const canvases = Array.from(document.querySelectorAll(".stage canvas"));
       return canvases.length === 2 && canvases.every(c => !c.hidden &&

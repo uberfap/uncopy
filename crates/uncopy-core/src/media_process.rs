@@ -94,6 +94,11 @@ mod tests {
     use super::*;
     use std::{io::Write, path::Path};
 
+    // Keep the child active for 1.5 idle periods. A one-second margin can
+    // expire during a scheduler pause on a busy CI runner.
+    const PROGRESS_STEPS: u64 = 60;
+    const PROGRESS_IDLE: Duration = Duration::from_secs(4);
+
     // Invoke the test binary itself, not a platform shell or external tool.
     #[test]
     #[ignore = "subprocess fixture invoked by watchdog tests"]
@@ -103,7 +108,7 @@ mod tests {
         };
         let mut file = File::create(path).unwrap();
         if std::env::var_os("UNCOPY_WATCHDOG_ADVANCE").is_some() {
-            for _ in 0..15 {
+            for _ in 0..PROGRESS_STEPS {
                 file.write_all(b"x").unwrap();
                 file.flush().unwrap();
                 std::thread::sleep(Duration::from_millis(100));
@@ -147,7 +152,7 @@ mod tests {
         let path = dir.path().join("progress");
         let mut child = fixture(&path, true);
         let started = Instant::now();
-        let idle = Duration::from_secs(1);
+        let idle = PROGRESS_IDLE;
         let status = wait_with_idle(&mut child, idle, || match path.metadata() {
             Ok(metadata) => Ok(metadata.len()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
@@ -156,7 +161,7 @@ mod tests {
         .unwrap();
         assert!(status.success());
         assert!(started.elapsed() > idle);
-        assert_eq!(path.metadata().unwrap().len(), 15);
+        assert_eq!(path.metadata().unwrap().len(), PROGRESS_STEPS);
     }
 
     #[test]
