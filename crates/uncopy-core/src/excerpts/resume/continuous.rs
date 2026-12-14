@@ -304,53 +304,105 @@ pub(super) fn decode(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::Cursor;
 
-    #[test]
-    fn anonymous_pair_has_independent_offsets_and_remains_readable() {
-        let (mut reader, mut writer) = anonymous_pair().unwrap();
-        writer.write_all(b"first").unwrap();
-        writer.flush().unwrap();
-        let mut bytes = [0; 5];
-        reader.read_exact(&mut bytes).unwrap();
-        assert_eq!(&bytes, b"first");
-        writer.write_all(b"again").unwrap();
-        writer.flush().unwrap();
-        reader.read_exact(&mut bytes).unwrap();
-        assert_eq!(&bytes, b"again");
-        assert_eq!(reader.metadata().unwrap().len(), 10);
-    }
-
-    #[test]
-    fn growing_diagnostic_line_is_not_accepted_until_complete() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let mut writer = file.reopen().unwrap();
-        let mut reader = BufReader::new(file.reopen().unwrap());
-        let timeline = Timeline::new(24, 1, 24).unwrap();
-        let window = Window {
+    fn test_window() -> Window {
+        Window {
             start: 0,
             end: 1,
             hz: 4,
-            timeline,
-        };
-        let mut validator = WindowTimes::new(window);
-        writer
-            .write_all(b"[showinfo] config in time_base: 1/24, frame_rate: 24/1\n")
-            .unwrap();
-        writer
-            .write_all(b"[showinfo] n: 0 pts: 0 pts_time:")
-            .unwrap();
-        writer.flush().unwrap();
-        drain_diagnostics(&mut reader, &mut validator, false).unwrap();
-        assert!(validator.times.is_empty());
-        writer.write_all(b"0\n").unwrap();
-        writer.flush().unwrap();
-        drain_diagnostics(&mut reader, &mut validator, false).unwrap();
-        assert_eq!(validator.times, [0.0]);
-        writer
-            .write_all(b"[showinfo] n: 1 pts: 6 pts_time:")
-            .unwrap();
-        writer.flush().unwrap();
-        assert!(drain_diagnostics(&mut reader, &mut validator, true).is_err());
+            timeline: Timeline::new(24, 1, 24).unwrap(),
+        }
+    }
+
+    fn raw_results(data: Vec<u8>, count: usize) -> Vec<io::Result<Option<Vec<u8>>>> {
+        let (sender, receiver) = mpsc::sync_channel(8);
+        produce_raw(Cursor::new(data), count, sender);
+        receiver.try_iter().collect()
+    }
+
+    #[test]
+    fn raw_pipe_accepts_complete_frames_and_exact_eof() {
+        let data = vec![42; GRID_BYTES * 2];
+        let results = raw_results(data, 2);
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].as_ref().unwrap().as_ref().unwrap().len(), GRID_BYTES);
+        assert_eq!(results[0].as_ref().unwrap().as_ref().unwrap()[0], 42);
+        assert!(results[2].as_ref().unwrap().is_none());
+    }
+
+    #[test]
+    fn raw_pipe_rejects_truncation_and_extra_output() {
+        let short = raw_results(vec![7; GRID_BYTES + 1], 2);
+        assert_eq!(short.len(), 2);
+        assert_eq!(short[1].as_ref().unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+
+        let extra = raw_results(vec![7; GRID_BYTES + 1], 1);
+        assert_eq!(extra.len(), 2);
+        assert!(extra[1].is_err());
+    }
+
+    #[test]
+    fn raw_pipe_backpressure_drains_without_deadlock() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let producer = std::thread::spawn(move || {
+            produce_raw(Cursor::new(vec![9; GRID_BYTES * 12]), 12, sender);
+        });
+        for _ in 0..12 {
+            let frame = receive_sample(&receiver, "missing test grid").unwrap();
+            assert_eq!(frame.len(), GRID_BYTES);
+            assert_eq!(frame[0], 9);
+        }
+        receive_end(&receiver, "extra test grids").unwrap();
+        producer.join().unwrap();
+    }
+
+    fn valid_diagnostics() -> Vec<u8> {
+        let mut lines = String::from("[showinfo] config in time_base: 1/24, frame_rate: 24/1\n");
+        for (i, time) in ["0", "0.25", "0.5", "0.75"].iter().enumerate() {
+            lines.push_str(&format!(
+                "[showinfo] n: {i} pts: {} pts_time:{time}\n",
+                i * 6
+            ));
+        }
+        lines.into_bytes()
+    }
+
+    #[test]
+    fn diagnostic_pipe_emits_only_complete_validated_samples() {
+        let (sender, receiver) = mpsc::sync_channel(8);
+        produce_times(Cursor::new(valid_diagnostics()), test_window(), sender);
+        let times: Vec<_> = (0..4)
+            .map(|_| receive_sample(&receiver, "missing test timestamp").unwrap())
+            .collect();
+        assert_eq!(times, [0.0, 0.25, 0.5, 0.75]);
+        receive_end(&receiver, "extra test timestamps").unwrap();
+    }
+
+    #[test]
+    fn diagnostic_pipe_rejects_partial_showinfo_and_displaced_pts() {
+        let mut incomplete = valid_diagnostics();
+        incomplete.extend_from_slice(b"[showinfo] n: 4 pts: 24 pts_time:");
+        let (sender, receiver) = mpsc::sync_channel(8);
+        produce_times(Cursor::new(incomplete), test_window(), sender);
+        for _ in 0..4 {
+            receive_sample(&receiver, "missing test timestamp").unwrap();
+        }
+        assert!(receive_end(&receiver, "extra test timestamp").is_err());
+
+        let (sender, receiver) = mpsc::sync_channel(8);
+        produce_times(
+            Cursor::new(b"[showinfo] config in time_base: 1/24, frame_rate: 24/1\n[showinfo] n: 0 pts: 6 pts_time:0\n"),
+            test_window(),
+            sender,
+        );
+        assert!(receive_sample(&receiver, "missing test timestamp").is_err());
+    }
+
+    #[test]
+    fn disconnected_pipe_is_refused() {
+        let (sender, receiver) = mpsc::sync_channel::<io::Result<Option<f64>>>(1);
+        drop(sender);
+        assert!(receive_sample(&receiver, "missing test timestamp").is_err());
     }
 }
