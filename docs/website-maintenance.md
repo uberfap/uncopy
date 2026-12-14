@@ -38,8 +38,13 @@ The badges query Shields.io and may lag registry updates. The illustrations
 are original conceptual diagrams, not desktop screenshots or scan results.
 
 Preview locally with `python3 -m http.server 8000 --directory docs`.
-Open http://localhost:8000/. The website works without JavaScript; only
-the copy controls require it. No analytics, backend or user accounts
+Open http://localhost:8000/. The website works without JavaScript; copy controls and direct installer
+discovery require it. The installer button queries GitHub's public Releases
+API (without credentials), chooses the newest published release with the
+canonical uploaded x64 installer asset, and includes prereleases. If the
+API is unavailable or no installer exists, it retains the Releases link.
+Keep the canonical installer filename stable across releases; do not use
+GitHub's latest-stable redirect for beta releases. No analytics, backend or user accounts
 are required. The package badges load from Shields.io.
 
 The website check verifies local references, fragment anchors and copy

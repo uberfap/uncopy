@@ -43,9 +43,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $artifact = Join-Path $env:RUNNER_TEMP 'uncopy-installer-artifact'
           New-Item -ItemType Directory -Path $artifact | Out-Null
-          Copy-Item $installers[0].FullName $artifact
-          Copy-Item desktop/src-tauri/binaries/package-manifest.json $artifact
-          Get-FileHash $installers[0].FullName -Algorithm SHA256 | Format-List
+          $assetName = 'uncopy-windows-x64-setup.exe'
+          if ($manifest.host -ne 'x86_64-pc-windows-msvc') { throw 'Unexpected installer architecture' }
+          $asset = Join-Path $artifact $assetName
+          Copy-Item $installers[0].FullName $asset
+          $installerHash = (Get-FileHash $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant() -ne $installerHash) { throw 'Installer copy hash mismatch' }
+          $manifest | Add-Member -NotePropertyName installer_name -NotePropertyValue $assetName
+          $manifest | Add-Member -NotePropertyName installer_sha256 -NotePropertyValue $installerHash
+          $manifest | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $artifact 'package-manifest.json')
+          Write-Host "Installer SHA-256: $installerHash"
           $uninstaller = Join-Path $destination 'uninstall.exe'
           if (!(Test-Path $uninstaller -PathType Leaf)) { throw 'Uninstaller missing' }
           $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru

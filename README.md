@@ -20,6 +20,8 @@
 
 **[Website](https://uberfap.github.io/uncopy/) · [Quick start](#quick-start) · [Features](#features) · [Desktop](#desktop-reviewer) · [Rust API](#rust-api) · [Documentation](#documentation)**
 
+[![Download for Windows](https://img.shields.io/badge/Download%20for%20Windows-x64-0066ee?style=for-the-badge)](https://uberfap.github.io/uncopy/#download) · [All releases](https://github.com/uberfap/uncopy/releases)
+
 [![Star Uncopy on GitHub](https://img.shields.io/badge/Star%20on%20GitHub-24292f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/uberfap/uncopy)
 
 </div>
@@ -77,7 +79,21 @@ match evidence.
 
 ## Quick start
 
-### Install with Cargo
+### Windows desktop
+
+**[Download the Windows installer (x64)](https://uberfap.github.io/uncopy/#download)** · [GitHub Releases](https://github.com/uberfap/uncopy/releases)
+
+The desktop download page links directly to the newest published, verified
+Windows installer when available (including beta releases). Run
+`uncopy-windows-x64-setup.exe` to install the desktop application and its matching CLI.
+No Rust or Node.js installation is needed for the packaged app.
+The installer is unsigned; verify its SHA-256 against the release's
+`package-manifest.json`. Install [FFmpeg](https://ffmpeg.org/download.html)
+and put `ffmpeg` and `ffprobe` on PATH for media analysis.
+If an installer has not yet been published, the download page links to
+GitHub Releases instead.
+
+### Install the CLI with Cargo
 
 Install current stable [Rust](https://rustup.rs/). Install
 [FFmpeg](https://ffmpeg.org/download.html) and make sure `ffmpeg` and

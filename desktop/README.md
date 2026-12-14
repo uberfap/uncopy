@@ -4,6 +4,17 @@
 
 *Actual Svelte reviewer rendered in a browser test harness, with CLI-generated synthetic evidence and FFmpeg-decoded fixture frames. Not a native-window screenshot.*
 
+## Install on Windows
+
+[**Download the Windows installer (x64)**](https://uberfap.github.io/uncopy/#download)
+or browse [all GitHub releases](https://github.com/uberfap/uncopy/releases).
+The published installer includes the matching CLI; FFmpeg and ffprobe
+must be installed separately on PATH. The installer is unsigned;
+its SHA-256 is recorded in the release's package manifest. No build tools
+are needed for the installer.
+
+## Build from source
+
 From this directory, install Node.js 22.12+ and stable Rust with the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
 On Windows use MSVC build tools and WebView2. Put FFmpeg on PATH for previews.

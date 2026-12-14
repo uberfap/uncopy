@@ -75,7 +75,7 @@ jobs:
       - name: Validate installer provenance
         run: |
           python3 - <<'PY'
-          import json, os
+          import hashlib, json, os
           from pathlib import Path
           root = Path("release-installer")
           manifest = json.loads((root / "package-manifest.json").read_text())
@@ -85,6 +85,9 @@ jobs:
           assert manifest["host"] == "x86_64-pc-windows-msvc"
           installers = list(root.glob("*.exe"))
           assert len(installers) == 1 and installers[0].is_file()
+          assert installers[0].name == manifest["installer_name"] == "uncopy-windows-x64-setup.exe"
+          with installers[0].open("rb") as stream:
+              assert hashlib.file_digest(stream, "sha256").hexdigest() == manifest["installer_sha256"]
           PY
       - name: Tag the tested release commit
         run: |
