@@ -453,3 +453,38 @@ to establish anonymous spools refuses the continuous attempt. Open
 handles can retain space until the decoder exits, so a standalone
 scanner killed without its process tree still needs OS child cleanup;
 this is not a process-tree cancellation guarantee.
+
+
+### Bounded continuous stdout/stderr pipes (#88)
+
+This separate experiment, stacked on continuous checkpoint PR #87, removes the
+*extra transport* spools. It does **not** eliminate the existing full-video
+assembly spool used for final border-normalized fingerprint replay, or
+the compressed, verified per-window checkpoint records.
+
+FFmpeg's raw RGB stdout and showinfo stderr are read **concurrently** by
+separate threads. A bounded eight-grid channel (8 × 12,288 bytes = 96 KiB)
+and a bounded 64-timestamp channel (512 bytes of timestamp values, excluding
+channel bookkeeping) preserve sample order and provide backpressure. Every
+accepted frame has a corresponding parsed timestamp whose integer PTS is
+checked against the exact CFR timeline. Additional partial/extra grids,
+incomplete showinfo lines, unexpected EOF, and displaced timestamps fail
+closed. Individual diagnostic lines are bounded to 64 KiB.
+
+The queue limits exclude kernel pipe buffers, diagnostic line buffers,
+worker stacks, the current record (up to 120 seconds plus lookbehind),
+the bounded pending batch (nominally 16 MiB), and the unchanged full-video
+assembly spool. These are **not** a total-RSS budget. On a failed consumer
+operation the direct FFmpeg child is killed and reaped, channel receivers
+are dropped, and workers are joined; successful EOF similarly requires
+both streams to finish cleanly. The idle guard applies to the next paired
+sample and to child exit. As with the preceding experiment, this is **not**
+a general guarantee of descendant-process cleanup on every OS.
+
+This branch intentionally preserves the existing continuous fingerprint
+signature, verified checkpoint record format, full source hashes, prefix
+restore and overlap comparison, and default scan behavior. The transport
+is an implementation detail, but byte-for-byte evidence/payload parity and
+restart controls remain required before integration. Do not claim a disk,
+RAM or end-to-end speed improvement until the exact Rust build and
+generated/product comparisons have been verified on Linux and Windows.
