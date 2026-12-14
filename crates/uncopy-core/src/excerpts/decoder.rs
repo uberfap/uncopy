@@ -171,6 +171,9 @@ impl DecodeOptions {
             hash.update(&[u8::from(self.scale_first)]);
             hash.update(self.hardware.argument().as_bytes());
         }
+        if self.hardware == HardwareAcceleration::Qsv {
+            hash.update(b"uncopy-qsv-host-transfer-v1");
+        }
         if self.stream_grids {
             hash.update(b"uncopy-stream-grids-v1");
         }
@@ -224,6 +227,49 @@ impl DecodeOptions {
             )
         }
     }
+}
+
+/// Select an explicit download format only for known 4:2:0 QSV surfaces.
+fn qsv_surface_from_probe(metadata: &str) -> Option<&'static str> {
+    let field = |key| {
+        metadata.lines().find_map(|line| {
+            let (name, value) = line.trim().split_once('=')?;
+            (name == key).then_some(value)
+        })
+    };
+    match (field("codec_name"), field("pix_fmt")) {
+        (Some("h264" | "hevc"), Some("yuv420p")) => Some("nv12"),
+        (Some("hevc"), Some("yuv420p10le")) => Some("p010le"),
+        _ => None,
+    }
+}
+
+/// Do not force a hardware download on codecs or formats not covered by this
+/// experiment. They retain the existing QSV negotiation behavior.
+pub(super) fn qsv_surface(path: &Path) -> io::Result<Option<&'static str>> {
+    let output = crate::media_process::capture(
+        Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-select_streams",
+                "V:0",
+                "-show_entries",
+                "stream=codec_name,pix_fmt",
+                "-of",
+                "default=nw=1",
+            ])
+            .arg(path),
+        4096,
+    )?;
+    if !output.status.success() {
+        return Err(io::Error::other("could not probe QSV input pixel format"));
+    }
+    Ok(qsv_surface_from_probe(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
 }
 
 pub(super) struct DecodeContext<'a, 'b> {
@@ -415,6 +461,29 @@ mod tests {
             "No decoder surfaces left.mp4",
         ] {
             assert!(!read(other).surface_exhausted);
+        }
+    }
+
+    #[test]
+    fn qsv_surface_selection_is_codec_and_depth_specific() {
+        for codec in ["h264", "hevc"] {
+            assert_eq!(
+                qsv_surface_from_probe(&format!("codec_name={codec}\r\npix_fmt=yuv420p\r\n")),
+                Some("nv12")
+            );
+        }
+        assert_eq!(
+            qsv_surface_from_probe("codec_name=hevc\npix_fmt=yuv420p10le\n"),
+            Some("p010le")
+        );
+        for metadata in [
+            "codec_name=ffv1\npix_fmt=yuv420p",
+            "codec_name=h264\npix_fmt=yuv420p10le",
+            "codec_name=hevc\npix_fmt=yuv444p",
+            "codec_name=h264",
+            "",
+        ] {
+            assert_eq!(qsv_surface_from_probe(metadata), None);
         }
     }
 
