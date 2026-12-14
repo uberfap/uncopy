@@ -564,3 +564,19 @@ verification to publish nothing, and exact restored bytes. FFmpeg
 controls also check the source hash count relative to ordinary
 decoding, and exact matching/payload parity. Performance remains
 unmeasured on representative files.
+
+### Late border exclusion for complete checkpoints
+
+Complete checkpoint assembly may continue to observe border occupancy
+after the initial eight-grid prefix. If both axes are later ruled out,
+read the already-spooled prefix once into full-frame thumbnails and
+discard its raw temporary file. Subsequent grids require no assembly
+writes. Count the already written logical bytes even when the file is
+discarded. This does not claim zero total spool writes for such videos.
+
+Do not apply this policy to ordinary streaming or partial recovery:
+later bright frames may not erase the valid border hypothesis of a
+shorter recoverable prefix. Stable border candidates still use the
+reference replay. A generated chunk control checks twelve bordered
+grids followed by eight full-frame grids, exact thumbnails and spool
+accounting; the existing partial-prefix control remains unchanged.
