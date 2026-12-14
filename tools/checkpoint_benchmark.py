@@ -43,6 +43,40 @@ def generated(root):
     return [source, padded]
 
 
+def select_inputs(root, count, minimum, maximum, seconds):
+    """Deterministic, conservative prefilter; the decoder remains authoritative."""
+    eligible = []
+    rates = {"24/1", "25/1", "30/1", "50/1", "60/1",
+             "24000/1001", "30000/1001", "60000/1001"}
+    for path in sorted(root.rglob("*.mp4"), key=lambda p: str(p).casefold()):
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            probe = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "V:0",
+                 "-show_streams", "-show_format", "-of", "json", str(path)],
+                capture_output=True, text=True, timeout=15, check=True)
+            data = json.loads(probe.stdout)
+            stream = data["streams"][0]
+            fmt = data["format"]
+            duration = float(fmt["duration"])
+            if (stream["codec_name"] != "h264" or not minimum <= duration <= maximum
+                    or duration <= seconds
+                    or stream["r_frame_rate"] not in rates
+                    or stream["r_frame_rate"] != stream["avg_frame_rate"]
+                    or float(stream["start_time"]) != 0
+                    or float(fmt["start_time"]) != 0
+                    or not str(stream.get("nb_frames", "")).isdigit()
+                    or stream.get("side_data_list")):
+                continue
+        except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
+            continue
+        eligible.append(path.resolve())
+        if len(eligible) == count:
+            return eligible
+    raise ValueError(f"Only {len(eligible)} eligible MP4s found; need {count}")
+
+
 def payloads(cache):
     """Compare exact fingerprint payloads, excluding profile key and checksum."""
     values = []
@@ -175,6 +209,10 @@ def main(argv=None):
     parser.add_argument("--uncopy", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--generated", action="store_true")
+    parser.add_argument("--library", type=Path, help="automatically select eligible H264 MP4 files")
+    parser.add_argument("--count", type=int, default=2, choices=range(2, 9))
+    parser.add_argument("--min-duration", type=int, default=65)
+    parser.add_argument("--max-duration", type=int, default=180)
     parser.add_argument("--continuous", action="store_true",
                         help="also measure continuous checkpoint transport for each batch size")
     parser.add_argument("--seconds", type=int, default=60, choices=range(5, 121))
@@ -195,10 +233,25 @@ def main(argv=None):
     if (not args.batch or 1 not in args.batch or len(set(args.batch)) != len(args.batch)
             or any(not 1 <= b <= 8 for b in args.batch)):
         parser.error("unique batch sizes 1..8 including 1 required")
-    if args.generated and args.files:
-        parser.error("choose generated or explicit files")
+    if sum((args.generated, bool(args.files), args.library is not None)) != 1:
+        parser.error("choose generated, library, or explicit files")
+    if not 0 < args.min_duration <= args.max_duration:
+        parser.error("invalid duration bounds")
     exe = args.uncopy.resolve(strict=True)
     files = [p.resolve(strict=True) for p in args.files]
+    if args.library is not None:
+        library = args.library.resolve(strict=True)
+        if not library.is_dir():
+            parser.error("library must be a directory")
+        if args.progress:
+            print("Selecting eligible inputs...", file=sys.stderr, flush=True)
+        try:
+            files = select_inputs(library, args.count, args.min_duration,
+                                  args.max_duration, args.seconds)
+        except ValueError as error:
+            parser.error(str(error))
+        if args.progress:
+            print(f"Selected {len(files)} inputs", file=sys.stderr, flush=True)
     if not args.generated and (len(files) < 2 or len(set(files)) != len(files)
                                or not all(p.is_file() for p in files)):
         parser.error("provide at least two distinct regular files")
