@@ -104,7 +104,9 @@ impl DecodeOptions {
             && (self.checkpoint_seconds.is_none()
                 || !(1..=resume::MAX_BATCH_WINDOWS).contains(&windows))
         {
-            return Err("checkpoint batch windows require a checkpoint interval and a value of 1..=8");
+            return Err(
+                "checkpoint batch windows require a checkpoint interval and a value of 1..=8",
+            );
         }
         if let Some(seconds) = self.checkpoint_seconds {
             if !(resume::MIN_WINDOW..=resume::MAX_WINDOW).contains(&seconds) {

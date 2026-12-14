@@ -375,7 +375,13 @@ done
     assert_eq!(restored["videos"], resumed["videos"]);
 
     let mismatch_batch = root.join("mismatch-batch");
-    let failed = run(&mismatch_batch, "mismatch", "batched-overlap", false, Some(3));
+    let failed = run(
+        &mismatch_batch,
+        "mismatch",
+        "batched-overlap",
+        false,
+        Some(3),
+    );
     assert_eq!(failed["checkpoint"]["writes"], 0);
     assert!(records(&mismatch_batch).is_empty());
     assert_eq!(fs::read(source).unwrap(), b"immutable source bytes");

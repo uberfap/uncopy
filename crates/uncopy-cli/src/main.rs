@@ -1093,7 +1093,10 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
             cache.inventory_writes
         );
         if report.metrics.decoder.checkpoint_seconds.is_some() {
-            println!("  Checkpoint verification batches: {}", cache.segment_verification_batches);
+            println!(
+                "  Checkpoint verification batches: {}",
+                cache.segment_verification_batches
+            );
             println!(
                 "  Raw checkpoints: {} reused windows, {} decoded windows, {} writes, {} logical bytes committed ({} uncompressed)",
                 cache.segment_hits,

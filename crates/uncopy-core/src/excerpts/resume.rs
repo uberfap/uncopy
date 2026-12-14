@@ -666,7 +666,9 @@ pub(super) fn decode(
         if let Some(previous) = &previous
             && !current.matches_overlap(previous, window)
         {
-            return Err(invalid("resumable window overlap differs from previous window"));
+            return Err(invalid(
+                "resumable window overlap differs from previous window",
+            ));
         }
         current.append(window, &mut times, &mut spool)?;
         // Only a one-second tail is needed for the next overlap; do not
