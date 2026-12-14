@@ -510,7 +510,27 @@ executable on a small, explicitly selected media subset:
 python tools/decoder_benchmark.py --uncopy ./candidate/uncopy --reference ./beta2/uncopy --output-dir ./bench --profiles software software-threads2 software-threads4 cuda cuda-thumbnail cuda-thumbnail-selected --jobs 2 4 --warm -- ./a.mp4 ./b.mp4
 ```
 
-Each build/profile/worker combination owns a separate fresh fingerprint cache.
+For a self-contained smoke test on Windows with Python, FFmpeg (including
+libx264), ffprobe and a beta.3 development build, run this from the checkout.
+
+```powershell
+python tools/decoder_benchmark.py --uncopy .\target\release\uncopy.exe --generated --output-dir .\bench --profiles software software-stream software-threads4 software-stream-threads4 cuda cuda-thumbnail cuda-thumbnail-selected qsv d3d11va --jobs 2 --warm --repeat 3
+```
+
+The four silent inputs exercise 720p H.264, a turned and resized 5.25 s
+excerpt, VFR MPEG-4 with borders and static bars. The moving pattern repeats.
+`localization` counts planted offsets within 250 ms median residual over at
+least three seconds, wrong-offset or disjoint records, and matches against
+the static control. It does not evaluate natural-video accuracy. Unsupported
+devices and evidence differences fail the comparison without losing earlier
+rows. A backend request alone does not establish hardware utilization.
+
+Each build/profile/worker/trial combination owns a fresh fingerprint cache.
+`--repeat` accepts 1–20 trials. Aggregates include the median and range,
+with ratios of total elapsed times only for complete passing paired groups.
+The published reference runs first in each pair. A reference is optional.
+Streaming candidates use the file-backed transport as their reference.
+
 Warm passes require zero decodes. The summary records executable and input
 hashes, FFmpeg version, stage wall times, cumulative overlapping decoder and
 fingerprint worker times when available, and exact evidence differences.

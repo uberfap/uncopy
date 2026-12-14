@@ -10,10 +10,12 @@ import json
 import os
 import platform
 from pathlib import Path
+from statistics import median
 import subprocess
 import tempfile
 import time
 
+from decoder_fixtures import generated_files, localization
 from evidence import compare, read_json, report_schema
 
 
@@ -21,11 +23,13 @@ DEFAULT_PROFILES = ("software", "cuda", "cuda-thumbnail")
 PROFILES = (*DEFAULT_PROFILES, "software-scale-first", "cuda-scale-first",
             "d3d11va", "qsv", "vaapi", "software-threads2",
             "software-threads4", "software-threads8", "cuda-threads2", "cuda-threads4",
-            "cuda-thumbnail-selected")
+            "cuda-thumbnail-selected", "software-stream", "software-stream-threads2",
+            "software-stream-threads4", "cuda-stream", "cuda-thumbnail-selected-stream")
 
 
 def profile_settings(profile):
     base, marker, value = profile.partition("-threads")
+    base = base.removesuffix("-stream")
     threads = int(value) if marker else 1
     suffix = "-scale-first"
     return base.removesuffix(suffix), base.endswith(suffix), threads
@@ -58,6 +62,8 @@ def summarize(report):
         requested_profile=decoder.get("hardware_requested"),
         requested_scale_first=decoder.get("scale_first"),
         requested_decoder_threads=decoder.get("decoder_threads", 1),
+        requested_stream_grids=decoder.get("stream_grids", False),
+        grid_spool_bytes=metrics.get("grid_spool_bytes"),
         decoder_worker_seconds=metrics.get("decoder_worker_seconds"),
         fingerprint_worker_seconds=metrics.get("fingerprint_worker_seconds"),
         software_fallbacks=len(decoder.get("software_fallbacks", [])),
@@ -77,6 +83,7 @@ def run(exe, files, directory, profile, jobs, phase):
     command = [
         str(exe), "find-excerpts", "--sampling", "dense",
         "--hwaccel", hardware, "--jobs", str(jobs), "--summary",
+        *(["--stream-grids"] if "-stream" in profile else []),
         *(["--scale-first"] if scale_first else []),
         *(["--decoder-threads", str(threads)] if threads != 1 else []),
         "--cache-dir", str(directory / "cache"),
@@ -111,6 +118,7 @@ def check_run(row, report, files):
     hardware, scale_first, threads = profile_settings(row["profile"])
     if (row.get("software_fallbacks") or row.get("requested_profile") != hardware
             or row.get("requested_scale_first") is not scale_first
+            or row.get("requested_stream_grids", False) != ("-stream" in row["profile"])
             or row.get("requested_decoder_threads", 1) != threads):
         problems.append("unexpected decoder profile or fallback")
     if row["exit_code"]:
@@ -123,6 +131,8 @@ def check_run(row, report, files):
     if row["analyzed"] != len(files) or row["metrics"]["discovered_files"] != len(files):
         problems.append("file count mismatch")
     if row["phase"] == "warm":
+        if row.get("grid_spool_bytes") not in (0, None):
+            problems.append("warm pass spooled grids")
         row["zero_decode"] = all(row["metrics"][key] == 0 for key in ("decoder_processes", "decoded_samples"))
         if not row["zero_decode"]:
             problems.append("warm pass decoded media")
@@ -132,11 +142,44 @@ def check_run(row, report, files):
     return not problems
 
 
+def aggregates(rows, repeats):
+    """Only publish ratios for a complete group of valid paired runs."""
+    groups = {}
+    for row in rows:
+        key = (row["comparison_profile"], row["jobs"], row["phase"])
+        groups.setdefault(key, {}).setdefault(row["build_role"], []).append(row)
+    result = []
+    for (profile, jobs, phase), roles in groups.items():
+        group = dict(profile=profile, jobs=jobs, phase=phase)
+        result.append(group)
+        for role, runs in roles.items():
+            valid = [r for r in runs if not r["problems"]]
+            stats = group[role] = dict(completed=len(runs), valid=len(valid))
+            if len(valid) != repeats:
+                continue
+            for metric in ("wall_seconds", "decode_seconds", "sampled_fps", "grid_spool_bytes"):
+                values = [r.get(metric) for r in valid]
+                if None not in values:
+                    stats[metric] = dict(median=median(values), minimum=min(values), maximum=max(values))
+        candidates = roles.get("candidate", [])
+        if len(candidates) == repeats:
+            for label in ("wall", "decode"):
+                if label == "decode" and phase == "warm":
+                    continue
+                if all(not r["problems"] and f"reference_{label}_speedup" in r for r in candidates):
+                    # Ratio of total elapsed times, never mean per-file speedup.
+                    metric = label + "_seconds"
+                    group[label + "_speedup"] = (sum(r[metric] for r in roles["reference"])
+                                                 / sum(r[metric] for r in candidates))
+    return result
+
+
 def checkpoint(root, rows, provenance):
     # Keep the last complete pass even if the next process is interrupted.
     temporary = root / "summary.tmp"
     with temporary.open("w", encoding="utf-8") as output:
-        json.dump({"schema_version": 1, "provenance": provenance, "runs": rows},
+        json.dump({"schema_version": 1, "provenance": provenance, "runs": rows,
+                   "aggregates": aggregates(rows, provenance["repeats"])},
                   output, indent=2, allow_nan=False)
         output.write("\n")
     os.replace(temporary, root / "summary.json")
@@ -150,8 +193,14 @@ def main(argv=None):
     parser.add_argument("--jobs", nargs="+", type=int, default=[4])
     parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=list(DEFAULT_PROFILES))
     parser.add_argument("--warm", action="store_true")
-    parser.add_argument("files", nargs="+", type=Path)
+    parser.add_argument("--repeat", type=int, default=1, help="independent runs per combination (1..20)")
+    parser.add_argument("--generated", action="store_true", help="generate four controls instead of using files")
+    parser.add_argument("files", nargs="*", type=Path)
     args = parser.parse_args(argv)
+    if not 1 <= args.repeat <= 20:
+        parser.error("repeat must be 1..20")
+    if args.generated and args.files:
+        parser.error("--generated cannot be combined with files")
     if any(not 1 <= jobs <= 32 for jobs in args.jobs):
         parser.error("jobs must be 1..32")
     if len(set(args.jobs)) != len(args.jobs) or len(set(args.profiles)) != len(args.profiles):
@@ -161,10 +210,13 @@ def main(argv=None):
     if reference == exe:
         parser.error("reference and candidate must be distinct executables")
     files = [p.resolve(strict=True) for p in args.files]
-    if len(files) < 2 or len(set(files)) != len(files) or not all(p.is_file() for p in files):
+    if not args.generated and (len(files) < 2 or len(set(files)) != len(files)
+                               or not all(p.is_file() for p in files)):
         parser.error("provide at least two distinct regular files, not a whole library directory")
     args.output_dir.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="decoder-", dir=args.output_dir.resolve()))
+    if args.generated:
+        files = generated_files(root / "generated")
     # Hash outside the timed interval. These are fresh fingerprint caches,
     # not a claim that the operating system file cache is cold.
     binaries = {"candidate": exe}
@@ -174,6 +226,12 @@ def main(argv=None):
     inputs = [fingerprint(p) for p in files]
     provenance = {
         "executables_sha256": expected,
+        "repeats": args.repeat,
+        "generated_controls": args.generated,
+        "profiles": args.profiles,
+        "workers": args.jobs,
+        "sampling": "dense",
+        "warm": args.warm,
         "inputs": [{"sha256": digest, "bytes": p.stat().st_size}
                    for p, digest in zip(files, inputs)],
         "platform": platform.platform(),
@@ -193,7 +251,9 @@ def main(argv=None):
         if not unchanged():
             parser.error("executable or input changed before benchmark pass")
         row, report = run(binary, files, directory, profile, jobs, phase)
-        row.update(build_role=role, executable_sha256=expected[role])
+        row.update(build_role=role, executable_sha256=expected[role], trial=trial)
+        if args.generated and report is not None:
+            row["localization"] = localization(report)
         if not unchanged():
             parser.error("executable or input changed during benchmark pass")
         return row, report
@@ -228,14 +288,14 @@ def main(argv=None):
 
     def passes(role, profile, jobs, reference_runs):
         nonlocal baseline
-        name = f"{profile}-j{jobs}"
+        name = f"{profile}-j{jobs}-r{trial}"
         directory = root / (name if role == "candidate" else "reference-" + name)
         directory.mkdir()
         # Beta.2 has no thread-count option. Compare threaded candidates
         # against the same base decoder with its one-thread reference.
         run_profile = profile
         if role == "reference":
-            run_profile = profile.partition("-threads")[0]
+            run_profile = profile.partition("-threads")[0].removesuffix("-stream")
             if run_profile == "cuda-thumbnail-selected":
                 run_profile = "cuda-thumbnail"
         cold, report = measured(directory, role, run_profile, jobs, "cold")
@@ -257,6 +317,8 @@ def main(argv=None):
             warm, second = measured(directory, role, run_profile, jobs, "warm")
             warm["comparison_profile"] = profile
             if check_run(warm, second, files):
+                if cold["problems"]:
+                    warm["problems"].append("cold pass failed evidence checks")
                 warm["cold_comparison"] = compare(report, second)
                 if not warm["cold_comparison"]["evidence_equal"]:
                     warm["problems"].append("different evidence from cold pass")
@@ -268,10 +330,11 @@ def main(argv=None):
 
     # The candidate software reference is established first. Each requested
     # published-build pass uses its own fresh cache; no cross-build reuse.
-    for profile in sorted(args.profiles, key=lambda p: p != "software"):
-        for jobs in args.jobs:
-            reference_runs = passes("reference", profile, jobs, {}) if reference else {}
-            passes("candidate", profile, jobs, reference_runs)
+    for trial in range(1, args.repeat + 1):
+        for profile in sorted(args.profiles, key=lambda p: p != "software"):
+            for jobs in args.jobs:
+                reference_runs = passes("reference", profile, jobs, {}) if reference else {}
+                passes("candidate", profile, jobs, reference_runs)
     for row in rows:
         if row["problems"]:
             print(row["profile"], row["jobs"], row["phase"], " / ".join(row["problems"]))

@@ -179,3 +179,49 @@ class DecoderBenchmark(unittest.TestCase):
             return result
         with patch.object(benchmark, "run", changed), self.assertRaises(SystemExit):
             benchmark.main(self.args)
+
+    def test_streaming_repetitions_require_usable_pairs_and_isolated_caches(self):
+        reference = self.root / "beta2"
+        reference.touch()
+        dirs = set()
+
+        def run(exe, files, directory, profile, jobs, phase):
+            dirs.add(directory)
+            row, report = self.fake(exe, files, directory, profile, jobs, phase)
+            row["requested_stream_grids"] = exe != reference
+            row["grid_spool_bytes"] = 0 if phase == "warm" or exe != reference else 100
+            row["wall_seconds"] = 4 if exe == reference else 2
+            return row, report
+
+        args = ["--uncopy", __file__, "--reference", str(reference),
+                "--output-dir", str(self.root), "--profiles", "software-stream-threads4",
+                "--repeat", "2", "--warm", "--", *map(str, self.files)]
+        with patch.object(benchmark, "run", run):
+            self.assertEqual(benchmark.main(args), 0)
+        rows = self.rows()
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(len(dirs), 4)
+        self.assertEqual([r["trial"] for r in rows], [1]*4 + [2]*4)
+        self.assertEqual(rows[0]["profile"], "software")
+        cold, warm = benchmark.aggregates(rows, 2)
+        self.assertEqual(cold["wall_speedup"], 2)
+        self.assertNotIn("decode_speedup", warm)
+        self.assertEqual(cold["candidate"]["grid_spool_bytes"]["median"], 0)
+        self.assertNotIn("wall_speedup", benchmark.aggregates(rows[:4], 2)[0])
+        rows[6]["problems"].append("different evidence")
+        self.assertNotIn("wall_speedup", benchmark.aggregates(rows, 2)[0])
+
+    def test_generated_inputs_exclude_private_files(self):
+        with self.assertRaises(SystemExit):
+            benchmark.main(["--generated", *self.args])
+
+    def test_localization_separates_repetitions_from_the_planted_offsets(self):
+        def match(a, b, delta):
+            return dict(left=a, right=b, aligned_positions=[[0, delta], [4, delta + 4]])
+        result = benchmark.localization(dict(matches=[
+            match("turn.mp4", "source.mp4", 11.4), match("source.mp4", "padded.mkv", 0),
+            match("turn.mp4", "padded.mkv", 3), match("source.mp4", "turn.mp4", 3),
+            match("bars.mp4", "source.mp4", 0)]))
+        self.assertEqual(result["missed"], [])
+        self.assertEqual(result["off_target_records"], 2)
+        self.assertEqual(result["static_negative_records"], 1)
