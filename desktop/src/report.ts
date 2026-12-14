@@ -20,12 +20,14 @@ export type Match = {
   mean_rgb_error: number;
   sampling_hz: number;
   motion?: unknown;
+  alignment_evidence_blake3?: string;
   review: { score: number; pair_rank: number; higher_scored_overlap?: boolean };
 };
 export type Report = {
   version: string;
   matches: Match[];
   videos: Record<string, number>;
+  source_blake3?: Record<string, string>;
   incomplete: string[];
   suppressed_lookups: number;
   suppressed_rate_groups: number;

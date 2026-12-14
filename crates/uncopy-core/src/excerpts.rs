@@ -254,6 +254,9 @@ pub struct ExcerptReport {
     /// Container durations of complete decodes and explicitly recovered
     /// prefixes, including files with no matching intervals.
     pub video_durations: BTreeMap<PathBuf, f64>,
+    /// Historical content identities only for complete inputs validated by
+    /// the strict fingerprint cache path. Missing means unknown, not equal.
+    pub source_blake3: BTreeMap<PathBuf, String>,
     /// Incomplete inputs with a safely paired prefix. Also reported as scan issues.
     pub partial_videos: BTreeMap<PathBuf, PartialDecode>,
     /// Complete inputs decoded using the graph-reinitialization retry (including cache hits).
@@ -876,6 +879,10 @@ pub fn scan_excerpts_with_experiments(
                     validation,
                     ..Default::default()
                 };
+                let strict_identity = identity
+                    .as_ref()
+                    .filter(|(_, reused)| validation == CacheValidation::Strict && !reused)
+                    .map(|(identity, _)| *identity);
                 let result = if let (Some(store), Some((identity, reused))) = (&cache, identity) {
                     store.get_or_decode(
                         &path,
@@ -899,7 +906,7 @@ pub fn scan_excerpts_with_experiments(
                     result.as_ref().is_ok_and(|d| d.partial.is_some()),
                 );
                 fingerprints.complete(&path);
-                (path, duration, result, stats)
+                (path, duration, result, stats, strict_identity)
             })
             .collect::<Vec<_>>()
     })
@@ -910,7 +917,7 @@ pub fn scan_excerpts_with_experiments(
     decoded.sort_by(|a, b| a.0.cmp(&b.0));
     let mut clips = Vec::new();
     let mut crop_sources = Vec::new();
-    for (path, duration, result, stats) in decoded {
+    for (path, duration, result, stats, strict_identity) in decoded {
         if let Some(total) = &mut report.cache {
             total.merge(stats);
         }
@@ -921,6 +928,14 @@ pub fn scan_excerpts_with_experiments(
                 }
                 if decoded.timeline_recovered {
                     report.timeline_recovered.push(path.clone());
+                }
+                if decoded.partial.is_none()
+                    && let Some(identity) = strict_identity
+                {
+                    report.source_blake3.insert(
+                        path.clone(),
+                        blake3::Hash::from_bytes(identity.hash_key()).to_hex().to_string(),
+                    );
                 }
                 if let Some(partial) = decoded.partial {
                     report.issues.push(ScanIssue {
