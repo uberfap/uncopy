@@ -3,10 +3,55 @@ import tempfile
 from pathlib import Path
 import unittest
 
-from checkpoint_benchmark import payloads, validate_checkpoint
+from checkpoint_benchmark import (candidate_profiles, estimate_remaining, main,
+                                  payloads, validate_checkpoint)
 
 
 class CheckpointBenchmarkTests(unittest.TestCase):
+    def test_matrix_selection(self):
+        self.assertEqual(candidate_profiles(), [(1, False), (4, False)])
+        self.assertEqual(candidate_profiles(continuous=True),
+                         [(1, False), (4, False), (1, True), (4, True)])
+        self.assertEqual(candidate_profiles(preset="quick"), [(4, True)])
+        self.assertEqual(candidate_profiles(preset="standard"), [(4, False), (4, True)])
+        self.assertEqual(candidate_profiles(preset="exhaustive"),
+                         candidate_profiles(continuous=True))
+        self.assertEqual(candidate_profiles(profiles=["continuous:8", "segmented:2"]),
+                         [(8, True), (2, False)])
+        for kwargs in ({"batch": [4]}, {"batch": [1, 1]}, {"batch": [1, 9]},
+                       {"profiles": ["ordinary"]}, {"profiles": ["continuous:0"]},
+                       {"profiles": ["continuous:4", "continuous:4"]},
+                       {"preset": "quick", "continuous": True},
+                       {"preset": "quick", "batch": [1, 4]},
+                       {"preset": "quick", "profiles": ["continuous:4"]}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                candidate_profiles(**kwargs)
+
+    def test_invalid_profiles_do_not_create_output(self):
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work) / "output"
+            with self.assertRaises(SystemExit) as error:
+                main(["--uncopy", str(Path(work) / "absent"), "--output-dir", str(output),
+                      "--generated", "--profiles", "invalid"])
+            self.assertEqual(error.exception.code, 2)
+            self.assertFalse(output.exists())
+
+    def test_eta_separates_cold_and_warm_and_uses_profile_costs(self):
+        candidates = [(4, True)]
+        def row(batch, continuous, phase, seconds, problems=None):
+            return dict(batch=batch, continuous=continuous, phase=phase,
+                        pass_seconds=seconds, problems=problems or [])
+        rows = [row(None, False, "cold", 100)]
+        self.assertIsNone(estimate_remaining(rows, candidates, 2))
+        rows.append(row(None, False, "warm", 2))
+        self.assertEqual(estimate_remaining(rows, candidates, 2), 306)
+        rows.extend([row(4, True, "cold", 150), row(4, True, "warm", 3)])
+        self.assertEqual(estimate_remaining(rows, candidates, 2), 255)
+        rows.extend([row(None, False, "cold", 100), row(None, False, "warm", 2)])
+        self.assertEqual(estimate_remaining(rows, candidates, 2), 153)
+        rows.extend([row(4, True, "cold", 900, ["failure"]), row(4, True, "warm", 3)])
+        self.assertEqual(estimate_remaining(rows, candidates, 2), 0)
+
     def test_batch_and_storage_counters(self):
         row = dict(hits=0, decodes=8, writes=8, bytes_written=100, unpacked_bytes=200,
                    verification_batches=2, source_hashes=5, source_bytes_hashed=500)
