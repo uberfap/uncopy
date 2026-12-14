@@ -308,7 +308,11 @@ impl Display {
     // excluded. Consumers must still check exit status and validate the report.
     fn snapshot(&self, kind: &str, elapsed: f64, eta: Option<f64>) -> serde_json::Value {
         let video = if self.total_video > 0.0 {
-            let active_seconds: f64 = self.video.values().map(VideoProgress::resolved_seconds).sum();
+            let active_seconds: f64 = self
+                .video
+                .values()
+                .map(VideoProgress::resolved_seconds)
+                .sum();
             let resolved = (self.resolved_video + active_seconds).min(self.total_video);
             let fraction = if self.completed == self.total {
                 1.0
@@ -421,7 +425,11 @@ impl Display {
     }
 
     fn print_video(&mut self, elapsed: f64) -> Option<f64> {
-        let active_seconds: f64 = self.video.values().map(VideoProgress::resolved_seconds).sum();
+        let active_seconds: f64 = self
+            .video
+            .values()
+            .map(VideoProgress::resolved_seconds)
+            .sum();
         let decoded = self.decoded_video + self.video.values().map(|v| v.work_seconds).sum::<f64>();
         let samples = self.decoded_samples + self.video.values().map(|v| v.samples).sum::<usize>();
         let delta = self.last_rate_at.elapsed().as_secs_f64();
