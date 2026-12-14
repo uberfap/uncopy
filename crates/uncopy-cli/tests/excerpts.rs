@@ -2967,3 +2967,98 @@ fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
         format!("{:?}", reference.matches)
     );
 }
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn rational_cfr_checkpoints_preserve_fractional_tail_and_exact_fingerprints() {
+    use uncopy_core::{CacheValidation, DecodeOptions, scan_excerpts_with_decoder};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write_scenes(root, &[(22811, 150)], 3);
+    for (rate, frames) in [
+        ("25", "181"),
+        ("30", "217"),
+        ("24000/1001", "174"),
+        ("30000/1001", "217"),
+        ("60000/1001", "434"),
+    ] {
+        let work = root.join(rate.replace('/', "-"));
+        std::fs::create_dir(&work).unwrap();
+        let source = work.join("source.mp4");
+        ffmpeg(&[
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "rgb24",
+            "-video_size",
+            "96x64",
+            "-framerate",
+            rate,
+            "-i",
+            root.join("source.rgb").to_str().unwrap(),
+            "-frames:v",
+            frames,
+            "-vf",
+            "pad=128:64:16:0:black,setsar=1",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "1",
+            "-g",
+            "48",
+            "-bf",
+            "3",
+            "-sc_threshold",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            source.to_str().unwrap(),
+        ]);
+        let duplicate = work.join("duplicate.mp4");
+        std::fs::copy(&source, &duplicate).unwrap();
+        for sampling in [ExcerptSampling::Standard, ExcerptSampling::Dense] {
+            let reference_cache = work.join(format!("{sampling:?}-reference"));
+            let resume_cache = work.join(format!("{sampling:?}-resume"));
+            let scan = |checkpoint_seconds, cache: &Path| {
+                scan_excerpts_with_decoder(
+                    [&source, &duplicate],
+                    ExcerptOptions {
+                        sampling,
+                        ..Default::default()
+                    },
+                    Some(cache),
+                    CacheValidation::Strict,
+                    Default::default(),
+                    DecodeOptions {
+                        checkpoint_seconds,
+                        ..Default::default()
+                    },
+                )
+            };
+            let reference = scan(None, &reference_cache);
+            let resumed = scan(Some(5), &resume_cache);
+            assert!(reference.issues.is_empty(), "{rate}: {:?}", reference.issues);
+            assert!(resumed.issues.is_empty(), "{rate}: {:?}", resumed.issues);
+            assert!(!reference.matches.is_empty(), "{rate}");
+            assert_eq!(resumed.metrics.decoder_processes, 2);
+            assert_eq!(
+                format!("{:?}", reference.matches),
+                format!("{:?}", resumed.matches)
+            );
+            let payload = |cache: &Path| {
+                let paths: Vec<_> = std::fs::read_dir(cache)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .filter(|path| path.extension().is_some_and(|ext| ext == "ucfp"))
+                    .collect();
+                assert_eq!(paths.len(), 1);
+                let bytes = std::fs::read(&paths[0]).unwrap();
+                bytes[40..bytes.len() - 32].to_vec()
+            };
+            assert_eq!(payload(&reference_cache), payload(&resume_cache), "{rate}");
+            let warm = scan(Some(5), &resume_cache);
+            assert!(warm.issues.is_empty());
+            assert_eq!(warm.metrics.decoder_processes, 0);
+        }
+    }
+}

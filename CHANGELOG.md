@@ -21,7 +21,8 @@ and [the technical reference](docs/README.md) for algorithm history.
   reports, and desktop decoder settings.
 - Experimental CLI resumable software decode windows retain complete raw grids
   in strict, isolated checkpoints and replay the whole timeline before matching.
-  Narrow 24fps H.264 eligibility; no default or arbitrary-media parity claim.
+  Narrow rational CFR H.264 eligibility, including fractional durations;
+  no default or arbitrary-media parity claim.
 - Offer per-worker threads and streaming under desktop decoder settings.
   Keep both experimental, with the original defaults and job history format.
 - Rust callers with exhaustive `DecodeOptions` literals must add

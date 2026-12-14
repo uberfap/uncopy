@@ -241,9 +241,11 @@ hash-only Python lab. The explicit CLI flag `--checkpoint-seconds 5..120`
 requires a strict persistent cache, software decoding with one input
 thread, no crop search, no streaming, no changed color conversion and no
 partial recovery. No desktop or pair-CLI integration in this branch.
-Inputs must have zero-origin whole-second H.264 MP4/MOV timelines,
-24 fps declared nominal/average rates, a matching frame count, no
-exposed stream side data and a duration no longer than six hours.
+The v2 experiment accepts zero-origin H.264 MP4/MOV timelines with
+matching nominal and average rates at 24, 25, 30, 50, 60, 24000/1001,
+30000/1001 or 60000/1001 fps, an integer frame period in stream ticks,
+consistent frame count and exact duration_ts, no exposed stream side data,
+and a duration no longer than six hours. Fractional tails are permitted.
 Unsupported sources fail visibly. Header metadata and finite overlap
 checks cannot prove arbitrary seek equivalence; the profile has a
 separate cache namespace, and must remain opt-in.
@@ -274,3 +276,23 @@ Report checkpoint counters distinguish decoded and reused windows and
 logical bytes written. Progress during this prototype is per decoder
 attempt; full-file completion remains authoritative. No speed or exact
 evidence claim until generated and representative parity controls pass.
+
+### Rational timeline controls (#78)
+
+On local FFmpeg 7.1.5, 16/16 manual generated comparisons matched all
+sampled timestamps, integer PTS, overlaps and raw RGB grid hashes for
+the eight listed rates at 4 and 8 Hz. Clips were approximately 7.2 s,
+with fractional durations and B-frames, and three-second research
+windows with one-second overlap. This was an independent FFmpeg
+control, not an execution of the committed Rust profile.
+
+The v2 format binds the exact frame count, frame ticks and timebase to
+each record header and isolates completed fingerprints and raw records
+from the v1 experimental profile. The predicted first frame in bucket k
+is ceil(k * timebase / (cadence * frame_ticks)) * frame_ticks, in stream
+ticks. Expected final sample count is derived from the last actual
+frame's bucket rather than the rounded container duration. A missing,
+extra or displaced integer timestamp causes refusal, not interpolation.
+Header agreement and overlap remain necessary but not sufficient proof
+of arbitrary seek equivalence. Generated tests now compare fingerprint
+payloads at five non-reference rates, both cadences, and fractional tails.
