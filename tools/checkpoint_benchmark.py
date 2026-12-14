@@ -43,38 +43,96 @@ def generated(root):
     return [source, padded]
 
 
-def select_inputs(root, count, minimum, maximum, seconds):
-    """Deterministic, conservative prefilter; the decoder remains authoritative."""
+# Mirror the Rust header-admission contract. Metadata is only a prefilter:
+# decoded integer timestamps and overlap still determine real eligibility.
+CFR_RATES = {"24/1": (24, 1), "25/1": (25, 1), "30/1": (30, 1),
+             "50/1": (50, 1), "60/1": (60, 1),
+             "24000/1001": (24000, 1001), "30000/1001": (30000, 1001),
+             "60000/1001": (60000, 1001)}
+PROBE_FIELDS = ("stream=codec_name,avg_frame_rate,r_frame_rate,start_time,duration,"
+                "duration_ts,nb_frames,time_base:stream_side_data=side_data_type:"
+                "format=format_name,start_time,duration")
+
+
+def eligible_metadata(data, minimum, maximum, seconds):
+    def unsigned(value):
+        text = str(value)
+        if not text.isascii() or not text.isdecimal():
+            raise ValueError("invalid integer metadata")
+        return int(text)
+
+    try:
+        if len(data["streams"]) != 1:
+            return False
+        stream = data["streams"][0]
+        fmt = data["format"]
+        if set(stream) != {"codec_name", "avg_frame_rate", "r_frame_rate", "start_time",
+                           "duration", "duration_ts", "nb_frames", "time_base"}:
+            return False
+        if set(fmt) != {"format_name", "start_time", "duration"}:
+            return False
+        duration = float(fmt["duration"])
+        if (stream["codec_name"] != "h264" or not minimum <= duration <= maximum
+                or duration <= seconds
+                or stream["r_frame_rate"] != stream["avg_frame_rate"]
+                or float(stream["start_time"]) != 0
+                or float(fmt["start_time"]) != 0
+                or fmt["format_name"] != "mov,mp4,m4a,3gp,3g2,mj2"):
+            return False
+        numerator, denominator = CFR_RATES[stream["r_frame_rate"]]
+        base = stream["time_base"]
+        if not base.startswith("1/"):
+            return False
+        base = unsigned(base[2:])
+        if not 0 < base <= 2**32 - 1:
+            return False
+        ticks, remainder = divmod(base * denominator, numerator)
+        frames = unsigned(stream["nb_frames"])
+        duration_ticks = frames * ticks
+        if (remainder or not 0 < ticks <= base // 8 or frames == 0
+                or duration_ticks > 21600 * base
+                or unsigned(stream["duration_ts"]) != duration_ticks):
+            return False
+        exact = duration_ticks / base
+        return (abs(float(stream["duration"]) - exact) <= 0.000001
+                and abs(duration - exact) <= 0.002)
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError):
+        return False
+
+
+def select_inputs(root, count, minimum, maximum, seconds, progress=False):
+    """Deterministic exact-header prefilter; the decoder remains authoritative."""
     eligible = []
-    rates = {"24/1", "25/1", "30/1", "50/1", "60/1",
-             "24000/1001", "30000/1001", "60000/1001"}
-    for path in sorted(root.rglob("*.mp4"), key=lambda p: str(p).casefold()):
+    seen = set()
+    attempted = 0
+    start = time.monotonic()
+    last_update = start
+    for path in sorted(root.rglob("*.mp4"), key=lambda p: (str(p).casefold(), str(p))):
         if not path.is_file() or path.is_symlink():
             continue
+        resolved = path.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        attempted += 1
+        if progress and time.monotonic() - last_update >= 10:
+            print(f"  Probed {attempted - 1} inputs; selected {len(eligible)}/{count}; "
+                  f"{time.monotonic() - start:.0f}s elapsed", file=sys.stderr, flush=True)
+            last_update = time.monotonic()
         try:
             probe = subprocess.run(
-                ["ffprobe", "-v", "error", "-select_streams", "V:0",
-                 "-show_streams", "-show_format", "-of", "json", str(path)],
+                ["ffprobe", "-v", "error", "-protocol_whitelist", "file",
+                 "-select_streams", "V:0", "-show_entries", PROBE_FIELDS,
+                 "-of", "json", str(resolved)],
                 capture_output=True, text=True, timeout=15, check=True)
-            data = json.loads(probe.stdout)
-            stream = data["streams"][0]
-            fmt = data["format"]
-            duration = float(fmt["duration"])
-            if (stream["codec_name"] != "h264" or not minimum <= duration <= maximum
-                    or duration <= seconds
-                    or stream["r_frame_rate"] not in rates
-                    or stream["r_frame_rate"] != stream["avg_frame_rate"]
-                    or float(stream["start_time"]) != 0
-                    or float(fmt["start_time"]) != 0
-                    or not str(stream.get("nb_frames", "")).isdigit()
-                    or stream.get("side_data_list")):
+            if probe.stderr or not eligible_metadata(json.loads(probe.stdout), minimum, maximum, seconds):
                 continue
-        except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
+        except (OSError, ValueError, subprocess.SubprocessError):
             continue
-        eligible.append(path.resolve())
+        eligible.append(resolved)
         if len(eligible) == count:
             return eligible
-    raise ValueError(f"Only {len(eligible)} eligible MP4s found; need {count}")
+    raise ValueError(f"Only {len(eligible)} eligible MP4s found after {attempted} probes; need {count}")
 
 
 def payloads(cache):
@@ -307,7 +365,7 @@ def main(argv=None):
             print("Selecting eligible inputs...", file=sys.stderr, flush=True)
         try:
             files = select_inputs(library, args.count, args.min_duration,
-                                  args.max_duration, args.seconds)
+                                  args.max_duration, args.seconds, args.progress)
         except ValueError as error:
             parser.error(str(error))
         if args.progress:

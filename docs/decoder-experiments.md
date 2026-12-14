@@ -238,9 +238,10 @@ run before their candidates. Order is recorded in benchmark provenance.
 
 This independent, experimental Rust scan profile is not the earlier
 hash-only Python lab. The explicit CLI flag `--checkpoint-seconds 5..120`
-requires a strict persistent cache, software decoding with one input
-thread, no crop search, no streaming, no changed color conversion and no
-partial recovery. No desktop or pair-CLI integration in this branch.
+requires a strict persistent cache and the software decoder (one input
+thread by default, optionally 1..8), no crop search, no streaming, no changed
+color conversion and no partial recovery. Checkpoint admission is exposed
+by the library scan CLI, not the desktop or pair CLI.
 The v2 experiment accepts zero-origin H.264 MP4/MOV timelines with
 matching nominal and average rates at 24, 25, 30, 50, 60, 24000/1001,
 30000/1001 or 60000/1001 fps, an integer frame period in stream ticks,
@@ -319,10 +320,10 @@ packed records and will recompute them rather than use incorrect data.
 
 `--checkpoint-batch-windows N` (1..8, default 1) controls how many new
 windows can be held in memory before rehashing the full source and
-publishing verified records. Pending uncompressed records are capped at
-16 MiB per active worker, with additional bounded current-window,
-packing and one-second overlap buffers. A batch that would exceed the
-cap is committed first. The default retains per-window publication.
+publishing verified records. Pending prepared records are capped at
+16 MiB per active worker, counting encoded payloads, timestamps and
+record framing. Current-window, packing, overlap and fingerprint buffers
+are additional. A batch that would exceed the cap is committed first. The default retains per-window publication.
 Every window checks source metadata before reading/decoding and after
 a new decode; full source content is verified before publishing any
 batch and before returning a completed fingerprint. No pending record
@@ -404,11 +405,11 @@ or damaged record, later records are recomputed. The first resumed window
 must match the saved prefix's actual decoded one-second overlap. Subsequent
 records in the same session inherit their lookbehind from that session.
 
-The current implementation uses independent growing temporary raw and
-diagnostic file spools, with checked plan-derived lengths and an idle
-watchdog based on paired samples. It also retains the full assembly spool:
-for a long file, the additional transport spool can approach 2 GiB at 8 Hz.
-Checks are polling bounds, not an OS-enforced file quota. Publication and
+The initial continuous implementation used independent growing temporary
+raw and diagnostic file spools. The integrated version replaces them with
+bounded RGB and timestamp channels, checked plan-derived lengths and an
+idle watchdog. Final assembly can avoid or stop raw spooling when border
+exclusion permits; see the later transport and assembly sections. Publication and
 strict source hashes are included in the observed session timer, and
 `checkpoint.decodes` counts newly reconstructed windows, not subprocesses.
 The decoder-process and sampled-work metrics count actual session output.
@@ -492,8 +493,8 @@ generated/product comparisons have been verified on Linux and Windows.
 
 ### Threaded checkpoint decoding (experimental)
 
-The software checkpoint profiles accept the existing `--decoder-threads 2`,
-`4` or `8` setting. Only the input decoder thread count changes; filter
+The software checkpoint profiles accept the existing `--decoder-threads 1..8`
+setting (generated cross-thread tests cover 2, 4 and 8). Only the input decoder thread count changes; filter
 and rawvideo encoder thread counts remain one. The default remains one.
 The thread setting is already included in the fingerprint and checkpoint
 cache identity, so do not expect to restore records written by another

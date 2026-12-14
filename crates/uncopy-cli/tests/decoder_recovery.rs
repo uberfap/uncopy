@@ -190,13 +190,24 @@ esac
         "ffmpeg",
         r#"
 start=
+input_threads=
+output_threads=
 while [ "$#" -gt 0 ]; do
     if [ "$1" = -ss ]; then
         shift
         start=$1
+    elif [ "$1" = -threads ]; then
+        shift
+        if [ -z "$input_threads" ]; then
+            input_threads=$1
+        else
+            output_threads=$1
+        fi
     fi
     shift
 done
+[ "$input_threads" = "$EXPECTED_THREADS" ]
+[ "$output_threads" = 1 ]
 case "$start" in
     0) count=40 ;;
     4) count=48 ;;
@@ -272,8 +283,14 @@ fi
     let release = root.join("release");
     let command = |cache: &Path, mode: &str, label: &str, batch: Option<u8>| {
         let destination = root.join(format!("{label}.json"));
+        let threads = if label.contains("-threaded-") {
+            "4"
+        } else {
+            "1"
+        };
         let mut command = Command::new(env!("CARGO_BIN_EXE_uncopy"));
         command
+            .env("EXPECTED_THREADS", threads)
             .env("MODE", mode)
             .env("READY", &ready)
             .env("RELEASE", &release)
@@ -305,6 +322,7 @@ fi
         if label.starts_with("continuous-") {
             command.arg("--checkpoint-continuous");
         }
+        command.args(["--decoder-threads", threads]);
         (command, destination)
     };
     let records = |cache: &Path| -> Vec<PathBuf> {
@@ -536,6 +554,42 @@ fi
             .unwrap()
             .contains("overlap")
     );
+    // Interrupted four-thread sessions must resume only under the same
+    // profile. The one-thread scan cannot consume their checkpoint files.
+    let threaded = root.join("threaded");
+    interrupted(&threaded, "continuous-threaded-aborted", None, 2);
+    let separate = run(
+        &threaded,
+        "continuous-good",
+        "continuous-reference-fresh",
+        true,
+        Some(3),
+    );
+    assert_eq!(separate["checkpoint"]["hits"], 0);
+    assert_eq!(separate["checkpoint"]["decodes"], 3);
+    assert_eq!(records(&threaded).len(), 2);
+    let restored = run(
+        &threaded,
+        "continuous-good",
+        "continuous-threaded-resumed",
+        true,
+        None,
+    );
+    assert_eq!(restored["decoder"]["decoder_threads"], 4);
+    assert_eq!(restored["checkpoint"]["hits"], 2);
+    assert_eq!(restored["checkpoint"]["decodes"], 1);
+    assert_eq!(restored["metrics"]["decoded_samples"], 24);
+    assert_eq!(restored["videos"], resumed["videos"]);
+    assert!(records(&threaded).is_empty());
+    let warm = run(
+        &threaded,
+        "continuous-good",
+        "continuous-threaded-warm",
+        true,
+        Some(3),
+    );
+    assert_eq!(warm["metrics"]["decoder_processes"], 0);
+    assert_eq!(warm["videos"], restored["videos"]);
     assert_eq!(fs::read(source).unwrap(), b"immutable source bytes");
 }
 
