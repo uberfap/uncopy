@@ -120,7 +120,8 @@ impl DecodeOptions {
         ) {
             return Err("mixed decode lanes require an explicit CUDA primary without fallback");
         }
-        if primary.jobs + usize::from(self.software_decode_jobs)
+        if primary.jobs
+            + usize::from(self.software_decode_jobs)
             + usize::from(self.qsv_decode_jobs)
             > 32
         {
@@ -599,23 +600,34 @@ mod tests {
             HardwareAcceleration::CudaFallback,
             HardwareAcceleration::Qsv,
         ] {
-            assert!(DecodeOptions { hardware, ..options }.decode_lanes(20).is_err());
+            assert!(
+                DecodeOptions { hardware, ..options }
+                    .decode_lanes(20)
+                    .is_err()
+            );
         }
-        assert!(DecodeOptions {
-            software_decode_jobs: 32,
-            ..options
-        }.decode_lanes(20).is_err());
+        assert!(
+            DecodeOptions {
+                software_decode_jobs: 32,
+                ..options
+            }
+            .decode_lanes(20)
+            .is_err()
+        );
         let key = |options: DecodeOptions| {
             let mut hash = blake3::Hasher::new();
             options.signature(&mut hash);
             hash.finalize()
         };
-        assert_eq!(
-            key(options.for_lane(lanes[1])),
-            key(DecodeOptions::default())
+        assert_eq!(key(options.for_lane(lanes[1])), key(DecodeOptions::default()));
+        assert_ne!(
+            key(options.for_lane(lanes[0])),
+            key(options.for_lane(lanes[1]))
         );
-        assert_ne!(key(options.for_lane(lanes[0])), key(options.for_lane(lanes[1])));
-        assert_ne!(key(options.for_lane(lanes[1])), key(options.for_lane(lanes[2])));
+        assert_ne!(
+            key(options.for_lane(lanes[1])),
+            key(options.for_lane(lanes[2]))
+        );
     }
 
     #[test]

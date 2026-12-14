@@ -329,7 +329,8 @@ are one input thread and file-backed output. Each non-default thread count
 and the experimental transport have separate cache keys. To roll back, omit
 the flags. No existing fingerprints need conversion. Rust users with
 exhaustive `DecodeOptions` literals should add `decoder_threads: 1`,
-`stream_grids: false` and `decode_jobs: None` or use `..DecodeOptions::default()`.
+`stream_grids: false`, `decode_jobs: None`, `software_decode_jobs: 0` and
+`qsv_decode_jobs: 0` or use `..DecodeOptions::default()`.
 
 Streaming reads 64×64 RGB grids while another reader collects timestamps.
 With no possible stable border after at most eight frames, it keeps only
@@ -1189,3 +1190,36 @@ requests four concurrent decode groups and up to twenty general workers.
 This does not guarantee GPU utilization or throughput, and it does not change
 sampling, fingerprint cache keys, matching order, or retry policies. The visual
 report records `metrics.decode_jobs`; pair execution records `decode_workers`.
+
+### Experimental heterogeneous decode lanes
+
+For CLI visual scans only, an explicit CUDA primary can be accompanied by
+independent software and QSV worker pools:
+
+```sh
+uncopy find-excerpts --jobs 20 --hwaccel cuda --decode-jobs 4 --software-decode-jobs 3 --qsv-decode-jobs 2 --sampling dense --cache-dir ./cache ./Videos
+```
+
+This requests nine total decode workers and twenty general workers. The
+combined decode worker ceiling is 32. Mixed lanes require strict cache
+validation and an explicit CUDA primary (cuda, cuda-thumbnail or
+cuda-thumbnail-selected); auto and cuda-fallback are refused. This avoids
+unbounded software restarts across configured resource budgets. No automatic
+device detection or proof of hardware execution is provided. Unsupported
+devices/streams remain reported failures under the normal recovery policy.
+
+Groups of whole-file-identical content (when cache inspection supplies a hash)
+stay together. Longer groups are assigned greedily by cumulative duration per
+lane worker; equal-cost ties are stable. This assumes equal worker speeds,
+not measured device throughput. Assignment is deterministic for unchanged
+inputs and configuration, not adaptive work stealing. Different assignments
+may yield different visual evidence or cache misses because decoder profiles
+have distinct fingerprints. The lane plan itself is not a fingerprint key.
+The stores share only the primary profile's verified source inventory.
+
+Reports identify mixed requests as `decoder.hardware_requested: "mixed"`,
+list configured `decoder.lanes` and each dispatched source's
+`decoder.assignments` (including failed decodes). These are requested
+profiles, not attested devices. The ordinary evidence format and matching
+cadence are unchanged. Existing single-profile behavior remains the default.
+This initial experiment is not exposed in the desktop or unified pair CLI.

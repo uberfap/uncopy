@@ -874,10 +874,7 @@ pub fn scan_excerpts_with_experiments(
             stats.bypass_reason = Some("crop search requires raw analysis grids".into());
             return None;
         }
-        match cache::Store::open_profiles(
-            dir,
-            lanes.iter().map(|lane| decoder.for_lane(*lane)),
-        ) {
+        match cache::Store::open_profiles(dir, lanes.iter().map(|lane| decoder.for_lane(*lane))) {
             Ok(stores) => Some(stores),
             Err(error) => {
                 stats.warnings.push(ScanIssue {
@@ -993,7 +990,14 @@ pub fn scan_excerpts_with_experiments(
                         result.as_ref().is_ok_and(|d| d.partial.is_some()),
                     );
                     fingerprints.complete(&path);
-                    (path, duration, result, stats, strict_identity, lanes[lane].hardware)
+                    (
+                        path,
+                        duration,
+                        result,
+                        stats,
+                        strict_identity,
+                        lanes[lane].hardware,
+                    )
                 })
                 .collect::<Vec<_>>()
         },

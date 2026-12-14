@@ -276,6 +276,7 @@ pub(super) fn validate_report_paths(report: &ExcerptReport) -> io::Result<()> {
         .chain(report.partial_videos.keys().map(|p| p.as_path()))
         .chain(report.timeline_recovered.iter().map(|p| p.as_path()))
         .chain(report.software_fallbacks.iter().map(|p| p.as_path()))
+        .chain(report.decoder_assignments.keys().map(|p| p.as_path()))
         .chain(
             report
                 .matches
@@ -411,7 +412,11 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
     write!(
         out,
         "\"decoder\":{{\"hardware_requested\":{},\"scale_first\":{},\"decoder_threads\":{},\"stream_grids\":{},\"software_fallbacks\":[",
-        quoted(report.metrics.decoder.hardware.profile()),
+        quoted(if report.metrics.decode_lanes.len() > 1 {
+            "mixed"
+        } else {
+            report.metrics.decoder.hardware.profile()
+        }),
         report.metrics.decoder.scale_first,
         report.metrics.decoder.effective_decoder_threads(),
         report.metrics.decoder.stream_grids
@@ -426,7 +431,35 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
             json_path(path)
         )?;
     }
-    write!(out, "]}},\"videos\":[")?;
+    write!(out, "]")?;
+    if report.metrics.decode_lanes.len() > 1 {
+        write!(out, ",\"lanes\":[")?;
+        for (i, lane) in report.metrics.decode_lanes.iter().enumerate() {
+            if i > 0 {
+                write!(out, ",")?;
+            }
+            write!(
+                out,
+                "{{\"hardware_requested\":{},\"workers\":{}}}",
+                quoted(lane.hardware.profile()),
+                lane.jobs
+            )?;
+        }
+        write!(out, "],\"assignments\":[")?;
+        for (i, (path, hardware)) in report.decoder_assignments.iter().enumerate() {
+            if i > 0 {
+                write!(out, ",")?;
+            }
+            write!(
+                out,
+                "{{\"path\":{},\"hardware_requested\":{}}}",
+                json_path(path),
+                quoted(hardware.profile())
+            )?;
+        }
+        write!(out, "]")?;
+    }
+    write!(out, "}},\"videos\":[")?;
     for (i, (path, duration)) in report.video_durations.iter().enumerate() {
         if i > 0 {
             write!(out, ",")?;

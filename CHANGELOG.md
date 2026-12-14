@@ -19,10 +19,14 @@ and [the technical reference](docs/README.md) for algorithm history.
 - Add independent visual decode worker concurrency with unchanged defaults,
   cache identity and deterministic matching order; expose the limit in CLI,
   reports, and desktop decoder settings.
+- Add opt-in deterministic mixed CUDA/software/QSV decoder lanes to the CLI;
+  per-profile fingerprints remain isolated and requested assignments are reported.
+  Actual device execution and matching accuracy remain experimental.
 - Offer per-worker threads and streaming under desktop decoder settings.
   Keep both experimental, with the original defaults and job history format.
 - Rust callers with exhaustive `DecodeOptions` literals must add
-  `decoder_threads: 1`, `stream_grids: false` and `decode_jobs: None` or use
+  `decoder_threads: 1`, `stream_grids: false`, `decode_jobs: None`,
+  `software_decode_jobs: 0` and `qsv_decode_jobs: 0` or use
   `..DecodeOptions::default()`. `ScanMetrics` gains `grid_spool_bytes` and
   `decode_jobs`.
 - Introduce opt-in CUDA thumbnail selection before GPU scaling and transfer;

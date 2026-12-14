@@ -198,6 +198,12 @@ struct ExecutionArgs {
     /// Independent visual decode workers (default: same as --jobs).
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=32))]
     decode_jobs: Option<u8>,
+    /// Experimental additional software workers alongside explicit CUDA.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=31))]
+    software_decode_jobs: u8,
+    /// Experimental additional Intel Quick Sync workers alongside explicit CUDA.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=31))]
+    qsv_decode_jobs: u8,
     /// Disable live progress on stderr; retain final performance statistics.
     #[arg(long)]
     no_progress: bool,
@@ -257,6 +263,20 @@ impl From<HardwareArg> for HardwareAcceleration {
 }
 
 impl ExecutionArgs {
+    fn validate_decoder(&self, fast_cache: bool) -> bool {
+        match self.decoder().decode_lanes(self.jobs()) {
+            Ok(lanes) if lanes.len() == 1 || !fast_cache => true,
+            Ok(_) => {
+                eprintln!("uncopy: mixed decode lanes require strict source validation");
+                false
+            }
+            Err(error) => {
+                eprintln!("uncopy: {error}");
+                false
+            }
+        }
+    }
+
     fn start_log(&self) -> bool {
         if let Some(path) = &self.log_file
             && let Err(error) = logging::start(path)
@@ -278,8 +298,8 @@ impl ExecutionArgs {
             decoder_threads: self.decoder_threads,
             stream_grids: self.stream_grids,
             decode_jobs: self.decode_jobs,
-            software_decode_jobs: 0,
-            qsv_decode_jobs: 0,
+            software_decode_jobs: self.software_decode_jobs,
+            qsv_decode_jobs: self.qsv_decode_jobs,
         }
     }
 
@@ -297,7 +317,13 @@ impl ExecutionArgs {
             });
         }
         let jobs = self.jobs();
-        let decode_jobs = self.decoder().effective_decode_jobs(jobs);
+        let decode_jobs = self
+            .decoder()
+            .decode_lanes(jobs)
+            .expect("decoder settings were validated")
+            .iter()
+            .map(|lane| lane.jobs)
+            .sum();
         progress::run(jobs, decode_jobs, self.progress_json, scan)
     }
 }
@@ -747,6 +773,9 @@ fn find_excerpts(
     output: OutputArgs,
     experiments: uncopy_core::VisualExperiments,
 ) -> ExitCode {
+    if !execution.validate_decoder(fast_cache) {
+        return ExitCode::FAILURE;
+    }
     if let Err(error) = reporting::preflight_outputs([
         output.json_report.as_deref(),
         output.detail_report.as_deref(),
@@ -1118,6 +1147,9 @@ fn compare_timelines(
     fast_cache: bool,
     execution: ExecutionArgs,
 ) -> ExitCode {
+    if !execution.validate_decoder(fast_cache) {
+        return ExitCode::FAILURE;
+    }
     if !execution.start_log() {
         return ExitCode::FAILURE;
     }
@@ -1262,6 +1294,11 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
         metrics.jobs, metrics.discovered_files, decoded, matches
     );
     println!("  Decode worker limit: {}", metrics.decode_jobs);
+    if metrics.decode_lanes.len() > 1 {
+        for lane in &metrics.decode_lanes {
+            println!("    Requested {} lane: {} workers", lane.hardware.profile(), lane.jobs);
+        }
+    }
     println!("  Decoder profile: {:?}", metrics.decoder);
     for stage in &metrics.stages {
         println!("  {}: {:.3}s", stage.stage, stage.elapsed.as_secs_f64());
