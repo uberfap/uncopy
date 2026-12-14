@@ -402,3 +402,21 @@ and automatic registration of mock scan media in the report-opening
 response; a Rust test separately checks selection scope and historical
 digest mismatch. Physical Windows appearance and interaction still need
 verification on the new exact candidate.
+
+### Final release preparation
+
+The exact `cc709e6` candidate passed all six PR workflows, including
+the verified Windows installer. The user reports that the functional
+polish changes work, but the Windows taskbar still shows the previous
+icon. Explicit bundle icons, build-script change tracking and applying
+the default native window icon at startup are now included. Windows
+shell/pinned-shortcut caching remains a possibility; native appearance
+must be rechecked rather than assumed corrected.
+
+The release workflow now requires the same-revision Windows installer
+workflow in addition to the existing release gates. Before publication,
+it downloads that run's installer artifact and checks commit, version,
+architecture and manifest schema. The unsigned installer and its build
+manifest are attached only when creating the verified new release.
+Beta.2 remains unreleased until exact-head CI and release readiness
+review; beta.1 remains the public registry installation target.
