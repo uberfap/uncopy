@@ -2,7 +2,7 @@
 use std::{
     fs::File,
     io::{BufWriter, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -3098,10 +3098,27 @@ fn automatic_checkpoints_keep_short_and_unsupported_sources_in_ordinary_cache() 
         (&inputs[2], "288", "mpeg4"),
     ] {
         ffmpeg(&[
-            "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", "96x64",
-            "-framerate", "24", "-i", root.join("source.rgb").to_str().unwrap(),
-            "-frames:v", frames, "-c:v", codec, "-threads", "1",
-            "-pix_fmt", "yuv420p", "-g", "48", path.to_str().unwrap(),
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "rgb24",
+            "-video_size",
+            "96x64",
+            "-framerate",
+            "24",
+            "-i",
+            root.join("source.rgb").to_str().unwrap(),
+            "-frames:v",
+            frames,
+            "-c:v",
+            codec,
+            "-threads",
+            "1",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "48",
+            path.to_str().unwrap(),
         ]);
     }
     let scan = |inputs: &[PathBuf], cache: &Path, decoder| {
@@ -3137,8 +3154,14 @@ fn automatic_checkpoints_keep_short_and_unsupported_sources_in_ordinary_cache() 
     assert_eq!(stats.segment_decodes, 3);
     assert_eq!(mixed.metrics.decoder_processes, 3);
     assert_eq!(stats.checkpoint_sequential.len(), 2);
-    assert_eq!(stats.checkpoint_sequential[&inputs[1]], "below_minimum_duration");
-    assert_eq!(stats.checkpoint_sequential[&inputs[2]], "unsupported_timeline");
+    assert_eq!(
+        stats.checkpoint_sequential[&inputs[1]],
+        "below_minimum_duration"
+    );
+    assert_eq!(
+        stats.checkpoint_sequential[&inputs[2]],
+        "unsupported_timeline"
+    );
     assert_eq!(
         format!("{:?}", reference.matches),
         format!("{:?}", mixed.matches)
@@ -3162,8 +3185,14 @@ fn automatic_checkpoints_keep_short_and_unsupported_sources_in_ordinary_cache() 
     assert!(warm.issues.is_empty(), "{:?}", warm.issues);
     assert_eq!(warm.metrics.decoder_processes, 0);
     assert_eq!(warm.cache.as_ref().unwrap().hits, 3);
-    assert_eq!(warm.cache.as_ref().unwrap().checkpoint_sequential, stats.checkpoint_sequential);
-    assert_eq!(format!("{:?}", warm.matches), format!("{:?}", reference.matches));
+    assert_eq!(
+        warm.cache.as_ref().unwrap().checkpoint_sequential,
+        stats.checkpoint_sequential
+    );
+    assert_eq!(
+        format!("{:?}", warm.matches),
+        format!("{:?}", reference.matches)
+    );
 
     // An ordinary scan can reuse only the two ordinary entries, never the
     // separate checkpoint fingerprint for the admitted long source.
@@ -3171,5 +3200,8 @@ fn automatic_checkpoints_keep_short_and_unsupported_sources_in_ordinary_cache() 
     assert!(ordinary.issues.is_empty(), "{:?}", ordinary.issues);
     assert_eq!(ordinary.metrics.decoder_processes, 1);
     assert_eq!(ordinary.cache.as_ref().unwrap().hits, 2);
-    assert_eq!(format!("{:?}", ordinary.matches), format!("{:?}", reference.matches));
+    assert_eq!(
+        format!("{:?}", ordinary.matches),
+        format!("{:?}", reference.matches)
+    );
 }

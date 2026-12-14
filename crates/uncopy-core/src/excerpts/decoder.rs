@@ -115,7 +115,9 @@ impl DecodeOptions {
         if let Some(minimum) = self.checkpoint_auto_min_seconds
             && (self.checkpoint_seconds.is_none() || !(1..=21600).contains(&minimum))
         {
-            return Err("automatic checkpoint admission requires an interval and a minimum of 1..=21600 seconds");
+            return Err(
+                "automatic checkpoint admission requires an interval and a minimum of 1..=21600 seconds",
+            );
         }
         if let Some(windows) = self.checkpoint_batch_windows
             && (self.checkpoint_seconds.is_none()
@@ -652,7 +654,10 @@ mod tests {
             .is_err()
         );
         assert_eq!(key(automatic), key(options));
-        assert_eq!(key(automatic.without_checkpoints()), key(DecodeOptions::default()));
+        assert_eq!(
+            key(automatic.without_checkpoints()),
+            key(DecodeOptions::default())
+        );
         assert_eq!(key(options), key(batched));
         assert_ne!(key(options), key(DecodeOptions::default()));
         assert_ne!(

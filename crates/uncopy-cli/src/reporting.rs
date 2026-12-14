@@ -276,7 +276,12 @@ pub(super) fn validate_report_paths(report: &ExcerptReport) -> io::Result<()> {
         .chain(report.partial_videos.keys().map(|p| p.as_path()))
         .chain(report.timeline_recovered.iter().map(|p| p.as_path()))
         .chain(report.software_fallbacks.iter().map(|p| p.as_path()))
-        .chain(report.cache.iter().flat_map(|cache| cache.checkpoint_sequential.keys().map(|p| p.as_path())))
+        .chain(
+            report
+                .cache
+                .iter()
+                .flat_map(|cache| cache.checkpoint_sequential.keys().map(|p| p.as_path())),
+        )
         .chain(
             report
                 .matches

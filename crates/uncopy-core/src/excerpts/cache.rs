@@ -74,7 +74,8 @@ impl FingerprintCacheStats {
             .segment_unpacked_bytes
             .saturating_add(other.segment_unpacked_bytes);
         self.segment_verification_batches += other.segment_verification_batches;
-        self.checkpoint_sequential.extend(other.checkpoint_sequential);
+        self.checkpoint_sequential
+            .extend(other.checkpoint_sequential);
         self.warnings.extend(other.warnings);
     }
 }
@@ -180,7 +181,9 @@ impl Store {
                 sequential_reason = Some("below_minimum_duration");
             } else if let Some(seconds) = context.options.checkpoint_seconds {
                 match resume::CheckpointPlan::new(
-                    self.dir.join("raw-checkpoints-v2").join(key.to_hex().as_str()),
+                    self.dir
+                        .join("raw-checkpoints-v2")
+                        .join(key.to_hex().as_str()),
                     key,
                     path,
                     duration,
