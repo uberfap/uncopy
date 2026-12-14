@@ -3049,24 +3049,25 @@ fn rational_cfr_checkpoints_preserve_fractional_tail_and_exact_fingerprints() {
         for sampling in [ExcerptSampling::Standard, ExcerptSampling::Dense] {
             let reference_cache = work.join(format!("{sampling:?}-reference"));
             let resume_cache = work.join(format!("{sampling:?}-resume"));
-            let scan = |checkpoint_seconds, checkpoint_continuous, decoder_threads, cache: &Path| {
-                scan_excerpts_with_decoder(
-                    [&source, &duplicate],
-                    ExcerptOptions {
-                        sampling,
-                        ..Default::default()
-                    },
-                    Some(cache),
-                    CacheValidation::Strict,
-                    Default::default(),
-                    DecodeOptions {
-                        checkpoint_seconds,
-                        checkpoint_continuous,
-                        decoder_threads,
-                        ..Default::default()
-                    },
-                )
-            };
+            let scan =
+                |checkpoint_seconds, checkpoint_continuous, decoder_threads, cache: &Path| {
+                    scan_excerpts_with_decoder(
+                        [&source, &duplicate],
+                        ExcerptOptions {
+                            sampling,
+                            ..Default::default()
+                        },
+                        Some(cache),
+                        CacheValidation::Strict,
+                        Default::default(),
+                        DecodeOptions {
+                            checkpoint_seconds,
+                            checkpoint_continuous,
+                            decoder_threads,
+                            ..Default::default()
+                        },
+                    )
+                };
             let reference = scan(None, false, 1, &reference_cache);
             let resumed = scan(Some(5), false, 1, &resume_cache);
             assert!(
