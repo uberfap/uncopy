@@ -127,7 +127,7 @@
     {#if status && !status.worker_available}
       <section class="notice"><strong>Scan worker unavailable</strong><small>Windows scanning requires the trusted matching uncopy.exe beside the desktop executable. Existing reports remain available.</small></section>
     {/if}
-    <section class="panel">
+    <section class="panel new-scan" class:solo={!active} aria-label="New scan">
       <div class="heading"><h2>New scan</h2><small>Strict cache validation · visual evidence only</small></div>
       <div class="options">
         <label>Sampling<select bind:value={sampling} disabled={busy || !!active || disabled}>
@@ -167,7 +167,7 @@
         <div class="actions"><button disabled={disabled || busy || active.state!=="running"} onclick={cancel}>{active.state==="cancel_requested"?"Cancellation requested":"Cancel scan"}</button><button onclick={()=>{if(active)void select(active.id);}}>View diagnostics</button></div>
       </section>
     {/if}
-    <section class="panel">
+    <section class="panel history-panel" aria-label="Scan history">
       <div class="heading"><h2>Scan history</h2><small>{history.length} jobs · page {page+1} of {pages}</small></div>
       {#each visible as job (job.id)}
         <div class="job">
@@ -181,7 +181,7 @@
       {#if pages>1}<div class="actions"><button disabled={page===0} onclick={()=>page--}>Previous</button><button disabled={page+1>=pages} onclick={()=>page++}>Next</button></div>{/if}
     </section>
     {#if shown}
-      <section class="panel">
+      <section class="panel job-details" aria-label="Job details">
         <div class="heading"><h2>Job details · {stateLabel(shown.state)}</h2><button onclick={()=>{selection="";detail=undefined;request++;}}>Close</button></div>
         <p>{shown.message}</p>
         {#if shown.report}<small>{number(shown.report.files)} reported files · {number(shown.report.affected_inputs)} affected inputs · {number(shown.report.suppressed_lookups)} suppressed lookups · {number(shown.report.suppressed_rate_groups)} suppressed rate groups</small>{/if}
@@ -196,10 +196,14 @@
 
 <style>
   .scan-workspace {width:100%;min-width:0;}
-  .scan-content {display:grid;grid-template-columns: minmax(0,1.15fr) minmax(0,1fr);align-content:start;align-items:start;gap:22px;width:100%;max-width:1720px;margin:0 auto;padding:clamp(20px,3vw,48px);overflow:auto;box-sizing:border-box;}
+  .scan-content {display:grid;grid-template-columns: repeat(2,minmax(0,1fr));align-content:start;align-items:stretch;gap:22px;width:100%;max-width:1720px;margin:0 auto;padding:clamp(20px,3vw,48px);overflow:auto;box-sizing:border-box;}
   .intro,.notice,.scan-content > p {grid-column:1/-1;}
-  .scan-content > .panel:last-child {grid-column:1/-1;}
-  .active-job {grid-column:2;grid-row:auto;}
+  .history-panel,.job-details {grid-column:1/-1;}
+  .new-scan {grid-column:1;}
+  .new-scan.solo {grid-column:1/-1;}
+  .active-job {grid-column:2;}
+  .new-scan > .actions,.active-job > .actions {margin-top:auto;}
+  .new-scan.solo > .actions {margin-top:0;}
   .intro h1 {font-size:clamp(34px,3vw,44px);margin:8px 0;}
   .intro p {margin:0;color:var(--muted);max-width:80ch;line-height:1.55;}
   .panel,.notice {display:flex;flex-direction:column;gap:16px;border:1px solid var(--line);border-radius:18px;padding:24px;background:var(--side);min-width:0;}
@@ -229,6 +233,6 @@
   pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;font-size:12px;}
   details {min-width:0;}
   summary {cursor:pointer;}
-  @media(max-width:1150px) {.scan-content {grid-template-columns:minmax(0,1fr);}.active-job {grid-column:1;}.options,.stats {grid-template-columns:repeat(3,minmax(0,1fr));}}
+  @media(max-width:1150px) {.scan-content {grid-template-columns:minmax(0,1fr);}.new-scan,.active-job {grid-column:1/-1;}.options,.stats {grid-template-columns:repeat(3,minmax(0,1fr));}}
   @media(max-width:850px) {.options,.stats {grid-template-columns:repeat(2,minmax(0,1fr));}}
 </style>

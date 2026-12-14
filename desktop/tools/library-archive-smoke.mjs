@@ -265,6 +265,38 @@ try {
   await page.getByRole("button",{name:"Scan library",exact:true}).click();
   await page.getByText("Scan worker unavailable",{exact:true}).waitFor();
   const startScan=page.getByRole("button",{name:"Choose folder and scan",exact:true});
+  const originalViewport=page.viewportSize();
+  const configuration=page.getByRole("region",{name:"New scan",exact:true});
+  const activePanel=page.getByRole("region",{name:"Active scan",exact:true});
+  const historyPanel=page.getByRole("region",{name:"Scan history",exact:true});
+  const detailPanel=page.getByRole("region",{name:"Job details",exact:true});
+  const near=(a,b)=>assert.ok(Math.abs(a-b)<=2, `Layout mismatch: ${a} vs ${b}`);
+  const bounds=async locator=>{
+    const rect=await locator.boundingBox();
+    assert.ok(rect,"Expected visible panel");
+    return rect;
+  };
+  async function checkScanLayout(wide,withDetails){
+    const a=await bounds(configuration), b=await bounds(activePanel), h=await bounds(historyPanel);
+    if(wide){
+      near(a.y,b.y);near(a.height,b.height);near(a.width,b.width);
+      assert.ok(b.x>a.x+a.width);
+      near(h.x,a.x);near(h.x+h.width,b.x+b.width);
+    }else{
+      near(a.x,b.x);near(a.width,b.width);
+      assert.ok(b.y>=a.y+a.height-2);
+      near(h.x,a.x);near(h.width,a.width);
+    }
+    assert.ok(h.y>=Math.max(a.y+a.height,b.y+b.height)-2);
+    if(withDetails){
+      const d=await bounds(detailPanel);
+      near(d.x,h.x);near(d.width,h.width);
+      assert.ok(d.y>=h.y+h.height-2);
+    }
+  }
+  await page.setViewportSize({width:1600,height:900});
+  const idleConfig=await bounds(configuration), idleHistory=await bounds(historyPanel);
+  near(idleConfig.x,idleHistory.x);near(idleConfig.width,idleHistory.width);
   assert.equal(await startScan.isDisabled(),true);
   workerAvailable=true;
   await startScan.click();
@@ -275,6 +307,17 @@ try {
   await page.getByRole("region",{name:"Active scan",exact:true}).waitFor();
   await page.getByText("50.0% of current stage · not whole-scan completion",{exact:true}).waitFor();
   assert.equal(await page.getByRole("button",{name:"Back to reviews",exact:true}).isDisabled(),true);
+  await checkScanLayout(true,false);
+  await page.getByRole("button",{name:"View diagnostics",exact:true}).click();
+  await detailPanel.waitFor();
+  await checkScanLayout(true,true);
+  await page.setViewportSize({width:1024,height:768});
+  await checkScanLayout(false,true);
+  await page.setViewportSize({width:1600,height:900});
+  await detailPanel.getByRole("button",{name:"Close",exact:true}).click();
+  await detailPanel.waitFor({state:"hidden"});
+  await checkScanLayout(true,false);
+  if(originalViewport)await page.setViewportSize(originalViewport);
   await page.getByRole("button",{name:"Cancel scan",exact:true}).click();
   const requested=page.getByRole("button",{name:"Cancellation requested",exact:true});
   await requested.waitFor();
