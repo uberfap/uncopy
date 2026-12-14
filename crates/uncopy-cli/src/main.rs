@@ -204,6 +204,9 @@ struct ExecutionArgs {
     /// Verify multiple pending windows per full-source hash (default 1; bounded memory).
     #[arg(long, requires = "checkpoint_seconds", value_parser = clap::value_parser!(u8).range(1..=8))]
     checkpoint_batch_windows: Option<u8>,
+    /// Opt in to sequential decoding below this duration or for unsupported timelines.
+    #[arg(long, requires = "checkpoint_seconds", value_parser = clap::value_parser!(u32).range(1..=21600))]
+    checkpoint_auto_min_seconds: Option<u32>,
     /// Disable live progress on stderr; retain final performance statistics.
     #[arg(long)]
     no_progress: bool,
@@ -294,6 +297,7 @@ impl ExecutionArgs {
             decode_jobs: self.decode_jobs,
             checkpoint_seconds: self.checkpoint_seconds,
             checkpoint_batch_windows: self.checkpoint_batch_windows,
+            checkpoint_auto_min_seconds: self.checkpoint_auto_min_seconds,
         }
     }
 
@@ -1093,6 +1097,12 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
             cache.inventory_writes
         );
         if report.metrics.decoder.checkpoint_seconds.is_some() {
+            if report.metrics.decoder.checkpoint_auto_min_seconds.is_some() {
+                println!(
+                    "  Sequential checkpoint admissions: {} files",
+                    cache.checkpoint_sequential.len()
+                );
+            }
             println!(
                 "  Checkpoint verification batches: {}",
                 cache.segment_verification_batches

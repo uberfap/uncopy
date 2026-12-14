@@ -45,6 +45,8 @@ pub struct FingerprintCacheStats {
     pub segment_unpacked_bytes: u64,
     /// Full-source validation batches that passed before checkpoint publication.
     pub segment_verification_batches: usize,
+    /// Explicit sequential admission decisions, including warm cache hits.
+    pub checkpoint_sequential: BTreeMap<PathBuf, &'static str>,
     pub bypass_reason: Option<String>,
     /// Nonfatal cache read/write failures; matching can still succeed.
     pub warnings: Vec<ScanIssue>,
@@ -72,6 +74,7 @@ impl FingerprintCacheStats {
             .segment_unpacked_bytes
             .saturating_add(other.segment_unpacked_bytes);
         self.segment_verification_batches += other.segment_verification_batches;
+        self.checkpoint_sequential.extend(other.checkpoint_sequential);
         self.warnings.extend(other.warnings);
     }
 }
@@ -79,6 +82,7 @@ impl FingerprintCacheStats {
 pub(super) struct Store {
     dir: PathBuf,
     decoder: blake3::Hash,
+    sequential_decoder: blake3::Hash,
 }
 
 impl Store {
@@ -87,6 +91,9 @@ impl Store {
         let mut signature = blake3::Hasher::new();
         signature.update(FINGERPRINT_VERSION);
         decoder.signature(&mut signature);
+        let mut sequential = blake3::Hasher::new();
+        sequential.update(FINGERPRINT_VERSION);
+        decoder.without_checkpoints().signature(&mut sequential);
         for program in ["ffmpeg", "ffprobe"] {
             // Cache setup must not hang before the decoder watchdog starts.
             let output =
@@ -96,10 +103,13 @@ impl Store {
             }
             signature.update(program.as_bytes());
             signature.update(&output.stdout);
+            sequential.update(program.as_bytes());
+            sequential.update(&output.stdout);
         }
         Ok(Self {
             dir: dir.to_path_buf(),
             decoder: signature.finalize(),
+            sequential_decoder: sequential.finalize(),
         })
     }
 
@@ -135,8 +145,12 @@ impl Store {
     }
 
     fn key(&self, content: blake3::Hash, hz: u32) -> blake3::Hash {
+        self.profile_key(self.decoder, content, hz)
+    }
+
+    fn profile_key(&self, decoder: blake3::Hash, content: blake3::Hash, hz: u32) -> blake3::Hash {
         let mut hash = blake3::Hasher::new();
-        hash.update(self.decoder.as_bytes());
+        hash.update(decoder.as_bytes());
         hash.update(content.as_bytes());
         hash.update(&hz.to_le_bytes());
         hash.finalize()
@@ -155,7 +169,38 @@ impl Store {
         // A metadata-only identity can only be used to load a valid existing
         // fingerprint. A miss must rehash and probe before decoding or writing.
         identity.check(path)?;
-        let key = self.key(identity.hash, hz);
+        let mut key = self.key(identity.hash, hz);
+        let mut checkpoint = None;
+        let mut sequential_reason = None;
+        // Automatic admission is explicit. Short inputs skip the additional
+        // metadata probe; unsupported metadata alone permits ordinary decoding.
+        // Never catch I/O, source integrity or actual checkpoint decode errors.
+        if let Some(minimum) = context.options.checkpoint_auto_min_seconds {
+            if duration < f64::from(minimum) {
+                sequential_reason = Some("below_minimum_duration");
+            } else if let Some(seconds) = context.options.checkpoint_seconds {
+                match resume::CheckpointPlan::new(
+                    self.dir.join("raw-checkpoints-v2").join(key.to_hex().as_str()),
+                    key,
+                    path,
+                    duration,
+                    seconds,
+                    hz,
+                    stats,
+                ) {
+                    Ok(plan) => checkpoint = Some(plan),
+                    Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                        sequential_reason = Some("unsupported_timeline");
+                    }
+                    Err(error) => return Err(error),
+                }
+                identity.check(path)?;
+            }
+        }
+        if let Some(reason) = sequential_reason {
+            key = self.profile_key(self.sequential_decoder, identity.hash, hz);
+            stats.checkpoint_sequential.insert(path.to_owned(), reason);
+        }
         let retry_key = timeline_key(key);
         for (key, timeline_recovered) in [(retry_key, true), (key, false)] {
             let entry = self.dir.join(format!("{}.ucfp", key.to_hex()));
@@ -200,8 +245,11 @@ impl Store {
         };
         stats.misses += 1;
         stats.decode_attempts += 1;
-        let checkpoint = if let Some(seconds) = context.options.checkpoint_seconds {
-            Some(resume::CheckpointPlan::new(
+        if checkpoint.is_none()
+            && sequential_reason.is_none()
+            && let Some(seconds) = context.options.checkpoint_seconds
+        {
+            checkpoint = Some(resume::CheckpointPlan::new(
                 self.dir
                     .join("raw-checkpoints-v2")
                     .join(key.to_hex().as_str()),
@@ -211,10 +259,8 @@ impl Store {
                 seconds,
                 hz,
                 stats,
-            )?)
-        } else {
-            None
-        };
+            )?);
+        }
         let decoded = if let Some(plan) = &checkpoint {
             resume::decode(path, duration, plan, stats, context, identity, |stats| {
                 if measured_identity(path, stats)? != identity {
@@ -223,7 +269,11 @@ impl Store {
                 Ok(())
             })?
         } else {
-            decode(path.to_owned(), duration, hz, false, context)?
+            let sequential = DecodeContext {
+                options: context.options.without_checkpoints(),
+                stage: context.stage,
+            };
+            decode(path.to_owned(), duration, hz, false, &sequential)?
         };
         // Do not publish a fingerprint under the old identity if the file
         // changed during the decode. The same guard also prevents returning it.
@@ -541,10 +591,12 @@ mod tests {
         let store = Store {
             dir: dir.path().to_owned(),
             decoder: blake3::hash(b"decoder A"),
+            sequential_decoder: blake3::hash(b"decoder A"),
         };
         let other = Store {
             dir: dir.path().to_owned(),
             decoder: blake3::hash(b"decoder B"),
+            sequential_decoder: blake3::hash(b"decoder B"),
         };
         assert_ne!(store.key(old.hash, 4), store.key(new.hash, 4));
         assert_ne!(store.key(old.hash, 4), store.key(old.hash, 8));

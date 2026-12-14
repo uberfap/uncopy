@@ -276,6 +276,7 @@ pub(super) fn validate_report_paths(report: &ExcerptReport) -> io::Result<()> {
         .chain(report.partial_videos.keys().map(|p| p.as_path()))
         .chain(report.timeline_recovered.iter().map(|p| p.as_path()))
         .chain(report.software_fallbacks.iter().map(|p| p.as_path()))
+        .chain(report.cache.iter().flat_map(|cache| cache.checkpoint_sequential.keys().map(|p| p.as_path())))
         .chain(
             report
                 .matches
@@ -433,6 +434,24 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
             ",\"checkpoint_seconds\":{seconds},\"checkpoint_batch_windows\":{}",
             report.metrics.decoder.checkpoint_batch_windows.unwrap_or(1)
         )?;
+    }
+    if let Some(minimum) = report.metrics.decoder.checkpoint_auto_min_seconds {
+        write!(out, ",\"checkpoint_auto_min_seconds\":{minimum}")?;
+        write!(out, ",\"checkpoint_sequential\":[")?;
+        if let Some(cache) = &report.cache {
+            for (i, (path, reason)) in cache.checkpoint_sequential.iter().enumerate() {
+                if i > 0 {
+                    write!(out, ",")?;
+                }
+                write!(
+                    out,
+                    "{{\"path\":{},\"reason\":{}}}",
+                    json_path(path),
+                    quoted(reason)
+                )?;
+            }
+        }
+        write!(out, "]")?;
     }
     write!(out, "}},")?;
     if let Some(cache) = &report.cache

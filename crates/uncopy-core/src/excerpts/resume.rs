@@ -308,6 +308,7 @@ fn eligibility(path: &Path, duration: f64) -> io::Result<Timeline> {
         return Err(invalid("resumable video metadata probe failed"));
     }
     parse_eligibility(&String::from_utf8_lossy(&output.stdout), duration)
+        .map_err(|error| io::Error::new(io::ErrorKind::Unsupported, error))
 }
 
 fn parse_eligibility(text: &str, duration: f64) -> io::Result<Timeline> {

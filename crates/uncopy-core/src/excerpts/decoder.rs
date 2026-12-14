@@ -66,6 +66,8 @@ pub struct DecodeOptions {
     /// Verify at most this many new windows per full-source hash (default 1).
     /// Runtime-only, subject to a bounded pending-memory limit.
     pub checkpoint_batch_windows: Option<u8>,
+    /// Opt-in ordinary decoding for short or unsupported checkpoint sources.
+    pub checkpoint_auto_min_seconds: Option<u32>,
 }
 
 impl Default for DecodeOptions {
@@ -79,6 +81,7 @@ impl Default for DecodeOptions {
             decode_jobs: None,
             checkpoint_seconds: None,
             checkpoint_batch_windows: None,
+            checkpoint_auto_min_seconds: None,
         }
     }
 }
@@ -93,6 +96,15 @@ impl DecodeOptions {
         self.decode_jobs.map_or(scan_jobs, usize::from).clamp(1, 32)
     }
 
+    pub(super) fn without_checkpoints(self) -> Self {
+        Self {
+            checkpoint_seconds: None,
+            checkpoint_batch_windows: None,
+            checkpoint_auto_min_seconds: None,
+            ..self
+        }
+    }
+
     /// Fail closed rather than silently using an ordinary uncached scan.
     pub fn validate_checkpoint(
         self,
@@ -100,6 +112,11 @@ impl DecodeOptions {
         strict_validation: bool,
         crop_search: bool,
     ) -> Result<(), &'static str> {
+        if let Some(minimum) = self.checkpoint_auto_min_seconds
+            && (self.checkpoint_seconds.is_none() || !(1..=21600).contains(&minimum))
+        {
+            return Err("automatic checkpoint admission requires an interval and a minimum of 1..=21600 seconds");
+        }
         if let Some(windows) = self.checkpoint_batch_windows
             && (self.checkpoint_seconds.is_none()
                 || !(1..=resume::MAX_BATCH_WINDOWS).contains(&windows))
