@@ -116,6 +116,10 @@
   let source = $state(""), revision = $state(0), saving = $state(false), dirty = $state(false);
   let status = $state(""), importPending = $state<Session | null>(null);
   let importVersionNotice = $state("");
+  import { planMigration, type MigrationPlan } from "./review-migration";
+  let migrationPending = $state.raw<MigrationPlan>();
+  let migrationPage = $state(0);
+  const migrationPageSize = 25;
   let exportedUnsaved = $state(false), discardPending = $state(false);
   let editGeneration = 0;
   let match = $derived(report?.matches[selected]);
@@ -406,9 +410,9 @@
       if (raw === null) return;
       const pending = importReview(raw, report, true);
       const oldVersion = (raw as { uncopy_version: string }).uncopy_version;
-      importVersionNotice = oldVersion === report.version ? "" :
-        "Migrating reviews from " + oldVersion + " to " + report.version +
-        ". All annotated alignment identities were checked. Whole-pair labels refer to the same paths; recheck them if source contents changed.";
+      migrationPending = undefined;
+      importVersionNotice = "Portable review import validates record indices and recorded geometry, not historical source content. Only import if you have verified that the sources and evidence correspond." +
+        (oldVersion === report.version ? "" : " Report producer version differs (" + oldVersion + " → " + report.version + ").");
       importPending = pending;
     } catch (e) {
       error = String(e);
@@ -416,11 +420,49 @@
       loading = false;
     }
   }
-  function acceptImport() {
-    if (!importPending) return;
-    apply(importPending);
+  async function importMigration() {
+    if (!report || loading || archiving || dirty || saving || importPending || discardPending) return;
+    if (!report.source_blake3 || !Object.keys(report.source_blake3).length) {
+      error = "This report has no historical source identities. Cross-scan migration is unavailable; exact-report review restoration still works.";
+      return;
+    }
+    const destination = report;
+    const destinationKey = key;
+    loading = true;
+    error = "";
+    try {
+      // The native picker loads the old report and its exact-byte local
+      // session. Never auto-import nearby or legacy annotations here.
+      const previous = await invoke<Opened | null>("open_report");
+      if (!previous) return;
+      if (previous.key === destinationKey) throw new Error("This is the same report. Its reviews already share the original session identity.");
+      if (!previous.saved) throw new Error("The selected report has no saved local review. Open and save its review first.");
+      if (!previous.report.source_blake3 || !Object.keys(previous.report.source_blake3).length) {
+        throw new Error("The earlier report has no historical source identities; migration cannot be verified.");
+      }
+      if (key !== destinationKey || report !== destination || dirty || saving) {
+        throw new Error("Destination review changed. Reopen the migration preview.");
+      }
+      const plan = planMigration(previous.report,previous.saved.data,destination,snapshot());
+      migrationPending = plan;
+      migrationPage = 0;
+      importPending = plan.session;
+    } catch (e) {
+      error = String(e);
+    } finally {
+      loading = false;
+    }
+  }
+  function cancelImport() {
     importPending = null;
     importVersionNotice = "";
+    migrationPending = undefined;
+  }
+  function acceptImport() {
+    if (!importPending || (migrationPending && !migrationPending.additions.length)) return;
+    const next = importPending;
+    cancelImport();
+    apply(next);
     changed();
   }
   async function exportFile() {
@@ -490,6 +532,7 @@
       <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={()=>{scanMode=true;error="";}}>Scan library</button>
       <button disabled={!report?.matches.length || loading || !!importPending || discardPending} class:active={!libraryMode} onclick={() => libraryMode=!libraryMode}>{libraryMode?"Review alignments":"Media library"}</button>
       <button disabled={!report || loading || saving || dirty || !!importPending} onclick={importFile}>Import reviews</button>
+      <button disabled={!report || loading || archiving || saving || dirty || !!importPending || discardPending} onclick={importMigration}>Migrate reviews…</button>
       <button disabled={!report || loading || !!importPending} onclick={exportFile}>Export reviews</button>
       <button disabled={!report || loading || !!importPending || discardPending} onclick={importDetail}>Load verification</button>
       <div class="spacer"></div>
@@ -529,9 +572,33 @@
     {/if}
     {#if importPending}
       <div class="details import-confirm">
-        Replace this report's current reviews with {Object.values(importPending.decisions).filter(d => d.verdict).length} imported decisions and {Object.keys(importPending.unrelated).length} pair labels?
-        {#if importVersionNotice}<small>{importVersionNotice}</small>{/if}
-        <div class="row"><button onclick={() => { importPending = null; importVersionNotice = ""; }}>Cancel</button><button class="primary" onclick={acceptImport}>Replace and save</button></div>
+        {#if migrationPending}
+          <strong>Review migration preview</strong>
+          <p>{migrationPending.additions.length.toLocaleString()} proposed additions · {migrationPending.skipped.length.toLocaleString()} skipped · {migrationPending.deferredPairLabels} whole-pair labels deferred</p>
+          <small>Only uniquely corresponding alignments with matching historical source and evidence digests are proposed. Existing annotations are preserved. Nothing is saved until you confirm.</small>
+          {#each (["identity_unavailable","no_exact_alignment","ambiguous_correspondence","destination_conflict","already_present"] as const) as reason}
+            {@const count = migrationPending.skipped.filter(item=>item.reason===reason).length}
+            {#if count}<small>{reason.replaceAll("_"," ")}: {count.toLocaleString()}</small>{/if}
+          {/each}
+          {#if migrationPending.additions.length}
+            <details>
+              <summary>Proposed original alignment mappings</summary>
+              {#each migrationPending.additions.slice(migrationPage*migrationPageSize,(migrationPage+1)*migrationPageSize) as item}
+                <small>#{item.from+1} → #{item.to+1} · {label(item.decision.verdict) || "Note only"}</small>
+              {/each}
+              <div class="row">
+                <button disabled={migrationPage===0} onclick={()=>migrationPage--}>Previous</button>
+                <small>Page {migrationPage+1} of {Math.ceil(migrationPending.additions.length/migrationPageSize)}</small>
+                <button disabled={(migrationPage+1)*migrationPageSize>=migrationPending.additions.length} onclick={()=>migrationPage++}>Next</button>
+              </div>
+            </details>
+          {/if}
+          <div class="row"><button onclick={cancelImport}>Cancel</button><button class="primary" disabled={!migrationPending.additions.length} onclick={acceptImport}>Apply additions and save</button></div>
+        {:else}
+          Replace this report's current reviews with {Object.values(importPending.decisions).filter(d => d.verdict).length} imported decisions and {Object.keys(importPending.unrelated).length} pair labels?
+          {#if importVersionNotice}<small>{importVersionNotice}</small>{/if}
+          <div class="row"><button onclick={cancelImport}>Cancel</button><button class="primary" onclick={acceptImport}>Replace and save</button></div>
+        {/if}
       </div>
     {/if}
     {#if report && libraryMode}

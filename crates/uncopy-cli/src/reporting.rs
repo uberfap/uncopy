@@ -507,8 +507,7 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
         }
         // Bind the exact exported alignment timestamps and overlay evidence.
         // This is correspondence evidence, not a proof of source identity.
-        if report.source_blake3.contains_key(&m.left)
-            && report.source_blake3.contains_key(&m.right)
+        if report.source_blake3.contains_key(&m.left) && report.source_blake3.contains_key(&m.right)
         {
             let mut hash = blake3::Hasher::new();
             hash.update(b"uncopy-alignment-evidence-v1");

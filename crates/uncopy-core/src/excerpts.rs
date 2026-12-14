@@ -934,7 +934,9 @@ pub fn scan_excerpts_with_experiments(
                 {
                     report.source_blake3.insert(
                         path.clone(),
-                        blake3::Hash::from_bytes(identity.hash_key()).to_hex().to_string(),
+                        blake3::Hash::from_bytes(identity.hash_key())
+                            .to_hex()
+                            .to_string(),
                     );
                 }
                 if let Some(partial) = decoded.partial {
