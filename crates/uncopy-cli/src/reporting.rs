@@ -686,8 +686,9 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
     }
     writeln!(
         out,
-        "],\"metrics\":{{\"jobs\":{},\"discovered_files\":{},\"fingerprint_samples\":{},\"fingerprint_bytes\":{},\"elapsed_seconds\":{},\"decoder_processes\":{},\"decoded_samples\":{},\"decoded_video_seconds\":{},\"source_video_seconds\":{},\"decoder_worker_seconds\":{},\"fingerprint_worker_seconds\":{},\"grid_spool_bytes\":{},\"stages\":[",
+        "],\"metrics\":{{\"jobs\":{},\"decode_jobs\":{},\"discovered_files\":{},\"fingerprint_samples\":{},\"fingerprint_bytes\":{},\"elapsed_seconds\":{},\"decoder_processes\":{},\"decoded_samples\":{},\"decoded_video_seconds\":{},\"source_video_seconds\":{},\"decoder_worker_seconds\":{},\"fingerprint_worker_seconds\":{},\"grid_spool_bytes\":{},\"stages\":[",
         report.metrics.jobs,
+        report.metrics.decode_jobs,
         report.metrics.discovered_files,
         report.metrics.fingerprint_samples,
         report.metrics.fingerprint_bytes,

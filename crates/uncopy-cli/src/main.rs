@@ -195,6 +195,9 @@ struct ExecutionArgs {
     /// Concurrent file workers (default: up to four logical CPUs).
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..=32))]
     jobs: Option<u16>,
+    /// Independent visual decode workers (default: same as --jobs).
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=32))]
+    decode_jobs: Option<u8>,
     /// Disable live progress on stderr; retain final performance statistics.
     #[arg(long)]
     no_progress: bool,
@@ -274,6 +277,7 @@ impl ExecutionArgs {
             recover_partial: self.recover_partial,
             decoder_threads: self.decoder_threads,
             stream_grids: self.stream_grids,
+            decode_jobs: self.decode_jobs,
         }
     }
 
@@ -290,7 +294,9 @@ impl ExecutionArgs {
                 progress: None,
             });
         }
-        progress::run(self.jobs(), self.progress_json, scan)
+        let jobs = self.jobs();
+        let decode_jobs = self.decoder().effective_decode_jobs(jobs);
+        progress::run(jobs, decode_jobs, self.progress_json, scan)
     }
 }
 
@@ -1253,6 +1259,7 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
         "Scan statistics: {} workers, {} discovered, {} successfully analyzed, {} interval matches",
         metrics.jobs, metrics.discovered_files, decoded, matches
     );
+    println!("  Decode worker limit: {}", metrics.decode_jobs);
     println!("  Decoder profile: {:?}", metrics.decoder);
     for stage in &metrics.stages {
         println!("  {}: {:.3}s", stage.stage, stage.elapsed.as_secs_f64());

@@ -2343,6 +2343,21 @@ fn decoder_profiles_isolate_cache_and_report_timestamp_progress() {
     assert!(reference.metrics.decoded_video_seconds > 11.0);
     assert!(!reference.metrics.decoder_worker_time.is_zero());
     assert!(!reference.metrics.fingerprint_worker_time.is_zero());
+    assert_eq!(reference.metrics.decode_jobs, 2);
+
+    let limited = scan(DecodeOptions {
+        decode_jobs: Some(1),
+        ..Default::default()
+    });
+    assert!(limited.issues.is_empty(), "{:?}", limited.issues);
+    assert_eq!(limited.metrics.jobs, 2);
+    assert_eq!(limited.metrics.decode_jobs, 1);
+    assert_eq!(limited.cache.as_ref().unwrap().hits, 2);
+    assert_eq!(limited.metrics.decoder_processes, 0);
+    assert_eq!(
+        format!("{:?}", limited.matches),
+        format!("{:?}", reference.matches)
+    );
 
     let threaded = scan(DecodeOptions {
         decoder_threads: 2,

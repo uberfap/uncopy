@@ -835,6 +835,7 @@ pub fn scan_excerpts_with_experiments(
         ..Default::default()
     };
     report.metrics.jobs = jobs;
+    report.metrics.decode_jobs = decoder.effective_decode_jobs(jobs);
     report.metrics.decoder = decoder;
     report.metrics.discovered_files = paths.len();
     report.metrics.stages.push(discovery_stage.finish());
@@ -925,7 +926,7 @@ pub fn scan_excerpts_with_experiments(
         }
     }
     execution::prioritize_decode_groups(&mut groups, |item| item.1);
-    let mut decoded: Vec<_> = parallel_map(groups, jobs, |group| {
+    let mut decoded: Vec<_> = parallel_map(groups, report.metrics.decode_jobs, |group| {
         group
             .into_iter()
             .map(|(path, duration, identity)| {
