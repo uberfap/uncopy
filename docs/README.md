@@ -476,6 +476,23 @@ Only matching evidence receives reference speed ratios. OS file-cache warmth,
 GPU identity and driver utilization are not controlled by this harness; record
 those separately. Reports, logs and input hashes are local/private artifacts.
 
+### Inspecting unexpected duration labels
+
+The desktop uses total minutes and centiseconds (e.g. 29:59.50); the raw
+visual report stores seconds. To compare a report with fresh local metadata
+without rerunning a library scan:
+
+```sh
+python tools/audit_durations.py report.json --limit 10
+python tools/audit_durations.py report.json --rank 1 --media ./chosen.mp4
+```
+
+Select the corresponding file manually using the first command's ranking.
+The audit never opens report paths automatically, supports gzip archives,
+does not change reports or media, and prints container/stream metadata plus
+the duration difference. The pairing is not a content-identity check.
+Keep output containing private paths local or redact it before sharing.
+
 ### Parallel matching
 
 The ordinary full-frame and black-border matching passes use the same

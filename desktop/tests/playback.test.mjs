@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { crop, unpack } from "../src/playback.ts";
-import { times } from "../src/report.ts";
+import { clock, times } from "../src/report.ts";
 
 test("only valid partial regions enable cropping", () => {
   const full = { x: 0, y: 0, width: 64, height: 64 };
@@ -57,4 +57,12 @@ test("native steps follow variable presentation timestamps", () => {
   assert.equal(adjacent(pts, 0.02, -1), 0.017);
   assert.equal(adjacent(pts, 0, -1), undefined);
   assert.equal(adjacent(pts, 0.12, 1), undefined);
+});
+
+test("duration labels preserve seconds across minute and hour boundaries", () => {
+  assert.equal(clock(9.5), "0:09.50");
+  assert.equal(clock(1799.5), "29:59.50");
+  assert.equal(clock(1800), "30:00.00");
+  assert.equal(clock(3600), "60:00.00");
+  assert.equal(clock(86399.999), "1440:00.00");
 });
