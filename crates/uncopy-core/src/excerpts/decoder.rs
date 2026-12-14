@@ -101,7 +101,9 @@ impl DecodeOptions {
                 return Err("checkpoint window must be 5..=120 seconds");
             }
             if !persistent_cache || !strict_validation || crop_search {
-                return Err("resumable decoding requires a strict persistent cache without crop search");
+                return Err(
+                    "resumable decoding requires a strict persistent cache without crop search",
+                );
             }
             if self.hardware != HardwareAcceleration::Software
                 || self.effective_decoder_threads() != 1
@@ -109,7 +111,9 @@ impl DecodeOptions {
                 || self.scale_first
                 || self.recover_partial
             {
-                return Err("resumable decoding requires the reference software decoder without other experiments or partial recovery");
+                return Err(
+                    "resumable decoding requires the reference software decoder without other experiments or partial recovery",
+                );
             }
         }
         Ok(())
@@ -560,10 +564,22 @@ mod tests {
         assert!(options.validate_checkpoint(true, false, false).is_err());
         assert!(options.validate_checkpoint(true, true, true).is_err());
         for invalid in [
-            DecodeOptions { hardware: HardwareAcceleration::Cuda, ..options },
-            DecodeOptions { recover_partial: true, ..options },
-            DecodeOptions { checkpoint_seconds: Some(1), ..options },
-            DecodeOptions { stream_grids: true, ..options },
+            DecodeOptions {
+                hardware: HardwareAcceleration::Cuda,
+                ..options
+            },
+            DecodeOptions {
+                recover_partial: true,
+                ..options
+            },
+            DecodeOptions {
+                checkpoint_seconds: Some(1),
+                ..options
+            },
+            DecodeOptions {
+                stream_grids: true,
+                ..options
+            },
         ] {
             assert!(invalid.validate_checkpoint(true, true, false).is_err());
         }
@@ -573,7 +589,13 @@ mod tests {
             hash.finalize()
         };
         assert_ne!(key(options), key(DecodeOptions::default()));
-        assert_ne!(key(options), key(DecodeOptions { checkpoint_seconds: Some(30), ..options }));
+        assert_ne!(
+            key(options),
+            key(DecodeOptions {
+                checkpoint_seconds: Some(30),
+                ..options
+            })
+        );
     }
 
     #[test]

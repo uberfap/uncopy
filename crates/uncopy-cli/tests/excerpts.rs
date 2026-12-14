@@ -2857,7 +2857,6 @@ fn streaming_preserves_every_thumbnail_and_timestamp_with_borders_and_vfr() {
     );
 }
 
-
 #[test]
 #[ignore = "requires FFmpeg and ffprobe; run explicitly"]
 fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
@@ -2871,10 +2870,30 @@ fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
         ("b-padded.mp4", "pad=128:64:16:0:black,setsar=1"),
     ] {
         ffmpeg(&[
-            "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", "96x64",
-            "-framerate", "24", "-i", root.join("source.rgb").to_str().unwrap(),
-            "-vf", filter, "-c:v", "libx264", "-threads", "1",
-            "-pix_fmt", "yuv420p", "-g", "48", "-bf", "3", "-sc_threshold", "0",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "rgb24",
+            "-video_size",
+            "96x64",
+            "-framerate",
+            "24",
+            "-i",
+            root.join("source.rgb").to_str().unwrap(),
+            "-vf",
+            filter,
+            "-c:v",
+            "libx264",
+            "-threads",
+            "1",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "48",
+            "-bf",
+            "3",
+            "-sc_threshold",
+            "0",
             root.join(name).to_str().unwrap(),
         ]);
     }
@@ -2882,11 +2901,17 @@ fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
     let scan = |checkpoint_seconds, dir: &str| {
         scan_excerpts_with_decoder(
             &inputs,
-            ExcerptOptions { sampling: ExcerptSampling::Dense, ..Default::default() },
+            ExcerptOptions {
+                sampling: ExcerptSampling::Dense,
+                ..Default::default()
+            },
             Some(&root.join(dir)),
             CacheValidation::Strict,
             Default::default(),
-            DecodeOptions { checkpoint_seconds, ..Default::default() },
+            DecodeOptions {
+                checkpoint_seconds,
+                ..Default::default()
+            },
         )
     };
     let reference = scan(None, "reference");
@@ -2896,10 +2921,23 @@ fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
     assert!(resumed.issues.is_empty(), "{:?}", resumed.issues);
     assert_eq!(resumed.metrics.decoder_processes, 6);
     let stats = resumed.cache.as_ref().unwrap();
-    assert_eq!((stats.segment_hits, stats.segment_decodes, stats.segment_writes), (0, 6, 6));
+    assert_eq!(
+        (
+            stats.segment_hits,
+            stats.segment_decodes,
+            stats.segment_writes
+        ),
+        (0, 6, 6)
+    );
     assert!(stats.segment_bytes > 0);
-    assert_eq!(format!("{:?}", reference.matches), format!("{:?}", resumed.matches));
-    assert_eq!(reference.metrics.fingerprint_samples, resumed.metrics.fingerprint_samples);
+    assert_eq!(
+        format!("{:?}", reference.matches),
+        format!("{:?}", resumed.matches)
+    );
+    assert_eq!(
+        reference.metrics.fingerprint_samples,
+        resumed.metrics.fingerprint_samples
+    );
     let payloads = |dir: &str| {
         let mut data = Vec::new();
         for entry in std::fs::read_dir(root.join(dir)).unwrap() {
@@ -2915,12 +2953,17 @@ fn resumable_software_profile_replays_full_and_padded_fingerprints_exactly() {
     };
     assert_eq!(payloads("reference"), payloads("resumable"));
     assert_eq!(
-        std::fs::read_dir(root.join("resumable/raw-checkpoints-v1")).unwrap().count(),
+        std::fs::read_dir(root.join("resumable/raw-checkpoints-v1"))
+            .unwrap()
+            .count(),
         0
     );
     let warm = scan(Some(5), "resumable");
     assert!(warm.issues.is_empty());
     assert_eq!(warm.metrics.decoder_processes, 0);
     assert_eq!(warm.cache.as_ref().unwrap().hits, 2);
-    assert_eq!(format!("{:?}", warm.matches), format!("{:?}", reference.matches));
+    assert_eq!(
+        format!("{:?}", warm.matches),
+        format!("{:?}", reference.matches)
+    );
 }

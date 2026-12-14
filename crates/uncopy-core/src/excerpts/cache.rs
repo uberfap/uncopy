@@ -194,7 +194,10 @@ impl Store {
         stats.decode_attempts += 1;
         let checkpoint = if let Some(seconds) = context.options.checkpoint_seconds {
             Some(resume::CheckpointPlan {
-                root: self.dir.join("raw-checkpoints-v1").join(key.to_hex().as_str()),
+                root: self
+                    .dir
+                    .join("raw-checkpoints-v1")
+                    .join(key.to_hex().as_str()),
                 key,
                 windows: resume::plan(duration, seconds, hz)?,
             })

@@ -57,7 +57,9 @@ pub(super) fn plan(duration: f64, seconds: u32, hz: u32) -> io::Result<Vec<Windo
         || !(MIN_WINDOW..=MAX_WINDOW).contains(&seconds)
         || ![STANDARD_HZ, DENSE_HZ].contains(&hz)
     {
-        return Err(invalid("unsupported resumable duration, window size or cadence"));
+        return Err(invalid(
+            "unsupported resumable duration, window size or cadence",
+        ));
     }
     let duration = duration as u32;
     Ok((0..duration)
@@ -77,9 +79,7 @@ struct Record {
 
 impl Record {
     fn validate(&self, window: Window) -> io::Result<()> {
-        if self.times.len() != window.count()
-            || self.raw.len() != window.count() * GRID_BYTES
-        {
+        if self.times.len() != window.count() || self.raw.len() != window.count() * GRID_BYTES {
             return Err(invalid("incomplete raw checkpoint"));
         }
         // FFmpeg showinfo reports pts_time with limited significant digits.
@@ -140,7 +140,8 @@ fn read_record(path: &Path, key: blake3::Hash, window: Window) -> io::Result<Rec
         return Err(invalid("raw checkpoint length mismatch"));
     }
     let mut bytes = Vec::with_capacity(window.bytes());
-    file.take(window.bytes() as u64 + 1).read_to_end(&mut bytes)?;
+    file.take(window.bytes() as u64 + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() != window.bytes()
         || bytes[..HEADER_BYTES] != window.header(key)
         || blake3::hash(&bytes[..bytes.len() - CHECKSUM_BYTES]).as_bytes()
@@ -298,7 +299,11 @@ fn collect_window_times(
     loop {
         buffer.clear();
         // Bound each diagnostic line even when metadata is malformed.
-        if (&mut input).take(64 * 1024 + 1).read_until(b'\n', &mut buffer)? == 0 {
+        if (&mut input)
+            .take(64 * 1024 + 1)
+            .read_until(b'\n', &mut buffer)?
+            == 0
+        {
             break;
         }
         if buffer.len() > 64 * 1024 {
@@ -311,7 +316,9 @@ fn collect_window_times(
         if let Some((_, rest)) = line.split_once("config in time_base: ") {
             let expected = format!("1/{time_base},");
             if configured || !rest.starts_with(&expected) {
-                return Err(invalid("resumable filter reinitialization or timebase mismatch"));
+                return Err(invalid(
+                    "resumable filter reinitialization or timebase mismatch",
+                ));
             }
             configured = true;
         }
@@ -330,12 +337,16 @@ fn collect_window_times(
             || times.len() >= window.count()
             || time.is_none()
         {
-            return Err(invalid("resumable window has missing or displaced integer PTS"));
+            return Err(invalid(
+                "resumable window has missing or displaced integer PTS",
+            ));
         }
         times.push(time.unwrap());
     }
     if times.len() != window.count() {
-        return Err(invalid("resumable window ended before all expected samples"));
+        return Err(invalid(
+            "resumable window ended before all expected samples",
+        ));
     }
     Ok(times)
 }
@@ -398,9 +409,8 @@ fn decode_window(
     let bytes = (window.count() * GRID_BYTES) as u64;
     let stderr = child.stderr.take().unwrap();
     let (status, times) = std::thread::scope(|scope| {
-        let reader = scope.spawn(|| {
-            collect_window_times(BufReader::new(stderr), window, time_base)
-        });
+        let reader =
+            scope.spawn(|| collect_window_times(BufReader::new(stderr), window, time_base));
         let status = crate::media_process::wait_with_idle(
             &mut child,
             crate::media_process::DECODE_IDLE,
@@ -474,7 +484,9 @@ pub(super) fn decode(
                 if let Some(previous) = &previous
                     && !record.matches_overlap(previous, window)
                 {
-                    return Err(invalid("resumable window overlap differs from previous window"));
+                    return Err(invalid(
+                        "resumable window overlap differs from previous window",
+                    ));
                 }
                 publish_record(root, key, window, &record)?;
                 stats.segment_writes += 1;
@@ -491,7 +503,9 @@ pub(super) fn decode(
         if let Some(previous) = &previous
             && !current.matches_overlap(previous, window)
         {
-            return Err(invalid("resumable cached overlap differs from previous window"));
+            return Err(invalid(
+                "resumable cached overlap differs from previous window",
+            ));
         }
         current.append(window, &mut times, &mut spool)?;
         previous = Some(current);
@@ -555,7 +569,10 @@ mod tests {
             ("avg_frame_rate=24/1", "avg_frame_rate=25/1"),
             ("start_time=0.000000", "start_time=1.000000"),
             ("nb_frames=288", "nb_frames=287"),
-            ("[/STREAM]", "[SIDE_DATA]\nside_data_type=Display Matrix\n[/SIDE_DATA]\n[/STREAM]"),
+            (
+                "[/STREAM]",
+                "[SIDE_DATA]\nside_data_type=Display Matrix\n[/SIDE_DATA]\n[/STREAM]",
+            ),
             ("time_base=1/12288", "time_base=1/1000"),
         ] {
             assert!(parse_eligibility(&header.replace(old, new), 12.0).is_err());
@@ -564,10 +581,18 @@ mod tests {
 
     #[test]
     fn exact_integer_pts_reject_displacement_and_reinitialization() {
-        let window = Window { start: 0, end: 1, hz: 4 };
+        let window = Window {
+            start: 0,
+            end: 1,
+            hz: 4,
+        };
         let mut lines = String::from("[showinfo] config in time_base: 1/24, frame_rate: 24/1\n");
         for i in 0..4 {
-            lines.push_str(&format!("[showinfo] n: {i} pts: {} pts_time: {}\n", i * 6, f64::from(i) / 4.0));
+            lines.push_str(&format!(
+                "[showinfo] n: {i} pts: {} pts_time: {}\n",
+                i * 6,
+                f64::from(i) / 4.0
+            ));
         }
         let parse = |text: &str| collect_window_times(text.as_bytes(), window, 24);
         assert_eq!(parse(&lines).unwrap(), [0.0, 0.25, 0.5, 0.75]);
@@ -581,7 +606,13 @@ mod tests {
     fn exact_window_ownership_and_bounds() {
         let windows = plan(13.0, 5, 8).unwrap();
         assert_eq!(windows.len(), 3);
-        assert_eq!(windows.iter().map(|w| w.count() - w.overlap()).sum::<usize>(), 104);
+        assert_eq!(
+            windows
+                .iter()
+                .map(|w| w.count() - w.overlap())
+                .sum::<usize>(),
+            104
+        );
         assert_eq!(windows[1].decode_start(), 4);
         assert_eq!(windows[2].end, 13);
         assert!(plan(12.5, 5, 8).is_err());
@@ -623,7 +654,11 @@ mod tests {
             current.append(window, &mut times, &mut raw).unwrap();
             previous = Some(current);
         }
-        let expected = record(Window { start: 0, end: 13, hz: 8 });
+        let expected = record(Window {
+            start: 0,
+            end: 13,
+            hz: 8,
+        });
         assert_eq!(times, expected.times);
         assert_eq!(raw, expected.raw);
         let mut altered = record(windows[1]);
