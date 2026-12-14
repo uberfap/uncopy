@@ -127,7 +127,7 @@ class DecoderBenchmark(unittest.TestCase):
         reference.touch()
         args = ["--uncopy", __file__, "--reference", str(reference),
                 "--output-dir", str(self.root), "--profiles", "software",
-                *map(str, self.files)]
+                "--", *map(str, self.files)]
 
         def run(exe, files, directory, profile, jobs, phase):
             row, report = self.fake(exe, files, directory, profile, jobs, phase)

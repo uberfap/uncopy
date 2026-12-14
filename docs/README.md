@@ -465,7 +465,7 @@ For beta.3, compare an exact candidate executable against a retained published
 executable on a small, explicitly selected media subset:
 
 ```sh
-python tools/decoder_benchmark.py --uncopy ./candidate/uncopy --reference ./beta2/uncopy --output-dir ./bench --profiles software cuda cuda-thumbnail software-scale-first --jobs 2 4 --warm ./a.mp4 ./b.mp4
+python tools/decoder_benchmark.py --uncopy ./candidate/uncopy --reference ./beta2/uncopy --output-dir ./bench --profiles software cuda cuda-thumbnail software-scale-first --jobs 2 4 --warm -- ./a.mp4 ./b.mp4
 ```
 
 Each build/profile/worker combination owns a separate fresh fingerprint cache.
