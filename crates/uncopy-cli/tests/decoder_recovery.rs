@@ -147,7 +147,7 @@ fn mixed_lanes_keep_content_groups_and_profile_caches_separate() {
         .unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     };
-    shim("ffprobe", "echo 2");
+    shim("ffprobe", "echo 6");
     shim(
         "ffmpeg",
         r#"
@@ -161,9 +161,15 @@ if [ "$MODE" = qsv-failure ] && [ "$profile" = qsv ]; then
     echo "device unavailable" >&2
     exit 1
 fi
-dd if=/dev/zero bs=12288 count=16 2>/dev/null
+# Non-flat, time-varying RGB grids exercise actual alignment evidence.
+LC_ALL=C awk 'BEGIN {
+    for (i=0;i<48;i++)
+        for (y=0;y<64;y++)
+            for (x=0;x<64;x++)
+                printf "%c%c%c", (x*3+y*2+i*11)%256, (y*5+x+i*19)%256, (x*7+y*13+i*29)%256
+}'
 i=0
-while [ "$i" -lt 16 ]; do
+while [ "$i" -lt 48 ]; do
     echo "[showinfo] n: $i pts_time: $(printf '%d.%03d' "$((i / 8))" "$(((i % 8) * 125))")" >&2
     i=$((i + 1))
 done
@@ -180,7 +186,7 @@ done
     }
     let calls = root.join("calls");
     let cache = root.join("cache");
-    let run = |label: &str, mode: &str, mixed: bool, cached: bool| {
+    let run = |label: &str, mode: &str, mixed: bool, cache_dir: Option<&std::path::Path>| {
         let report = root.join(format!("{label}.json"));
         let mut command = Command::new(env!("CARGO_BIN_EXE_uncopy"));
         command
@@ -203,8 +209,8 @@ done
         if mixed {
             command.args(["--software-decode-jobs", "1", "--qsv-decode-jobs", "1"]);
         }
-        if cached {
-            command.arg("--cache-dir").arg(&cache);
+        if let Some(cache_dir) = cache_dir {
+            command.arg("--cache-dir").arg(cache_dir);
         }
         let output = command
             .arg("--json-report")
@@ -221,10 +227,11 @@ done
         );
         serde_json::from_slice::<serde_json::Value>(&fs::read(report).unwrap()).unwrap()
     };
-    let cold = run("mixed-cold", "good", true, true);
+    let cold = run("mixed-cold", "good", true, Some(&cache));
     assert_eq!(cold["metrics"]["jobs"], 4);
     assert_eq!(cold["metrics"]["decode_jobs"], 3);
     assert_eq!(cold["metrics"]["decoder_processes"], 3);
+    assert!(!cold["matches"].as_array().unwrap().is_empty());
     assert_eq!(cold["decoder"]["hardware_requested"], "mixed");
     assert_eq!(cold["decoder"]["lanes"].as_array().unwrap().len(), 3);
     let assignments = cold["decoder"]["assignments"].as_array().unwrap();
@@ -241,7 +248,7 @@ done
     observed.sort();
     assert_eq!(observed, ["cuda", "qsv", "software"]);
 
-    let warm = run("mixed-warm", "good", true, true);
+    let warm = run("mixed-warm", "good", true, Some(&cache));
     assert_eq!(warm["metrics"]["decoder_processes"], 0);
     assert_eq!(
         warm["decoder"]["assignments"],
@@ -252,18 +259,33 @@ done
 
     // Only the content previously assigned to software can reuse that
     // profile's entry. CUDA and QSV records must not leak into software.
-    let software = run("software", "good", false, true);
+    let software = run("software", "good", false, Some(&cache));
     assert_eq!(software["metrics"]["decoder_processes"], 2);
     assert_eq!(software["matches"], cold["matches"]);
     assert_eq!(software["videos"], cold["videos"]);
 
-    let failed = run("mixed-failure", "qsv-failure", true, false);
+    let failed = run("mixed-failure", "qsv-failure", true, None);
     assert_eq!(failed["issues"].as_array().unwrap().len(), 1);
     assert_eq!(failed["videos"].as_array().unwrap().len(), 3);
     assert_eq!(
         failed["decoder"]["software_fallbacks"],
         serde_json::json!([])
     );
+
+    // A failed lane must not publish a reusable fingerprint. Successful
+    // sibling lanes are retained and only the failed group is recomputed.
+    let recovery_cache = root.join("recovery-cache");
+    let failed_cached = run(
+        "mixed-cached-failure",
+        "qsv-failure",
+        true,
+        Some(&recovery_cache),
+    );
+    assert_eq!(failed_cached["issues"].as_array().unwrap().len(), 1);
+    let recovered = run("mixed-recovered", "good", true, Some(&recovery_cache));
+    assert_eq!(recovered["metrics"]["decoder_processes"], 1);
+    assert_eq!(recovered["videos"], cold["videos"]);
+    assert_eq!(recovered["matches"], cold["matches"]);
 }
 
 #[test]
