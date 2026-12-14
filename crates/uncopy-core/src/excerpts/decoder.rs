@@ -638,6 +638,21 @@ mod tests {
             options.signature(&mut hash);
             hash.finalize()
         };
+        let automatic = DecodeOptions {
+            checkpoint_auto_min_seconds: Some(120),
+            ..batched
+        };
+        assert!(automatic.validate_checkpoint(true, true, false).is_ok());
+        assert!(
+            DecodeOptions {
+                checkpoint_seconds: None,
+                ..automatic
+            }
+            .validate_checkpoint(true, true, false)
+            .is_err()
+        );
+        assert_eq!(key(automatic), key(options));
+        assert_eq!(key(automatic.without_checkpoints()), key(DecodeOptions::default()));
         assert_eq!(key(options), key(batched));
         assert_ne!(key(options), key(DecodeOptions::default()));
         assert_ne!(

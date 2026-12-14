@@ -3078,3 +3078,98 @@ fn rational_cfr_checkpoints_preserve_fractional_tail_and_exact_fingerprints() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn automatic_checkpoints_keep_short_and_unsupported_sources_in_ordinary_cache() {
+    use uncopy_core::{CacheValidation, DecodeOptions, scan_excerpts_with_decoder};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write_scenes(root, &[(7719, 96)], 3);
+    let inputs = [
+        root.join("long.mp4"),
+        root.join("short.mp4"),
+        root.join("unsupported.mp4"),
+    ];
+    for (path, frames, codec) in [
+        (&inputs[0], "288", "libx264"),
+        (&inputs[1], "96", "libx264"),
+        (&inputs[2], "288", "mpeg4"),
+    ] {
+        ffmpeg(&[
+            "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", "96x64",
+            "-framerate", "24", "-i", root.join("source.rgb").to_str().unwrap(),
+            "-frames:v", frames, "-c:v", codec, "-threads", "1",
+            "-pix_fmt", "yuv420p", "-g", "48", path.to_str().unwrap(),
+        ]);
+    }
+    let scan = |inputs: &[PathBuf], cache: &Path, decoder| {
+        scan_excerpts_with_decoder(
+            inputs,
+            ExcerptOptions {
+                sampling: ExcerptSampling::Dense,
+                ..Default::default()
+            },
+            Some(cache),
+            CacheValidation::Strict,
+            Default::default(),
+            decoder,
+        )
+    };
+    let reference = scan(&inputs, &root.join("reference"), DecodeOptions::default());
+    assert!(reference.issues.is_empty(), "{:?}", reference.issues);
+    assert!(!reference.matches.is_empty());
+    let cache = root.join("mixed-cache");
+    let prime = scan(&inputs[1..], &cache, DecodeOptions::default());
+    assert!(prime.issues.is_empty(), "{:?}", prime.issues);
+    assert_eq!(prime.metrics.decoder_processes, 2);
+
+    let decoder = DecodeOptions {
+        checkpoint_seconds: Some(5),
+        checkpoint_auto_min_seconds: Some(10),
+        ..Default::default()
+    };
+    let mixed = scan(&inputs, &cache, decoder);
+    assert!(mixed.issues.is_empty(), "{:?}", mixed.issues);
+    let stats = mixed.cache.as_ref().unwrap();
+    assert_eq!(stats.hits, 2);
+    assert_eq!(stats.segment_decodes, 3);
+    assert_eq!(mixed.metrics.decoder_processes, 3);
+    assert_eq!(stats.checkpoint_sequential.len(), 2);
+    assert_eq!(stats.checkpoint_sequential[&inputs[1]], "below_minimum_duration");
+    assert_eq!(stats.checkpoint_sequential[&inputs[2]], "unsupported_timeline");
+    assert_eq!(
+        format!("{:?}", reference.matches),
+        format!("{:?}", mixed.matches)
+    );
+    let payloads = |cache: &Path| {
+        let mut data = Vec::new();
+        for entry in std::fs::read_dir(cache).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "ucfp") {
+                let bytes = std::fs::read(path).unwrap();
+                data.push(bytes[40..bytes.len() - 32].to_vec());
+            }
+        }
+        assert_eq!(data.len(), 3);
+        data.sort();
+        data
+    };
+    assert_eq!(payloads(&root.join("reference")), payloads(&cache));
+
+    let warm = scan(&inputs, &cache, decoder);
+    assert!(warm.issues.is_empty(), "{:?}", warm.issues);
+    assert_eq!(warm.metrics.decoder_processes, 0);
+    assert_eq!(warm.cache.as_ref().unwrap().hits, 3);
+    assert_eq!(warm.cache.as_ref().unwrap().checkpoint_sequential, stats.checkpoint_sequential);
+    assert_eq!(format!("{:?}", warm.matches), format!("{:?}", reference.matches));
+
+    // An ordinary scan can reuse only the two ordinary entries, never the
+    // separate checkpoint fingerprint for the admitted long source.
+    let ordinary = scan(&inputs, &cache, DecodeOptions::default());
+    assert!(ordinary.issues.is_empty(), "{:?}", ordinary.issues);
+    assert_eq!(ordinary.metrics.decoder_processes, 1);
+    assert_eq!(ordinary.cache.as_ref().unwrap().hits, 2);
+    assert_eq!(format!("{:?}", ordinary.matches), format!("{:?}", reference.matches));
+}

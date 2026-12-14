@@ -352,3 +352,29 @@ the timed interval. OS caching is not controlled; the generated pair
 is not representative of a real library. For private measurements,
 omit `--generated` and provide an explicit small supported file list
 after `--`. Reports and logs remain local and may contain private paths.
+
+### Selective checkpoint admission for mixed libraries (#82)
+
+The strict experimental software profile remains the default when only
+`--checkpoint-seconds` is requested. Add `--checkpoint-auto-min-seconds N`
+(1..21600) to opt into ordinary decoding for files shorter than N seconds
+or whose successfully probed metadata does not meet the supported exact
+CFR admission rules. For example:
+
+```sh
+uncopy find-excerpts --cache-dir ./cache --sampling dense --checkpoint-seconds 60 --checkpoint-batch-windows 2 --checkpoint-auto-min-seconds 300 ./Videos
+```
+
+The example chooses five minutes as a provisional threshold, not a measured
+optimal value. Short files skip the extra metadata probe. Longer files are
+checked even on warm hits, so automatic admission is not free. Both routes
+still require strict source identity. Ordinary files use the existing
+ordinary fingerprint namespace (including timeline recovery keys);
+checkpoint files retain the separate checkpoint namespace. No promotion
+of experimental fingerprints into the ordinary cache. The inventory
+remains scoped to the requested scan profile. JSON reports record each
+sequential admission in `decoder.checkpoint_sequential` with its path and
+reason, including cache hits. Unsupported metadata is not evidence that
+a source is damaged. Probe failures, source changes, I/O errors, window
+decode failures and overlap mismatches are not silently downgraded.
+There is no hardware or desktop checkpoint integration here.

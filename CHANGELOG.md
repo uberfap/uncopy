@@ -25,10 +25,12 @@ and [the technical reference](docs/README.md) for algorithm history.
   no default or arbitrary-media parity claim.
 - Losslessly pack resumable RGB checkpoints and optionally batch strict source
   verification under a bounded pending-memory limit; default per-window recovery.
+- Optional automatic checkpoint admission by minimum duration and supported
+  timeline metadata; short/unsupported sources use ordinary fingerprint keys.
 - Offer per-worker threads and streaming under desktop decoder settings.
   Keep both experimental, with the original defaults and job history format.
 - Rust callers with exhaustive `DecodeOptions` literals must add
-  `decoder_threads: 1`, `stream_grids: false` and `decode_jobs: None`, `checkpoint_seconds: None`, `checkpoint_batch_windows: None` or use
+  `decoder_threads: 1`, `stream_grids: false` and `decode_jobs: None`, `checkpoint_seconds: None`, `checkpoint_batch_windows: None`, `checkpoint_auto_min_seconds: None` or use
   `..DecodeOptions::default()`. `ScanMetrics` gains `grid_spool_bytes` and
   `decode_jobs`.
 - Introduce opt-in CUDA thumbnail selection before GPU scaling and transfer;

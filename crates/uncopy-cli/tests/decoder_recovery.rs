@@ -160,6 +160,10 @@ fn raw_checkpoint_restart_survives_process_termination_and_corruption() {
         r#"
 case " $* " in
     *" stream=codec_name,"*)
+        if [ "$MODE" = probe-failure ]; then
+            echo "probe failure" >&2
+            exit 1
+        fi
         cat <<'EOF'
 [STREAM]
 codec_name=h264
@@ -254,6 +258,9 @@ done
             command
                 .arg("--checkpoint-batch-windows")
                 .arg(batch.to_string());
+        }
+        if label.starts_with("auto-") {
+            command.args(["--checkpoint-auto-min-seconds", "10"]);
         }
         (command, destination)
     };
@@ -384,6 +391,15 @@ done
     );
     assert_eq!(failed["checkpoint"]["writes"], 0);
     assert!(records(&mismatch_batch).is_empty());
+    let auto_probe = root.join("auto-probe");
+    let failed = run(&auto_probe, "probe-failure", "auto-probe-failure", false, None);
+    assert_eq!(failed["metrics"]["decoder_processes"], 0);
+    assert_eq!(failed["decoder"]["checkpoint_sequential"], serde_json::json!([]));
+    let auto_overlap = root.join("auto-overlap");
+    let failed = run(&auto_overlap, "mismatch", "auto-overlap-failure", false, None);
+    assert_eq!(failed["metrics"]["decoder_processes"], 2);
+    assert_eq!(failed["videos"], serde_json::json!([]));
+    assert_eq!(failed["decoder"]["checkpoint_sequential"], serde_json::json!([]));
     assert_eq!(fs::read(source).unwrap(), b"immutable source bytes");
 }
 
