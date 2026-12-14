@@ -826,3 +826,16 @@ paths. Exit 2 means incomparable or incomplete input; exit 1 means parity
 failed; exit 0 means the compared evidence and recorded payload digests agree.
 Timing comparisons include each build's own ordinary baseline and are
 observational, not controlled hardware performance claims.
+
+
+The integrated checkpoint build also accepts `--decoder-threads 1..8`.
+The setting applies to every profile (including the ordinary reference)
+and is included in suite provenance. Cross-build comparisons require
+the same decoder thread budget. Compare different budgets as separate
+experiments, not as identical-setting transport comparisons.
+
+```powershell
+python tools/checkpoint_benchmark.py --uncopy target/release/uncopy.exe --output-dir bench --generated --seconds 5 --preset quick --decoder-threads 4 --progress
+```
+
+The generated quick suite covers four passes and is also run in Linux CI.
