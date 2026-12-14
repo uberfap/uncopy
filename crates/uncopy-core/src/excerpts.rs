@@ -25,6 +25,7 @@ mod photometric;
 mod rates;
 mod reverse;
 mod review;
+mod resume;
 mod rotation;
 mod simd;
 pub use cache::{CacheValidation, FingerprintCacheStats};
