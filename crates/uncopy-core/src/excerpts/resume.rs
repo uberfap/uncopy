@@ -7,6 +7,7 @@ use std::io::{BufWriter, Write};
 mod packing;
 
 const MAGIC: &[u8; 8] = b"UNCPRG02";
+const PACKED_MAGIC: &[u8; 8] = b"UNCPRG03";
 const HEADER_BYTES: usize = 8 + 32 + 4 * 3 + 8 * 3;
 const CHECKSUM_BYTES: usize = 32;
 pub(super) const MIN_WINDOW: u32 = 5;
@@ -196,27 +197,36 @@ fn checkpoint_path(root: &Path, window: Window) -> PathBuf {
 
 fn read_record(path: &Path, key: blake3::Hash, window: Window) -> io::Result<Record> {
     let file = File::open(path)?;
-    if file.metadata()?.len() != window.bytes() as u64 {
+    let payload = HEADER_BYTES + window.count() * 8;
+    let minimum = payload + CHECKSUM_BYTES + 1;
+    let size = file.metadata()?.len();
+    if !(minimum as u64..=window.bytes() as u64).contains(&size) {
         return Err(invalid("raw checkpoint length mismatch"));
     }
-    let mut bytes = Vec::with_capacity(window.bytes());
+    let mut bytes = Vec::with_capacity(size as usize);
     file.take(window.bytes() as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() != window.bytes()
-        || bytes[..HEADER_BYTES] != window.header(key)
+    if bytes.len() as u64 != size
+        || bytes[8..HEADER_BYTES] != window.header(key)[8..]
         || blake3::hash(&bytes[..bytes.len() - CHECKSUM_BYTES]).as_bytes()
             != &bytes[bytes.len() - CHECKSUM_BYTES..]
     {
         return Err(invalid("raw checkpoint identity or checksum mismatch"));
     }
-    let payload = HEADER_BYTES + window.count() * 8;
     let times = bytes[HEADER_BYTES..payload]
         .as_chunks::<8>()
         .0
         .iter()
         .map(|time| f64::from_le_bytes(*time))
         .collect();
-    let raw = bytes[payload..bytes.len() - CHECKSUM_BYTES].to_vec();
+    let data = &bytes[payload..bytes.len() - CHECKSUM_BYTES];
+    let raw = if &bytes[..8] == MAGIC && bytes.len() == window.bytes() {
+        data.to_vec()
+    } else if &bytes[..8] == PACKED_MAGIC {
+        packing::unpack(data, window.count())?
+    } else {
+        return Err(invalid("unsupported raw checkpoint encoding"));
+    };
     let record = Record { times, raw };
     record.validate(window)?;
     Ok(record)
@@ -227,14 +237,19 @@ fn publish_record(
     key: blake3::Hash,
     window: Window,
     record: &Record,
-) -> io::Result<()> {
+) -> io::Result<u64> {
     record.validate(window)?;
+    let packed = packing::pack(&record.raw);
+    let data = packed.as_deref().unwrap_or(&record.raw);
+    let mut header = window.header(key);
+    if packed.is_some() {
+        header[..8].copy_from_slice(PACKED_MAGIC);
+    }
     fs::create_dir_all(root)?;
     let mut temporary = tempfile::NamedTempFile::new_in(root)?;
     let mut digest = blake3::Hasher::new();
     {
         let mut output = BufWriter::with_capacity(256 * 1024, temporary.as_file_mut());
-        let header = window.header(key);
         output.write_all(&header)?;
         digest.update(&header);
         for time in &record.times {
@@ -242,16 +257,17 @@ fn publish_record(
             output.write_all(&bytes)?;
             digest.update(&bytes);
         }
-        output.write_all(&record.raw)?;
-        digest.update(&record.raw);
+        output.write_all(data)?;
+        digest.update(data);
         output.write_all(digest.finalize().as_bytes())?;
         output.flush()?;
     }
     temporary.as_file().sync_all()?;
+    let size = temporary.as_file().metadata()?.len();
     temporary
         .persist(checkpoint_path(root, window))
         .map_err(|error| error.error)?;
-    Ok(())
+    Ok(size)
 }
 
 /// Deliberately narrow admission gate. Header metadata is not proof of
@@ -585,9 +601,12 @@ pub(super) fn decode(
                         "resumable window overlap differs from previous window",
                     ));
                 }
-                publish_record(root, key, window, &record)?;
+                let written = publish_record(root, key, window, &record)?;
                 stats.segment_writes += 1;
-                stats.segment_bytes = stats.segment_bytes.saturating_add(window.bytes() as u64);
+                stats.segment_bytes = stats.segment_bytes.saturating_add(written);
+                stats.segment_unpacked_bytes = stats
+                    .segment_unpacked_bytes
+                    .saturating_add(window.bytes() as u64);
                 context.stage.video_progress(
                     path,
                     duration,
@@ -736,8 +755,11 @@ mod tests {
         let key = blake3::hash(b"source profile cadence");
         let window = plan(cfr24(12), 5, 8).unwrap()[0];
         let expected = record(window);
-        publish_record(root.path(), key, window, &expected).unwrap();
+        let size = publish_record(root.path(), key, window, &expected).unwrap();
         let path = checkpoint_path(root.path(), window);
+        assert!(size < window.bytes() as u64);
+        assert_eq!(fs::metadata(&path).unwrap().len(), size);
+        assert_eq!(&fs::read(&path).unwrap()[..8], PACKED_MAGIC);
         let got = read_record(&path, key, window).unwrap();
         assert_eq!(expected.times, got.times);
         assert_eq!(expected.raw, got.raw);
@@ -748,6 +770,38 @@ mod tests {
         assert!(read_record(&path, key, window).is_err());
         fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
         assert!(read_record(&path, key, window).is_err());
+    }
+
+    #[test]
+    fn legacy_raw_record_and_incompressible_fallback_are_readable() {
+        let root = tempfile::tempdir().unwrap();
+        let key = blake3::hash(b"source profile cadence");
+        let window = plan(cfr24(12), 5, 8).unwrap()[0];
+        let mut expected = record(window);
+        // Construct the legacy v2 format independently of the new writer.
+        let mut bytes = window.header(key).to_vec();
+        for time in &expected.times {
+            bytes.extend_from_slice(&time.to_le_bytes());
+        }
+        bytes.extend_from_slice(&expected.raw);
+        bytes.extend_from_slice(blake3::hash(&bytes).as_bytes());
+        let path = checkpoint_path(root.path(), window);
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(read_record(&path, key, window).unwrap().raw, expected.raw);
+
+        let mut state = 0x1234_5678_u32;
+        for value in &mut expected.raw {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            *value = state as u8;
+        }
+        let size = publish_record(root.path(), key, window, &expected).unwrap();
+        assert_eq!(size, window.bytes() as u64);
+        assert_eq!(&fs::read(&path).unwrap()[..8], MAGIC);
+        let got = read_record(&path, key, window).unwrap();
+        assert_eq!(got.times, expected.times);
+        assert_eq!(got.raw, expected.raw);
     }
 
     #[test]

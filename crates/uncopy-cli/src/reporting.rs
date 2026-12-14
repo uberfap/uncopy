@@ -436,8 +436,12 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
     {
         write!(
             out,
-            "\"checkpoint\":{{\"hits\":{},\"decodes\":{},\"writes\":{},\"bytes_written\":{}}},",
-            cache.segment_hits, cache.segment_decodes, cache.segment_writes, cache.segment_bytes
+            "\"checkpoint\":{{\"hits\":{},\"decodes\":{},\"writes\":{},\"bytes_written\":{},\"unpacked_bytes\":{}}},",
+            cache.segment_hits,
+            cache.segment_decodes,
+            cache.segment_writes,
+            cache.segment_bytes,
+            cache.segment_unpacked_bytes
         )?;
     }
     write!(out, "\"videos\":[")?;

@@ -315,6 +315,10 @@ done
     let resumed = run(&cache, "good", "resumed", true);
     assert_eq!(resumed["checkpoint"]["hits"], 2);
     assert_eq!(resumed["checkpoint"]["decodes"], 1);
+    assert!(
+        resumed["checkpoint"]["bytes_written"].as_u64().unwrap()
+            < resumed["checkpoint"]["unpacked_bytes"].as_u64().unwrap()
+    );
     assert_eq!(resumed["metrics"]["decoder_processes"], 1);
     assert_eq!(resumed["metrics"]["fingerprint_samples"], 96);
     assert_eq!(resumed["videos"].as_array().unwrap().len(), 1);

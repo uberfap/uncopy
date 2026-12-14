@@ -296,3 +296,21 @@ extra or displaced integer timestamp causes refusal, not interpolation.
 Header agreement and overlap remain necessary but not sufficient proof
 of arbitrary seek equivalence. Generated tests now compare fingerprint
 payloads at five non-reference rates, both cadences, and fractional tails.
+
+### Bounded lossless checkpoint packing (#80)
+
+New writers choose between uncompressed v2 records and losslessly packed
+v3 records. Readers accept both with the same v2 source/profile namespace.
+Each packed RGB grid uses raw, horizontal or within-record temporal
+prediction, with fixed-size 32-byte residual blocks using 0, 1, 2, 4 or
+8 bits per zigzag value. The complete packed representation must be
+smaller than the raw alternative. No dependency or change to the
+fingerprint format, sampling, source validation or overlap contract.
+The decoder validates the checksum and bounded record size first;
+the expected sample count, never a payload-declared size, determines
+maximum expansion. Invalid modes, widths, truncation and trailing bytes
+are rejected. There is no dependency between separate records.
+The JSON checkpoint counters expose actual `bytes_written` and equivalent
+`unpacked_bytes` for newly written windows. They are logical bytes, not
+physical disk usage. Older experimental readers do not understand v3
+packed records and will recompute them rather than use incorrect data.

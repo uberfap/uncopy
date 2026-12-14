@@ -1090,11 +1090,12 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
         );
         if report.metrics.decoder.checkpoint_seconds.is_some() {
             println!(
-                "  Raw checkpoints: {} reused windows, {} decoded windows, {} writes, {} logical bytes committed",
+                "  Raw checkpoints: {} reused windows, {} decoded windows, {} writes, {} logical bytes committed ({} uncompressed)",
                 cache.segment_hits,
                 cache.segment_decodes,
                 cache.segment_writes,
-                cache.segment_bytes
+                cache.segment_bytes,
+                cache.segment_unpacked_bytes
             );
         }
         if cache.validation == CacheValidation::Fast {
