@@ -410,9 +410,10 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
     )?;
     write!(
         out,
-        "\"decoder\":{{\"hardware_requested\":{},\"scale_first\":{},\"software_fallbacks\":[",
+        "\"decoder\":{{\"hardware_requested\":{},\"scale_first\":{},\"decoder_threads\":{},\"software_fallbacks\":[",
         quoted(report.metrics.decoder.hardware.profile()),
-        report.metrics.decoder.scale_first
+        report.metrics.decoder.scale_first,
+        report.metrics.decoder.effective_decoder_threads()
     )?;
     for (i, path) in report.software_fallbacks.iter().enumerate() {
         if i > 0 {

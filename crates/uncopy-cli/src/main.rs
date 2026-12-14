@@ -207,6 +207,9 @@ struct ExecutionArgs {
     /// Experimental combined scale and color conversion; separate cache identity.
     #[arg(long)]
     scale_first: bool,
+    /// Experimental input decoder threads per file worker (1..=8).
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=8))]
+    decoder_threads: u8,
     /// Experimental FFmpeg hardware acceleration request (not guaranteed).
     #[arg(long, value_enum, default_value = "software")]
     hwaccel: HardwareArg,
@@ -263,6 +266,7 @@ impl ExecutionArgs {
             scale_first: self.scale_first,
             hardware: self.hwaccel.into(),
             recover_partial: self.recover_partial,
+            decoder_threads: self.decoder_threads,
         }
     }
 

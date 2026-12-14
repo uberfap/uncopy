@@ -43,22 +43,45 @@ impl HardwareAcceleration {
 }
 
 /// Experimental decoding choices use separate cache identities.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DecodeOptions {
     /// Combine downscaling and RGB conversion in one filter stage.
     pub scale_first: bool,
     pub hardware: HardwareAcceleration,
     /// Allow a verified monotonic prefix when decoding fails. Never cache partial data.
     pub recover_partial: bool,
+    /// Input decoder threads per worker (1..=8); filters and output stay single-threaded.
+    /// Non-reference thread counts use isolated cache identities.
+    pub decoder_threads: u8,
+}
+
+impl Default for DecodeOptions {
+    fn default() -> Self {
+        Self {
+            scale_first: false,
+            hardware: HardwareAcceleration::Software,
+            recover_partial: false,
+            decoder_threads: 1,
+        }
+    }
 }
 
 impl DecodeOptions {
+    pub fn effective_decoder_threads(self) -> u8 {
+        self.decoder_threads.clamp(1, 8)
+    }
+
     pub(super) fn signature(self, hash: &mut blake3::Hasher) {
         // Preserve the reference software cache namespace.
         if self.scale_first || self.hardware != HardwareAcceleration::Software {
             hash.update(b"uncopy-decode-profile-v1");
             hash.update(&[u8::from(self.scale_first)]);
             hash.update(self.hardware.argument().as_bytes());
+        }
+        let threads = self.effective_decoder_threads();
+        if threads != 1 {
+            hash.update(b"uncopy-decoder-threads-v1");
+            hash.update(&[threads]);
         }
     }
 
@@ -417,6 +440,25 @@ mod tests {
         let mut stream = collect_timestamps(&backwards[..], true, |_, _| {}).unwrap();
         assert_eq!(stream.times, vec![0.0, 0.25, -1.0]);
         assert!(validate_samples(&mut stream.times, 3 * GRID_BYTES as u64, None, true).is_err());
+    }
+
+    #[test]
+    fn decoder_thread_settings_are_bounded_and_isolate_cache_keys() {
+        let options = |decoder_threads| DecodeOptions {
+            decoder_threads,
+            ..Default::default()
+        };
+        let key = |options: DecodeOptions| {
+            let mut hash = blake3::Hasher::new();
+            options.signature(&mut hash);
+            hash.finalize()
+        };
+        assert_eq!(options(0).effective_decoder_threads(), 1);
+        assert_eq!(options(255).effective_decoder_threads(), 8);
+        assert_eq!(key(options(0)), key(DecodeOptions::default()));
+        assert_ne!(key(options(2)), key(options(1)));
+        assert_ne!(key(options(4)), key(options(2)));
+        assert_eq!(key(options(255)), key(options(8)));
     }
 
     #[test]

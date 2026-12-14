@@ -2323,6 +2323,27 @@ fn decoder_profiles_isolate_cache_and_report_timestamp_progress() {
     assert!(!reference.metrics.decoder_worker_time.is_zero());
     assert!(!reference.metrics.fingerprint_worker_time.is_zero());
 
+    let threaded = scan(DecodeOptions {
+        decoder_threads: 2,
+        ..Default::default()
+    });
+    assert!(threaded.issues.is_empty(), "{:?}", threaded.issues);
+    assert_eq!(threaded.cache.as_ref().unwrap().decode_attempts, 2);
+    assert_eq!(
+        format!("{:?}", threaded.matches),
+        format!("{:?}", reference.matches)
+    );
+    let threaded_warm = scan(DecodeOptions {
+        decoder_threads: 2,
+        ..Default::default()
+    });
+    assert_eq!(threaded_warm.cache.as_ref().unwrap().hits, 2);
+    assert_eq!(threaded_warm.metrics.decoder_processes, 0);
+    assert_eq!(
+        format!("{:?}", threaded_warm.matches),
+        format!("{:?}", reference.matches)
+    );
+
     let scaled = DecodeOptions {
         scale_first: true,
         ..Default::default()

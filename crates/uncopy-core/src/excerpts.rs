@@ -404,8 +404,10 @@ fn decode_attempt(
         "-xerror",
         "-filter_threads",
         "1",
+    ]);
+    command.args([
         "-threads",
-        "1",
+        &context.options.effective_decoder_threads().to_string(),
     ]);
     context.options.configure(&mut command);
     let process_timer = context.stage.decoder_timer();

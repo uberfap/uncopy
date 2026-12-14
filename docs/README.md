@@ -411,7 +411,12 @@ Source inspection (hashing and probing) and fingerprint loading/decoding
 use bounded independent-file workers. The CLI defaults to up to four
 logical CPUs; `--jobs 1` is the sequential reference and values from 1
 through 32 are accepted. Each FFmpeg decoder, filter and raw-video encoder
-uses one thread where supported, to limit oversubscription. Byte-identical
+uses one thread by default where supported, to limit oversubscription.
+The experimental `--decoder-threads 1..8` option changes only the input codec
+thread count, with a separate cache identity for non-reference values. Total
+potential decoder threads are workers times decoder threads; hardware decoders
+may ignore this request. Filters and raw output remain single-threaded.
+Byte-identical
 files are kept in the same worker group for cache reuse. The original parallel-decoding increment retained sequential retrieval;
 the later parallel-matching increment described below supersedes it. SSDs may benefit from more workers; HDDs or network drives may
 benefit from fewer. More workers increase concurrent decoder and temporary

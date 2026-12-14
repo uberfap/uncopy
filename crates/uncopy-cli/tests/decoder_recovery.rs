@@ -80,7 +80,7 @@ esac
     assert_eq!(
         recovered["decoder"],
         serde_json::json!({
-            "hardware_requested":"cuda-fallback","scale_first":false,
+            "hardware_requested":"cuda-fallback","scale_first":false,"decoder_threads":1,
             "software_fallbacks":[{"path":source,"reason":"cuda_surface_exhaustion","cached":false}]
         })
     );
