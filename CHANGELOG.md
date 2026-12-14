@@ -37,6 +37,20 @@ and [the technical reference](docs/README.md) for algorithm history.
   `decode_jobs`.
 - Introduce opt-in CUDA thumbnail selection before GPU scaling and transfer;
   hardware support and evidence parity remain experimental.
+- Continuous checkpoints use bounded RGB and timestamp channels rather than
+  separate transport spools; opt-in input decoder threads are supported by
+  both checkpoint transports. Keep strict timeline and source validation.
+- Avoid full raw assembly replay when both border axes are excluded, including
+  late exclusion on complete checkpoint scans. Retain the reference replay
+  for surviving border hypotheses and the conservative partial recovery path.
+- Prepare losslessly packed pending checkpoint records before full-source
+  verification to improve batching under the retained-byte budget; retain
+  per-batch and final post-fingerprint full-source checks.
+- Normalize supported QSV hardware surfaces to planar YUV after timestamp
+  selection; isolate the revised profile cache. Generated Windows H.264
+  controls passed evidence parity, not a general hardware acceleration claim.
+- Add checkpoint benchmark presets, input selection, progress, ETA, thread
+  budgets and fail-closed cross-build evidence comparison.
 
 ## 0.6.0-beta.2 — 2026-12-14
 
