@@ -531,3 +531,36 @@ Generated controls exercise unpadded and padded media, with exact
 fingerprint payload and evidence parity. Zero assembly-spool bytes are
 required for the unpadded continuous control, not for every source.
 No throughput or real-library storage claims until validated.
+
+
+### Compact pending verification batches (#99)
+
+Losslessly prepare each complete, validated window before adding it to
+the pending batch. The retained prepared payload uses boxed slices, and
+its encoded bytes plus timestamp and record framing bytes count toward
+the existing 16 MiB budget. Incompressible windows retain raw bytes.
+The current raw window, transient compression allocations, previous
+overlap and final fingerprint buffers are outside this bound; it is
+not a process RSS limit.
+
+Full-source verification is still mandatory before every batch of
+published records. No prepared record is written before that guard.
+The configured maximum window count remains eight, and records are
+still individually checksummed and atomically published using the
+existing format. More highly compressible windows may share a single
+verification batch. A process killed before verification may lose
+more uncommitted footage than with the prior raw-byte cap.
+
+The redundant full hash immediately before final fingerprint replay
+is removed. The cache owner still hashes the entire source after
+fingerprint assembly and before returning or publishing it; the
+initial pre-decode and per-batch hashes remain. These changes do not
+make claims about adversarial concurrent modification or an immutable
+source snapshot.
+
+Unit controls require three compressible 120-second windows to fit
+one verified batch, an incompressible pair to exceed the cap, failed
+verification to publish nothing, and exact restored bytes. FFmpeg
+controls also check the source hash count relative to ordinary
+decoding, and exact matching/payload parity. Performance remains
+unmeasured on representative files.
