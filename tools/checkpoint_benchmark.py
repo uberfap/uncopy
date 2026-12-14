@@ -1,0 +1,236 @@
+"""Measure checkpoint overhead with exact visual evidence and cache payload parity.
+
+Fresh fingerprint caches, not controlled OS caches. Generated controls or a small
+explicit list of supported files only. Local reports may contain private paths.
+No throughput recommendation is made if a pass is incomplete or changes evidence.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import random
+from statistics import median
+import subprocess
+import tempfile
+import time
+
+from decoder_benchmark import fingerprint, tool_version, summarize
+from decoder_fixtures import encode
+from evidence import compare, read_json, report_schema
+
+
+def generated(root):
+    root.mkdir()
+    raw = root / "scenes.rgb"
+    rng = random.Random(8125)
+    with raw.open("xb") as file:
+        for _ in range(96):
+            colors = [bytes(rng.randrange(16, 240) for _ in range(3)) for _ in range(24)]
+            frame = b"".join(colors[(y // 16) * 6 + x // 16]
+                             for y in range(64) for x in range(96))
+            file.write(frame * 3)
+    source = encode(root / "source.mp4", "-f", "rawvideo", "-pixel_format", "rgb24",
+                    "-video_size", "96x64", "-framerate", 24, "-i", raw,
+                    "-vf", "scale=640:360", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-threads", 2, "-g", 48, "-bf", 3, "-sc_threshold", 0)
+    padded = encode(root / "padded.mp4", "-i", source, "-vf", "pad=640:480:0:60:black",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", 2,
+                    "-g", 192, "-bf", 3, "-sc_threshold", 0)
+    return [source, padded]
+
+
+def payloads(cache):
+    """Compare exact fingerprint payloads, excluding profile key and checksum."""
+    values = []
+    for path in sorted(cache.glob("*.ucfp")):
+        size = path.stat().st_size
+        if size <= 72:
+            raise ValueError("truncated fingerprint")
+        digest = hashlib.sha256()
+        with path.open("rb") as file:
+            if file.read(8) != b"UNCPFP01":
+                raise ValueError("unexpected fingerprint format")
+            file.seek(40)
+            remaining = size - 72
+            while remaining:
+                data = file.read(min(remaining, 1024 * 1024))
+                if not data:
+                    raise ValueError("truncated fingerprint payload")
+                digest.update(data)
+                remaining -= len(data)
+        values.append(digest.hexdigest())
+    if not values:
+        raise ValueError("no completed fingerprint payloads")
+    return sorted(values)
+
+
+def nonnegative(value):
+    return type(value) is int and value >= 0
+
+
+def validate_checkpoint(checkpoint, batch, phase):
+    if not isinstance(checkpoint, dict):
+        return ["missing checkpoint metrics"]
+    fields = ("hits", "decodes", "writes", "bytes_written", "unpacked_bytes",
+              "verification_batches", "source_hashes", "source_bytes_hashed")
+    if any(not nonnegative(checkpoint.get(key)) for key in fields):
+        return ["invalid checkpoint counters"]
+    hits, decodes, writes, stored, raw, batches, hashes, hashed = (
+        checkpoint[key] for key in fields)
+    if phase == "warm":
+        if any((hits, decodes, writes, stored, raw, batches)):
+            return ["warm pass performed checkpoint work"]
+    elif (hits != 0 or decodes == 0 or decodes != writes
+          or not 0 < stored <= raw or not (decodes + batch - 1) // batch <= batches <= decodes
+          or hashes < batches or hashed == 0):
+        return ["incomplete or inconsistent cold checkpoint work"]
+    return []
+
+
+def measured(exe, files, directory, seconds, batch, jobs, phase):
+    destination = directory / (phase + ".json")
+    cache = directory / "cache"
+    args = [str(exe), "find-excerpts", "--sampling", "dense", "--jobs", str(jobs),
+            "--no-progress", "--summary", "--cache-dir", str(cache),
+            "--json-report", str(destination)]
+    if batch is not None:
+        args += ["--checkpoint-seconds", str(seconds), "--checkpoint-batch-windows", str(batch)]
+    start = time.monotonic()
+    with (directory / (phase + ".log")).open("xb") as log:
+        result = subprocess.run(args + list(map(str, files)), stdout=log,
+                                stderr=subprocess.STDOUT, check=False)
+    row = dict(batch=batch, phase=phase, wall_seconds=time.monotonic() - start,
+               exit_code=result.returncode, problems=[])
+    if result.returncode or not destination.is_file():
+        row["problems"].append("scan failed or report missing")
+        return row, None
+    report = report_schema(read_json(destination))
+    metrics = report["metrics"]
+    decoder = report["decoder"]
+    row.update(summarize(report))
+    row.update(checkpoint=report.get("checkpoint"), matches=len(report["matches"]),
+               decoder_processes=metrics["decoder_processes"],
+               decoded_samples=metrics["decoded_samples"])
+    if (report["issues"] or report["partial_videos"] or len(report["videos"]) != len(files)
+            or metrics["discovered_files"] != len(files)
+            or decoder.get("hardware_requested") != "software"
+            or decoder.get("software_fallbacks")):
+        row["problems"].append("incomplete or unexpected decoder evidence")
+    if batch is not None:
+        if (decoder.get("checkpoint_seconds") != seconds
+                or decoder.get("checkpoint_batch_windows") != batch):
+            row["problems"].append("unexpected checkpoint settings")
+        row["problems"].extend(validate_checkpoint(row["checkpoint"], batch, phase))
+    elif "checkpoint" in report or "checkpoint_seconds" in decoder:
+        row["problems"].append("reference used checkpoint mode")
+    if phase == "warm" and (metrics["decoder_processes"] or metrics["decoded_samples"]
+                            or metrics.get("grid_spool_bytes")):
+        row["problems"].append("warm pass decoded media")
+    try:
+        row["fingerprint_payload_sha256"] = payloads(cache)
+    except (OSError, ValueError) as error:
+        row["problems"].append(str(error))
+    return row, report
+
+
+def compare_pass(row, report, baseline_row, baseline):
+    if baseline is None or baseline_row["problems"] or report is None:
+        row["problems"].append("valid reference unavailable")
+        return
+    row["evidence_equal"] = compare(baseline, report)["evidence_equal"]
+    row["payload_equal"] = (row.get("fingerprint_payload_sha256")
+                            == baseline_row.get("fingerprint_payload_sha256"))
+    if not row["evidence_equal"] or not row["payload_equal"]:
+        row["problems"].append("changed evidence or fingerprint payload")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--uncopy", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--generated", action="store_true")
+    parser.add_argument("--seconds", type=int, default=60, choices=range(5, 121))
+    parser.add_argument("--batch", type=int, nargs="+", default=[1, 4])
+    parser.add_argument("--jobs", type=int, default=2, choices=range(1, 33))
+    parser.add_argument("--repeat", type=int, default=2, choices=range(1, 11))
+    parser.add_argument("files", nargs="*", type=Path)
+    args = parser.parse_args(argv)
+    if (not args.batch or 1 not in args.batch or len(set(args.batch)) != len(args.batch)
+            or any(not 1 <= b <= 8 for b in args.batch)):
+        parser.error("unique batch sizes 1..8 including 1 required")
+    if args.generated and args.files:
+        parser.error("choose generated or explicit files")
+    exe = args.uncopy.resolve(strict=True)
+    files = [p.resolve(strict=True) for p in args.files]
+    if not args.generated and (len(files) < 2 or len(set(files)) != len(files)
+                               or not all(p.is_file() for p in files)):
+        parser.error("provide at least two distinct regular files")
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="checkpoint-", dir=args.output_dir.resolve()))
+    if args.generated:
+        files = generated(root / "generated")
+    identity = [fingerprint(p) for p in (exe, *files)]
+    result = dict(schema_version=1, executable_sha256=identity[0],
+                  inputs=[dict(sha256=digest, bytes=p.stat().st_size)
+                          for digest, p in zip(identity[1:], files)],
+                  platform=platform.platform(), ffmpeg=tool_version("ffmpeg"),
+                  ffprobe=tool_version("ffprobe"), seconds=args.seconds, jobs=args.jobs,
+                  repeats=args.repeat, generated=args.generated, rows=[], valid=False)
+    def save():
+        temporary = root / "summary.tmp"
+        temporary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n",
+                             encoding="utf-8")
+        os.replace(temporary, root / "summary.json")
+
+    for trial in range(1, args.repeat + 1):
+        # Independent caches for every profile and trial. Reverse candidate
+        # order every other trial; each trial establishes its own reference.
+        profiles = [None] + (args.batch if trial % 2 else list(reversed(args.batch)))
+        baseline_row, baseline = None, None
+        for batch in profiles:
+            directory = root / f"trial-{trial}-batch-{batch}"
+            directory.mkdir()
+            cold_row, cold = None, None
+            for phase in ("cold", "warm"):
+                if identity != [fingerprint(p) for p in (exe, *files)]:
+                    raise ValueError("executable or input changed before benchmark pass")
+                row, report = measured(exe, files, directory, args.seconds,
+                                       batch, args.jobs, phase)
+                row["trial"] = trial
+                if identity != [fingerprint(p) for p in (exe, *files)]:
+                    raise ValueError("executable or input changed during benchmark pass")
+                if batch is None and phase == "cold":
+                    baseline_row, baseline = row, report
+                    if args.generated and not row.get("matches"):
+                        row["problems"].append("generated positive control did not match")
+                else:
+                    compare_pass(row, report, baseline_row, baseline)
+                if phase == "cold":
+                    cold_row, cold = row, report
+                else:
+                    compare_pass(row, report, cold_row, cold)
+                result["rows"].append(row)
+                save()
+    result["valid"] = all(not row["problems"] for row in result["rows"])
+    if result["valid"]:
+        result["aggregates"] = []
+        for batch in [None, *args.batch]:
+            rows = [r for r in result["rows"] if r["batch"] == batch and r["phase"] == "cold"]
+            item = dict(batch=batch, median_wall_seconds=median(r["wall_seconds"] for r in rows),
+                        median_decode_seconds=median(r["decode_seconds"] for r in rows))
+            if batch is not None:
+                metrics = [r["checkpoint"] for r in rows]
+                item.update(storage_fraction=sum(m["bytes_written"] for m in metrics)
+                            / sum(m["unpacked_bytes"] for m in metrics),
+                            median_source_hashes=median(m["source_hashes"] for m in metrics),
+                            median_verification_batches=median(m["verification_batches"] for m in metrics))
+            result["aggregates"].append(item)
+    save()
+    print(json.dumps(result, indent=2, allow_nan=False))
+    return int(not result["valid"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

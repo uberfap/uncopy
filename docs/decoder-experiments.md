@@ -333,3 +333,22 @@ subject to the memory cap. This is a deliberate opt-in tradeoff, not
 metadata-only validation. Batch size is excluded from fingerprint keys.
 `checkpoint.verification_batches` counts successful batch hash guards,
 not all source hashes (initial/final verification is separate).
+
+### Evidence-gated checkpoint measurements
+
+```sh
+python tools/checkpoint_benchmark.py --uncopy ./candidate/uncopy --output-dir ./bench --generated --seconds 5 --batch 1 4 --repeat 2
+```
+
+This compares fresh ordinary, per-window and batched checkpoint scans,
+plus their warm passes, in independent caches. All reports must be
+complete; exact evidence and sorted fingerprint payload SHA-256 digests
+must agree with the ordinary reference. The generated pair must match.
+The summary measures elapsed wall and fingerprint-stage seconds,
+actual committed checkpoint bytes versus uncompressed bytes, and source
+hash counts; aggregates are emitted only if every pass is valid.
+The source and executable are hashed before and after each pass outside
+the timed interval. OS caching is not controlled; the generated pair
+is not representative of a real library. For private measurements,
+omit `--generated` and provide an explicit small supported file list
+after `--`. Reports and logs remain local and may contain private paths.

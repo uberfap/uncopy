@@ -132,6 +132,17 @@ jobs:
           cargo +stable build --release --locked -p uncopy
           cargo +stable build --release --locked -p uncopy --manifest-path release-reference/Cargo.toml --target-dir release-reference/target
           python3 tools/visual_profiles.py --uncopy target/release/uncopy --release-reference release-reference/target/release/uncopy --output visual-profile-matrix.json
+      - name: Generated checkpoint parity and overhead measurements
+        if: runner.os == 'Linux'
+        run: |
+          python3 tools/checkpoint_benchmark.py --uncopy target/release/uncopy --output-dir checkpoint-measurements --generated --seconds 5 --batch 1 4 --repeat 2
+      - name: Upload generated checkpoint measurements
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkpoint-measurements
+          path: checkpoint-measurements/checkpoint-*/summary.json
+          if-no-files-found: ignore
       - name: Windows visual transformation coverage and alpha.9 parity
         if: runner.os == 'Windows'
         shell: pwsh
