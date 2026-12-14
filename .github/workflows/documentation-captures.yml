@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
     paths: ['desktop/src/**', 'desktop/tools/capture.mjs', 'desktop/tools/screenshot-entry.ts', 'desktop/screenshot.html', 'docs/assets/theme.css', 'docs/assets/social-preview-*.svg', '.github/workflows/documentation-captures.yml']
+  pull_request:
+    paths: ['desktop/tools/capture.mjs', 'desktop/tools/screenshot-entry.ts', 'desktop/screenshot.html', '.github/workflows/documentation-captures.yml']
   workflow_dispatch:
 permissions:
   contents: read
