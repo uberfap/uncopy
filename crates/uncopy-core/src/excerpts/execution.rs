@@ -362,6 +362,67 @@ pub(super) fn parallel_map<T: Send, R: Send>(
     })
 }
 
+/// Stable lane routing from already prioritized groups. Duration is a cost
+/// proxy; dividing assigned work by capacity assumes equal worker speeds.
+/// Never steal across profiles: completion timing must not change evidence.
+pub(super) fn lane_assignments(costs: impl IntoIterator<Item = f64>, capacities: &[usize]) -> Vec<usize> {
+    assert!(!capacities.is_empty() && capacities.iter().all(|n| *n > 0));
+    let mut loads = vec![0.0_f64; capacities.len()];
+    costs
+        .into_iter()
+        .map(|cost| {
+            let lane = (0..capacities.len())
+                .min_by(|&a, &b| {
+                    (loads[a] / capacities[a] as f64)
+                        .total_cmp(&(loads[b] / capacities[b] as f64))
+                        .then_with(|| a.cmp(&b))
+                })
+                .unwrap();
+            loads[lane] += cost;
+            lane
+        })
+        .collect()
+}
+
+/// Run independently bounded worker pools concurrently, preserving input order.
+/// Empty lanes never spawn a coordinator or worker.
+pub(super) fn parallel_lanes<T: Send, R: Send>(
+    items: Vec<T>,
+    capacities: &[usize],
+    cost: impl Fn(&T) -> f64,
+    work: impl Fn(usize, T) -> R + Sync,
+) -> Vec<R> {
+    assert!(capacities.iter().sum::<usize>() <= 32);
+    if capacities.len() == 1 {
+        return parallel_map(items, capacities[0], |item| work(0, item));
+    }
+    let assignments = lane_assignments(items.iter().map(cost), capacities);
+    let mut queues: Vec<Vec<_>> = capacities.iter().map(|_| Vec::new()).collect();
+    for ((index, item), lane) in items.into_iter().enumerate().zip(assignments) {
+        queues[lane].push((index, item));
+    }
+    std::thread::scope(|scope| {
+        let work = &work;
+        let workers: Vec<_> = queues
+            .into_iter()
+            .zip(capacities.iter().copied())
+            .enumerate()
+            .filter(|(_, (queue, _))| !queue.is_empty())
+            .map(|(lane, (queue, jobs))| {
+                scope.spawn(move || {
+                    parallel_map(queue, jobs, |(index, item)| (index, work(lane, item)))
+                })
+            })
+            .collect();
+        let mut results: Vec<_> = workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect();
+        results.sort_unstable_by_key(|(index, _)| *index);
+        results.into_iter().map(|(_, result)| result).collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,6 +455,36 @@ mod tests {
             ["long", "same-cost", "medium", "short"]
         );
         assert_eq!(groups[0][1].0, "duplicate");
+    }
+
+    #[test]
+    fn lane_routing_is_stable_and_uses_independent_limits() {
+        let capacities = [2, 1, 1];
+        let costs = [90.0, 60.0, 40.0, 30.0, 20.0, 10.0, 5.0, 1.0];
+        let assigned = lane_assignments(costs, &capacities);
+        assert_eq!(assigned, [0, 1, 2, 2, 0, 0, 1, 0]);
+        let active = std::array::from_fn::<_, 3, _>(|_| AtomicUsize::new(0));
+        let peak = std::array::from_fn::<_, 3, _>(|_| AtomicUsize::new(0));
+        let result = parallel_lanes(
+            costs.to_vec(),
+            &capacities,
+            |cost| *cost,
+            |lane, cost| {
+                let n = active[lane].fetch_add(1, Ordering::SeqCst) + 1;
+                peak[lane].fetch_max(n, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(2));
+                active[lane].fetch_sub(1, Ordering::SeqCst);
+                (lane, cost)
+            },
+        );
+        assert_eq!(
+            result,
+            assigned.into_iter().zip(costs).collect::<Vec<_>>()
+        );
+        for lane in 0..3 {
+            assert!((1..=capacities[lane]).contains(&peak[lane].load(Ordering::SeqCst)));
+            assert_eq!(active[lane].load(Ordering::SeqCst), 0);
+        }
     }
 
     #[test]

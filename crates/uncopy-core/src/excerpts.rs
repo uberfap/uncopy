@@ -30,7 +30,7 @@ mod simd;
 pub use cache::{CacheValidation, FingerprintCacheStats};
 pub(crate) use cache::{ContentIdentity, content_identity};
 use decoder::DecodeContext;
-pub use decoder::{DecodeOptions, HardwareAcceleration, PartialDecode};
+pub use decoder::{DecodeLane, DecodeOptions, HardwareAcceleration, PartialDecode};
 use descriptor::Blocks;
 pub use descriptor::{MotionEvidence, MotionScaleEvidence};
 pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming};

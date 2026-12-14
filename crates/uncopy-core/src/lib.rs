@@ -47,7 +47,7 @@ pub use spatial::VisualRegion;
 
 mod excerpts;
 pub use excerpts::{
-    AlignmentReview, CacheValidation, DecodeOptions, ExcerptOptions, ExcerptReport,
+    AlignmentReview, CacheValidation, DecodeLane, DecodeOptions, ExcerptOptions, ExcerptReport,
     ExcerptSampling, FingerprintCacheStats, HardwareAcceleration, IntervalMatch, LocalReport,
     MatchingStats, MotionEvidence, MotionScaleEvidence, OverlayEvidence, PartialDecode,
     PhotometricMatch, PhotometricReport, ProgressObserver, ReverseReport, RotationMatch,

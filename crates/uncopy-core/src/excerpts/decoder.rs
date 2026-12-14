@@ -45,6 +45,14 @@ impl HardwareAcceleration {
     }
 }
 
+/// A requested decoder profile and its independent worker ceiling.
+/// This is configuration, not proof that a hardware device was used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodeLane {
+    pub hardware: HardwareAcceleration,
+    pub jobs: usize,
+}
+
 /// Experimental decoding choices use separate cache identities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DecodeOptions {
@@ -61,6 +69,10 @@ pub struct DecodeOptions {
     /// Independent visual decode worker limit (1..=32). None follows scan jobs.
     /// Scheduling only: deliberately excluded from the fingerprint cache signature.
     pub decode_jobs: Option<u8>,
+    /// Additional software workers in the experimental CUDA lane plan.
+    pub software_decode_jobs: u8,
+    /// Additional Intel Quick Sync workers in the experimental CUDA lane plan.
+    pub qsv_decode_jobs: u8,
 }
 
 impl Default for DecodeOptions {
@@ -72,6 +84,8 @@ impl Default for DecodeOptions {
             decoder_threads: 1,
             stream_grids: false,
             decode_jobs: None,
+            software_decode_jobs: 0,
+            qsv_decode_jobs: 0,
         }
     }
 }
@@ -84,6 +98,56 @@ impl DecodeOptions {
     /// Configured worker ceiling, not the number of active decoder processes.
     pub fn effective_decode_jobs(self, scan_jobs: usize) -> usize {
         self.decode_jobs.map_or(scan_jobs, usize::from).clamp(1, 32)
+    }
+
+    /// Validate explicit heterogeneous budgets. The combined ceiling is 32.
+    /// Automatic device selection and CUDA software fallback are not admitted
+    /// into a mixed plan: those could cross the requested resource boundaries.
+    pub fn decode_lanes(self, scan_jobs: usize) -> Result<Vec<DecodeLane>, &'static str> {
+        let primary = DecodeLane {
+            hardware: self.hardware,
+            jobs: self.effective_decode_jobs(scan_jobs),
+        };
+        let mut lanes = vec![primary];
+        if self.software_decode_jobs == 0 && self.qsv_decode_jobs == 0 {
+            return Ok(lanes);
+        }
+        if !matches!(
+            self.hardware,
+            HardwareAcceleration::Cuda
+                | HardwareAcceleration::CudaThumbnail
+                | HardwareAcceleration::CudaThumbnailSelected
+        ) {
+            return Err("mixed decode lanes require an explicit CUDA primary without fallback");
+        }
+        if primary.jobs + usize::from(self.software_decode_jobs)
+            + usize::from(self.qsv_decode_jobs)
+            > 32
+        {
+            return Err("combined decode lane worker limit must not exceed 32");
+        }
+        for (hardware, jobs) in [
+            (HardwareAcceleration::Software, self.software_decode_jobs),
+            (HardwareAcceleration::Qsv, self.qsv_decode_jobs),
+        ] {
+            if jobs > 0 {
+                lanes.push(DecodeLane {
+                    hardware,
+                    jobs: usize::from(jobs),
+                });
+            }
+        }
+        Ok(lanes)
+    }
+
+    pub(super) fn for_lane(self, lane: DecodeLane) -> Self {
+        Self {
+            hardware: lane.hardware,
+            decode_jobs: Some(lane.jobs as u8),
+            software_decode_jobs: 0,
+            qsv_decode_jobs: 0,
+            ..self
+        }
     }
 
     pub(super) fn signature(self, hash: &mut blake3::Hasher) {
@@ -514,6 +578,44 @@ mod tests {
         assert_ne!(key(options(2)), key(options(1)));
         assert_ne!(key(options(4)), key(options(2)));
         assert_eq!(key(options(255)), key(options(8)));
+    }
+
+    #[test]
+    fn mixed_lane_plan_requires_explicit_profiles_and_bounded_workers() {
+        let options = DecodeOptions {
+            hardware: HardwareAcceleration::Cuda,
+            decode_jobs: Some(4),
+            software_decode_jobs: 3,
+            qsv_decode_jobs: 2,
+            ..Default::default()
+        };
+        let lanes = options.decode_lanes(20).unwrap();
+        assert_eq!(lanes.iter().map(|lane| lane.jobs).sum::<usize>(), 9);
+        assert_eq!(lanes[1].hardware, HardwareAcceleration::Software);
+        assert_eq!(lanes[2].hardware, HardwareAcceleration::Qsv);
+        for hardware in [
+            HardwareAcceleration::Software,
+            HardwareAcceleration::Auto,
+            HardwareAcceleration::CudaFallback,
+            HardwareAcceleration::Qsv,
+        ] {
+            assert!(DecodeOptions { hardware, ..options }.decode_lanes(20).is_err());
+        }
+        assert!(DecodeOptions {
+            software_decode_jobs: 32,
+            ..options
+        }.decode_lanes(20).is_err());
+        let key = |options: DecodeOptions| {
+            let mut hash = blake3::Hasher::new();
+            options.signature(&mut hash);
+            hash.finalize()
+        };
+        assert_eq!(
+            key(options.for_lane(lanes[1])),
+            key(DecodeOptions::default())
+        );
+        assert_ne!(key(options.for_lane(lanes[0])), key(options.for_lane(lanes[1])));
+        assert_ne!(key(options.for_lane(lanes[1])), key(options.for_lane(lanes[2])));
     }
 
     #[test]

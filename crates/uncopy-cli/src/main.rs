@@ -278,6 +278,8 @@ impl ExecutionArgs {
             decoder_threads: self.decoder_threads,
             stream_grids: self.stream_grids,
             decode_jobs: self.decode_jobs,
+            software_decode_jobs: 0,
+            qsv_decode_jobs: 0,
         }
     }
 
