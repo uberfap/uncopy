@@ -420,7 +420,7 @@ fn decode_attempt(
         && let Some(surface) = decoder::qsv_surface(&path)?
     {
         command.args(["-hwaccel_output_format", "qsv"]);
-        filter = format!("hwdownload,format={surface},{filter}");
+        filter = context.options.qsv_filter(sampling_hz, preserve_timeline, surface);
     }
     let process_timer = context.stage.decoder_timer();
     let mut child = command
