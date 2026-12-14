@@ -440,3 +440,14 @@ job details show the actual available counters and worker exit code.
 A suppressed lookup is not a missed-match count. This is a presentation
 change only: no matching thresholds, report admission or saved job
 classification are changed.
+
+### Final pre-merge verification
+
+All six PR workflows passed on `3b2a032`. The Windows desktop run
+49191049565 passed archive, migration, scan lifecycle and layout checks;
+the installer run 49191049619 passed installation, contained-worker
+checks and uninstall. User exercised the prior physical preview. Native
+performance, the final taskbar icon and comprehensive physical
+minimum-size/focus checks remain unconfirmed (#49, #55). The merge
+preserves the tested tree. Production release checks and actual public
+asset verification remain separate gates.

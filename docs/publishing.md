@@ -191,3 +191,15 @@ The [registry installation matrix](https://github.com/uberfap/uncopy/actions/run
 passed on Linux and Windows, including version, help and exact-duplicate scan checks.
 Public installation examples now use beta.1. Desktop development continues
 in draft [PR #48](https://github.com/uberfap/uncopy/pull/48); beta.2 is prospective only.
+
+## Beta.2 release candidate
+
+The complete desktop/distribution PR #48 passed all six checks on
+`3b2a0328d97a1ccac6f1fb0bba6da67834982f0b` and was merged into main at
+`f3a65a31afb5e0361e0318f40e04e7acad86ee71` with an identical tree. The release commit dates the
+changelog and triggers the independent production release workflow.
+The GitHub prerelease and Windows installer are not yet verified;
+Trusted Publishing must follow in core/CLI dependency order, then fresh
+registry installation verification. Public Cargo examples remain beta.1
+until registry confirmation. #49 and #55 retain physical follow-up;
+#51 tracks beta.3. No full-library rerun required.
