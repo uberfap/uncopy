@@ -487,7 +487,7 @@ fn collect_window_times(mut input: impl std::io::BufRead, window: Window) -> io:
     validator.finish()
 }
 
-fn window_command(path: &Path, window: Window) -> Command {
+fn window_command(path: &Path, window: Window, decoder_threads: u8) -> Command {
     let filter = format!(
         r"trim=start={}:end={},select=isnan(prev_selected_t)+gt(floor(t*{})\,floor(prev_selected_t*{})),format=rgb24,scale=64:64:flags=area,showinfo=checksum=0",
         window.decode_start(),
@@ -507,7 +507,7 @@ fn window_command(path: &Path, window: Window) -> Command {
             "-filter_threads",
             "1",
             "-threads",
-            "1",
+            &decoder_threads.to_string(),
             "-copyts",
             "-ss",
             &window.decode_start().to_string(),
@@ -543,7 +543,7 @@ fn decode_window(
 ) -> io::Result<Record> {
     let spool = tempfile::tempfile()?;
     let _timer = context.stage.decoder_timer();
-    let mut child = window_command(path, window)
+    let mut child = window_command(path, window, context.options.effective_decoder_threads())
         .stdout(Stdio::from(spool.try_clone()?))
         .stderr(Stdio::piped())
         .spawn()?;
