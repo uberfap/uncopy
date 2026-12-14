@@ -36,6 +36,7 @@ jobs:
           $app = Join-Path $destination 'uncopy-desktop.exe'
           if (!(Test-Path $app -PathType Leaf)) { throw 'Desktop executable missing' }
           if (!(Test-Path $worker -PathType Leaf)) { throw 'Bundled sibling worker missing' }
+          & ./desktop/tools/verify-windows-icon.ps1 -Executable $app -IconFile desktop/src-tauri/icons/icon.ico
           if ((Get-FileHash $worker -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.worker_sha256) { throw 'Worker hash mismatch' }
           if ((& $worker --version) -ne "uncopy $($manifest.version)" -or $LASTEXITCODE -ne 0) { throw 'Worker version mismatch' }
           $env:UNCOPY_SCAN_TEST_CLI = $worker

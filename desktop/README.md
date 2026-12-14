@@ -13,6 +13,20 @@ must be installed separately on PATH. The installer is unsigned;
 its SHA-256 is recorded in the release's package manifest. No build tools
 are needed for the installer.
 
+### Windows taskbar icon troubleshooting
+
+If upgrading from a preview shows the former blue play icon, close Uncopy,
+unpin the old taskbar shortcut, and launch the installed Uncopy from the
+Start menu before pinning it again. The old preview and installed executable
+can occupy different paths. Unpinning does not change scans or review data.
+If the old icon still appears on a newly launched, unpinned app, report
+whether the title-bar and taskbar icons differ. Do not delete application data
+or change the application identifier to refresh an icon.
+
+Installer CI checks both small and large shell-extracted icons from the
+installed executable against the intended ICO. This checks executable
+resources, not Explorer's existing shortcut or icon cache.
+
 ## Build from source
 
 From this directory, install Node.js 22.12+ and stable Rust with the
