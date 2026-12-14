@@ -531,3 +531,20 @@ Generated controls exercise unpadded and padded media, with exact
 fingerprint payload and evidence parity. Zero assembly-spool bytes are
 required for the unpadded continuous control, not for every source.
 No throughput or real-library storage claims until validated.
+
+
+### Late border exclusion for complete checkpoints
+
+Complete checkpoint assembly may continue to observe border occupancy
+after the initial eight-grid prefix. If both axes are later ruled out,
+read the already-spooled prefix once into full-frame thumbnails and
+discard its raw temporary file. Subsequent grids require no assembly
+writes. Count the already written logical bytes even when the file is
+discarded. This does not claim zero total spool writes for such videos.
+
+Do not apply this policy to ordinary streaming or partial recovery:
+later bright frames may not erase the valid border hypothesis of a
+shorter recoverable prefix. Stable border candidates still use the
+reference replay. A generated chunk control checks twelve bordered
+grids followed by eight full-frame grids, exact thumbnails and spool
+accounting; the existing partial-prefix control remains unchanged.
