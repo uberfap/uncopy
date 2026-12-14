@@ -868,6 +868,19 @@ pub fn scan_excerpts_with_experiments(
 ) -> ExcerptReport {
     let started = std::time::Instant::now();
     let jobs = execution.jobs.clamp(1, 32);
+    if let Err(error) = decoder.validate_checkpoint(
+        cache_dir.is_some(),
+        validation == CacheValidation::Strict,
+        options.crop_search,
+    ) {
+        return ExcerptReport {
+            issues: vec![ScanIssue {
+                path: PathBuf::from("decoder settings"),
+                error: io::Error::other(error),
+            }],
+            ..Default::default()
+        };
+    }
     let discovery_stage = Stage::new("Discovery", 0, execution.progress);
     let mut discovery = ScanReport::default();
     let paths = discover(roots, video_extension, &mut discovery);
@@ -903,6 +916,13 @@ pub fn scan_excerpts_with_experiments(
             }
         }
     });
+    if decoder.checkpoint_seconds.is_some() && cache.is_none() {
+        report.issues.push(ScanIssue {
+            path: cache_dir.unwrap().to_owned(),
+            error: io::Error::other("resumable checkpoint store could not be opened"),
+        });
+        return report;
+    }
     let cache_requested = report.cache.is_some();
     let inspected = parallel_map(paths.into_iter().collect(), jobs, |path| {
         inspection.start(&path);

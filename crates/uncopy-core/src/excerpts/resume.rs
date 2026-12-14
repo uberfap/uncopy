@@ -429,16 +429,23 @@ fn decode_window(
 
 /// Replay an explicitly experimental plan. Only complete records are retained.
 /// The caller binds the key to strict source identity, profile and tool versions.
+pub(super) struct CheckpointPlan {
+    pub root: PathBuf,
+    pub key: blake3::Hash,
+    pub windows: Vec<Window>,
+}
+
 pub(super) fn decode(
     path: &Path,
     duration: f64,
-    root: &Path,
-    key: blake3::Hash,
-    windows: &[Window],
+    plan: &CheckpointPlan,
     stats: &mut FingerprintCacheStats,
     context: &DecodeContext<'_, '_>,
     mut check_source: impl FnMut(&mut FingerprintCacheStats) -> io::Result<()>,
 ) -> io::Result<Decoded> {
+    let root = &plan.root;
+    let key = plan.key;
+    let windows = &plan.windows;
     stats.duration_probes += 1;
     let time_base = eligibility(path, duration)?;
     check_source(stats)?;

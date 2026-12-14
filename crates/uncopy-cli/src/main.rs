@@ -198,6 +198,9 @@ struct ExecutionArgs {
     /// Independent visual decode workers (default: same as --jobs).
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=32))]
     decode_jobs: Option<u8>,
+    /// Experimental resumable software windows, strict cache and supported CFR media only.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(5..=120))]
+    checkpoint_seconds: Option<u32>,
     /// Disable live progress on stderr; retain final performance statistics.
     #[arg(long)]
     no_progress: bool,
@@ -257,6 +260,14 @@ impl From<HardwareArg> for HardwareAcceleration {
 }
 
 impl ExecutionArgs {
+    fn validate_checkpoint(&self, cached: bool, fast: bool, crop: bool) -> bool {
+        if let Err(error) = self.decoder().validate_checkpoint(cached, !fast, crop) {
+            eprintln!("uncopy: {error}");
+            return false;
+        }
+        true
+    }
+
     fn start_log(&self) -> bool {
         if let Some(path) = &self.log_file
             && let Err(error) = logging::start(path)
@@ -278,6 +289,7 @@ impl ExecutionArgs {
             decoder_threads: self.decoder_threads,
             stream_grids: self.stream_grids,
             decode_jobs: self.decode_jobs,
+            checkpoint_seconds: self.checkpoint_seconds,
         }
     }
 
@@ -745,6 +757,9 @@ fn find_excerpts(
     output: OutputArgs,
     experiments: uncopy_core::VisualExperiments,
 ) -> ExitCode {
+    if !execution.validate_checkpoint(cache_dir.is_some(), fast_cache, options.crop_search) {
+        return ExitCode::FAILURE;
+    }
     if let Err(error) = reporting::preflight_outputs([
         output.json_report.as_deref(),
         output.detail_report.as_deref(),
@@ -1073,6 +1088,12 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
             cache.duration_probes,
             cache.inventory_writes
         );
+        if report.metrics.decoder.checkpoint_seconds.is_some() {
+            println!(
+                "  Raw checkpoints: {} reused windows, {} decoded windows, {} writes, {} logical bytes committed",
+                cache.segment_hits, cache.segment_decodes, cache.segment_writes, cache.segment_bytes
+            );
+        }
         if cache.validation == CacheValidation::Fast {
             println!(
                 "  Fast cache trusts file metadata; use strict validation to verify source bytes."
@@ -1116,6 +1137,9 @@ fn compare_timelines(
     fast_cache: bool,
     execution: ExecutionArgs,
 ) -> ExitCode {
+    if !execution.validate_checkpoint(cache_dir.is_some(), fast_cache, options.crop_search) {
+        return ExitCode::FAILURE;
+    }
     if !execution.start_log() {
         return ExitCode::FAILURE;
     }

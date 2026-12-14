@@ -61,6 +61,8 @@ pub struct DecodeOptions {
     /// Independent visual decode worker limit (1..=32). None follows scan jobs.
     /// Scheduling only: deliberately excluded from the fingerprint cache signature.
     pub decode_jobs: Option<u8>,
+    /// Experimental resumable software windows (5..=120 seconds).
+    pub checkpoint_seconds: Option<u32>,
 }
 
 impl Default for DecodeOptions {
@@ -72,6 +74,7 @@ impl Default for DecodeOptions {
             decoder_threads: 1,
             stream_grids: false,
             decode_jobs: None,
+            checkpoint_seconds: None,
         }
     }
 }
@@ -86,7 +89,37 @@ impl DecodeOptions {
         self.decode_jobs.map_or(scan_jobs, usize::from).clamp(1, 32)
     }
 
+    /// Fail closed rather than silently using an ordinary uncached scan.
+    pub fn validate_checkpoint(
+        self,
+        persistent_cache: bool,
+        strict_validation: bool,
+        crop_search: bool,
+    ) -> Result<(), &'static str> {
+        if let Some(seconds) = self.checkpoint_seconds {
+            if !(resume::MIN_WINDOW..=resume::MAX_WINDOW).contains(&seconds) {
+                return Err("checkpoint window must be 5..=120 seconds");
+            }
+            if !persistent_cache || !strict_validation || crop_search {
+                return Err("resumable decoding requires a strict persistent cache without crop search");
+            }
+            if self.hardware != HardwareAcceleration::Software
+                || self.effective_decoder_threads() != 1
+                || self.stream_grids
+                || self.scale_first
+                || self.recover_partial
+            {
+                return Err("resumable decoding requires the reference software decoder without other experiments or partial recovery");
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn signature(self, hash: &mut blake3::Hasher) {
+        if let Some(seconds) = self.checkpoint_seconds {
+            hash.update(b"uncopy-resumable-grid-windows-v1");
+            hash.update(&seconds.to_le_bytes());
+        }
         // Preserve the reference software cache namespace.
         if self.scale_first || self.hardware != HardwareAcceleration::Software {
             hash.update(b"uncopy-decode-profile-v1");

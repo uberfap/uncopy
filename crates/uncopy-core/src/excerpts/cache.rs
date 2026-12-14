@@ -192,7 +192,25 @@ impl Store {
         };
         stats.misses += 1;
         stats.decode_attempts += 1;
-        let decoded = decode(path.to_owned(), duration, hz, false, context)?;
+        let checkpoint = if let Some(seconds) = context.options.checkpoint_seconds {
+            Some(resume::CheckpointPlan {
+                root: self.dir.join("raw-checkpoints-v1").join(key.to_hex().as_str()),
+                key,
+                windows: resume::plan(duration, seconds, hz)?,
+            })
+        } else {
+            None
+        };
+        let decoded = if let Some(plan) = &checkpoint {
+            resume::decode(path, duration, plan, stats, context, |stats| {
+                if measured_identity(path, stats)? != identity {
+                    return Err(io::Error::other("source changed during resumable decoding"));
+                }
+                Ok(())
+            })?
+        } else {
+            decode(path.to_owned(), duration, hz, false, context)?
+        };
         // Do not publish a fingerprint under the old identity if the file
         // changed during the decode. The same guard also prevents returning it.
         if measured_identity(path, stats)? != identity {
@@ -213,7 +231,12 @@ impl Store {
         };
         let entry = self.dir.join(format!("{}.ucfp", key.to_hex()));
         match write_entry(&self.dir, &entry, key, hz, &decoded.clips) {
-            Ok(()) => stats.writes += 1,
+            Ok(()) => {
+                stats.writes += 1;
+                if let Some(plan) = &checkpoint {
+                    resume::cleanup(&plan.root, &plan.windows);
+                }
+            }
             Err(error) => stats.warnings.push(ScanIssue { path: entry, error }),
         }
         self.record(path, identity, duration, stats);
