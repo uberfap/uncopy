@@ -3025,7 +3025,11 @@ fn rational_cfr_checkpoints_preserve_fractional_tail_and_exact_fingerprints() {
             "-frames:v",
             frames,
             "-vf",
-            "pad=128:64:16:0:black,setsar=1",
+            if rate == "30" {
+                "setsar=1"
+            } else {
+                "pad=128:64:16:0:black,setsar=1"
+            },
             "-c:v",
             "libx264",
             "-threads",
@@ -3100,6 +3104,13 @@ fn rational_cfr_checkpoints_preserve_fractional_tail_and_exact_fingerprints() {
                 continuous.issues
             );
             assert_eq!(continuous.metrics.decoder_processes, 1);
+            // Full-frame controls rule out borders in the first few samples.
+            // Padded controls must retain the reference replay path.
+            if rate == "30" {
+                assert_eq!(continuous.metrics.grid_spool_bytes, 0);
+            } else {
+                assert!(continuous.metrics.grid_spool_bytes > 0);
+            }
             assert_eq!(continuous.cache.as_ref().unwrap().segment_decodes, 2);
             assert_eq!(
                 payload(&reference_cache),
