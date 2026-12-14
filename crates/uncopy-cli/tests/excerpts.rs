@@ -2589,6 +2589,23 @@ fn filter_graph_reinitialization_preserves_timestamps_and_cache() {
         assert_eq!(report.metrics.fingerprint_samples, 96);
         assert_eq!(report.cache.as_ref().unwrap().writes, 1);
         assert_eq!(report.cache.as_ref().unwrap().hits, 1);
+        let streamed = uncopy_core::scan_excerpts_with_decoder(
+            paths,
+            options,
+            Some(&cache),
+            CacheValidation::Strict,
+            Default::default(),
+            uncopy_core::DecodeOptions {
+                stream_grids: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(streamed.timeline_recovered, report.timeline_recovered);
+        assert_eq!(streamed.metrics.decoder_processes, 2);
+        assert_eq!(
+            format!("{:?}", streamed.matches),
+            format!("{:?}", report.matches)
+        );
         let last = if gap { 7.875 } else { 5.875 };
         assert!(
             report.matches.iter().any(|m| m
@@ -2693,4 +2710,89 @@ fn native_detail_verifies_identical_video_frames() {
     assert!(detail.contains("\"local_motion\":{"));
     assert!(detail.contains("\"review_hint\":{"));
     assert!(detail.contains("\"complete\":true"));
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe; run explicitly"]
+fn streaming_preserves_every_thumbnail_and_timestamp_with_borders_and_vfr() {
+    use uncopy_core::{CacheValidation, DecodeOptions, scan_excerpts_with_decoder};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    rate_fixture_source(root, &[(88171, 48)]);
+    filtered_copy(
+        root,
+        "a-source.mp4",
+        "b-padded.mp4",
+        "pad=128:64:16:0:black",
+    );
+    ffmpeg(&[
+        "-i",
+        root.join("a-source.mp4").to_str().unwrap(),
+        "-vf",
+        r"select=not(eq(mod(n\,4)\,1)),transpose=clock",
+        "-fps_mode",
+        "vfr",
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "3",
+        root.join("c-turn.mkv").to_str().unwrap(),
+    ]);
+    let scan = |stream_grids, crop_search| {
+        let cache = root.join(if stream_grids { "pipe" } else { "direct" });
+        let result = scan_excerpts_with_decoder(
+            [root],
+            ExcerptOptions {
+                sampling: ExcerptSampling::Dense,
+                crop_search,
+                ..Default::default()
+            },
+            Some(&cache),
+            CacheValidation::Strict,
+            Default::default(),
+            DecodeOptions {
+                stream_grids,
+                recover_partial: true,
+                ..Default::default()
+            },
+        );
+        assert!(result.issues.is_empty(), "{:?}", result.issues);
+        assert!(!result.matches.is_empty());
+        result
+    };
+    let direct = scan(false, false);
+    let piped = scan(true, false);
+    assert_eq!(
+        format!("{:?}", direct.matches),
+        format!("{:?}", piped.matches)
+    );
+    assert!(piped.metrics.grid_spool_bytes > 0);
+    assert!(piped.metrics.grid_spool_bytes < direct.metrics.grid_spool_bytes);
+    let payloads = |dir: &str| {
+        let mut data = Vec::new();
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|x| x == "ucfp") {
+                let bytes = std::fs::read(path).unwrap();
+                // Only the profile-dependent key and checksum may differ.
+                data.push(bytes[40..bytes.len() - 32].to_vec());
+            }
+        }
+        assert_eq!(data.len(), 3);
+        data.sort();
+        data
+    };
+    assert_eq!(payloads("pipe"), payloads("direct"));
+    let warm = scan(true, false);
+    assert_eq!(warm.metrics.decoder_processes, 0);
+    assert_eq!(warm.metrics.grid_spool_bytes, 0);
+    let crop = scan(true, true);
+    assert_eq!(
+        crop.metrics.grid_spool_bytes,
+        direct.metrics.grid_spool_bytes
+    );
+    assert_eq!(
+        format!("{:?}", crop.matches),
+        format!("{:?}", scan(false, true).matches)
+    );
 }

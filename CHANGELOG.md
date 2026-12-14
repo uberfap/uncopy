@@ -14,6 +14,11 @@ and [the technical reference](docs/README.md) for algorithm history.
   and fingerprint-construction worker times alongside stage wall time.
 - Add an experimental bounded input-decoder thread count with isolated cache
   identity; the one-thread reference remains unchanged.
+- Add experimental `--stream-grids` with a separate cache identity and
+  report logical temporary grid bytes. Existing scans keep the file transport.
+- Rust callers with exhaustive `DecodeOptions` literals must add
+  `decoder_threads: 1` and `stream_grids: false` or use
+  `..DecodeOptions::default()`. `ScanMetrics` gains `grid_spool_bytes`.
 - Introduce opt-in CUDA thumbnail selection before GPU scaling and transfer;
   hardware support and evidence parity remain experimental.
 

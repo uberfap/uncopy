@@ -4,6 +4,12 @@ use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 #[test]
 fn software_restarts_are_explicit_bounded_and_never_poison_cuda_entries() {
+    for streaming in [false, true] {
+        exercise_restarts(streaming);
+    }
+}
+
+fn exercise_restarts(streaming: bool) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let shim = |name: &str, body: &str| {
@@ -27,6 +33,7 @@ case " $* " in
     *" -hwaccel cuda "*)
         case "$MODE" in
             good) frames 9; exit 0 ;;
+            truncated) frames 9; printf x; exit 0 ;;
             nal) frames 8; echo "Invalid NAL unit" >&2; exit 1 ;;
         esac
         frames 8
@@ -46,8 +53,9 @@ esac
         let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
             .env("MODE", mode)
             .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .arg("find-excerpts")
+            .args(streaming.then_some("--stream-grids"))
             .args([
-                "find-excerpts",
                 "--sampling",
                 "dense",
                 "--recover-partial",
@@ -80,7 +88,7 @@ esac
     assert_eq!(
         recovered["decoder"],
         serde_json::json!({
-            "hardware_requested":"cuda-fallback","scale_first":false,"decoder_threads":1,
+            "hardware_requested":"cuda-fallback","scale_first":false,"decoder_threads":1,"stream_grids":streaming,
             "software_fallbacks":[{"path":source,"reason":"cuda_surface_exhaustion","cached":false}]
         })
     );
@@ -104,6 +112,14 @@ esac
             serde_json::json!([])
         );
     }
+    let truncated = run("truncated", "cuda", "truncated", false);
+    assert_eq!(truncated["partial_videos"], serde_json::json!([]));
+    assert!(
+        truncated["issues"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("trailing bytes")
+    );
     let failed = run("both", "cuda-fallback", "both", false);
     assert_eq!(failed["metrics"]["decoder_processes"], 2);
     assert_eq!(failed["videos"], serde_json::json!([]));

@@ -40,6 +40,9 @@ pub(super) struct PairArgs {
     /// Experimental input decoder threads per visual worker (1..=8).
     #[arg(long, requires = "visual", value_parser = clap::value_parser!(u8).range(1..=8))]
     decoder_threads: Option<u8>,
+    /// Stream ordinary visual grids where borders permit.
+    #[arg(long, requires = "visual")]
+    stream_grids: bool,
     /// Retain safely paired partial visual decodes.
     #[arg(long, requires = "visual")]
     recover_partial: bool,
@@ -362,6 +365,7 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
                 scale_first: args.scale_first,
                 recover_partial: args.recover_partial,
                 decoder_threads: args.decoder_threads.unwrap_or(1),
+                stream_grids: args.stream_grids,
             },
             visual_jobs: usize::from(args.jobs.unwrap_or(1)),
             audio: args.audio,

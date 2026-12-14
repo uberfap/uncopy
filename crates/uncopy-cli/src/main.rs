@@ -210,6 +210,9 @@ struct ExecutionArgs {
     /// Experimental input decoder threads per file worker (1..=8).
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=8))]
     decoder_threads: u8,
+    /// Experimental streaming of full-frame grids (crop search still spools).
+    #[arg(long)]
+    stream_grids: bool,
     /// Experimental FFmpeg hardware acceleration request (not guaranteed).
     #[arg(long, value_enum, default_value = "software")]
     hwaccel: HardwareArg,
@@ -270,6 +273,7 @@ impl ExecutionArgs {
             hardware: self.hwaccel.into(),
             recover_partial: self.recover_partial,
             decoder_threads: self.decoder_threads,
+            stream_grids: self.stream_grids,
         }
     }
 

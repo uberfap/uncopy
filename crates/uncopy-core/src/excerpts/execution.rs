@@ -97,7 +97,10 @@ pub struct ScanMetrics {
     /// Sum of decoder attempt wall times, including stderr collection and retries.
     /// Worker times overlap; do not add them to scan wall time.
     pub decoder_worker_time: Duration,
-    /// Sum of validated spool read and fingerprint construction wall times.
+    /// Logical raw bytes spooled by completed attempts, including retries.
+    /// Excludes pipe traffic, cache writes and physical filesystem overhead.
+    pub grid_spool_bytes: u64,
+    /// Fingerprinting and spool read times. Streaming overlaps process time.
     pub fingerprint_worker_time: Duration,
     /// Approximate allocated thumbnail sample buffers, not process RSS.
     /// Excludes postings, candidate maps, process overhead and decoder memory.
@@ -114,6 +117,7 @@ pub(super) struct Stage<'a> {
     decoded: Mutex<std::collections::BTreeMap<PathBuf, DecodeWork>>,
     decoder_worker_time: Mutex<Duration>,
     fingerprint_worker_time: Mutex<Duration>,
+    grid_spool_bytes: Mutex<u64>,
     started: Instant,
     observer: Option<&'a ProgressObserver<'a>>,
 }
@@ -152,6 +156,7 @@ impl<'a> Stage<'a> {
             decoded: Mutex::new(std::collections::BTreeMap::new()),
             decoder_worker_time: Mutex::new(Duration::ZERO),
             fingerprint_worker_time: Mutex::new(Duration::ZERO),
+            grid_spool_bytes: Mutex::new(0),
             started: Instant::now(),
             observer,
         };
@@ -266,6 +271,15 @@ impl<'a> Stage<'a> {
             total: &self.fingerprint_worker_time,
             started: Instant::now(),
         }
+    }
+
+    pub(super) fn record_spool(&self, bytes: u64) {
+        let mut total = self.grid_spool_bytes.lock().unwrap();
+        *total = total.saturating_add(bytes);
+    }
+
+    pub(super) fn spool_bytes(&self) -> u64 {
+        *self.grid_spool_bytes.lock().unwrap()
     }
 
     pub(super) fn decode_worker_times(&self) -> (Duration, Duration) {

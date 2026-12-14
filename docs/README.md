@@ -317,6 +317,31 @@ or `CacheValidation::Fast`. Cache statistics include inventory hits,
 source hash attempts, bytes hashed, duration probes and inventory writes.
 The decoder version commands still run once per cached scan.
 
+### Beta.3 development decoder options
+
+`find-excerpts`, `compare-timelines` and `analyze-pair --visual` accept
+`--decoder-threads 1..8` and `--stream-grids`. Each file worker has its own
+input decoder. Filters and raw output keep one thread each. The defaults
+are one input thread and file-backed output. Each non-default thread count
+and the experimental transport have separate cache keys. To roll back, omit
+the flags. No existing fingerprints need conversion. Rust users with
+exhaustive `DecodeOptions` literals should add `decoder_threads: 1` and
+`stream_grids: false` or use `..DecodeOptions::default()`.
+
+Streaming reads 64×64 RGB grids while another reader collects timestamps.
+With no possible stable border after at most eight frames, it keeps only
+16×16 fingerprints. Otherwise the raw prefix and subsequent frames go to
+temporary storage so border detection can use exactly the recovered sample
+range. Crop search always uses its replay file. No filters or time buckets
+change. The decoder still reconstructs inter-frame dependencies.
+
+Visual JSON v1 adds `decoder.stream_grids` (requested) and
+`metrics.grid_spool_bytes` (logical bytes written by completed attempts,
+including retries, excluding cache files). A warm hit writes zero. This
+counter does not measure physical disk I/O. Fingerprint worker time may
+overlap decoder time even on one worker. Compare stage and total wall time.
+
+
 ## Inspect sampled video quality (experimental)
 
 Run `uncopy quality input.mp4 --start 2 --end 10` to inspect seconds 2–10.

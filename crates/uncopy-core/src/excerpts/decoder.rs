@@ -56,6 +56,8 @@ pub struct DecodeOptions {
     /// Input decoder threads per worker (1..=8); filters and output stay single-threaded.
     /// Non-reference thread counts use isolated cache identities.
     pub decoder_threads: u8,
+    /// Experimental streaming of ordinary visual grids. Crop search retains its spool.
+    pub stream_grids: bool,
 }
 
 impl Default for DecodeOptions {
@@ -65,6 +67,7 @@ impl Default for DecodeOptions {
             hardware: HardwareAcceleration::Software,
             recover_partial: false,
             decoder_threads: 1,
+            stream_grids: false,
         }
     }
 }
@@ -80,6 +83,9 @@ impl DecodeOptions {
             hash.update(b"uncopy-decode-profile-v1");
             hash.update(&[u8::from(self.scale_first)]);
             hash.update(self.hardware.argument().as_bytes());
+        }
+        if self.stream_grids {
+            hash.update(b"uncopy-stream-grids-v1");
         }
         let threads = self.effective_decoder_threads();
         if threads != 1 {
@@ -236,6 +242,8 @@ pub struct PartialDecode {
     pub reason: String,
 }
 
+pub(super) const MIN_RECOVERY_SAMPLES: usize = 8;
+
 pub(super) fn validate_samples(
     times: &mut Vec<f64>,
     bytes: u64,
@@ -286,7 +294,7 @@ pub(super) fn validate_samples(
         (Some(a), Some(b)) => format!("{a}; {b}"),
         (Some(a), None) | (None, Some(a)) => a,
     };
-    if !recover || prefix < 8 {
+    if !recover || prefix < MIN_RECOVERY_SAMPLES {
         return Err(io::Error::other(format!(
             "{reason}; {prefix}/{count} monotonic timestamp slots paired with RGB grids"
         )));
