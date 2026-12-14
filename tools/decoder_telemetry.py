@@ -221,6 +221,7 @@ def monitored_run(command, output, host_interval=0.1, gpu_interval=1.0):
     stop = threading.Event()
     results = {}
     threads = []
+    timed_out = set()
 
     def observe(name, collector, *args):
         try:
@@ -254,12 +255,20 @@ def monitored_run(command, output, host_interval=0.1, gpu_interval=1.0):
             for name, thread in threads:
                 thread.join(timeout=GPU_TIMEOUT + 0.5 if name == "nvidia" else 0.5)
                 if thread.is_alive():
-                    results[name] = {"status": "collector_stop_timeout"}
-    # Copy only completed summaries. A late daemon cannot alter this snapshot.
+                    timed_out.add(name)
+    teardown = max(0.0, time.monotonic() - start - elapsed)
+
+    def summary(name):
+        if name in timed_out:
+            return {"status": "collector_stop_timeout"}
+        return results.get(name, {"status": "no_observations"})
+
+    # A late daemon cannot replace a recorded timeout.
     return exit_code, elapsed, {
         "schema_version": 1,
         "host_interval_seconds": host_interval,
         "gpu_interval_seconds": gpu_interval,
-        "host": results.get("host", {"status": "no_observations"}),
-        "nvidia": results.get("nvidia", {"status": "no_observations"}),
+        "monitor_teardown_seconds": teardown,
+        "host": summary("host"),
+        "nvidia": summary("nvidia"),
     }

@@ -185,3 +185,16 @@ overhead and shutdown is bounded; compare instrumented passes only against
 similarly instrumented passes. No paths, process IDs, device UUIDs or
 names are stored in the resources block. The ordinary report and benchmark
 provenance still contain local media information and should stay private.
+
+To measure monitoring overhead on the same generated input bytes, with fresh
+caches and alternating order:
+
+```sh
+python tools/decoder_resource_controls.py --uncopy ./candidate/uncopy --output resource-controls.json --repeat 2
+```
+
+The control requires identical evidence between monitored and unmonitored
+passes and reports both child wall time and complete pass time (including
+collector shutdown and report loading). It does not impose a universal
+overhead threshold; short clips and unavailable hardware can give noisy
+ratios. Collector shutdown time is also available in each monitored row.
