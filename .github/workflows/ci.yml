@@ -90,6 +90,16 @@ jobs:
           fi
           python3 tools/validate_pair_report.py "$fixture/limited.json"
           python3 tools/decoder_benchmark.py --uncopy target/debug/uncopy --output-dir "$fixture" --profiles software software-threads2 software-threads4 --jobs 1 2 --warm -- "$a" "$b"
+      - name: Generated parallel decoder and segment checkpoint controls
+        if: runner.os == 'Linux'
+        run: python3 tools/decoder_segments.py --output decoder-segments.json
+      - name: Upload generated segment decoder observations
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: decoder-segments
+          path: decoder-segments.json
+          if-no-files-found: ignore
       - name: Install Windows visual reference tools
         if: runner.os == 'Windows'
         shell: pwsh
