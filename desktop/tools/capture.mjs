@@ -135,7 +135,7 @@ try {
     await page.getByRole("button", { name: "Open report", exact: true }).click();
     await page.getByRole("button", { name: "Review alignments", exact: true }).click();
     await page.getByRole("button", { name: "Open comparison", exact: true }).click();
-    await page.getByRole("button", { name: "Load frames", exact: true }).click();
+    // Frames loads both previews on mount. The retry button disappears on success.
     await page.waitForFunction(() => {
       const canvases = Array.from(document.querySelectorAll(".stage canvas"));
       return canvases.length === 2 && canvases.every(c => !c.hidden &&
