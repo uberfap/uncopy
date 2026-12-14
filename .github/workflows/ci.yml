@@ -157,6 +157,16 @@ jobs:
           cargo +stable build --release --locked -p uncopy --manifest-path release-reference/Cargo.toml --target-dir release-reference/target
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/visual_profiles.py --uncopy target/release/uncopy.exe --release-reference release-reference/target/release/uncopy.exe --output visual-profile-matrix.json
+      - name: Windows integrated checkpoint evidence and payload parity
+        if: runner.os == 'Windows'
+        run: python tools/checkpoint_matrix.py --uncopy target/release/uncopy.exe --output-dir checkpoint-matrix-measurements --generated
+      - name: Upload Windows checkpoint matrix
+        if: runner.os == 'Windows' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkpoint-matrix-windows
+          path: checkpoint-matrix-measurements/matrix-*/summary.json
+          if-no-files-found: ignore
       - name: Upload Windows visual coverage measurements
         if: runner.os == 'Windows' && always()
         uses: actions/upload-artifact@v4
