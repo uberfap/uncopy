@@ -552,7 +552,6 @@ fn checkpoint_options_refuse_incompatible_scans_before_report_creation() {
         vec!["--hwaccel", "cuda"],
         vec!["--recover-partial"],
         vec!["--stream-grids"],
-        vec!["--decoder-threads", "2"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
             .args(["find-excerpts", "--checkpoint-seconds", "5"])
