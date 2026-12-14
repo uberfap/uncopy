@@ -40,6 +40,8 @@ fn produce_times(input: impl Read, window: Window, sender: SyncSender<io::Result
         let mut reader = BufReader::new(input);
         let mut validator = WindowTimes::new(window);
         let mut line = Vec::new();
+        let limit = window.count() as u64 * 2048 + 256 * 1024;
+        let mut total_bytes = 0_u64;
         loop {
             line.clear();
             let size = (&mut reader)
@@ -48,8 +50,9 @@ fn produce_times(input: impl Read, window: Window, sender: SyncSender<io::Result
             if size == 0 {
                 break;
             }
-            if size as u64 > MAX_DIAGNOSTIC_LINE {
-                return Err(invalid("continuous diagnostic line exceeds limit"));
+            total_bytes += size as u64;
+            if size as u64 > MAX_DIAGNOSTIC_LINE || total_bytes > limit {
+                return Err(invalid("continuous diagnostic output exceeds planned bound"));
             }
             if !line.ends_with(b"\n") {
                 if line.windows(8).any(|part| part == b"showinfo") {
@@ -411,6 +414,20 @@ mod tests {
             sender,
         );
         assert!(receive_sample(&receiver, "missing test timestamp").is_err());
+    }
+
+    #[test]
+    fn diagnostic_pipe_rejects_excess_total_output() {
+        let (sender, receiver) = mpsc::sync_channel(8);
+        let mut text = vec![b'x'; 60 * 1024];
+        text.push(b'\n');
+        let mut input = Vec::new();
+        for _ in 0..5 {
+            input.extend_from_slice(&text);
+        }
+        produce_times(Cursor::new(input), test_window(), sender);
+        let error = receive_sample(&receiver, "missing test timestamp").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
