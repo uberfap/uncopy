@@ -151,8 +151,10 @@ fn read_record(path: &Path, key: blake3::Hash, window: Window) -> io::Result<Rec
     }
     let payload = HEADER_BYTES + window.count() * 8;
     let times = bytes[HEADER_BYTES..payload]
-        .chunks_exact(8)
-        .map(|time| f64::from_le_bytes(time.try_into().unwrap()))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|time| f64::from_le_bytes(*time))
         .collect();
     let raw = bytes[payload..bytes.len() - CHECKSUM_BYTES].to_vec();
     let record = Record { times, raw };
@@ -260,7 +262,7 @@ fn parse_eligibility(text: &str, duration: f64) -> io::Result<u64> {
         .strip_prefix("1/")
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0 && *value <= u64::from(u32::MAX) && value.is_multiple_of(24));
-    if section != ""
+    if !section.is_empty()
         || stream_count != 1
         || format_count != 1
         || stream.len() != 7
