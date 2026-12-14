@@ -792,7 +792,7 @@ pub fn scan_excerpts_with_experiments(
     report.metrics.discovered_files = paths.len();
     report.metrics.stages.push(discovery_stage.finish());
     let inspection = Stage::new("Inspect/hash/probe", paths.len(), execution.progress);
-    // Probe once per file before choosing the common cadence. A dense short
+    // Resolve each duration before choosing the common cadence. A dense short
     // query cannot recover fine-grained offsets from a sparsely sampled source.
     let cache = cache_dir.and_then(|dir| {
         let stats = report.cache.get_or_insert_with(|| FingerprintCacheStats {
@@ -889,7 +889,7 @@ pub fn scan_excerpts_with_experiments(
                 };
                 let strict_identity = identity
                     .as_ref()
-                    .filter(|(_, reused)| validation == CacheValidation::Strict && !reused)
+                    .filter(|_| validation == CacheValidation::Strict)
                     .map(|(identity, _)| *identity);
                 let result = if let (Some(store), Some((identity, reused))) = (&cache, identity) {
                     store.get_or_decode(

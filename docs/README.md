@@ -272,9 +272,12 @@ checks; a corrupt entry is rebuilt. Writes use same-directory temporary
 files and atomic replacement. Cache warnings do not prevent a normal
 scan when decoding is possible.
 
-Strict validation (the default) reads every source byte to hash it and
-probes its duration; a warm hit avoids FFmpeg frame decoding, not all
-source I/O. Both strict and fast scans populate a separate, checksummed,
+Strict validation (the default) hashes every source byte. Since beta.3,
+when this hash and the metadata match the decoder-specific inventory,
+a warm fingerprint hit skips both the duration probe and the inventory
+rewrite. The scan still records the verified source hash. A fingerprint
+miss requires a fresh duration probe before decoding. Both strict and
+fast scans populate a separate, checksummed,
 versioned per-path inventory with the source hash and duration. A fast
 scan can reuse that record without opening the source or invoking
 ffprobe for that file:

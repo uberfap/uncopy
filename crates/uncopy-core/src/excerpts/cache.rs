@@ -12,7 +12,7 @@ mod inventory;
 /// Source validation policy for persistent cached scans.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CacheValidation {
-    /// Hash all source bytes and probe duration on each scan.
+    /// Hash all source bytes. Reuse a duration only after verifying the full identity.
     #[default]
     Strict,
     /// Trust a matching path and filesystem metadata to reuse source identity.
@@ -23,7 +23,7 @@ pub enum CacheValidation {
 #[derive(Debug, Default)]
 pub struct FingerprintCacheStats {
     pub validation: CacheValidation,
-    /// Successful metadata-only identity and duration lookups.
+    /// Inventory durations reused under the selected validation policy.
     pub inventory_hits: usize,
     /// Source hash attempts, including the guard after a fresh decode.
     pub source_hashes: usize,
@@ -92,21 +92,29 @@ impl Store {
         path: &Path,
         stats: &mut FingerprintCacheStats,
     ) -> io::Result<(ContentIdentity, f64, bool)> {
-        if stats.validation == CacheValidation::Fast {
-            match inventory::load(self, path) {
-                Ok(Some((identity, duration))) => {
-                    stats.inventory_hits += 1;
-                    return Ok((identity, duration, true));
-                }
-                Ok(None) => {}
-                Err(error) => stats.warnings.push(ScanIssue {
-                    path: path.to_owned(),
-                    error,
-                }),
-            }
+        let inventory = inventory::load(self, path).unwrap_or_else(|error| {
+            stats.warnings.push(ScanIssue {
+                path: path.to_owned(),
+                error,
+            });
+            None
+        });
+        if stats.validation == CacheValidation::Fast
+            && let Some((identity, duration)) = inventory
+        {
+            stats.inventory_hits += 1;
+            return Ok((identity, duration, true));
         }
-        let (identity, duration) = inspect_source(path, stats)?;
-        Ok((identity, duration, false))
+        // Strict scans can avoid both a subprocess and a synchronous inventory
+        // rewrite, but must never promote a metadata-only hit to source evidence.
+        let identity = measured_identity(path, stats)?;
+        if let Some((stored, duration)) = inventory
+            && identity == stored
+        {
+            stats.inventory_hits += 1;
+            return Ok((identity, duration, true));
+        }
+        Ok((identity, checked_duration(path, identity, stats)?, false))
     }
 
     fn key(&self, content: blake3::Hash, hz: u32) -> blake3::Hash {
@@ -156,10 +164,14 @@ impl Store {
                 }),
             }
         }
-        // A missing/corrupt fingerprint or a new cadence needs a fresh
-        // identity, even in fast mode. Do not write under a trusted old hash.
+        // Never rebuild against a stale inventory duration. Strict inspection
+        // already hashed the source, fast inspection still owes that read.
         let (identity, duration) = if reused_inventory {
-            let (fresh, fresh_duration) = inspect_source(path, stats)?;
+            let fresh = match stats.validation {
+                CacheValidation::Fast => measured_identity(path, stats)?,
+                CacheValidation::Strict => identity,
+            };
+            let fresh_duration = checked_duration(path, fresh, stats)?;
             if fresh.hash != identity.hash || fresh_duration != duration {
                 return Err(io::Error::other(
                     "source content changed despite matching inventory metadata; retry with strict validation",
@@ -235,15 +247,15 @@ fn measured_identity(
     Ok(identity)
 }
 
-fn inspect_source(
+fn checked_duration(
     path: &Path,
+    identity: ContentIdentity,
     stats: &mut FingerprintCacheStats,
-) -> io::Result<(ContentIdentity, f64)> {
-    let identity = measured_identity(path, stats)?;
+) -> io::Result<f64> {
     stats.duration_probes += 1;
     let duration = probe_duration(path)?;
     identity.check(path)?;
-    Ok((identity, duration))
+    Ok(duration)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

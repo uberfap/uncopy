@@ -1944,6 +1944,27 @@ fn incremental_inventory_skips_hashes_and_probes_and_recovers() {
     );
     assert_eq!(stats.inventory_writes, 2);
 
+    let verified = scan(&[&a, &b], CacheValidation::Strict);
+    let stats = verified.cache.as_ref().unwrap();
+    assert_eq!(
+        (stats.inventory_hits, stats.source_hashes, stats.hits),
+        (2, 2, 2)
+    );
+    assert_eq!(
+        (
+            stats.duration_probes,
+            stats.inventory_writes,
+            stats.decode_attempts
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(verified.source_blake3.len(), 2);
+    assert_eq!(verified.source_blake3, strict.source_blake3);
+    assert_eq!(
+        format!("{:?}", verified.matches),
+        format!("{:?}", strict.matches)
+    );
+
     let begin = std::time::Instant::now();
     let fast = scan(&[&a, &b], CacheValidation::Fast);
     let stats = fast.cache.as_ref().unwrap();

@@ -6,6 +6,8 @@ and [the technical reference](docs/README.md) for algorithm history.
 
 ## 0.6.0-beta.3 — Unreleased
 
+- Reuse verified inventory durations on strict warm scans, skipping redundant
+  probes and rewrites while retaining full source hashes.
 - Schedule longer visual decode groups first to reduce the long-file tail;
   preserve content-based cache grouping and deterministic matching order.
 - Batch raw-grid spool reads and expose separate cumulative decoder process
