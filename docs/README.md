@@ -319,6 +319,8 @@ The decoder version commands still run once per cached scan.
 
 ### Beta.3 development decoder options
 
+See [measurements and rejected shortcuts](decoder-experiments.md) for the controlled results.
+
 `find-excerpts`, `compare-timelines` and `analyze-pair --visual` accept
 `--decoder-threads 1..8` and `--stream-grids`. Each file worker has its own
 input decoder. Filters and raw output keep one thread each. The defaults
