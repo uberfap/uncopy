@@ -144,7 +144,6 @@ impl DecodeOptions {
                 );
             }
             if self.hardware != HardwareAcceleration::Software
-                || self.effective_decoder_threads() != 1
                 || self.stream_grids
                 || self.scale_first
                 || self.recover_partial
@@ -687,6 +686,14 @@ mod tests {
             key(DecodeOptions::default())
         );
         assert_eq!(key(options), key(batched));
+        for decoder_threads in [2, 4, 8] {
+            let threaded = DecodeOptions {
+                decoder_threads,
+                ..options
+            };
+            assert!(threaded.validate_checkpoint(true, true, false).is_ok());
+            assert_ne!(key(threaded), key(options));
+        }
         assert_ne!(key(options), key(DecodeOptions::default()));
         assert_ne!(
             key(options),
