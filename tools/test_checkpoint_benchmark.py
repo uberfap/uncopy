@@ -36,6 +36,17 @@ class CheckpointBenchmarkTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 2)
             self.assertFalse(output.exists())
 
+    def test_invalid_thread_budget_does_not_create_output(self):
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work) / "output"
+            for threads in ("0", "9"):
+                with self.subTest(threads=threads), self.assertRaises(SystemExit) as error:
+                    main(["--uncopy", str(Path(work) / "absent"),
+                          "--output-dir", str(output), "--generated",
+                          "--decoder-threads", threads])
+                self.assertEqual(error.exception.code, 2)
+                self.assertFalse(output.exists())
+
     def test_eta_separates_cold_and_warm_and_uses_profile_costs(self):
         candidates = [(4, True)]
         def row(batch, continuous, phase, seconds, problems=None):
