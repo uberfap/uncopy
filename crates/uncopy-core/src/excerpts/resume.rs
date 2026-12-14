@@ -191,6 +191,327 @@ fn publish_record(
     Ok(())
 }
 
+/// Deliberately narrow admission gate. Header metadata is not proof of
+/// closed GOPs or CFR; every window must also pass integer-PTS and overlap
+/// checks. This is a separate experimental sampling profile, not a proof of
+/// equivalence to sequential decoding on arbitrary media.
+fn eligibility(path: &Path, duration: f64) -> io::Result<u64> {
+    let output = crate::media_process::capture(
+        Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-select_streams",
+                "V:0",
+                "-show_entries",
+                "stream=codec_name,avg_frame_rate,r_frame_rate,start_time,duration,nb_frames,time_base:stream_side_data=side_data_type:format=format_name,start_time,duration",
+                "-of",
+                "default",
+            ])
+            .arg(path),
+        16 * 1024,
+    )?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(invalid("resumable video metadata probe failed"));
+    }
+    parse_eligibility(&String::from_utf8_lossy(&output.stdout), duration)
+}
+
+fn parse_eligibility(text: &str, duration: f64) -> io::Result<u64> {
+    let mut section = "";
+    let mut stream = BTreeMap::new();
+    let mut format = BTreeMap::new();
+    let mut stream_count = 0;
+    let mut format_count = 0;
+    for line in text.lines() {
+        match (section, line) {
+            ("", "[STREAM]") => {
+                stream_count += 1;
+                section = "stream";
+            }
+            ("", "[FORMAT]") => {
+                format_count += 1;
+                section = "format";
+            }
+            ("stream", "[/STREAM]") | ("format", "[/FORMAT]") => section = "",
+            (_, "") => {}
+            _ => {
+                let Some((key, value)) = line.split_once('=') else {
+                    return Err(invalid("unsupported resumable stream side data"));
+                };
+                let target = match section {
+                    "stream" => &mut stream,
+                    "format" => &mut format,
+                    _ => return Err(invalid("unexpected resumable metadata")),
+                };
+                if target.insert(key, value).is_some() {
+                    return Err(invalid("duplicate resumable metadata"));
+                }
+            }
+        }
+    }
+    let field = |key| stream.get(key).copied().unwrap_or("");
+    let format_field = |key| format.get(key).copied().unwrap_or("");
+    let number = |value: &str| value.parse::<f64>().ok();
+    let time_base = field("time_base")
+        .strip_prefix("1/")
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0 && *value <= u64::from(u32::MAX) && value.is_multiple_of(24));
+    if section != ""
+        || stream_count != 1
+        || format_count != 1
+        || stream.len() != 7
+        || format.len() != 3
+        || field("codec_name") != "h264"
+        || field("r_frame_rate") != "24/1"
+        || field("avg_frame_rate") != "24/1"
+        || number(field("start_time")) != Some(0.0)
+        || number(field("duration")) != Some(duration)
+        || number(field("nb_frames")) != Some(duration * 24.0)
+        || format_field("format_name") != "mov,mp4,m4a,3gp,3g2,mj2"
+        || number(format_field("start_time")) != Some(0.0)
+        || number(format_field("duration")) != Some(duration)
+        || time_base.is_none()
+    {
+        return Err(invalid(
+            "resumable profile requires zero-origin whole-second 24fps H.264 MP4/MOV without stream side data",
+        ));
+    }
+    Ok(time_base.unwrap())
+}
+
+fn token<'a>(line: &'a str, label: &str) -> Option<&'a str> {
+    line.split_once(label)?.1.split_whitespace().next()
+}
+
+fn collect_window_times(
+    mut input: impl std::io::BufRead,
+    window: Window,
+    time_base: u64,
+) -> io::Result<Vec<f64>> {
+    use std::io::BufRead;
+    let mut times = Vec::with_capacity(window.count());
+    let mut configured = false;
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        // Bound each diagnostic line even when metadata is malformed.
+        if (&mut input).take(64 * 1024 + 1).read_until(b'\n', &mut buffer)? == 0 {
+            break;
+        }
+        if buffer.len() > 64 * 1024 {
+            return Err(invalid("resumable diagnostic line exceeds limit"));
+        }
+        let line = String::from_utf8_lossy(&buffer);
+        if !line.contains("showinfo") {
+            continue;
+        }
+        if let Some((_, rest)) = line.split_once("config in time_base: ") {
+            let expected = format!("1/{time_base},");
+            if configured || !rest.starts_with(&expected) {
+                return Err(invalid("resumable filter reinitialization or timebase mismatch"));
+            }
+            configured = true;
+        }
+        if !line.contains(" n:") {
+            continue;
+        }
+        let index = token(&line, " n:").and_then(|value| value.parse::<usize>().ok());
+        let pts = token(&line, " pts:").and_then(|value| value.parse::<u64>().ok());
+        let time = token(&line, "pts_time:").and_then(|value| value.parse::<f64>().ok());
+        let expected = (u64::from(window.decode_start()) * u64::from(window.hz)
+            + times.len() as u64)
+            * (time_base / u64::from(window.hz));
+        if !configured
+            || index != Some(times.len())
+            || pts != Some(expected)
+            || times.len() >= window.count()
+            || time.is_none()
+        {
+            return Err(invalid("resumable window has missing or displaced integer PTS"));
+        }
+        times.push(time.unwrap());
+    }
+    if times.len() != window.count() {
+        return Err(invalid("resumable window ended before all expected samples"));
+    }
+    Ok(times)
+}
+
+fn decode_window(
+    path: &Path,
+    window: Window,
+    time_base: u64,
+    context: &DecodeContext<'_, '_>,
+) -> io::Result<Record> {
+    let spool = tempfile::tempfile()?;
+    let filter = format!(
+        r"trim=start={}:end={},select=isnan(prev_selected_t)+gt(floor(t*{})\,floor(prev_selected_t*{})),format=rgb24,scale=64:64:flags=area,showinfo=checksum=0",
+        window.decode_start(),
+        window.end,
+        window.hz,
+        window.hz
+    );
+    let _timer = context.stage.decoder_timer();
+    let mut child = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-nostats",
+            "-v",
+            "info",
+            "-xerror",
+            "-filter_threads",
+            "1",
+            "-threads",
+            "1",
+            "-copyts",
+            "-ss",
+            &window.decode_start().to_string(),
+            "-protocol_whitelist",
+            "file",
+            "-i",
+        ])
+        .arg(path)
+        .args([
+            "-map",
+            "0:V:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-vf",
+            &filter,
+            "-fps_mode",
+            "passthrough",
+            "-threads",
+            "1",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(spool.try_clone()?))
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let bytes = (window.count() * GRID_BYTES) as u64;
+    let stderr = child.stderr.take().unwrap();
+    let (status, times) = std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            collect_window_times(BufReader::new(stderr), window, time_base)
+        });
+        let status = crate::media_process::wait_with_idle(
+            &mut child,
+            crate::media_process::DECODE_IDLE,
+            || {
+                let len = spool.metadata()?.len();
+                if len > bytes {
+                    return Err(invalid("resumable window output exceeds expected size"));
+                }
+                Ok(len)
+            },
+        );
+        let times = reader
+            .join()
+            .map_err(|_| invalid("resumable timestamp reader stopped"))?;
+        Ok::<_, io::Error>((status?, times?))
+    })?;
+    if !status.success() {
+        return Err(invalid("resumable FFmpeg window failed"));
+    }
+    let raw = crate::media_process::read_bounded(spool, bytes as usize)?;
+    context.stage.record_spool(raw.len() as u64);
+    let record = Record { times, raw };
+    record.validate(window)?;
+    Ok(record)
+}
+
+/// Replay an explicitly experimental plan. Only complete records are retained.
+/// The caller binds the key to strict source identity, profile and tool versions.
+pub(super) fn decode(
+    path: &Path,
+    duration: f64,
+    root: &Path,
+    key: blake3::Hash,
+    windows: &[Window],
+    stats: &mut FingerprintCacheStats,
+    context: &DecodeContext<'_, '_>,
+    mut check_source: impl FnMut(&mut FingerprintCacheStats) -> io::Result<()>,
+) -> io::Result<Decoded> {
+    stats.duration_probes += 1;
+    let time_base = eligibility(path, duration)?;
+    check_source(stats)?;
+    let mut spool = tempfile::tempfile()?;
+    let mut times = Vec::new();
+    let mut previous = None;
+    for &window in windows {
+        let current = match read_record(&checkpoint_path(root, window), key, window) {
+            Ok(record) => {
+                stats.segment_hits += 1;
+                record
+            }
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    stats.warnings.push(ScanIssue {
+                        path: checkpoint_path(root, window),
+                        error,
+                    });
+                }
+                stats.segment_decodes += 1;
+                context.stage.video_attempt(path, duration);
+                let record = decode_window(path, window, time_base, context)?;
+                // Check the source before publishing any durable media-derived
+                // bytes. A failed or interrupted decode never publishes a window.
+                check_source(stats)?;
+                if let Some(previous) = &previous
+                    && !record.matches_overlap(previous, window)
+                {
+                    return Err(invalid("resumable window overlap differs from previous window"));
+                }
+                publish_record(root, key, window, &record)?;
+                stats.segment_writes += 1;
+                stats.segment_bytes = stats.segment_bytes.saturating_add(window.bytes() as u64);
+                context.stage.video_progress(
+                    path,
+                    duration,
+                    f64::from(window.end - window.decode_start()),
+                    window.count(),
+                );
+                record
+            }
+        };
+        if let Some(previous) = &previous
+            && !current.matches_overlap(previous, window)
+        {
+            return Err(invalid("resumable cached overlap differs from previous window"));
+        }
+        current.append(window, &mut times, &mut spool)?;
+        previous = Some(current);
+    }
+    let expected = (duration as usize) * windows[0].hz as usize;
+    if times.len() != expected {
+        return Err(invalid("resumable assembly is incomplete"));
+    }
+    let bytes = spool.metadata()?.len();
+    decoder::validate_samples(&mut times, bytes, None, false)?;
+    context.stage.record_spool(bytes);
+    check_source(stats)?;
+    replay_grids(
+        path.to_owned(),
+        duration,
+        false,
+        context,
+        GridReplay {
+            spool,
+            named: None,
+            times,
+            partial: None,
+            preserve_timeline: false,
+        },
+    )
+}
+
 pub(super) fn cleanup(root: &Path, windows: &[Window]) {
     // Do not recursively delete a user-provided directory. Concurrent readers
     // may lose a checkpoint but can recompute it; completed fingerprints remain.

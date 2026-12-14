@@ -36,6 +36,11 @@ pub struct FingerprintCacheStats {
     pub decode_attempts: usize,
     pub writes: usize,
     pub bypassed: usize,
+    pub segment_hits: usize,
+    pub segment_decodes: usize,
+    pub segment_writes: usize,
+    /// Logical bytes of newly committed raw checkpoint records.
+    pub segment_bytes: u64,
     pub bypass_reason: Option<String>,
     /// Nonfatal cache read/write failures; matching can still succeed.
     pub warnings: Vec<ScanIssue>,
@@ -55,6 +60,10 @@ impl FingerprintCacheStats {
         self.decode_attempts += other.decode_attempts;
         self.writes += other.writes;
         self.bypassed += other.bypassed;
+        self.segment_hits += other.segment_hits;
+        self.segment_decodes += other.segment_decodes;
+        self.segment_writes += other.segment_writes;
+        self.segment_bytes = self.segment_bytes.saturating_add(other.segment_bytes);
         self.warnings.extend(other.warnings);
     }
 }
