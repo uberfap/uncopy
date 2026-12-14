@@ -161,3 +161,28 @@ decoding. This host had no exposed GPU, so the Windows hardware gate remains ope
 - [NVDEC programming guide](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvdec-video-decoder-api-prog-guide/index.html) and [FFmpeg licensing](https://ffmpeg.org/legal.html)
 - [PyAV reformatting](https://pyav.org/docs/stable/api/video.html), [ffmpeg-next](https://docs.rs/ffmpeg-next/) and [rsmpeg](https://docs.rs/rsmpeg/)
 - [Video Similarity Dataset and Challenge](https://arxiv.org/abs/2306.09489) and [Video Similarity and Alignment Learning on Partial Video Copy Detection](https://arxiv.org/abs/2108.01817) motivate measuring localization separately from candidate detection.
+
+## Whole encoded-stream identity research (#68)
+
+```sh
+python tools/decoder_stream_identity.py --output stream-identity.json --repeat 2
+```
+
+This generated-only experiment compares ordered packet hashes with a
+narrow AVC/MOV signature retaining exact packet PTS, DTS, duration,
+flags, codec extradata and exposed video/container metadata. It refuses
+unsupported packet/stream side data and different demuxers. Audio changes
+are intentionally tested separately from visual equality. Metadata-only
+rotation is a counterexample to assuming that identical packets imply
+identical displayed grids. Timeline shifts may preserve normalized grids
+but still change the strict signature. Each control is fully decoded,
+including cases where both signatures match; no production reuse occurs.
+
+The cost model for a two-file positive compares two complete grid decodes
+with two probes plus one decode. It does not account for source hashing,
+cache publication, matching, or filesystem effects and is not an end-to-end
+speedup measurement. Only bounded generated files are accepted. Probe
+output is size-checked after collection; it is not a hardened untrusted-media
+parser. Hidden demux/decoder state, edit lists, color/display semantics and
+unsupported codecs remain blockers to promoting this shortcut. Existing
+whole-file identity and independent audio/track handling are unchanged.
