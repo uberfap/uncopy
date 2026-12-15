@@ -3279,11 +3279,13 @@ fn automatic_checkpoints_keep_short_and_unsupported_sources_in_ordinary_cache() 
     let warm = scan(&inputs, &cache, decoder);
     assert!(warm.issues.is_empty(), "{:?}", warm.issues);
     assert_eq!(warm.metrics.decoder_processes, 0);
-    assert_eq!(warm.cache.as_ref().unwrap().hits, 3);
-    assert_eq!(
-        warm.cache.as_ref().unwrap().checkpoint_sequential,
-        stats.checkpoint_sequential
-    );
+    let warm_stats = warm.cache.as_ref().unwrap();
+    assert_eq!(warm_stats.hits, 3);
+    // Strict source hashes still run for all three files. Only the long
+    // unsupported source needs another eligibility probe.
+    assert_eq!(warm_stats.source_hashes, 3);
+    assert_eq!(warm_stats.duration_probes, 1);
+    assert_eq!(warm_stats.checkpoint_sequential, stats.checkpoint_sequential);
     assert_eq!(
         format!("{:?}", warm.matches),
         format!("{:?}", reference.matches)
