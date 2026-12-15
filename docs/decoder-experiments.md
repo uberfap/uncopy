@@ -631,3 +631,26 @@ with zero static negative records. All 207 off-target alignments on the
 repetitive fixture were preserved too. Equivalence is not a precision
 claim. Validate longer, balanced and mixed workloads on representative
 hosts before considering a default change.
+
+
+### Warm checkpoint admission without repeated probes (#59)
+
+For explicit automatic checkpoint admission, the minimum-duration rule
+still applies before any cache lookup. For a strict, fully hashed source
+above the minimum, try the completed checkpoint fingerprint for the exact
+content, tool/profile signature and sampling cadence before probing
+eligibility again. A valid checksummed completed entry can be reused
+without launching ffprobe for admission. A missing or corrupt entry, or
+an ordinary fingerprint, is not proof of admission: the existing metadata
+and timeline checks remain mandatory before checkpoint construction.
+Unsupported inputs still take the existing sequential path and report
+the same reason. Strict hashing, source-stability checks, cache namespace
+and raw record validation are unchanged.
+
+The mixed-library regression requires three full source hashes and only
+one eligibility probe on the warm scan of an eligible, short and
+unsupported source. A mocked subprocess control forces the eligibility
+probe to fail after a completed checkpoint cache has been primed: the
+warm cache hit succeeds, but corrupting its completed fingerprint
+restores the probe requirement and the scan fails closed. No performance
+claim before measured validation.
