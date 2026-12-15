@@ -712,3 +712,45 @@ files may be counted, so proposed duplicate duration is an upper bound on
 additional avoidable decoding, not measured saved work. Header mismatches
 do not establish absence of shared content; cross-demuxer and re-encoded
 cases are outside scope. No audio or retention claims. No production hooks.
+
+
+### Progressive discovery with explicit unknown coverage (#110)
+
+A generated-only lab compares exhaustive 8 Hz RGB grids with actual FFmpeg
+codec discard policies (`-skip_frame noref` and `nokey`). Lowering the
+filter output cadence alone does not establish that codec decoding work
+was avoided. The lab preserves actual selected timestamps separately from
+bucket positions and checks their grid identities against the dense reference.
+
+The source is 36 seconds at 24 fps with 24-, 192- or 384-frame GOPs.
+Four planted five-second excerpts (including rotation and symmetric crop),
+a separately seeded unrelated clip and a static negative remain densely
+decoded. Compact 8x8 RGB block averages propose bounded offset/rotation
+candidates; score thresholds are fixed research heuristics, not product
+matching evidence. Each sparse candidate window is reread at full sampling,
+with an explicit selected-frame output limit and exact timestamp/grid
+comparison against the dense reference. The lab reports proposal recall,
+two-vote recall, localized controls, wrong offsets, unobserved gaps,
+verification subprocesses, output samples and elapsed stage times.
+No-candidate queries stay unknown; no production analysis is skipped.
+
+Independent local FFmpeg 7.1.5 protocol control (320x240 testsrc2,
+36 s, 24 fps, GOP 192, B frames): dense and noref each output 288 grids,
+but noref shifts 153 timestamps within their respective buckets; only
+135 timestamp/grid pairs are exact. Nokey outputs 5 exact grids at
+0, 8, 16, 24 and 32 seconds. Thus a 5-second excerpt starting at 18 s
+contains no keyframe anchor. A seek starting at 11.375 s with a 42-frame
+output limit reproduced all 42 dense reference timestamp/grid pairs.
+This is one protocol check, not an execution of the complete research
+lab or an estimate of natural-library recall.
+
+```sh
+python tools/decoder_progressive.py --output progressive-controls.json
+```
+
+The generated gate requires dense plain/rotation localization, no
+verified dense unrelated/static negatives, and exact bounded replay.
+Sparse misses and crop misses are measured, not suppressed or treated
+as gate failures. This intentionally cannot authorize replacement of
+exhaustive analysis. Even identical output sample counts do not measure
+all underlying codec work; seek dependencies and startup cost remain.
