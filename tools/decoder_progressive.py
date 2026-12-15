@@ -115,7 +115,7 @@ def describe(grids):
     return [(tick, feature(grid)) for tick, (_, grid) in grids]
 
 
-def propose(source, query, source_count, limit=MAX_CANDIDATES):
+def propose(source, query, source_count, limit=MAX_CANDIDATES, *, allowed_offsets=None):
     """Bounded offset/rotation proposals; one vote per observed query bucket."""
     if not query or not 1 <= limit <= MAX_CANDIDATES:
         return []
@@ -126,6 +126,8 @@ def propose(source, query, source_count, limit=MAX_CANDIDATES):
         for q, choices in oriented:
             offset = t - q
             if offset < 0 or offset + query_length > source_count:
+                continue
+            if allowed_offsets is not None and offset not in allowed_offsets:
                 continue
             for rotation, right in enumerate(choices):
                 distance = error(left, right)
