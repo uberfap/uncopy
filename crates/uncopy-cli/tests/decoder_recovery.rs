@@ -474,6 +474,37 @@ fi
         failed["decoder"]["checkpoint_sequential"],
         serde_json::json!([])
     );
+    // A verified, content-addressed completed checkpoint can be loaded
+    // without probing admission again. Corruption must restore that guard.
+    let auto_warm = root.join("auto-warm");
+    let prime = run(&auto_warm, "good", "auto-prime", true, None);
+    assert_eq!(prime["metrics"]["decoder_processes"], 3);
+    let warm = run(&auto_warm, "probe-failure", "auto-cached", true, None);
+    assert_eq!(warm["metrics"]["decoder_processes"], 0);
+    assert_eq!(warm["videos"], prime["videos"]);
+    assert_eq!(
+        warm["decoder"]["checkpoint_sequential"],
+        serde_json::json!([])
+    );
+    let entry = fs::read_dir(&auto_warm)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "ucfp"))
+        .unwrap();
+    fs::write(entry, b"corrupt completed fingerprint").unwrap();
+    let failed = run(
+        &auto_warm,
+        "probe-failure",
+        "auto-corrupt",
+        false,
+        None,
+    );
+    assert_eq!(failed["metrics"]["decoder_processes"], 0);
+    assert_eq!(failed["videos"], serde_json::json!([]));
+    assert_eq!(
+        failed["decoder"]["checkpoint_sequential"],
+        serde_json::json!([])
+    );
     let auto_overlap = root.join("auto-overlap");
     let failed = run(
         &auto_overlap,
