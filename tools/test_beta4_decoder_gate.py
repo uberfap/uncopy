@@ -76,6 +76,30 @@ class Beta4GateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 select_inputs(root, 4, 30, 300, 65, 60, 4, inspect=inspect, progress=False)
 
+    @patch("beta4_decoder_gate.eligible_metadata", side_effect=lambda data, *_: data["eligible"])
+    def test_explicit_exclusion_replaces_failed_input_without_probing_it(self, _):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            names = ("a.mp4", "b.mp4", "c.mp4", "d.mkv", "e.mkv")
+            for name in names:
+                (root / name).write_bytes(name.encode())
+            bad = root / "a.mp4"
+
+            def inspect(path):
+                self.assertNotEqual(path, bad)
+                return {"eligible": path.suffix == ".mp4"}, 90, "h264"
+
+            paths, info = select_inputs(root, 4, 30, 300, 65, 60, 4,
+                                        inspect=inspect, progress=False, excluded=[bad])
+            self.assertEqual([p.name for p in paths], list(names[1:]))
+            self.assertEqual(info["explicit_exclusions"], 1)
+            self.assertEqual(info["excluded_encountered"], 1)
+            self.assertEqual(info["probes"], 4)
+            self.assertNotIn(str(bad), json.dumps(info))
+            with self.assertRaises(ValueError):
+                select_inputs(root, 4, 30, 300, 65, 60, 4,
+                              inspect=inspect, progress=False, excluded=[root])
+
     def test_mixed_launch_validation_accounts_for_timeline_retry(self):
         files = [Path(f"{i}.mp4") for i in range(4)]
         row, report, _ = measure("candidate-resume", Path("exe"), files,
