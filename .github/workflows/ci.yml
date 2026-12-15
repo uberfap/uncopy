@@ -30,6 +30,18 @@ jobs:
       - name: Detail verification generated fixture
         if: runner.os == 'Linux'
         run: python3 -m unittest discover -s tools -p 'test_detail_probe.py'
+      - name: Bounded stream identity research controls
+        if: runner.os == 'Linux'
+        run: |
+          python3 tools/decoder_stream_screen.py --generated --output stream-screen-short.json
+          python3 tools/decoder_stream_screen.py --generated --generated-seconds 180 --output stream-screen-long.json
+      - name: Upload bounded stream screening measurements
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stream-screen-controls
+          path: stream-screen-*.json
+          if-no-files-found: ignore
       - name: Generated media regression suite
         if: runner.os == 'Linux'
         run: cargo +stable test --locked -p uncopy --test excerpts -- --ignored --nocapture
