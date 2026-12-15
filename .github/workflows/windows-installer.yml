@@ -19,6 +19,14 @@ jobs:
       - name: Build same-commit CLI and NSIS installer
         working-directory: desktop
         run: npm run package:windows
+      - name: Provide media tools for the installed worker recovery fixture
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Get-Command ffmpeg, ffprobe -ErrorAction Stop | Select-Object Name, Source
       - name: Install and verify the actual packaged worker
         shell: pwsh
         run: |
