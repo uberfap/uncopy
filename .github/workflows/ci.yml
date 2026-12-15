@@ -30,6 +30,16 @@ jobs:
       - name: Detail verification generated fixture
         if: runner.os == 'Linux'
         run: python3 -m unittest discover -s tools -p 'test_detail_probe.py'
+      - name: Generated progressive discovery and bounded replay controls
+        if: runner.os == 'Linux'
+        run: python3 tools/decoder_progressive.py --output progressive-controls.json
+      - name: Upload progressive discovery measurements
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: progressive-controls
+          path: progressive-controls.json
+          if-no-files-found: ignore
       - name: Generated media regression suite
         if: runner.os == 'Linux'
         run: cargo +stable test --locked -p uncopy --test excerpts -- --ignored --nocapture
