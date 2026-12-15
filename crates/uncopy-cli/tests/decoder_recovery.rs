@@ -195,8 +195,16 @@ done
             .env("MODE", mode)
             .env("UNEXPECTED", &unexpected)
             .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
-            .args(["find-excerpts", "--sampling", "dense", "--no-progress",
-                "--summary", "--hwaccel", profile, "--cache-dir"])
+            .args([
+                "find-excerpts",
+                "--sampling",
+                "dense",
+                "--no-progress",
+                "--summary",
+                "--hwaccel",
+                profile,
+                "--cache-dir",
+            ])
             .arg(&cache)
             .arg("--json-report")
             .arg(&destination)
@@ -204,7 +212,9 @@ done
             .output()
             .unwrap();
         assert_eq!(
-            output.status.success(), ok, "{label}: {} {}",
+            output.status.success(),
+            ok,
+            "{label}: {} {}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
@@ -215,12 +225,18 @@ done
     for mode in ["unsupported", "rotated"] {
         let report = run(mode, mode, "cuda-planar", false);
         assert!(report["videos"].as_array().unwrap().is_empty());
-        assert_eq!(report["decoder"]["software_fallbacks"], serde_json::json!([]));
+        assert_eq!(
+            report["decoder"]["software_fallbacks"],
+            serde_json::json!([])
+        );
         assert!(!unexpected.exists());
     }
     let failure = run("failure", "fail", "cuda-planar", false);
     assert!(failure["videos"].as_array().unwrap().is_empty());
-    assert_eq!(failure["decoder"]["software_fallbacks"], serde_json::json!([]));
+    assert_eq!(
+        failure["decoder"]["software_fallbacks"],
+        serde_json::json!([])
+    );
     let clean = run("clean", "good", "cuda-planar", true);
     assert_eq!(clean["decoder"]["hardware_requested"], "cuda-planar");
     assert_eq!(clean["metrics"]["decoder_processes"], 1);
