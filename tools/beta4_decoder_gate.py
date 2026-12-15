@@ -117,6 +117,12 @@ def validate(name, phase, report, row, count, settings, generated):
     problems = []
     decoder, metrics = report["decoder"], report["metrics"]
     workers, threads = metrics.get("decode_jobs"), decoder.get("decoder_threads")
+    # Retain counts, not raw diagnostic strings or private media paths.
+    row.update(analyzed_files=len(report["videos"]),
+               discovered_files=metrics["discovered_files"],
+               issue_count=len(report["issues"]),
+               partial_count=len(report["partial_videos"]),
+               timeline_recovered_count=len(report.get("timeline_recovered", [])))
     if (row["exit_code"] or report["issues"] or report["partial_videos"]
             or len(report["videos"]) != count or metrics["discovered_files"] != count
             or decoder.get("hardware_requested") != "software"
@@ -243,6 +249,7 @@ def run_gate(root, files, matrix, settings, selection, generated, runner=measure
                         problems.append("native report missing")
                     else:
                         problems.extend(validate(name, phase, report, row, len(files), settings, generated))
+                    row["payload_count"] = len(fingerprints)
                     if len(fingerprints) != len(files):
                         problems.append("incomplete fingerprint payload set")
                     if report is not None and not problems:
