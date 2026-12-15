@@ -4,7 +4,7 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
-## 0.6.0-beta.4 — Unreleased
+## 0.6.0-beta.4 — 2026-12-15
 
 - Save verified minutes for eligible long videos in the Windows desktop
   app. Opt in under Decoder settings, then scan the same inputs again
@@ -13,7 +13,9 @@ and [the technical reference](docs/README.md) for algorithm history.
 - Eliminate redundant full-file reads in exact and multitrack pair reports
   while retaining source validation and hard-link accounting.
 - Add experimental CLI `--hwaccel cuda-planar` for selected-frame download.
-  Real NVIDIA parity and performance validation remain open.
+  Generated Windows NVIDIA controls passed exact software payload and
+  evidence parity for planar and planar streaming; broader GPU validation
+  remains open. Ordinary CUDA did not preserve exact evidence.
 - Recover additional short centered crops in opt-in `--crop-search` using
   the existing grid samples. Restrict new evidence to previously unmatched
   pairs and check for localized motion disagreements on repetitive footage.
@@ -25,6 +27,20 @@ and [the technical reference](docs/README.md) for algorithm history.
 - Rebuild border-normalized thumbnails from validated checkpoint records,
   eliminating the temporary assembly file. Report logical replay bytes
   separately from checkpoint writes and transport spools.
+- Add a mixed-library benchmark gate with exact payload and evidence checks,
+  explicit local input exclusions and optional resource telemetry. On eight
+  distinct Windows H.264 inputs (835 seconds), all six passes agreed;
+  cold wall time was 30.760 s default, 16.862 s budgeted and 16.851 s
+  budgeted with recovery. One previously failed malformed-bitstream input
+  was excluded; the original failure remains documented. This single trial
+  had no matching intervals; generated positive controls are separate.
+- Verify the installed Windows executable icon in installer CI; native
+  interactive taskbar behavior remains a separate validation task.
+- Rust callers using exhaustive matches must account for
+  `HardwareAcceleration::CudaPlanar`; exhaustive `FingerprintCacheStats`
+  literals gain `segment_replay_bytes`, and `DecodeOptions` gains
+  `decode_cpu_budget` (use `..DecodeOptions::default()` where appropriate).
+  Experimental defaults remain unchanged.
 
 ## 0.6.0-beta.3 — 2026-12-14
 
