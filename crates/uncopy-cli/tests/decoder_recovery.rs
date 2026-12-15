@@ -492,13 +492,7 @@ fi
         .find(|path| path.extension().is_some_and(|ext| ext == "ucfp"))
         .unwrap();
     fs::write(entry, b"corrupt completed fingerprint").unwrap();
-    let failed = run(
-        &auto_warm,
-        "probe-failure",
-        "auto-corrupt",
-        false,
-        None,
-    );
+    let failed = run(&auto_warm, "probe-failure", "auto-corrupt", false, None);
     assert_eq!(failed["metrics"]["decoder_processes"], 0);
     assert_eq!(failed["videos"], serde_json::json!([]));
     assert_eq!(
