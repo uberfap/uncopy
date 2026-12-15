@@ -52,6 +52,31 @@ def fingerprint(path):
     return digest.hexdigest()
 
 
+def payloads(cache):
+    """Compare exact fingerprint payloads, excluding profile key and checksum."""
+    values = []
+    for path in sorted(cache.glob("*.ucfp")):
+        size = path.stat().st_size
+        if size <= 72:
+            raise ValueError("truncated fingerprint")
+        digest = hashlib.sha256()
+        with path.open("rb") as file:
+            if file.read(8) != b"UNCPFP01":
+                raise ValueError("unexpected fingerprint format")
+            file.seek(40)
+            remaining = size - 72
+            while remaining:
+                data = file.read(min(remaining, 1024 * 1024))
+                if not data:
+                    raise ValueError("truncated fingerprint payload")
+                digest.update(data)
+                remaining -= len(data)
+        values.append(digest.hexdigest())
+    if not values:
+        raise ValueError("no completed fingerprint payloads")
+    return sorted(values)
+
+
 def summarize(report):
     metrics = report["metrics"]
     seconds = next((stage["seconds"] for stage in metrics.get("stages", [])
@@ -117,6 +142,12 @@ def run(exe, files, directory, profile, jobs, phase, resources=False):
             metrics=report["metrics"],
             **summarize(report),
         )
+        # Outside the timed subprocess. Calibration compares every cold,
+        # warm and reference payload against one software control.
+        try:
+            row["fingerprint_payload_sha256"] = payloads(directory / "cache")
+        except (OSError, ValueError) as error:
+            row["payload_error"] = str(error)
         return row, report
     return row, None
 
@@ -134,6 +165,8 @@ def check_run(row, report, files):
     if report is None:
         problems.append("no report")
         return False
+    if "payload_error" in row:
+        problems.append("could not read completed fingerprint payloads")
     if row["issues"] or row["partial_videos"]:
         problems.append("incomplete decode")
     if row["analyzed"] != len(files) or row["metrics"]["discovered_files"] != len(files):

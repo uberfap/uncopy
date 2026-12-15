@@ -13,6 +13,9 @@ def fixture(profiles=("software", "software-threads4"), workers=(2,), warm=True,
              generated_controls=True, sampling="dense", warm=warm)
     if reference:
         p["executables_sha256"]["reference"] = "d" * 64
+    def comparison():
+        return dict(evidence_equal=True, diagnostic_changes={}, invariant_counter_changes=[])
+
     rows = []
     for profile in profiles:
         for jobs in workers:
@@ -31,18 +34,21 @@ def fixture(profiles=("software", "software-threads4"), workers=(2,), warm=True,
                                          requested_profile=hardware, requested_scale_first=scale,
                                          requested_decoder_threads=threads,
                                          requested_stream_grids="-stream" in actual,
+                                         fingerprint_payload_sha256=["e" * 64, "f" * 64],
+                                         localization=dict(located=["padded", "turn"], missed=[],
+                                                           static_negative_records=0),
                                          problems=[], exit_code=0, issues=0, partial_videos=0,
                                          software_fallbacks=0, analyzed=2,
-                                         metrics=dict(discovered_files=2,
+                                         metrics=dict(discovered_files=2, jobs=jobs, decode_jobs=jobs,
                                                       decoded_samples=120 if phase == "cold" else 0,
                                                       decoder_processes=2 if phase == "cold" else 0),
                                          zero_decode=phase == "warm",
                                          wall_seconds=(10 if profile == "software" else 5) + trial * 0.1
                                          if phase == "cold" else 0.5,
                                          decode_seconds=4 if phase == "cold" else 0,
-                                         software_comparison={"evidence_equal": True},
-                                         cold_comparison={"evidence_equal": True},
-                                         reference_comparison={"evidence_equal": True}))
+                                         software_comparison=comparison(),
+                                         cold_comparison=comparison(),
+                                         reference_comparison=comparison()))
     return dict(schema_version=1, provenance=p, runs=rows)
 
 
@@ -56,6 +62,30 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(r["recommendation"]["flags"],
                          ["--jobs", "2", "--hwaccel", "software", "--decoder-threads", "4"])
         self.assertGreater(r["recommendation"]["median_speedup"], 1.9)
+
+    def test_rejects_missing_incomplete_or_drifting_payloads(self):
+        for value in (None, [], ["e" * 64], ["malformed", "f" * 64]):
+            data = fixture()
+            data["runs"][0]["fingerprint_payload_sha256"] = value
+            self.assertEqual(self.run_fixture(data)["status"], "invalid_baseline")
+        for role in ("candidate", "reference"):
+            for phase in ("cold", "warm"):
+                data = fixture(reference=True)
+                row = next(r for r in data["runs"] if r["build_role"] == role
+                           and r["comparison_profile"] == "software-threads4" and r["phase"] == phase)
+                row["fingerprint_payload_sha256"][0] = "0" * 64
+                self.assertEqual(self.run_fixture(data)["status"], "retain_baseline")
+
+    def test_generated_positives_and_invariants_are_required(self):
+        for section, key, value in (("metrics", "jobs", 1),
+                                    ("metrics", "decode_jobs", 8),
+                                    ("localization", "missed", ["turn"]),
+                                    ("localization", "static_negative_records", 1),
+                                    ("software_comparison", "diagnostic_changes", {"issues": 1}),
+                                    ("software_comparison", "invariant_counter_changes", [1])):
+            data = fixture()
+            data["runs"][0][section][key] = value
+            self.assertEqual(self.run_fixture(data)["status"], "invalid_baseline")
 
     def test_slow_or_noisy_profile_retains_baseline(self):
         for elapsed in (12, 10.1, 9.5):

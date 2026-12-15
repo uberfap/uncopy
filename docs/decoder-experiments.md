@@ -219,6 +219,15 @@ passes, requires the same executable identity, checks warm-pass evidence
 when requested and reference parity when supplied, and uses an explicit
 input decoder-thread budget (not a total CPU resource cap).
 
+Beta.4 also requires identical sorted fingerprint payload digests across
+the software control and every compared pass, one completed entry per
+distinct input hash. This checks a multiset, not path-to-digest association.
+Older summaries lacking payloads cannot authorize a recommendation.
+The tool checks reported worker counts, diagnostics and invariant counters.
+Generated controls must locate both planted excerpts and return no matches
+against the static bars. Off-target alignments on the repetitive test pattern
+remain separately reported.
+
 A candidate is recommended only when its slowest cold pass beats the
 fastest baseline pass by at least 10% (configurable). Otherwise retain the
 baseline. Results are advisory, fixture-specific and not statistical

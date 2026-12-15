@@ -29,7 +29,9 @@ def positive(value):
 
 def equal(row, key):
     comparison = row.get(key)
-    return isinstance(comparison, dict) and comparison.get("evidence_equal") is True
+    return (isinstance(comparison, dict) and comparison.get("evidence_equal") is True
+            and comparison.get("diagnostic_changes") == {}
+            and comparison.get("invariant_counter_changes") == [])
 
 
 def validate_provenance(data):
@@ -82,6 +84,7 @@ def check_row(row, profile, jobs, phase, role, p):
             or row.get("analyzed") != len(p["inputs"])
             or not isinstance(metrics, dict)
             or metrics.get("discovered_files") != len(p["inputs"])
+            or metrics.get("jobs") != jobs or metrics.get("decode_jobs", jobs) != jobs
             or row.get("executable_sha256") != p["executables_sha256"][role]
             or row.get("profile") != expected_profile
             or row.get("requested_profile") != hardware
@@ -90,6 +93,13 @@ def check_row(row, profile, jobs, phase, role, p):
             or row.get("requested_stream_grids", False) != ("-stream" in expected_profile)
             or row.get("jobs") != jobs or not positive(row.get("wall_seconds"))):
         return False
+    if p["generated_controls"]:
+        localization = row.get("localization")
+        if (not isinstance(localization, dict)
+                or localization.get("located") != ["padded", "turn"]
+                or localization.get("missed") != []
+                or localization.get("static_negative_records") != 0):
+            return False
     if phase == "cold":
         if not positive(row.get("decode_seconds")) or not positive(metrics.get("decoded_samples")):
             return False
@@ -140,6 +150,14 @@ def recommend(data, cpu_budget, baseline_jobs=4, minimum_gain=0.1):
             raise ValueError("duplicate benchmark row")
         groups[key] = row
 
+    # Compare digests directly. A negative fixture can keep the same empty
+    # match list even when the underlying thumbnails differ. A single cache
+    # entry is expected for each distinct input content hash.
+    control = groups.get(("software", baseline_jobs, "cold", "candidate", 1), {})
+    payloads = control.get("fingerprint_payload_sha256")
+    valid_control = (isinstance(payloads, list)
+                     and len(payloads) == len({item["sha256"] for item in p["inputs"]})
+                     and all(digest(value) for value in payloads))
     comparisons = []
     for profile in p["profiles"]:
         for jobs in p["workers"]:
@@ -153,7 +171,9 @@ def recommend(data, cpu_budget, baseline_jobs=4, minimum_gain=0.1):
                 for role in roles:
                     for trial in range(1, p["repeats"] + 1):
                         row = groups.get((profile, jobs, phase, role, trial))
-                        if row is None or not check_row(row, profile, jobs, phase, role, p):
+                        if (not valid_control or row is None
+                                or row.get("fingerprint_payload_sha256") != payloads
+                                or not check_row(row, profile, jobs, phase, role, p)):
                             valid = False
                         elif role == "candidate" and phase == "cold":
                             rows.append(row)
