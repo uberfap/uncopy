@@ -142,15 +142,20 @@ def bounded_probe(arguments, consume, max_line, max_bytes, timeout):
             watchdog.join()
 
 
+class UnsupportedHeader(ValueError):
+    """Fixed diagnostic category, not private ffprobe output."""
+
+
 def header(path, timeout=180):
     data = bytearray()
     bounded_probe(["-select_streams", "V:0", "-show_streams", "-show_format",
                    "-show_data_hash", "sha256", "-of", "json", path],
                   data.extend, MAX_HEADER, MAX_HEADER, timeout)
     doc = json.loads(data)
+    value, reason = metadata(doc)
+    if value is None:
+        raise UnsupportedHeader(reason)
     key = header_key(doc)
-    if key is None:
-        return None
     stream = doc["streams"][0]
     count = str(stream.get("nb_frames", ""))
     index = stream.get("index")
@@ -244,6 +249,8 @@ def screen(files, timeout=180):
                 rejected["header_unsupported"] += 1
             else:
                 groups[info[0]].append((path, info, before))
+        except UnsupportedHeader as error:
+            rejected[str(error)] += 1
         except (OSError, ValueError, TypeError, KeyError, OverflowError):
             rejected["header_failed"] += 1
     header_seconds = time.perf_counter() - start
@@ -291,7 +298,7 @@ def screen(files, timeout=180):
 
 
 def generated_control(root, seconds):
-    source = scenes(root / "source.mp4", 314, seconds, 48, "640:360")
+    source = scenes(root / "source.mp4", 314, seconds, 48, "640:360", square_pixels=True)
     audio = encode(root / "audio.mp4", "-i", source, "-f", "lavfi", "-i",
                    f"sine=frequency=375:duration={seconds}", "-map", "0:v:0",
                    "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac")
@@ -300,7 +307,7 @@ def generated_control(root, seconds):
     shifted = encode(root / "shifted.mp4", "-itsoffset", 1, "-i", source,
                      "-map", "0:v:0", "-c", "copy")
     remux = encode(root / "remux.mkv", "-i", source, "-map", "0:v:0", "-c", "copy")
-    other = scenes(root / "other.mp4", 715, seconds, 48, "640:360")
+    other = scenes(root / "other.mp4", 715, seconds, 48, "640:360", square_pixels=True)
     files = [source, audio, rotated, shifted, remux, other]
     result, groups = screen(files)
     # Check every source, including rejected candidates, against exhaustive
