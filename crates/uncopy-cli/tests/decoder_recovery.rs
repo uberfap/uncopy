@@ -135,6 +135,104 @@ esac
 }
 
 #[test]
+fn cuda_planar_refuses_unsupported_inputs_and_isolates_cache_without_gpu() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let shim = |name: &str, body: &str| {
+        let path = root.join(name);
+        fs::write(&path, format!("#!/bin/sh\nset -eu\nif [ \"$1\" = -version ]; then echo fixture; exit 0; fi\n{body}")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    shim(
+        "ffprobe",
+        r#"
+case " $* " in
+    *" stream=codec_name,pix_fmt:"*)
+        case "$MODE" in
+            unsupported) printf 'codec_name=mpeg4\npix_fmt=yuv420p\n' ;;
+            rotated) printf 'codec_name=h264\npix_fmt=yuv420p\nside_data_type=Display Matrix\n' ;;
+            *) printf 'codec_name=h264\npix_fmt=yuv420p\n' ;;
+        esac ;;
+    *) echo 2 ;;
+esac
+"#,
+    );
+    shim(
+        "ffmpeg",
+        r#"
+if [ "$MODE" = unsupported ] || [ "$MODE" = rotated ]; then
+    touch "$UNEXPECTED"
+    exit 2
+fi
+case " $* " in
+    *" -hwaccel cuda -hwaccel_output_format cuda "*)
+        case " $* " in
+            *"select="*"hwdownload,format=nv12,format=yuv420p,format=rgb24,scale=64:64:flags=area"*) ;;
+            *) exit 2 ;;
+        esac
+        if [ "$MODE" = fail ]; then
+            echo "[h264 @ 0xbeef] No decoder surfaces left" >&2
+            exit 1
+        fi ;;
+    *)
+        [ "$MODE" = reference ] ;;
+esac
+dd if=/dev/zero bs=12288 count=9 2>/dev/null
+i=0
+while [ "$i" -lt 9 ]; do
+    echo "[showinfo] n: $i pts_time: 0.$i" >&2
+    i=$((i + 1))
+done
+"#,
+    );
+    let source = root.join("source.mp4");
+    let unexpected = root.join("unexpected");
+    fs::write(&source, b"immutable fixture").unwrap();
+    let cache = root.join("cache");
+    let run = |label: &str, mode: &str, profile: &str, ok: bool| {
+        let destination = root.join(format!("{label}.json"));
+        let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+            .env("MODE", mode)
+            .env("UNEXPECTED", &unexpected)
+            .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .args(["find-excerpts", "--sampling", "dense", "--no-progress",
+                "--summary", "--hwaccel", profile, "--cache-dir"])
+            .arg(&cache)
+            .arg("--json-report")
+            .arg(&destination)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.success(), ok, "{label}: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&fs::read(destination).unwrap()).unwrap()
+    };
+    let ordinary = run("ordinary", "reference", "software", true);
+    assert_eq!(ordinary["metrics"]["decoder_processes"], 1);
+    for mode in ["unsupported", "rotated"] {
+        let report = run(mode, mode, "cuda-planar", false);
+        assert!(report["videos"].as_array().unwrap().is_empty());
+        assert_eq!(report["decoder"]["software_fallbacks"], serde_json::json!([]));
+        assert!(!unexpected.exists());
+    }
+    let failure = run("failure", "fail", "cuda-planar", false);
+    assert!(failure["videos"].as_array().unwrap().is_empty());
+    assert_eq!(failure["decoder"]["software_fallbacks"], serde_json::json!([]));
+    let clean = run("clean", "good", "cuda-planar", true);
+    assert_eq!(clean["decoder"]["hardware_requested"], "cuda-planar");
+    assert_eq!(clean["metrics"]["decoder_processes"], 1);
+    assert_eq!(clean["metrics"]["fingerprint_samples"], 9);
+    assert_eq!(clean["videos"], ordinary["videos"]);
+    let warm = run("warm", "fail", "cuda-planar", true);
+    assert_eq!(warm["metrics"]["decoder_processes"], 0);
+    assert_eq!(warm["videos"], clean["videos"]);
+    assert_eq!(fs::read(source).unwrap(), b"immutable fixture");
+}
+
+#[test]
 fn raw_checkpoint_restart_survives_process_termination_and_corruption() {
     use std::{
         path::{Path, PathBuf},
