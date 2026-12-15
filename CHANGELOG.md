@@ -6,6 +6,14 @@ and [the technical reference](docs/README.md) for algorithm history.
 
 ## 0.6.0-beta.4 — Unreleased
 
+- Save verified minutes for eligible long videos in the Windows desktop
+  app. Opt in under Decoder settings, then scan the same inputs again
+  after interruption. History stays compatible and defaults are unchanged.
+- Skip repeated checkpoint admission probes on strict, verified warm hits.
+- Eliminate redundant full-file reads in exact and multitrack pair reports
+  while retaining source validation and hard-link accounting.
+- Add experimental CLI `--hwaccel cuda-planar` for selected-frame download.
+  Real NVIDIA parity and performance validation remain open.
 - Recover additional short centered crops in opt-in `--crop-search` using
   the existing grid samples. Restrict new evidence to previously unmatched
   pairs and check for localized motion disagreements on repetitive footage.

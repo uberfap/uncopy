@@ -376,8 +376,9 @@ uncopy find-excerpts --cache-dir ./cache --sampling dense --checkpoint-seconds 6
 ```
 
 The example chooses five minutes as a provisional threshold, not a measured
-optimal value. Short files skip the extra metadata probe. Longer files are
-checked even on warm hits, so automatic admission is not free. Both routes
+optimal value. Short files skip the extra metadata probe. A verified completed
+checkpoint fingerprint skips the additional admission probe on strict
+warm hits. Longer misses and corrupt entries still require admission. Both routes
 still require strict source identity. Ordinary files use the existing
 ordinary fingerprint namespace (including timeline recovery keys);
 checkpoint files retain the separate checkpoint namespace. No promotion
@@ -387,7 +388,9 @@ sequential admission in `decoder.checkpoint_sequential` with its path and
 reason, including cache hits. Unsupported metadata is not evidence that
 a source is damaged. Probe failures, source changes, I/O errors, window
 decode failures and overlap mismatches are not silently downgraded.
-There is no hardware or desktop checkpoint integration here.
+The Windows desktop exposes an opt-in software profile under
+[Decoder settings](../desktop/README.md#recovering-an-interrupted-scan-on-windows).
+Hardware checkpoints remain unsupported.
 
 ### Checkpoint progress semantics
 
@@ -855,3 +858,32 @@ The 110 dense ticks outside the replay ranges remain unknown. A silent
 re-encode without overlapping queries can still be missed. The lab times
 packet probing, audio retrieval, shared replay and verification separately.
 It does not establish a general speedup or product recall guarantee.
+
+### Replaying proposed encoded-stream groups in an isolated cache (#68)
+
+Run the generated Linux parity control from a repository checkout with
+Python 3, FFmpeg and ffprobe on PATH.
+
+```sh
+cargo test --release --locked -p uncopy-core --lib generated_stream_reuse -- --ignored --nocapture
+```
+
+This test builds eight 36-second 720p files. It requires the screen to group
+the original with exactly three alternate soundtracks. Rotation, a timestamp
+shift, a different container and unrelated content stay separate. The test
+uses a new temporary directory, verifies the full source identities and
+decodes one representative. It rekeys only those planted visual entries.
+The comparison checks all eight complete fingerprint files under their own
+source keys, individual alignments, suppression counts and source identities
+against a second, exhaustive cache. Warm replay must launch zero decoders.
+The test cannot open a user cache and adds no production lookup path.
+
+With FFmpeg 7.1.6 on Linux, three exhaustive-first trials reduced decoder
+launches from 8 to 5 and sampled frames from 2,304 to 1,440. All 21
+alignments matched. Median elapsed time was 10.490 s exhaustive and
+9.407 s with reuse, including 1.144 s median screening. A separate
+single-alias control reduced launches from 6 to 5 but took 8.750 s
+against 8.153 s exhaustive. These timings include competing work and
+fixed ordering. They establish neither a universal speedup nor display
+equivalence for arbitrary inputs. Keep reuse test-only. Never extend a
+visual match to audio, track retention or deletion safety.
