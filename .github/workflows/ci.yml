@@ -173,6 +173,7 @@ jobs:
           python3 tools/checkpoint_benchmark.py --uncopy target/release/uncopy --output-dir checkpoint-measurements --generated --seconds 5 --batch 1 4 --repeat 2 --continuous
           python3 tools/checkpoint_benchmark.py --uncopy target/release/uncopy --output-dir checkpoint-threaded-measurements --generated --seconds 5 --preset quick --decoder-threads 4 --progress
           python3 tools/checkpoint_matrix.py --uncopy target/release/uncopy --output-dir checkpoint-matrix-measurements --generated
+          python3 tools/beta4_decoder_gate.py --uncopy target/release/uncopy --output-dir beta4-gate-measurements --generated --cpu-budget 8
       - name: Upload generated checkpoint measurements
         if: runner.os == 'Linux' && always()
         uses: actions/upload-artifact@v4
@@ -201,6 +202,16 @@ jobs:
       - name: Windows integrated checkpoint evidence and payload parity
         if: runner.os == 'Windows'
         run: python tools/checkpoint_matrix.py --uncopy target/release/uncopy.exe --output-dir checkpoint-matrix-measurements --generated
+      - name: Windows mixed CPU budget and resumable admission gate
+        if: runner.os == 'Windows'
+        run: python tools/beta4_decoder_gate.py --uncopy target/release/uncopy.exe --output-dir beta4-gate-measurements --generated --cpu-budget 8
+      - name: Upload mixed beta.4 decoder gate
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: beta4-decoder-gate-${{ runner.os }}
+          path: beta4-gate-measurements/beta4-gate-*/summary.json
+          if-no-files-found: ignore
       - name: Upload Windows checkpoint matrix
         if: runner.os == 'Windows' && always()
         uses: actions/upload-artifact@v4
