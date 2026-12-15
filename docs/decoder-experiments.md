@@ -631,3 +631,44 @@ with zero static negative records. All 207 off-target alignments on the
 repetitive fixture were preserved too. Equivalence is not a precision
 claim. Validate longer, balanced and mixed workloads on representative
 hosts before considering a default change.
+
+
+### Bounded stream identity screening (research, #68)
+
+The earlier whole-stream identity lab (#69) capped materialized packet JSON
+at 4096 packets. The separate `tools/decoder_stream_screen.py` tool uses a
+same-demuxer H.264 header shortlist, then reads ffprobe compact packet
+records incrementally. Its digest binds ordered compressed payload hashes,
+integer PTS/DTS/duration, size, flags and canonical exposed stream/container
+metadata. It rejects missing fields, packet side data, non-monotone DTS,
+unknown flags, incomplete packet counts and unexpected probe diagnostics.
+It keeps no full packet list. Limits: 128 KiB header output, 4096 bytes per
+packet line, 1.5 million packets, six-hour header duration, and configurable
+per-probe timeout. The packet-output cap is 768 MB; it is a processing limit,
+not a retained allocation. The ffprobe child is killed on timeout or
+diagnostics. This is not a general descendant-process containment API.
+
+```powershell
+python tools/decoder_stream_screen.py --generated --output stream-screen.json
+```
+
+The generated controls include an added-audio positive, rotation and
+time-shift negatives, a different demuxer and unrelated content. Every
+control is exhaustively decoded for independent grid/time comparison.
+The 180-second variant exceeds the earlier 4096-packet bound.
+
+An optional **read-only research screen** can quantify candidate groups on
+a local library without running video decoding:
+
+```powershell
+python tools/decoder_stream_screen.py --library PATH --max-files 500 --output stream-opportunities.json
+```
+
+This reports aggregate counts, screened duration, probe times and group
+sizes, not paths or digests. Source stat changes cause rejection, but stat
+stability is not full content verification. The tool does not authorize
+cache reuse or prove display equivalence. Already deduplicated byte-identical
+files may be counted, so proposed duplicate duration is an upper bound on
+additional avoidable decoding, not measured saved work. Header mismatches
+do not establish absence of shared content; cross-demuxer and re-encoded
+cases are outside scope. No audio or retention claims. No production hooks.
