@@ -1112,12 +1112,13 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
                 cache.segment_verification_batches
             );
             println!(
-                "  Raw checkpoints: {} reused windows, {} decoded windows, {} writes, {} logical bytes committed ({} uncompressed)",
+                "  Raw checkpoints: {} reused windows, {} decoded windows, {} writes, {} logical bytes committed ({} uncompressed), {} bytes reread for borders",
                 cache.segment_hits,
                 cache.segment_decodes,
                 cache.segment_writes,
                 cache.segment_bytes,
-                cache.segment_unpacked_bytes
+                cache.segment_unpacked_bytes,
+                cache.segment_replay_bytes
             );
         }
         if cache.validation == CacheValidation::Fast {

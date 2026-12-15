@@ -1,6 +1,6 @@
 //! Experimental one-session suffix transport, isolated from segmented keys.
 //! Two bounded pipe readers pair exact validated PTS with complete RGB grids.
-//! The durable replay assembly spool remains independent of this transport.
+//! Verified records supply any second pass needed for border normalization.
 use super::*;
 use std::io::{BufRead, Read};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
@@ -204,7 +204,7 @@ pub(super) fn decode(
     let windows = &plan.windows;
     let batch_limit = usize::from(context.options.checkpoint_batch_windows.unwrap_or(1));
     check_source(stats)?;
-    let mut assembly = grids::Collector::complete();
+    let mut assembly = Assembly::new();
     let mut times = Vec::new();
     let mut previous: Option<Record> = None;
     let mut next = 0;
@@ -230,9 +230,7 @@ pub(super) fn decode(
         {
             return Err(invalid("continuous restored checkpoint overlap mismatch"));
         }
-        record.append(window, &mut times, |raw| {
-            assembly.push_bytes(raw, context.stage)
-        })?;
+        assembly.push(&record, window, &mut times, context.stage)?;
         previous = Some(record.tail(window.hz));
         stats.segment_hits += 1;
         next += 1;
@@ -268,9 +266,7 @@ pub(super) fn decode(
                     "continuous decoded overlap differs from saved prefix",
                 ));
             }
-            current.append(window, &mut times, |raw| {
-                assembly.push_bytes(raw, context.stage)
-            })?;
+            assembly.push(&current, window, &mut times, context.stage)?;
             context
                 .stage
                 .video_coverage(path, duration, times.len() as f64 / f64::from(window.hz));
@@ -299,13 +295,9 @@ pub(super) fn decode(
     if next != windows.len() || times.len() != windows[0].timeline.samples(windows[0].hz) as usize {
         return Err(invalid("incomplete continuous checkpoint assembly"));
     }
-    let assembled = assembly.finish(context.stage)?;
-    decoder::validate_samples(&mut times, assembled.decoded_bytes()?, None, false)?;
+    assembly.validate(&mut times)?;
     pending.flush(plan, stats, &mut check_source)?;
-    context.stage.record_spool(assembled.spool_bytes()?);
-    // The cache owner performs the mandatory full-source verification
-    // after fingerprint assembly, before returning or publishing it.
-    finish_assembly(path, duration, context, times, assembled)
+    assembly.finish(path, duration, plan, stats, context.stage)
 }
 
 #[cfg(test)]

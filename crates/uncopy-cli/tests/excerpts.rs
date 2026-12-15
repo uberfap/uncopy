@@ -3116,12 +3116,14 @@ fn rational_cfr_checkpoints_preserve_fractional_tail_and_exact_fingerprints() {
                 continuous.issues
             );
             assert_eq!(continuous.metrics.decoder_processes, 1);
-            // Full-frame controls rule out borders in the first few samples.
-            // Padded controls must retain the reference replay path.
-            if rate == "30" {
-                assert_eq!(continuous.metrics.grid_spool_bytes, 0);
-            } else {
-                assert!(continuous.metrics.grid_spool_bytes > 0);
+            assert_eq!(continuous.metrics.grid_spool_bytes, 0);
+            for scan in [&resumed, &continuous] {
+                let stats = scan.cache.as_ref().unwrap();
+                // Only padded controls need to reread the published records.
+                assert_eq!(
+                    stats.segment_replay_bytes,
+                    if rate == "30" { 0 } else { stats.segment_bytes }
+                );
             }
             assert_eq!(continuous.cache.as_ref().unwrap().segment_decodes, 2);
             assert_eq!(

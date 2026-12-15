@@ -41,6 +41,8 @@ pub struct FingerprintCacheStats {
     pub segment_writes: usize,
     /// Actual logical bytes of newly committed checkpoint records.
     pub segment_bytes: u64,
+    /// Logical bytes of validated checkpoint records reread for border normalization.
+    pub segment_replay_bytes: u64,
     /// Size those same records would occupy in the uncompressed v2 format.
     pub segment_unpacked_bytes: u64,
     /// Full-source validation batches that passed before checkpoint publication.
@@ -70,6 +72,9 @@ impl FingerprintCacheStats {
         self.segment_decodes += other.segment_decodes;
         self.segment_writes += other.segment_writes;
         self.segment_bytes = self.segment_bytes.saturating_add(other.segment_bytes);
+        self.segment_replay_bytes = self
+            .segment_replay_bytes
+            .saturating_add(other.segment_replay_bytes);
         self.segment_unpacked_bytes = self
             .segment_unpacked_bytes
             .saturating_add(other.segment_unpacked_bytes);
