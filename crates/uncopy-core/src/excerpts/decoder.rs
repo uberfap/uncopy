@@ -11,6 +11,8 @@ pub enum HardwareAcceleration {
     D3d11va,
     Qsv,
     Cuda,
+    /// Select frames on CUDA, download full-size YUV and restore planar layout.
+    CudaPlanar,
     /// Ordinary CUDA with a fresh software decode only on NVDEC surface exhaustion.
     CudaFallback,
     /// Keep decoded surfaces on CUDA and download only 64x64 YUV grids.
@@ -29,6 +31,7 @@ impl HardwareAcceleration {
             Self::D3d11va => "d3d11va",
             Self::Qsv => "qsv",
             Self::Cuda => "cuda",
+            Self::CudaPlanar => "cuda-planar",
             Self::CudaFallback => "cuda-fallback",
             Self::CudaThumbnail => "cuda-thumbnail",
             Self::CudaThumbnailSelected => "cuda-thumbnail-selected",
@@ -38,7 +41,7 @@ impl HardwareAcceleration {
 
     fn argument(self) -> &'static str {
         match self {
-            Self::CudaFallback => Self::Cuda.profile(),
+            Self::CudaFallback | Self::CudaPlanar => Self::Cuda.profile(),
             Self::Software => "none",
             _ => self.profile(),
         }
@@ -194,6 +197,9 @@ impl DecodeOptions {
         if self.hardware == HardwareAcceleration::Qsv {
             hash.update(b"uncopy-qsv-selected-planar-v2");
         }
+        if self.hardware == HardwareAcceleration::CudaPlanar {
+            hash.update(b"uncopy-cuda-selected-planar-v1");
+        }
         if self.stream_grids {
             hash.update(b"uncopy-stream-grids-v1");
         }
@@ -207,7 +213,9 @@ impl DecodeOptions {
     pub(super) fn configure(self, command: &mut Command) {
         match self.hardware {
             HardwareAcceleration::Software => {}
-            HardwareAcceleration::CudaThumbnail | HardwareAcceleration::CudaThumbnailSelected => {
+            HardwareAcceleration::CudaPlanar
+            | HardwareAcceleration::CudaThumbnail
+            | HardwareAcceleration::CudaThumbnailSelected => {
                 command.args(["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]);
             }
             other => {
@@ -221,10 +229,14 @@ impl DecodeOptions {
     }
 
     pub(super) fn qsv_filter(self, hz: u32, preserve_timeline: bool, surface: &str) -> String {
+        self.planar_filter(hz, preserve_timeline, surface)
+    }
+
+    pub(super) fn planar_filter(self, hz: u32, preserve_timeline: bool, surface: &str) -> String {
         let transfer = match surface {
             "nv12" => "hwdownload,format=nv12,format=yuv420p,",
             "p010le" => "hwdownload,format=p010le,format=yuv420p10le,",
-            _ => unreachable!("QSV surface must be selected by the probe"),
+            _ => unreachable!("hardware surface must be selected by the probe"),
         };
         self.filter_with_transfer(hz, preserve_timeline, transfer)
     }
@@ -303,6 +315,52 @@ pub(super) fn qsv_surface(path: &Path) -> io::Result<Option<&'static str>> {
     Ok(qsv_surface_from_probe(&String::from_utf8_lossy(
         &output.stdout,
     )))
+}
+
+/// The CUDA experiment admits only explicit, known surface layouts without
+/// stream side data. In particular, do not bypass display-matrix rotation.
+fn cuda_planar_surface_from_probe(metadata: &str) -> Option<&'static str> {
+    let mut codec = None;
+    let mut format = None;
+    for line in metadata.lines() {
+        let (key, value) = line.trim().split_once('=')?;
+        match key {
+            "codec_name" if codec.is_none() => codec = Some(value),
+            "pix_fmt" if format.is_none() => format = Some(value),
+            _ => return None,
+        }
+    }
+    match (codec, format) {
+        (Some("h264" | "hevc"), Some("yuv420p")) => Some("nv12"),
+        (Some("hevc"), Some("yuv420p10le")) => Some("p010le"),
+        _ => None,
+    }
+}
+
+pub(super) fn cuda_planar_surface(path: &Path) -> io::Result<&'static str> {
+    let output = crate::media_process::capture(
+        Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-select_streams",
+                "V:0",
+                "-show_entries",
+                "stream=codec_name,pix_fmt:stream_side_data=side_data_type",
+                "-of",
+                "default=nw=1",
+            ])
+            .arg(path),
+        4096,
+    )?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(io::Error::other("could not probe CUDA planar input"));
+    }
+    cuda_planar_surface_from_probe(&String::from_utf8_lossy(&output.stdout))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported,
+            "CUDA planar requires H.264/HEVC 8-bit or HEVC 10-bit 4:2:0 without stream side data"))
 }
 
 pub(super) struct DecodeContext<'a, 'b> {
@@ -584,6 +642,56 @@ mod tests {
             "",
         ] {
             assert_eq!(qsv_surface_from_probe(metadata), None);
+        }
+    }
+
+    #[test]
+    fn cuda_planar_has_strict_admission_and_preserves_filter_order() {
+        for codec in ["h264", "hevc"] {
+            assert_eq!(
+                cuda_planar_surface_from_probe(&format!("codec_name={codec}\npix_fmt=yuv420p\n")),
+                Some("nv12")
+            );
+        }
+        assert_eq!(
+            cuda_planar_surface_from_probe("codec_name=hevc\npix_fmt=yuv420p10le\n"),
+            Some("p010le")
+        );
+        for metadata in [
+            "",
+            "codec_name=h264\npix_fmt=yuv420p\nside_data_type=Display Matrix",
+            "codec_name=h264\ncodec_name=hevc\npix_fmt=yuv420p",
+            "codec_name=mpeg4\npix_fmt=yuv420p",
+            "codec_name=h264\npix_fmt=yuv420p10le",
+            "codec_name=hevc\npix_fmt=yuv444p",
+        ] {
+            assert_eq!(cuda_planar_surface_from_probe(metadata), None);
+        }
+        let options = DecodeOptions {
+            hardware: HardwareAcceleration::CudaPlanar,
+            ..Default::default()
+        };
+        let mut command = Command::new("ffmpeg");
+        options.configure(&mut command);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
+        );
+        for preserve in [false, true] {
+            for surface in ["nv12", "p010le"] {
+                let filter = options.planar_filter(8, preserve, surface);
+                assert!(filter.find("select=").unwrap() < filter.find("hwdownload").unwrap());
+                assert!(filter.ends_with("format=rgb24,scale=64:64:flags=area,showinfo=checksum=0"));
+            }
+        }
+        let signature = |hardware| {
+            let mut hash = blake3::Hasher::new();
+            DecodeOptions { hardware, ..options }.signature(&mut hash);
+            hash.finalize()
+        };
+        for reference in [HardwareAcceleration::Software, HardwareAcceleration::Cuda,
+            HardwareAcceleration::CudaFallback, HardwareAcceleration::CudaThumbnailSelected] {
+            assert_ne!(signature(options.hardware), signature(reference));
         }
     }
 
