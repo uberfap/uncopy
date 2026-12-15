@@ -909,3 +909,13 @@ comparisons; deterministic screening is not statistical sampling.
 single trial is a short feedback gate, not a basis for default promotion.
 Physical hardware decoder validation is separate. Passing generated
 controls does not close the representative Windows release gate.
+
+If an ordinary baseline fails on a damaged or unsupported file, retain
+that failed report. Inspect its local native report and, if appropriate,
+start a new workload with explicit repeatable `--exclude-file PATH`
+arguments. The selector replaces excluded inputs before probing, requires
+the full requested mixed input count, and records aggregate exclusion
+counts without publishing paths. This is a new benchmark population,
+not a successful retry of the original workload. Do not ignore decoder
+errors or use this option to claim full-library correctness.
+
