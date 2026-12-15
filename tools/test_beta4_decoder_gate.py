@@ -89,6 +89,33 @@ class Beta4GateTests(unittest.TestCase):
                       validate("candidate-resume", "cold", report, row, 4, SETTINGS, False))
 
     @patch("beta4_decoder_gate.tool_version", return_value="fixture")
+    def test_failed_native_report_retains_counts_not_paths_or_messages(self, _):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            exe, _, files = self.fixture(root)
+
+            def failed(*args):
+                row, report, payload = measure(*args)
+                row["exit_code"] = 1
+                report["videos"].pop()
+                report["issues"] = [{"path": str(files[-1]), "error": "private diagnostic"}]
+                payload.pop()
+                return row, report, payload
+
+            result = run_gate(root, files, plan(exe), SETTINGS, {}, False, failed)
+            self.assertFalse(result["valid"])
+            self.assertEqual(len(result["rows"]), 1)
+            row = result["rows"][0]
+            self.assertEqual(row["discovered_files"], 4)
+            self.assertEqual(row["analyzed_files"], 3)
+            self.assertEqual(row["issue_count"], 1)
+            self.assertEqual(row["partial_count"], 0)
+            self.assertEqual(row["payload_count"], 3)
+            self.assertNotIn(str(files[-1]), json.dumps(result))
+            self.assertNotIn("private diagnostic", json.dumps(result))
+            self.assertNotIn("aggregates", result)
+
+    @patch("beta4_decoder_gate.tool_version", return_value="fixture")
     def test_complete_repeated_gate(self, _):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
