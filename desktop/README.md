@@ -65,8 +65,23 @@ Streaming can reduce temporary storage on full-frame videos. It keeps the
 same timestamp and border checks. Both settings start at the reference
 values (one thread, streaming off) and use separate caches when changed.
 They apply only to the current launch and appear in the resulting visual
-report. The job history format stays compatible with beta.2. The worker
-does not resume jobs interrupted before a report was written.
+report. The job history format stays compatible with beta.2. No settings are added to saved jobs.
+
+### Recovering an interrupted scan on Windows
+
+Enable **Decoder settings → Save progress for long videos** before starting.
+This experimental option uses software decoding and the strict app cache.
+Streaming and partial recovery must be off. Eligible H.264 MP4/MOV videos
+of at least five minutes use continuous 60-second windows, with up to two
+windows verified per batch. Shorter videos and unsupported timelines use
+ordinary scanning. Cache storage and additional source hashing cost time and
+disk space. A progress percentage does not guarantee a completed checkpoint.
+
+After cancellation or interruption, start a new scan with the same files,
+sampling, thread settings and option enabled. The worker checks the source
+and reuses only verified work. The previous job remains in history. A new
+completed report contains the checkpoint counters and fallback reasons.
+There is no automatic restart or reuse of an unfinished report.
 
 ### Review playback
 
