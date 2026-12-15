@@ -1,4 +1,4 @@
-//! Experimental one-session suffix transport, isolated from segmented keys.
+//! Experimental one-session-per-gap transport, isolated from segmented keys.
 //! Two bounded pipe readers pair exact validated PTS with complete RGB grids.
 //! Verified records supply any second pass needed for border normalization.
 use super::*;
@@ -192,6 +192,23 @@ fn run_session(
     })
 }
 
+fn restore(
+    plan: &CheckpointPlan,
+    window: Window,
+    stats: &mut FingerprintCacheStats,
+) -> Option<Record> {
+    let path = checkpoint_path(&plan.root, window);
+    match read_record(&path, plan.key, window) {
+        Ok(record) => Some(record),
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                stats.warnings.push(ScanIssue { path, error });
+            }
+            None
+        }
+    }
+}
+
 pub(super) fn decode(
     path: &Path,
     duration: f64,
@@ -209,39 +226,38 @@ pub(super) fn decode(
     let mut previous: Option<Record> = None;
     let mut next = 0;
     context.stage.video_coverage(path, duration, 0.0);
-    // Restore only a contiguous, verified prefix. Later records after a
-    // missing or corrupt boundary cannot bypass the continuous suffix.
-    for &window in windows {
+    let mut pending = PendingBatch::default();
+    // Scan each path once, retaining at most one validated record beyond
+    // a gap. Cold scans still run one child. A hit is counted only after
+    // checking the join against the actual preceding record.
+    let mut saved = None;
+    while let Some(&first) = windows.get(next) {
         identity.check(path)?;
-        let record = match read_record(&checkpoint_path(&plan.root, window), plan.key, window) {
-            Ok(record) => record,
-            Err(error) => {
-                if error.kind() != io::ErrorKind::NotFound {
-                    stats.warnings.push(ScanIssue {
-                        path: checkpoint_path(&plan.root, window),
-                        error,
-                    });
-                }
+        if let Some(record) = saved.take().or_else(|| restore(plan, first, stats)) {
+            if let Some(previous) = &previous
+                && !record.matches_overlap(previous, first)
+            {
+                return Err(invalid("continuous restored checkpoint overlap mismatch"));
+            }
+            assembly.push(&record, first, &mut times, context.stage)?;
+            previous = Some(record.tail(first.hz));
+            stats.segment_hits += 1;
+            next += 1;
+            context
+                .stage
+                .video_coverage(path, duration, times.len() as f64 / f64::from(first.hz));
+            continue;
+        }
+        let mut stop = next + 1;
+        while let Some(&window) = windows.get(stop) {
+            if let Some(record) = restore(plan, window, stats) {
+                saved = Some(record);
                 break;
             }
-        };
-        if let Some(previous) = &previous
-            && !record.matches_overlap(previous, window)
-        {
-            return Err(invalid("continuous restored checkpoint overlap mismatch"));
+            stop += 1;
         }
-        assembly.push(&record, window, &mut times, context.stage)?;
-        previous = Some(record.tail(window.hz));
-        stats.segment_hits += 1;
-        next += 1;
-        context
-            .stage
-            .video_coverage(path, duration, times.len() as f64 / f64::from(window.hz));
-    }
-    let mut pending = PendingBatch::default();
-    if let Some(&first) = windows.get(next) {
         let session = Window {
-            end: windows.last().unwrap().end,
+            end: windows[stop - 1].end,
             ..first
         };
         let mut current = Record {
@@ -264,6 +280,16 @@ pub(super) fn decode(
             {
                 return Err(invalid(
                     "continuous decoded overlap differs from saved prefix",
+                ));
+            }
+            // Refuse to publish the repaired boundary if even one byte
+            // of the following saved lookbehind disagrees with this run.
+            if next + 1 == stop
+                && let Some(right) = &saved
+                && !right.matches_overlap(&current, windows[stop])
+            {
+                return Err(invalid(
+                    "continuous decoded overlap differs from saved suffix",
                 ));
             }
             assembly.push(&current, window, &mut times, context.stage)?;
@@ -291,6 +317,9 @@ pub(super) fn decode(
             next += 1;
             Ok(())
         })?;
+        if next != stop {
+            return Err(invalid("incomplete continuous checkpoint gap"));
+        }
     }
     if next != windows.len() || times.len() != windows[0].timeline.samples(windows[0].hz) as usize {
         return Err(invalid("incomplete continuous checkpoint assembly"));

@@ -196,6 +196,10 @@ while [ "$#" -gt 0 ]; do
     if [ "$1" = -ss ]; then
         shift
         start=$1
+    elif [ "$1" = -vf ]; then
+        shift
+        end=${1#*end=}
+        end=${end%%,*}
     elif [ "$1" = -threads ]; then
         shift
         if [ -z "$input_threads" ]; then
@@ -216,7 +220,7 @@ case "$start" in
 esac
 case "$MODE" in
     continuous-*)
-        count=$(((12 - start) * 8))
+        count=$(((end - start) * 8))
         if [ "$MODE" = continuous-stop ]; then
             [ "$start" = 0 ]
             count=80
@@ -525,6 +529,24 @@ fi
     let continuous_damaged = root.join("continuous-damaged");
     interrupted(&continuous_damaged, "continuous-aborted-damaged", None, 2);
     fs::write(&records(&continuous_damaged)[0], b"truncated").unwrap();
+    // The first window has no left neighbor. Only the saved right
+    // boundary can detect a decoder returning different pixels here.
+    let failed = run(
+        &continuous_damaged,
+        "continuous-mismatch",
+        "continuous-right-mismatch",
+        false,
+        None,
+    );
+    assert_eq!(failed["videos"], serde_json::json!([]));
+    assert_eq!(failed["checkpoint"]["writes"], 0);
+    assert!(
+        failed["issues"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("saved suffix")
+    );
+    assert_eq!(records(&continuous_damaged).len(), 2);
     let repaired = run(
         &continuous_damaged,
         "continuous-good",
@@ -532,9 +554,10 @@ fi
         true,
         None,
     );
-    assert_eq!(repaired["checkpoint"]["hits"], 0);
-    assert_eq!(repaired["checkpoint"]["decodes"], 3);
-    assert_eq!(repaired["metrics"]["decoder_processes"], 1);
+    assert_eq!(repaired["checkpoint"]["hits"], 1);
+    assert_eq!(repaired["checkpoint"]["decodes"], 2);
+    assert_eq!(repaired["metrics"]["decoder_processes"], 2);
+    assert_eq!(repaired["metrics"]["decoded_samples"], 40 + 24);
     assert_eq!(repaired["videos"], resumed["videos"]);
 
     let continuous_mismatch = root.join("continuous-mismatch");

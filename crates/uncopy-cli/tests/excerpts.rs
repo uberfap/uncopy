@@ -3300,3 +3300,146 @@ fn automatic_checkpoints_keep_short_and_unsupported_sources_in_ordinary_cache() 
         format!("{:?}", reference.matches)
     );
 }
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe"]
+fn continuous_repair_reuses_a_verified_island_across_a_short_match() {
+    use std::fs;
+    use uncopy_core::{
+        CacheValidation, DecodeOptions, ScanExecution, ScanProgress, scan_excerpts_with_decoder,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = root.join("long.mp4");
+    let short = root.join("short.mp4");
+    write_scenes(root, &[(5789, 212)], 3);
+    ffmpeg(&[
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "rgb24",
+        "-video_size",
+        "96x64",
+        "-framerate",
+        "24",
+        "-i",
+        root.join("source.rgb").to_str().unwrap(),
+        "-vf",
+        "pad=128:64:16:0:black,setsar=1",
+        "-c:v",
+        "libx264",
+        "-threads",
+        "1",
+        "-g",
+        "192",
+        "-bf",
+        "3",
+        "-sc_threshold",
+        "0",
+        "-pix_fmt",
+        "yuv420p",
+        source.to_str().unwrap(),
+    ]);
+    // 5.5 s straddling the join at 15 s, re-encoded with a different GOP.
+    ffmpeg(&[
+        "-i",
+        source.to_str().unwrap(),
+        "-ss",
+        "13",
+        "-t",
+        "5.5",
+        "-c:v",
+        "libx264",
+        "-threads",
+        "1",
+        "-g",
+        "12",
+        "-pix_fmt",
+        "yuv420p",
+        short.to_str().unwrap(),
+    ]);
+    let cold = root.join("cold");
+    let repair = root.join("repair");
+    let snapshot = |event| {
+        if let ScanProgress::VideoCoverage { path, seconds, .. } = event
+            && path == source
+            && seconds > 25.0
+        {
+            // The sixth record is still pending. Copy the first five as
+            // if the process stopped, then damage two adjacent windows.
+            let records = "raw-checkpoints-v2";
+            for entry in fs::read_dir(cold.join(records)).unwrap() {
+                let entry = entry.unwrap();
+                let dest = repair.join(records).join(entry.file_name());
+                for file in fs::read_dir(entry.path()).unwrap() {
+                    let file = file.unwrap();
+                    let name = file.file_name();
+                    fs::create_dir_all(&dest).unwrap();
+                    if name == "00005-00010.ucrg" {
+                        continue;
+                    } else if name == "00010-00015.ucrg" {
+                        fs::write(dest.join(name), b"truncated").unwrap();
+                    } else {
+                        fs::copy(file.path(), dest.join(name)).unwrap();
+                    }
+                }
+            }
+        }
+    };
+    let scan = |cache: &Path, capture: bool| {
+        scan_excerpts_with_decoder(
+            [&source, &short],
+            ExcerptOptions {
+                sampling: ExcerptSampling::Dense,
+                ..Default::default()
+            },
+            Some(cache),
+            CacheValidation::Strict,
+            ScanExecution {
+                jobs: 1,
+                progress: capture.then_some(&snapshot),
+            },
+            DecodeOptions {
+                checkpoint_seconds: Some(5),
+                checkpoint_continuous: true,
+                checkpoint_batch_windows: Some(if capture { 1 } else { 4 }),
+                decoder_threads: 2,
+                ..Default::default()
+            },
+        )
+    };
+    let reference = scan(&cold, true);
+    assert!(reference.issues.is_empty(), "{:?}", reference.issues);
+    assert!(!reference.matches.is_empty());
+    let repaired = scan(&repair, false);
+    assert!(repaired.issues.is_empty(), "{:?}", repaired.issues);
+    let stats = repaired.cache.as_ref().unwrap();
+    assert_eq!(stats.warnings.len(), 1);
+    assert_eq!((stats.segment_hits, stats.segment_decodes), (3, 5));
+    // [4,15) and [24,26.5) on the long source plus the entire short clip.
+    assert_eq!(repaired.metrics.decoder_processes, 3);
+    assert_eq!(repaired.metrics.decoded_samples, 88 + 20 + 44);
+    assert_eq!(repaired.metrics.grid_spool_bytes, 0);
+    assert!(stats.segment_replay_bytes > stats.segment_bytes);
+    assert_eq!(
+        format!("{:?}", repaired.matches),
+        format!("{:?}", reference.matches)
+    );
+    let fingerprints = |dir: &Path| {
+        let mut files: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "ucfp"))
+            .map(|p| fs::read(p).unwrap())
+            .collect();
+        assert_eq!(files.len(), 2);
+        files.sort();
+        files
+    };
+    assert_eq!(fingerprints(&cold), fingerprints(&repair));
+    let warm = scan(&repair, false);
+    assert!(warm.issues.is_empty());
+    assert_eq!(warm.metrics.decoder_processes, 0);
+    assert_eq!(warm.cache.unwrap().segment_replay_bytes, 0);
+}
