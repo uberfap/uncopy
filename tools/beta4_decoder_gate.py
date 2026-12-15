@@ -149,8 +149,13 @@ def validate(name, phase, report, row, count, settings, generated):
             row["sequential_reasons"] = dict(Counter(entry["reason"] for entry in sequential))
         row["checkpoint"] = report.get("checkpoint")
         problems.extend(validate_checkpoint(row["checkpoint"], settings["batch"], phase))
-        if phase == "cold" and not 0 < metrics["decoder_processes"] <= count:
-            problems.append("unexpected continuous decode session count")
+        # Sequentially admitted media can legitimately retry once after
+        # filter reinitialization. A completed cold scan otherwise needs one
+        # launch per distinct source, including each continuous checkpoint source.
+        if phase == "cold":
+            expected_launches = count + len(report["timeline_recovered"])
+            if metrics["decoder_processes"] != expected_launches:
+                problems.append("unexpected mixed decode session count")
     elif "checkpoint" in report or "checkpoint_seconds" in decoder:
         problems.append("ordinary scan used checkpoints")
     if phase == "warm" and any(metrics[k] for k in
