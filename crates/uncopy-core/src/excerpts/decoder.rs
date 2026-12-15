@@ -358,9 +358,12 @@ pub(super) fn cuda_planar_surface(path: &Path) -> io::Result<&'static str> {
     if !output.status.success() || !output.stderr.is_empty() {
         return Err(io::Error::other("could not probe CUDA planar input"));
     }
-    cuda_planar_surface_from_probe(&String::from_utf8_lossy(&output.stdout))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported,
-            "CUDA planar requires H.264/HEVC 8-bit or HEVC 10-bit 4:2:0 without stream side data"))
+    cuda_planar_surface_from_probe(&String::from_utf8_lossy(&output.stdout)).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "CUDA planar requires H.264/HEVC 8-bit or HEVC 10-bit 4:2:0 without stream side data",
+        )
+    })
 }
 
 pub(super) struct DecodeContext<'a, 'b> {
@@ -681,16 +684,26 @@ mod tests {
             for surface in ["nv12", "p010le"] {
                 let filter = options.planar_filter(8, preserve, surface);
                 assert!(filter.find("select=").unwrap() < filter.find("hwdownload").unwrap());
-                assert!(filter.ends_with("format=rgb24,scale=64:64:flags=area,showinfo=checksum=0"));
+                assert!(
+                    filter.ends_with("format=rgb24,scale=64:64:flags=area,showinfo=checksum=0")
+                );
             }
         }
         let signature = |hardware| {
             let mut hash = blake3::Hasher::new();
-            DecodeOptions { hardware, ..options }.signature(&mut hash);
+            DecodeOptions {
+                hardware,
+                ..options
+            }
+            .signature(&mut hash);
             hash.finalize()
         };
-        for reference in [HardwareAcceleration::Software, HardwareAcceleration::Cuda,
-            HardwareAcceleration::CudaFallback, HardwareAcceleration::CudaThumbnailSelected] {
+        for reference in [
+            HardwareAcceleration::Software,
+            HardwareAcceleration::Cuda,
+            HardwareAcceleration::CudaFallback,
+            HardwareAcceleration::CudaThumbnailSelected,
+        ] {
             assert_ne!(signature(options.hardware), signature(reference));
         }
     }
