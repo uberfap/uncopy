@@ -166,6 +166,7 @@ impl TemporalAlignment {
     }
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug)]
 pub struct IntervalMatch {
     pub left: PathBuf,

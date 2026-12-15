@@ -297,8 +297,8 @@ def screen(files, timeout=180):
     return result, duplicates
 
 
-def generated_control(root, seconds):
-    source = scenes(root / "source.mp4", 314, seconds, 48, "640:360", square_pixels=True)
+def generated_files(root, seconds, size="640:360"):
+    source = scenes(root / "source.mp4", 314, seconds, 48, size, square_pixels=True)
     audio = encode(root / "audio.mp4", "-i", source, "-f", "lavfi", "-i",
                    f"sine=frequency=375:duration={seconds}", "-map", "0:v:0",
                    "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac")
@@ -307,8 +307,13 @@ def generated_control(root, seconds):
     shifted = encode(root / "shifted.mp4", "-itsoffset", 1, "-i", source,
                      "-map", "0:v:0", "-c", "copy")
     remux = encode(root / "remux.mkv", "-i", source, "-map", "0:v:0", "-c", "copy")
-    other = scenes(root / "other.mp4", 715, seconds, 48, "640:360", square_pixels=True)
-    files = [source, audio, rotated, shifted, remux, other]
+    other = scenes(root / "other.mp4", 715, seconds, 48, size, square_pixels=True)
+    return [source, audio, rotated, shifted, remux, other]
+
+
+def generated_control(root, seconds):
+    files = generated_files(root, seconds)
+    source, audio, rotated = files[:3]
     result, groups = screen(files)
     # Check every source, including rejected candidates, against exhaustive
     # decoding. The screen does not use this evidence to propose identities.

@@ -164,6 +164,9 @@ jobs:
           cargo +stable build --release --locked -p uncopy
           cargo +stable build --release --locked -p uncopy --manifest-path release-reference/Cargo.toml --target-dir release-reference/target
           python3 tools/visual_profiles.py --uncopy target/release/uncopy --release-reference release-reference/target/release/uncopy --output visual-profile-matrix.json
+      - name: Compare generated stream reuse with exhaustive per-source entries
+        if: runner.os == 'Linux'
+        run: cargo +stable test --release --locked -p uncopy-core --lib generated_stream_reuse -- --ignored --nocapture
       - name: Generated checkpoint parity and overhead measurements
         if: runner.os == 'Linux'
         run: |

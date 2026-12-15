@@ -8,6 +8,8 @@ const MAGIC: &[u8; 8] = b"UNCPFP01";
 const FINGERPRINT_VERSION: &[u8] = b"uncopy-rgb64-area16-border-v1";
 const RECORD_BYTES: u64 = 8 + BYTES as u64;
 mod inventory;
+#[cfg(test)]
+mod stream_reuse;
 
 /// Source validation policy for persistent cached scans.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
