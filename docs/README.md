@@ -130,6 +130,17 @@ can move edges at 1/64-frame increments. At least half of each dimension
 must remain. This is not exhaustive arbitrary cropping: a coarse candidate
 must first survive fingerprint retrieval and temporal verification. Two
 independently cropped versions and moving crops are not yet searched.
+On beta.4 development builds, a separate 4 Hz pass also tries a centered
+3/64 inset on all four edges of sources longer than eight seconds. Only
+unmatched file pairs with a short whole-frame target (at most eight seconds,
+8–32 samples) can receive these additional results. It requires close RGB
+anchors, at least 90% target duration and sample coverage, signed motion
+agreement and a substantial improvement over the full frame. It rejects a
+candidate if even one thumbnail channel has a temporal standard deviation
+above eight in the signed RGB difference. This conservative heuristic can
+miss low-motion clips or localized edits. It uses existing grids without
+another media decode. Existing matches keep their evidence and ranking.
+
 The crop pass also searches a separate border-normalized target index,
 so a fixed crop can align with footage embedded within stable black padding.
 Both matched rectangles are reported; this is not arbitrary two-sided crop search.

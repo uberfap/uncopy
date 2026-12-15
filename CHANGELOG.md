@@ -6,6 +6,9 @@ and [the technical reference](docs/README.md) for algorithm history.
 
 ## 0.6.0-beta.4 — Unreleased
 
+- Recover additional short centered crops in opt-in `--crop-search` using
+  the existing grid samples. Restrict new evidence to previously unmatched
+  pairs and check for localized motion disagreements on repetitive footage.
 - Add opt-in software `--decode-cpu-budget auto|N` for visual scans. Keep
   default scheduling unchanged. Require exact payload parity, stable
   diagnostics and matching counters for CPU calibration recommendations.
