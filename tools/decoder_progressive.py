@@ -56,13 +56,25 @@ def read_grids(path, discard=None, window=None):
         rb"showinfo[^\n]*\bn:\s*\d+[^\n]*?pts_time:\s*(\S+)", result.stderr)]
     if not times or len(times) * GRID != len(result.stdout) or len(times) > DURATION * HZ:
         raise ValueError("incomplete or oversized generated grid sequence")
-    ticks = [round(t * HZ) for t in times]
-    if (not all(math.isfinite(t) and abs(t * HZ - tick) <= 0.0001
-                for t, tick in zip(times, ticks))
-            or any(b <= a for a, b in zip(ticks, ticks[1:]))):
-        raise ValueError("non-exact generated sample timing")
-    return [(tick, result.stdout[i * GRID:(i + 1) * GRID])
-            for i, tick in enumerate(ticks)], elapsed
+    if not all(math.isfinite(t) and 0 <= t < DURATION for t in times):
+        raise ValueError("invalid generated timestamp")
+    # Discarded B frames may move the actual selected frame inside a
+    # bucket. Retain the time separately; bucket identity is not parity.
+    ticks = [math.floor(t * HZ + 0.0001) for t in times]
+    if any(b <= a for a, b in zip(ticks, ticks[1:])):
+        raise ValueError("non-monotone generated sample buckets")
+    return [(tick, (t, result.stdout[i * GRID:(i + 1) * GRID]))
+            for i, (tick, t) in enumerate(zip(ticks, times))], elapsed
+
+
+def grid_identity(sample):
+    timestamp, grid = sample
+    return timestamp, hashlib.sha256(grid).digest()
+
+
+def exact_range(grids, start, end):
+    return ([tick for tick, _ in grids] == list(range(start, end))
+            and all(timestamp == tick / HZ for tick, (timestamp, _) in grids))
 
 
 def feature(grid):
@@ -100,7 +112,7 @@ def error(left, right):
 
 
 def describe(grids):
-    return [(tick, feature(grid)) for tick, grid in grids]
+    return [(tick, feature(grid)) for tick, (_, grid) in grids]
 
 
 def propose(source, query, source_count, limit=MAX_CANDIDATES):
@@ -166,14 +178,14 @@ def experiment(root, gop, size):
     source, queries = fixtures(root, gop, size)
     count = DURATION * HZ
     dense, dense_seconds = read_grids(source)
-    if [t for t, _ in dense] != list(range(count)):
+    if not exact_range(dense, 0, count):
         raise ValueError("dense reference missing samples")
-    dense_hash = {t: hashlib.sha256(grid).digest() for t, grid in dense}
+    dense_hash = {t: grid_identity(sample) for t, sample in dense}
     query_features = {}
     query_seconds = 0
     for name, path, expected, length in queries:
         grids, elapsed = read_grids(path)
-        if [t for t, _ in grids] != list(range(length)):
+        if not exact_range(grids, 0, length):
             raise ValueError("dense query missing samples")
         started = time.perf_counter()
         query_features[name] = describe(grids)
@@ -186,7 +198,8 @@ def experiment(root, gop, size):
         features = describe(grids)
         feature_seconds = time.perf_counter() - started
         source_ticks = {t for t, _ in grids}
-        exact_samples = all(dense_hash.get(t) == hashlib.sha256(grid).digest() for t, grid in grids)
+        exact_count = sum(dense_hash.get(t) == grid_identity(sample) for t, sample in grids)
+        exact_samples = exact_count == len(grids)
         rows = []
         proposal_seconds = verification_seconds = 0
         seeks = verified_samples = 0
@@ -208,9 +221,9 @@ def experiment(root, gop, size):
                         restored, seconds = read_grids(source, window=key)
                         seeks += 1
                         verified_samples += len(restored)
-                        exact = ([t for t, _ in restored] == list(range(*key))
-                                 and all(dense_hash.get(t) == hashlib.sha256(grid).digest()
-                                         for t, grid in restored))
+                        exact = (exact_range(restored, *key)
+                                 and all(dense_hash.get(t) == grid_identity(sample)
+                                         for t, sample in restored))
                         started = time.perf_counter()
                         window_features = describe(restored)
                         verification_seconds += seconds + time.perf_counter() - started
@@ -235,7 +248,8 @@ def experiment(root, gop, size):
         profiles.append(dict(profile=profile, source_samples=len(grids),
                              source_decode_seconds=elapsed, source_feature_seconds=feature_seconds,
                              largest_unobserved_gap_ticks=largest_gap(grids, count),
-                             sampled_grids_equal=exact_samples, proposal_seconds=proposal_seconds,
+                             sampled_grids_equal=exact_samples, exact_sample_count=exact_count,
+                             proposal_seconds=proposal_seconds,
                              verification_seconds=verification_seconds, seek_processes=seeks,
                              verified_samples=verified_samples,
                              observed_total_seconds=elapsed + feature_seconds + query_seconds
