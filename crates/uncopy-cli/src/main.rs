@@ -252,6 +252,8 @@ enum HardwareArg {
     D3d11va,
     Qsv,
     Cuda,
+    /// Experimental CUDA timestamp selection and planar host transfer.
+    CudaPlanar,
     /// Restart a file in software only if CUDA runs out of decoder surfaces.
     CudaFallback,
     /// Experimental CUDA scaling and small-frame transfer.
@@ -269,6 +271,7 @@ impl From<HardwareArg> for HardwareAcceleration {
             HardwareArg::D3d11va => Self::D3d11va,
             HardwareArg::Qsv => Self::Qsv,
             HardwareArg::Cuda => Self::Cuda,
+            HardwareArg::CudaPlanar => Self::CudaPlanar,
             HardwareArg::CudaFallback => Self::CudaFallback,
             HardwareArg::CudaThumbnail => Self::CudaThumbnail,
             HardwareArg::CudaThumbnailSelected => Self::CudaThumbnailSelected,
