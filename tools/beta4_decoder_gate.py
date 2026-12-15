@@ -43,24 +43,32 @@ def probe(path):
 
 
 def select_inputs(root, count, minimum, maximum, checkpoint_min, seconds,
-                  max_probes, inspect=probe, identify=fingerprint, progress=True):
+                  max_probes, inspect=probe, identify=fingerprint, progress=True,
+                  excluded=()):
     """Deterministic bounded screen; admission at actual decode remains authoritative."""
     groups = {True: [], False: []}
     seen = set()
     attempted = 0
+    excluded = {path.resolve(strict=True) for path in excluded}
+    if any(not path.is_relative_to(root) or not path.is_file() for path in excluded):
+        raise ValueError("excluded files must be regular files inside the library")
+    skipped = set()
     target = count // 2
     for path in sorted(root.rglob("*"), key=lambda p: (str(p).casefold(), str(p))):
         if path.suffix.lower() not in EXTENSIONS or path.is_symlink() or not path.is_file():
             continue
-        if attempted >= max_probes:
-            break
-        attempted += 1
-        if progress and attempted % 20 == 0:
-            print(f"Probed {attempted} media candidates", file=sys.stderr, flush=True)
         try:
             path = path.resolve(strict=True)
             if not path.is_relative_to(root):
                 continue
+            if path in excluded:
+                skipped.add(path)
+                continue
+            if attempted >= max_probes:
+                break
+            attempted += 1
+            if progress and attempted % 20 == 0:
+                print(f"Probed {attempted} media candidates", file=sys.stderr, flush=True)
             data, duration, codec = inspect(path)
             if not minimum <= duration <= maximum:
                 continue
@@ -82,6 +90,7 @@ def select_inputs(root, count, minimum, maximum, checkpoint_min, seconds,
     chosen = groups[True][:n] + groups[False][:count - n]
     return [p for p, _, _ in chosen], {
         "probes": attempted, "prefilter_admitted": n,
+        "explicit_exclusions": len(excluded), "excluded_encountered": len(skipped),
         "duration_seconds": sum(d for _, d, _ in chosen),
         "codecs": dict(Counter(c for _, _, c in chosen)),
     }
@@ -310,6 +319,8 @@ def main(argv=None):
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--library", type=Path)
     source.add_argument("--generated", action="store_true")
+    parser.add_argument("--exclude-file", action="append", type=Path, default=[],
+                        help="explicit local file to omit from a new library selection; repeatable")
     parser.add_argument("--count", type=int, default=8, choices=range(4, 17))
     parser.add_argument("--min-duration", type=int, default=30)
     parser.add_argument("--max-duration", type=int, default=300)
@@ -322,6 +333,8 @@ def main(argv=None):
     parser.add_argument("--repeat", type=int, default=1, choices=range(1, 11))
     parser.add_argument("--resources", action="store_true")
     args = parser.parse_args(argv)
+    if args.generated and args.exclude_file:
+        parser.error("--exclude-file requires --library")
     if args.cpu_budget != "auto" and (not args.cpu_budget.isascii()
             or not args.cpu_budget.isdecimal() or not 1 <= int(args.cpu_budget) <= 256):
         parser.error("CPU budget must be auto or 1..256")
@@ -345,7 +358,8 @@ def main(argv=None):
             if not library.is_dir():
                 raise ValueError("library must be a directory")
             files, selection = select_inputs(library, args.count, args.min_duration,
-                                             args.max_duration, minimum, seconds, args.max_probes)
+                                             args.max_duration, minimum, seconds, args.max_probes,
+                                             excluded=args.exclude_file)
         settings = dict(jobs=args.jobs, cpu_budget=args.cpu_budget, seconds=seconds,
                         checkpoint_min=minimum, batch=args.batch, repeat=args.repeat,
                         resources=args.resources)
