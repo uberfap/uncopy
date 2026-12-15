@@ -76,6 +76,8 @@ def check_row(row, profile, jobs, phase, role, p):
         expected_profile = profile.partition("-threads")[0].removesuffix("-stream")
         if expected_profile == "cuda-thumbnail-selected":
             expected_profile = "cuda-thumbnail"
+        elif expected_profile == "cuda-planar":
+            expected_profile = "cuda"
     hardware, scale_first, threads = profile_settings(expected_profile)
     metrics = row.get("metrics")
     if (row.get("problems") != [] or row.get("exit_code") != 0
