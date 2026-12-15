@@ -5,12 +5,14 @@ use super::*;
 const MAX_QUERY_SECONDS: f64 = 8.0;
 const MAX_CHANNEL_DEVIATION: i64 = 8;
 
-pub(super) fn short(view: &ClipView<'_>) -> bool {
-    view.duration <= MAX_QUERY_SECONDS && (8..=32).contains(&view.samples.len())
+pub(super) fn short(view: &ClipView<'_>, hz: u32) -> bool {
+    view.duration <= MAX_QUERY_SECONDS
+        && (2 * hz as usize..=8 * hz as usize).contains(&view.samples.len())
 }
 
 pub(super) fn search(
     source: &CropSource,
+    hz: u32,
     views: &[ClipView<'_>],
     index: &HashMap<u16, Vec<Posting>>,
     report: &mut ExcerptReport,
@@ -21,12 +23,12 @@ pub(super) fn search(
     let Some(full) = views.iter().find(|view| view.path == source.path) else {
         return Ok(Vec::new());
     };
-    let indices = selected_indices(&source.times, STANDARD_HZ);
+    let indices = selected_indices(&source.times, hz);
     let mut reader = BufReader::new(File::open(&source.raw)?);
     let region = region_from_edges([3; 4]).unwrap();
     let clip = region_clip(source, &mut reader, &indices, region)?;
-    let left = ClipView::new(&clip, STANDARD_HZ, STANDARD_HZ);
-    let step = 1.0 / f64::from(STANDARD_HZ);
+    let left = ClipView::new(&clip, hz, hz);
+    let step = 1.0 / f64::from(hz);
     let mut votes = BTreeMap::new();
     for sample in &left.samples {
         for (vote, error) in vote_distances(
@@ -37,18 +39,20 @@ pub(super) fn search(
             step,
             &mut report.suppressed_lookups,
         ) {
-            if short(&views[vote.0]) && error <= MAX_DISTANCE / 2 {
+            if short(&views[vote.0], hz) && error <= MAX_DISTANCE / 2 {
                 *votes.entry(vote).or_insert(0_u32) += 1;
             }
         }
     }
     let mut matches = Vec::new();
     for ((other, transform, bin), support) in votes {
-        if support < 6 {
+        // The standard pass already tests every quarter second. Only
+        // consider the intervening eighths at double cadence.
+        if (hz == DENSE_HZ && bin % 2 == 0) || support < 6 * (hz / STANDARD_HZ) {
             continue;
         }
         let right = &views[other];
-        for m in verify(&left, right, transform, bin as f64 * step, STANDARD_HZ) {
+        for m in verify(&left, right, transform, bin as f64 * step, hz) {
             if corroborated(&m, &left, full, right) {
                 matches.push(m);
             }

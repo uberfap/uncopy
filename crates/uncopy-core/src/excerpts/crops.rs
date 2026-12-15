@@ -200,7 +200,7 @@ pub(super) fn search(
         .collect();
     let inset_index = build_index(&inset_views);
     let inset_regions = border_hypotheses(&inset_views);
-    let small_enabled = hz == STANDARD_HZ && views.iter().any(small::short);
+    let small_enabled = views.iter().any(|v| small::short(v, hz));
     for source in sources {
         stage.start(&source.path);
         for (targets, postings, candidates) in [
@@ -228,7 +228,7 @@ pub(super) fn search(
             }
         }
         if small_enabled {
-            match small::search(source, &views, &index, report) {
+            match small::search(source, hz, &views, &index, report) {
                 Ok(matches) => additional.extend(matches),
                 Err(error) => report.issues.push(ScanIssue {
                     path: source.path.clone(),
