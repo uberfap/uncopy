@@ -424,6 +424,12 @@ fn decode_attempt(
             .options
             .qsv_filter(sampling_hz, preserve_timeline, surface);
     }
+    if context.options.hardware == HardwareAcceleration::CudaPlanar {
+        let surface = decoder::cuda_planar_surface(&path)?;
+        filter = context
+            .options
+            .planar_filter(sampling_hz, preserve_timeline, surface);
+    }
     let process_timer = context.stage.decoder_timer();
     let mut child = command
         .args(["-protocol_whitelist", "file", "-i"])
