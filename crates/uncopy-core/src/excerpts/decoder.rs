@@ -68,7 +68,7 @@ pub struct DecodeOptions {
     pub checkpoint_batch_windows: Option<u8>,
     /// Opt-in ordinary decoding for short or unsupported checkpoint sources.
     pub checkpoint_auto_min_seconds: Option<u32>,
-    /// Experimental single continuous decoder session per remaining suffix.
+    /// Experimental continuous decoder session per missing span.
     pub checkpoint_continuous: bool,
 }
 

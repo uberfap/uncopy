@@ -6,6 +6,12 @@ and [the technical reference](docs/README.md) for algorithm history.
 
 ## 0.6.0-beta.4 — Unreleased
 
+- Experimental continuous recovery decodes contiguous gaps and verifies
+  both joins before reusing later checkpoints.
+- Rebuild border-normalized thumbnails from validated checkpoint records,
+  eliminating the temporary assembly file. Report logical replay bytes
+  separately from checkpoint writes and transport spools.
+
 ## 0.6.0-beta.3 — 2026-12-14
 
 - Reuse verified inventory durations on strict warm scans, skipping redundant

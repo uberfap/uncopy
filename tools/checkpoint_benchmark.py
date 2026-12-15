@@ -173,8 +173,12 @@ def validate_checkpoint(checkpoint, batch, phase):
         return ["invalid checkpoint counters"]
     hits, decodes, writes, stored, raw, batches, hashes, hashed = (
         checkpoint[key] for key in fields)
+    # Older reference executables have no border replay counter.
+    replay = checkpoint.get("replay_bytes", 0)
+    if not nonnegative(replay) or replay > stored:
+        return ["invalid checkpoint replay bytes"]
     if phase == "warm":
-        if any((hits, decodes, writes, stored, raw, batches)):
+        if any((hits, decodes, writes, stored, raw, batches, replay)):
             return ["warm pass performed checkpoint work"]
     elif (hits != 0 or decodes == 0 or decodes != writes
           or not 0 < stored <= raw or not (decodes + batch - 1) // batch <= batches <= decodes

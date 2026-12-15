@@ -397,19 +397,27 @@ gains VideoCoverage; exhaustive downstream matches must handle it.
 ### Continuous Rust checkpoint transport (#86)
 
 Add `--checkpoint-continuous` to an explicit checkpoint profile to request
-one FFmpeg child for the missing contiguous suffix. The transport has a
-separate cache signature from independently decoded windows; it uses the
-same validated raw record layout, packing, strict source hash guards, batch
-limits and ordinary full-video fingerprint replay. After the first missing
-or damaged record, later records are recomputed. The first resumed window
-must match the saved prefix's actual decoded one-second overlap. Subsequent
-records in the same session inherit their lookbehind from that session.
+one FFmpeg child per contiguous gap. The transport retains its separate
+cache signature from independently decoded windows. A cold scan runs a
+single session per source. Recovery validates records in timeline order,
+looking ahead at most one valid record beyond a gap. It decodes missing
+or damaged windows together and checks the actual one-second lookbehind
+against the left neighbor. The next saved record must agree byte for byte
+with the repaired tail, including timestamps, before the boundary window
+can be published. A disagreement fails the scan. Restored windows count
+toward coverage once. New sessions and their lookbehind count as work.
+
+Extra seeks can be costly on fragmented caches. [FFmpeg input seeking](https://ffmpeg.org/ffmpeg.html#Main-options)
+can decode and discard frames before the requested position. Sample
+counts therefore measure selected output, not all codec work. The
+additional lookahead retains at most one decoded checkpoint record
+(121 s at 8 Hz, about 11.35 MiB of RGB), outside the pending batch cap.
 
 The initial continuous implementation used independent growing temporary
 raw and diagnostic file spools. The integrated version replaces them with
 bounded RGB and timestamp channels, checked plan-derived lengths and an
-idle watchdog. Final assembly can avoid or stop raw spooling when border
-exclusion permits; see the later transport and assembly sections. Publication and
+idle watchdog. Final assembly uses the verified records described below.
+Publication and
 strict source hashes are included in the observed session timer, and
 `checkpoint.decodes` counts newly reconstructed windows, not subprocesses.
 The decoder-process and sampled-work metrics count actual session output.
@@ -448,20 +456,7 @@ not Rust product wall time or a natural-library speedup. The product
 matrix now also covers continuous mode at five fractional/nonreference
 frame rates and both sampling cadences; its exact-head CI is required.
 
-The continuous transport opens independent reader/writer handles and
-removes temporary directory entries before starting the child. Failure
-to establish anonymous spools refuses the continuous attempt. Open
-handles can retain space until the decoder exits, so a standalone
-scanner killed without its process tree still needs OS child cleanup;
-this is not a process-tree cancellation guarantee.
-
-
 ### Bounded continuous stdout/stderr pipes (#88)
-
-This separate experiment, stacked on continuous checkpoint PR #87, removes the
-*extra transport* spools. It does **not** eliminate the existing full-video
-assembly spool used for final border-normalized fingerprint replay, or
-the compressed, verified per-window checkpoint records.
 
 FFmpeg's raw RGB stdout and showinfo stderr are read **concurrently** by
 separate threads. A bounded eight-grid channel (8 × 12,288 bytes = 96 KiB)
@@ -474,8 +469,8 @@ closed. Individual diagnostic lines are bounded to 64 KiB.
 
 The queue limits exclude kernel pipe buffers, diagnostic line buffers,
 worker stacks, the current record (up to 120 seconds plus lookbehind),
-the bounded pending batch (nominally 16 MiB), and the unchanged full-video
-assembly spool. These are **not** a total-RSS budget. On a failed consumer
+the bounded pending batch (nominally 16 MiB), and the retained thumbnails.
+These are **not** a total-RSS budget. On a failed consumer
 operation the direct FFmpeg child is killed and reaped, channel receivers
 are dropped, and workers are joined; successful EOF similarly requires
 both streams to finish cleanly. The idle guard applies to the next paired
@@ -509,30 +504,29 @@ Hardware modes, scale-first, crop search, fast validation, streaming grids
 and partial recovery remain incompatible with checkpoints.
 
 
-### Bounded-prefix checkpoint assembly (#90)
+### Verified checkpoint replay (#90)
 
-Both checkpoint transports now feed their validated, owned RGB grids
-(restored or fresh) to the same bounded-prefix collector as the ordinary
-streaming experiment. It discards lookbehind only after overlap validation.
-If both border axes are ruled out within the initial eight samples, the
-collector keeps only full-frame thumbnails and avoids the final raw
-assembly spool. Otherwise it retains the entire raw sequence and uses
-the existing global border replay. The completed fingerprint format and
-checkpoint identity do not change; this is a transport experiment.
+Both checkpoint transports build FULL thumbnails and observe one global
+border detector over owned grids, excluding validated lookbehind. Once
+both border axes are impossible, no further border work is needed.
+Otherwise retain one 32-byte BLAKE3 digest per window over the entire
+decoded record, including overlap and the exact timestamp bits. Only a
+surviving region requires rereading the published records in order.
+Validate the key, header, size, checksum, packing and times again, then
+compare the digest before computing any normalized thumbnail from that
+record. A missing, damaged or changed record fails the scan, including
+concurrent cleanup by another scanner. Retry with the remaining records.
+The cache owner still verifies the full source after replay and cleans up
+records only after successful fingerprint publication.
 
-The collector checks full-grid alignment, the final sample count and
-the usual exact timestamp/byte-count contract. Pending records still
-require strict source verification; no completed fingerprint is committed
-before the final verification. Compressed checkpoint records, segmented
-transport spools and the border-candidate assembly spool remain. The
-optimization does not reread shared checkpoint paths after final assembly,
-so it does not introduce a dependency on concurrent cache cleanup.
-
-Generated controls exercise unpadded and padded media, with exact
-fingerprint payload and evidence parity. Zero assembly-spool bytes are
-required for the unpadded continuous control, not for every source.
-No throughput or real-library storage claims until validated.
-
+There is no second raw assembly file. Segmented FFmpeg transport may
+still spool. The optional JSON field `checkpoint.replay_bytes` counts
+logical validated record bytes read for normalization, including headers
+and checksums, separately from writes and ordinary restoration reads.
+It does not measure physical device traffic. Ordinary streaming retains
+its prefix spool because later frames cannot invalidate borders in a
+shorter recoverable prefix. No change to eligibility, evidence format,
+cache keys or default decoder settings.
 
 ### Compact pending verification batches (#99)
 
@@ -566,18 +560,42 @@ controls also check the source hash count relative to ordinary
 decoding, and exact matching/payload parity. Performance remains
 unmeasured on representative files.
 
-### Late border exclusion for complete checkpoints
+### Beta.4 development measurements and handoff
 
-Complete checkpoint assembly may continue to observe border occupancy
-after the initial eight-grid prefix. If both axes are later ruled out,
-read the already-spooled prefix once into full-frame thumbnails and
-discard its raw temporary file. Subsequent grids require no assembly
-writes. Count the already written logical bytes even when the file is
-discarded. This does not claim zero total spool writes for such videos.
+The reference was the version-only opening commit `62b60a17`, with the
+same engine as beta.3. Generated Linux controls used FFmpeg 7.1.6,
+a 65.3 s 1280×720 padded H.264 test pattern and a cropped, resized 5.6 s
+re-encode at 30000/1001 fps, GOP limits 97 and 12. Dense sampling,
+two workers, five-second windows, batch four. Two counterbalanced
+`tools/checkpoint_matrix.py` repeats, including the reference executable,
+passed all 24 cold/warm checks with identical fingerprint payloads,
+59 alignments, diagnostics and invariant counters. At one thread, median
+cold continuous wall time moved from 4.886 to 4.634 s. Logical grid writes
+fell from 6,426,624 bytes to zero with 2,620,303 bytes of packed replay
+reads. Four-thread ordinary and continuous medians were 2.499 and 3.162 s.
+Treat timing differences as exploratory. OS caches and competing loads
+were uncontrolled.
 
-Do not apply this policy to ordinary streaming or partial recovery:
-later bright frames may not erase the valid border hypothesis of a
-shorter recoverable prefix. Stable border candidates still use the
-reference replay. A generated chunk control checks twelve bordered
-grids followed by eight full-frame grids, exact thumbnails and spool
-accounting; the existing partial-prefix control remains unchanged.
+For repair, retain the 16 verified records in a disposable cache by
+blocking final fingerprint publication with directories at the expected
+fingerprint filenames. Remove those empty directories, truncate the
+10–15 s record and clone that cache for each run. Three paired trials at
+one thread preserved the same evidence and payloads, with no decoder
+launches when warm.
+
+| Recovery metric | Beta.3 engine | Gap repair |
+| --- | ---: | ---: |
+| Median wall seconds | 4.472 | 1.186 |
+| Selected decoder samples | 451 | 48 |
+| Restored windows | 4 | 15 |
+| New checkpoint bytes | 2,258,195 | 195,596 |
+| Source bytes hashed | 101,180,754 | 67,658,404 |
+| Median peak scanner RSS (MiB) | 7.73 | 7.66 |
+| Median peak summed process-tree RSS (MiB) | 62.5 | 71.8 |
+
+RSS sampled about every 10 ms may miss peaks and count shared pages
+twice. This measures recovery from one interior fault. It gives no
+whole-library cold speedup estimate. Keep experimental settings opt-in.
+Next validate longer representative media and multiple fragmented gaps
+on Windows before promotion. Preserve strict hashes and the ordinary
+partial-prefix fallback. Never publish private paths or input hashes.
