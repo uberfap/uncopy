@@ -211,6 +211,14 @@ class DecoderBenchmark(unittest.TestCase):
         rows[6]["problems"].append("different evidence")
         self.assertNotIn("wall_speedup", benchmark.aggregates(rows, 2)[0])
 
+    def test_planar_profile_requires_compatible_generated_controls(self):
+        self.assertEqual(benchmark.profile_settings("cuda-planar"), ("cuda-planar", False, 1))
+        self.assertEqual(benchmark.profile_settings("cuda-planar-stream"), ("cuda-planar", False, 1))
+        with self.assertRaises(SystemExit):
+            benchmark.main(["--planar-fixtures", *self.args])
+        with self.assertRaises(SystemExit):
+            benchmark.main(["--generated", "--profiles", "cuda-planar", *self.args])
+
     def test_generated_inputs_exclude_private_files(self):
         with self.assertRaises(SystemExit):
             benchmark.main(["--generated", *self.args])
