@@ -631,3 +631,43 @@ with zero static negative records. All 207 off-target alignments on the
 repetitive fixture were preserved too. Equivalence is not a precision
 claim. Validate longer, balanced and mixed workloads on representative
 hosts before considering a default change.
+
+
+### Selected CUDA planar host transfer (#107)
+
+An isolated experimental CLI profile, `--hwaccel cuda-planar`, explicitly
+requests CUDA surfaces and selects timestamps before downloading full-size
+YUV frames. NV12 is restored to yuv420p; P010 is restored to yuv420p10le.
+The reference RGB-first area resize is unchanged (unless the user separately
+requests scale-first). No GPU resize or lossy thumbnail approximation is
+introduced. The existing software, CUDA, fallback and thumbnail profiles
+retain their cache identities and behavior.
+
+Admission requires H.264/HEVC 8-bit or HEVC 10-bit 4:2:0 and no exposed
+stream side data. Unknown surface formats, failed probing and display
+matrix metadata are refused rather than silently using software. This
+is a narrow header prefilter, not proof of actual CUDA surface compatibility.
+Dynamic format changes and unsupported hardware may fail; no fallback is
+promised. The experiment has an isolated cache key.
+
+A local CPU-only FFmpeg 7.1.5 control produced 15 sampled 64x64 RGB grids
+from a two-second 1280x720 test pattern. Direct NV12 conversion changed
+bytes versus planar YUV420P; conversion back to YUV420P restored all bytes
+exactly. The analogous 10-bit P010 round trip also preserved all bytes on
+this fixture. This establishes only a conversion-order control, not
+NVDEC correctness or hardware throughput.
+
+The default generated decoder fixture suite includes MPEG-4, deliberately
+outside this profile's admission. Use `--planar-fixtures` with
+`--generated` to replace that padded VFR control with H.264 while retaining
+the planted offsets and unrelated static negative:
+
+```powershell
+python tools/decoder_benchmark.py --uncopy target/release/uncopy.exe --output-dir cuda-planar-bench --generated --planar-fixtures --profiles software cuda cuda-planar cuda-planar-stream --jobs 2 --repeat 2 --warm
+```
+
+Check exact fingerprint payloads, timestamps, evidence, diagnostic and
+invariant counters and localization. Additional real GPU controls for
+HEVC 10-bit, long GOPs, color range and changes of frame format are still
+needed. Keep this profile experimental; no hardware speed or parity
+claim from CPU-only tests or mocked subprocesses.
