@@ -608,3 +608,26 @@ whole-library cold speedup estimate. Keep experimental settings opt-in.
 Next validate longer representative media and multiple fragmented gaps
 on Windows before promotion. Preserve strict hashes and the ordinary
 partial-prefix fallback. Never publish private paths or input hashes.
+
+### Software CPU budget experiment
+
+Use [the CLI budget option](README.md#independent-visual-decode-concurrency)
+to select one software profile at startup. The rule deliberately keeps
+the same input thread count throughout a scan, so work stealing and
+completion order cannot select a different fingerprint namespace.
+It is a bounded heuristic, independent of calibration results.
+
+Linux with nine available logical CPUs, FFmpeg 7.1.6 and the generated
+decoder benchmark (720p source, 5.25 s rotated excerpt, padded VFR MPEG-4
+excerpt and static bars) completed 36 cold/warm passes. Two and four
+workers were crossed with one, two and four input threads, three repeats.
+At a nine-thread budget, two workers × four threads had a 1.395 s cold
+median versus 2.562 s for four × one. The slightly faster four × four
+profile exceeded the budget. A separate three-pair CLI check with four
+general workers measured 2.927 s at default settings and 1.421 s with
+`--decode-cpu-budget auto`. Manual two × four reopened the automatic
+profile cache without launching a decoder. Both excerpts were located,
+with zero static negative records. All 207 off-target alignments on the
+repetitive fixture were preserved too. Equivalence is not a precision
+claim. Validate longer, balanced and mixed workloads on representative
+hosts before considering a default change.

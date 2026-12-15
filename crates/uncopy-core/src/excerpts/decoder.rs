@@ -90,6 +90,27 @@ impl Default for DecodeOptions {
 }
 
 impl DecodeOptions {
+    /// Opt-in, scan-wide software scheduling heuristic. Prefer two or more
+    /// simultaneous files when possible and use measured thread tiers.
+    /// Keep a fixed input thread count across scans with the same budget,
+    /// even as files finish or the library grows. This preserves cache keys.
+    /// Only FFmpeg input threads count toward this budget. Filters, output,
+    /// inspection and matching have their own concurrency. Hardware profiles
+    /// are left untouched. A zero budget is treated as one.
+    pub fn with_software_budget(mut self, budget: u16) -> Self {
+        if self.hardware == HardwareAcceleration::Software {
+            let budget = budget.max(1);
+            let threads = match budget {
+                1..=3 => 1,
+                4..=7 => 2,
+                _ => 4,
+            };
+            self.decoder_threads = threads as u8;
+            self.decode_jobs = Some((budget / threads).min(4) as u8);
+        }
+        self
+    }
+
     pub fn effective_decoder_threads(self) -> u8 {
         self.decoder_threads.clamp(1, 8)
     }
@@ -456,6 +477,50 @@ pub(super) fn validate_samples(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn software_budget_bounds_threads_and_preserves_equivalent_cache_profiles() {
+        let options = DecodeOptions::default();
+        for budget in 0..=256 {
+            let planned = options.with_software_budget(budget);
+            let workers = planned.effective_decode_jobs(32);
+            assert!((1..=4).contains(&workers));
+            assert!(
+                workers * usize::from(planned.effective_decoder_threads())
+                    <= usize::from(budget.max(1))
+            );
+        }
+        let signature = |options: DecodeOptions| {
+            let mut hash = blake3::Hasher::new();
+            options.signature(&mut hash);
+            hash.finalize()
+        };
+        for (budget, workers, threads) in [
+            (1, 1, 1),
+            (3, 3, 1),
+            (4, 2, 2),
+            (7, 3, 2),
+            (8, 2, 4),
+            (12, 3, 4),
+            (20, 4, 4),
+        ] {
+            let planned = options.with_software_budget(budget);
+            assert_eq!(planned.decode_jobs, Some(workers));
+            assert_eq!(planned.decoder_threads, threads);
+            assert_eq!(
+                signature(planned),
+                signature(DecodeOptions {
+                    decoder_threads: threads,
+                    ..options
+                })
+            );
+        }
+        let cuda = DecodeOptions {
+            hardware: HardwareAcceleration::Cuda,
+            ..options
+        };
+        assert_eq!(cuda.with_software_budget(16), cuda);
+    }
 
     #[test]
     fn recognize_only_decoder_diagnostics_even_outside_the_tail() {

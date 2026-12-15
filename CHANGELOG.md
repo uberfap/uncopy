@@ -6,6 +6,9 @@ and [the technical reference](docs/README.md) for algorithm history.
 
 ## 0.6.0-beta.4 — Unreleased
 
+- Add opt-in software `--decode-cpu-budget auto|N` for visual scans. Keep
+  default scheduling unchanged. Require exact payload parity, stable
+  diagnostics and matching counters for CPU calibration recommendations.
 - Experimental continuous recovery decodes contiguous gaps and verifies
   both joins before reusing later checkpoints.
 - Rebuild border-normalized thumbnails from validated checkpoint records,

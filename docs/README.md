@@ -1184,12 +1184,28 @@ and inset edits.
 ### Independent visual decode concurrency
 
 `--decode-jobs` sets the visual fingerprint queue ceiling independently of
-`--jobs` (inspection and matching). Omitting it retains the existing shared
-limit. For example, `uncopy find-excerpts --jobs 20 --decode-jobs 4 --hwaccel cuda ./Videos`
+`--jobs` (inspection and matching). Without either scheduling option the limits are shared. For example, `uncopy find-excerpts --jobs 20 --decode-jobs 4 --hwaccel cuda ./Videos`
 requests four concurrent decode groups and up to twenty general workers.
 This does not guarantee GPU utilization or throughput, and it does not change
 sampling, fingerprint cache keys, matching order, or retry policies. The visual
 report records `metrics.decode_jobs`; pair execution records `decode_workers`.
+
+For software scans, try `uncopy find-excerpts --decode-cpu-budget auto ./Videos`.
+This experimental option uses available logical parallelism once at startup.
+A number from 1 to 256 sets an explicit input-thread ceiling. The planner
+uses one decoder thread below four, two at budgets 4–7, and four at 8 or
+more. It fits up to four workers within that budget, independently of
+inspection and matching jobs. For example, a budget of eight selects two
+workers with four input threads each. Filters and other work are additional.
+The planner cannot distinguish performance and efficiency cores, measure
+competing load or control total CPU and memory use. It never switches
+decoder profiles partway through a scan.
+
+Use this option on `find-excerpts` or `compare-timelines` without explicit
+`--decoder-threads`, `--decode-jobs` or hardware acceleration. Resolved
+thread counts select the same cache namespace as their manual equivalents.
+Changing the thread count can trigger a cold scan. For repeated measurements
+see [calibration](decoder-experiments.md#evidence-gated-calibration-66).
 
 The separate experimental CLI `--checkpoint-seconds 5..120` profile
 requires strict persistent caching and narrowly supported software inputs.
