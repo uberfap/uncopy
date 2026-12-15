@@ -99,7 +99,7 @@ impl ScanController {
         options: ScanOptions,
         tuning: scan_worker::DecodeTuning,
     ) -> Result<String, String> {
-        tuning.validate()?;
+        tuning.validate(&options, self.cache.is_some())?;
         if !self.worker_available() {
             return Err("The matching Windows scan worker is not installed.".into());
         }

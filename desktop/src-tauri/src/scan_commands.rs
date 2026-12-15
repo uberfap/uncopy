@@ -87,7 +87,7 @@ pub async fn start_scan(
     tuning: Option<DecodeTuning>,
 ) -> Result<Option<String>, String> {
     let tuning = tuning.unwrap_or_default();
-    tuning.validate()?;
+    tuning.validate(&options, true)?;
     // Refuse to show a picker if the trusted worker is unavailable. The
     // controller rechecks active state after the picker returns.
     let ready = with_controller(app.clone(), |controller| {

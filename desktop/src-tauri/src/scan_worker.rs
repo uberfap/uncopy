@@ -117,6 +117,8 @@ pub struct DecodeTuning {
     pub stream_grids: bool,
     #[serde(default)]
     pub decode_jobs: Option<u8>,
+    #[serde(default)]
+    pub resume: bool,
 }
 
 impl Default for DecodeTuning {
@@ -125,12 +127,21 @@ impl Default for DecodeTuning {
             decoder_threads: 1,
             stream_grids: false,
             decode_jobs: None,
+            resume: false,
         }
     }
 }
 
 impl DecodeTuning {
-    pub fn validate(self) -> Result<(), String> {
+    pub fn validate(self, options: &ScanOptions, has_cache: bool) -> Result<(), String> {
+        if self.resume
+            && (!has_cache
+                || options.recover_partial
+                || self.stream_grids
+                || !matches!(options.decoder, Decoder::Software))
+        {
+            return Err("Resuming requires a strict cache, software decoding, streaming off and partial recovery off.".into());
+        }
         if !(1..=8).contains(&self.decoder_threads) {
             return Err("Decoder threads must be between 1 and 8.".into());
         }
@@ -161,7 +172,7 @@ impl ScanPlan {
             return Err("The trusted scan worker executable is unavailable.".into());
         }
         validate_inputs(&self.inputs, &self.options)?;
-        self.tuning.validate()?;
+        self.tuning.validate(&self.options, self.cache.is_some())?;
         if !self.report.is_absolute()
             || !self.report.parent().is_some_and(Path::is_dir)
             || self.report.try_exists().map_err(|e| e.to_string())?
@@ -196,6 +207,17 @@ impl ScanPlan {
         }
         if let Some(jobs) = self.tuning.decode_jobs {
             command.arg("--decode-jobs").arg(jobs.to_string());
+        }
+        if self.tuning.resume {
+            command.args([
+                "--checkpoint-seconds",
+                "60",
+                "--checkpoint-continuous",
+                "--checkpoint-batch-windows",
+                "2",
+                "--checkpoint-auto-min-seconds",
+                "300",
+            ]);
         }
         if self.options.recover_partial {
             command.arg("--recover-partial");
@@ -491,6 +513,11 @@ mod tests {
         assert!(!args.contains(&std::ffi::OsStr::new("--decoder-threads")));
         assert!(!args.contains(&std::ffi::OsStr::new("--stream-grids")));
         assert!(!args.contains(&std::ffi::OsStr::new("--decode-jobs")));
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.to_string_lossy().starts_with("--checkpoint"))
+        );
         for jobs in [0, 33] {
             plan.tuning.decode_jobs = Some(jobs);
             assert!(plan.command(&exe).is_err());
@@ -504,6 +531,7 @@ mod tests {
             decoder_threads: 4,
             stream_grids: true,
             decode_jobs: Some(2),
+            ..DecodeTuning::default()
         };
         let tuned = plan.command(&exe).unwrap();
         let args: Vec<_> = tuned.get_args().collect();
@@ -520,6 +548,57 @@ mod tests {
         std::fs::write(&report, b"keep").unwrap();
         assert!(plan.command(&exe).is_err());
         assert_eq!(std::fs::read(report).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn resume_is_runtime_only_and_requires_a_compatible_strict_plan() {
+        let legacy: DecodeTuning =
+            serde_json::from_str(r#"{"decoder_threads":1,"stream_grids":false}"#).unwrap();
+        assert!(!legacy.resume);
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let mut plan = ScanPlan {
+            inputs: vec![dir.path().to_owned()],
+            report: dir.path().join("evidence.json"),
+            cache: None,
+            options: ScanOptions::default(),
+            tuning: DecodeTuning {
+                resume: true,
+                ..legacy
+            },
+        };
+        assert!(plan.command(&exe).is_err());
+        plan.cache = Some(dir.path().join("cache"));
+        for decoder in [Decoder::Auto, Decoder::Cuda, Decoder::D3d11va, Decoder::Qsv] {
+            plan.options.decoder = decoder;
+            assert!(plan.command(&exe).is_err());
+        }
+        plan.options.decoder = Decoder::Software;
+        plan.options.recover_partial = true;
+        assert!(plan.command(&exe).is_err());
+        plan.options.recover_partial = false;
+        plan.tuning.stream_grids = true;
+        assert!(plan.command(&exe).is_err());
+        plan.tuning.stream_grids = false;
+        let command = plan.command(&exe).unwrap();
+        let args: Vec<_> = command.get_args().collect();
+        assert!(args.windows(7).any(|w| w
+            == [
+                "--checkpoint-seconds",
+                "60",
+                "--checkpoint-continuous",
+                "--checkpoint-batch-windows",
+                "2",
+                "--checkpoint-auto-min-seconds",
+                "300"
+            ]));
+        assert!(!args.contains(&std::ffi::OsStr::new("--fast-cache")));
+        assert!(
+            serde_json::to_value(&plan.options)
+                .unwrap()
+                .get("resume")
+                .is_none()
+        );
     }
 
     #[cfg(windows)]
@@ -541,6 +620,7 @@ mod tests {
                 decoder_threads: 2,
                 stream_grids: true,
                 decode_jobs: Some(1),
+                ..DecodeTuning::default()
             },
         };
         let output = Mutex::new(ScanOutput::default());
