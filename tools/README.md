@@ -864,3 +864,48 @@ fixtures. The same conservative selection limits apply. Use `--threads`
 executable hashes are checked around each pass. Reports remain local.
 Timing is observational; do not infer controlled acceleration from
 concurrent workloads or a single pair of short inputs.
+
+
+### Beta.4 mixed-library performance gate
+
+`beta4_decoder_gate.py` compares the ordinary software profile, the
+automatic CPU-budget profile, and the same budget with continuous
+automatic checkpoint admission. An optional older executable adds an
+ordinary reference. The default is six cold/warm passes (eight with a
+reference). Each profile/trial gets its own fresh fingerprint cache;
+OS caches and competing workloads are not controlled.
+
+```powershell
+python tools/beta4_decoder_gate.py --uncopy target/release/uncopy.exe --output-dir beta4-gate --generated
+```
+
+For representative input, replace `--generated` with `--library PATH`.
+The default selection screens up to 500 video paths in deterministic
+order, chooses eight byte-distinct files lasting 30–300 seconds, and
+tries to balance long checkpoint-eligible H.264 with sequential
+admission candidates. It refuses an insufficient mixed set instead of
+silently reducing the workload. Metadata is only a shortlist: actual
+decoder admission and timestamp validation remain authoritative.
+Use `--count`, `--min-duration`, `--max-duration`, `--max-probes`,
+`--checkpoint-min` and `--seconds` to adjust the bounds if needed.
+With `--resources`, optional psutil host monitoring and NVIDIA
+device-wide observations report sampled memory/resource statistics.
+Install psutil in the Python environment for host RSS observations.
+Unavailable telemetry is reported as unavailable, not zero memory.
+
+All passes must analyze the same distinct inputs, preserve exact
+fingerprint payloads, evidence, invariant counters and diagnostics,
+exercise both admission paths, retain a stable resolved CPU budget,
+and perform zero decoding when warm. Generated controls also require
+the planted excerpt localizations and no static negative matches.
+The gate stops on failure and emits no aggregate on an incomplete or
+invalid suite. Input and executable hashes are checked outside the
+timed scans. Summary JSON omits input paths and media hashes; raw native
+reports and logs are local and may contain private paths. Do not upload
+those reports publicly. Use the same representative input set for
+comparisons; deterministic screening is not statistical sampling.
+
+`--repeat 2` reverses profile order for the second trial. The default
+single trial is a short feedback gate, not a basis for default promotion.
+Physical hardware decoder validation is separate. Passing generated
+controls does not close the representative Windows release gate.
