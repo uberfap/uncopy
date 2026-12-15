@@ -178,6 +178,7 @@ impl Store {
         let mut key = self.key(identity.hash, hz);
         let mut checkpoint = None;
         let mut sequential_reason = None;
+        let mut checked_checkpoint_cache = false;
         // Automatic admission is explicit. Short inputs skip the additional
         // metadata probe; unsupported metadata alone permits ordinary decoding.
         // Never catch I/O, source integrity or actual checkpoint decode errors.
@@ -185,6 +186,19 @@ impl Store {
             if duration < f64::from(minimum) {
                 sequential_reason = Some("below_minimum_duration");
             } else if let Some(seconds) = context.options.checkpoint_seconds {
+                // In strict mode inspection has already hashed the entire
+                // source. A valid completed entry for this exact content,
+                // decoder/tool signature and cadence proves prior admission.
+                // Still probe on misses/corruption; never infer admission
+                // from an ordinary fingerprint or an unverified raw record.
+                if stats.validation == CacheValidation::Strict {
+                    if let Some(decoded) =
+                        self.read_completed(path, inspected, duration, hz, key, stats)?
+                    {
+                        return Ok(decoded);
+                    }
+                    checked_checkpoint_cache = true;
+                }
                 match resume::CheckpointPlan::new(
                     self.dir
                         .join("raw-checkpoints-v2")
@@ -210,29 +224,10 @@ impl Store {
             stats.checkpoint_sequential.insert(path.to_owned(), reason);
         }
         let retry_key = timeline_key(key);
-        for (key, timeline_recovered) in [(retry_key, true), (key, false)] {
-            let entry = self.dir.join(format!("{}.ucfp", key.to_hex()));
-            match read_entry(&entry, key, path, duration, hz) {
-                Ok(clips) => {
-                    identity.check(path)?;
-                    stats.hits += 1;
-                    if !reused_inventory {
-                        self.record(path, identity, duration, stats);
-                    }
-                    return Ok(Decoded {
-                        software_fallback: false,
-                        timeline_recovered,
-                        partial: None,
-                        clips,
-                        crop_source: None,
-                    });
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => stats.warnings.push(ScanIssue {
-                    path: entry.clone(),
-                    error,
-                }),
-            }
+        if (!checked_checkpoint_cache || sequential_reason.is_some())
+            && let Some(decoded) = self.read_completed(path, inspected, duration, hz, key, stats)?
+        {
+            return Ok(decoded);
         }
         // Never rebuild against a stale inventory duration. Strict inspection
         // already hashed the source, fast inspection still owes that read.
@@ -313,6 +308,43 @@ impl Store {
         }
         self.record(path, identity, duration, stats);
         Ok(decoded)
+    }
+
+    fn read_completed(
+        &self,
+        path: &Path,
+        inspected: (ContentIdentity, bool),
+        duration: f64,
+        hz: u32,
+        key: blake3::Hash,
+        stats: &mut FingerprintCacheStats,
+    ) -> io::Result<Option<Decoded>> {
+        let (identity, reused_inventory) = inspected;
+        for (key, timeline_recovered) in [(timeline_key(key), true), (key, false)] {
+            let entry = self.dir.join(format!("{}.ucfp", key.to_hex()));
+            match read_entry(&entry, key, path, duration, hz) {
+                Ok(clips) => {
+                    identity.check(path)?;
+                    stats.hits += 1;
+                    if !reused_inventory {
+                        self.record(path, identity, duration, stats);
+                    }
+                    return Ok(Some(Decoded {
+                        software_fallback: false,
+                        timeline_recovered,
+                        partial: None,
+                        clips,
+                        crop_source: None,
+                    }));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => stats.warnings.push(ScanIssue {
+                    path: entry.clone(),
+                    error,
+                }),
+            }
+        }
+        Ok(None)
     }
 
     fn record(
