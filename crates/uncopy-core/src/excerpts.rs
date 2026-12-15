@@ -29,7 +29,7 @@ mod review;
 mod rotation;
 mod simd;
 pub use cache::{CacheValidation, FingerprintCacheStats};
-pub(crate) use cache::{ContentIdentity, content_identity};
+pub(crate) use cache::{ContentIdentity, content_identity, content_snapshot};
 use decoder::DecodeContext;
 pub use decoder::{DecodeOptions, HardwareAcceleration, PartialDecode};
 use descriptor::Blocks;
@@ -166,6 +166,7 @@ impl TemporalAlignment {
     }
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug)]
 pub struct IntervalMatch {
     pub left: PathBuf,
@@ -423,6 +424,12 @@ fn decode_attempt(
         filter = context
             .options
             .qsv_filter(sampling_hz, preserve_timeline, surface);
+    }
+    if context.options.hardware == HardwareAcceleration::CudaPlanar {
+        let surface = decoder::cuda_planar_surface(&path)?;
+        filter = context
+            .options
+            .planar_filter(sampling_hz, preserve_timeline, surface);
     }
     let process_timer = context.stage.decoder_timer();
     let mut child = command
@@ -1169,6 +1176,8 @@ pub fn scan_excerpts_with_experiments(
         }
     }
     if options.crop_search {
+        let mut additional = Vec::new();
+        let mut half_steps = Vec::new();
         for hz in [STANDARD_HZ, DENSE_HZ] {
             if hz > decoded_hz {
                 continue;
@@ -1182,7 +1191,7 @@ pub fn scan_excerpts_with_experiments(
                 crop_sources.len(),
                 execution.progress,
             );
-            crops::search(
+            let found = crops::search(
                 &crop_sources,
                 &clips,
                 hz,
@@ -1191,8 +1200,15 @@ pub fn scan_excerpts_with_experiments(
                 &mut report,
                 &stage,
             );
+            if hz == STANDARD_HZ {
+                additional = found;
+            } else {
+                half_steps = found;
+            }
             report.metrics.stages.push(stage.finish());
         }
+        crops::append_missing(&mut report.matches, additional);
+        crops::append_missing(&mut report.matches, half_steps);
     }
     if experiments.photometric {
         report.photometric = Some(photometric::search(

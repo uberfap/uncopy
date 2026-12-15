@@ -198,6 +198,15 @@ struct ExecutionArgs {
     /// Independent visual decode workers (default: same as --jobs).
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=32))]
     decode_jobs: Option<u8>,
+    /// Experimental software input-thread budget (auto or 1..256).
+    /// Sets up to four workers with up to four decoder threads each.
+    #[arg(
+        long,
+        value_name = "auto|N",
+        value_parser = parse_decode_budget,
+        conflicts_with_all = ["decode_jobs", "decoder_threads"]
+    )]
+    decode_cpu_budget: Option<u16>,
     /// Experimental resumable software windows, strict cache and supported CFR media only.
     #[arg(long, value_parser = clap::value_parser!(u32).range(5..=120))]
     checkpoint_seconds: Option<u32>,
@@ -243,6 +252,8 @@ enum HardwareArg {
     D3d11va,
     Qsv,
     Cuda,
+    /// Experimental CUDA timestamp selection and planar host transfer.
+    CudaPlanar,
     /// Restart a file in software only if CUDA runs out of decoder surfaces.
     CudaFallback,
     /// Experimental CUDA scaling and small-frame transfer.
@@ -260,6 +271,7 @@ impl From<HardwareArg> for HardwareAcceleration {
             HardwareArg::D3d11va => Self::D3d11va,
             HardwareArg::Qsv => Self::Qsv,
             HardwareArg::Cuda => Self::Cuda,
+            HardwareArg::CudaPlanar => Self::CudaPlanar,
             HardwareArg::CudaFallback => Self::CudaFallback,
             HardwareArg::CudaThumbnail => Self::CudaThumbnail,
             HardwareArg::CudaThumbnailSelected => Self::CudaThumbnailSelected,
@@ -268,8 +280,25 @@ impl From<HardwareArg> for HardwareAcceleration {
     }
 }
 
+// Resolve once at parse time. A host allocation change must not let
+// progress, cache keys and actual decoder launches disagree mid-scan.
+fn parse_decode_budget(value: &str) -> Result<u16, String> {
+    if value == "auto" {
+        return Ok(std::thread::available_parallelism().map_or(1, |n| n.get().min(256) as u16));
+    }
+    value
+        .parse::<u16>()
+        .ok()
+        .filter(|n| (1..=256).contains(n))
+        .ok_or_else(|| "expected auto or a budget from 1 through 256".to_string())
+}
+
 impl ExecutionArgs {
     fn validate_checkpoint(&self, cached: bool, fast: bool, crop: bool) -> bool {
+        if self.decode_cpu_budget.is_some() && !matches!(self.hwaccel, HardwareArg::Software) {
+            eprintln!("uncopy: --decode-cpu-budget requires software decoding");
+            return false;
+        }
         if let Err(error) = self.decoder().validate_checkpoint(cached, !fast, crop) {
             eprintln!("uncopy: {error}");
             return false;
@@ -291,7 +320,7 @@ impl ExecutionArgs {
     }
 
     fn decoder(&self) -> DecodeOptions {
-        DecodeOptions {
+        let options = DecodeOptions {
             scale_first: self.scale_first,
             hardware: self.hwaccel.into(),
             recover_partial: self.recover_partial,
@@ -302,6 +331,10 @@ impl ExecutionArgs {
             checkpoint_batch_windows: self.checkpoint_batch_windows,
             checkpoint_auto_min_seconds: self.checkpoint_auto_min_seconds,
             checkpoint_continuous: self.checkpoint_continuous,
+        };
+        match self.decode_cpu_budget {
+            Some(budget) => options.with_software_budget(budget),
+            None => options,
         }
     }
 
@@ -1112,12 +1145,13 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
                 cache.segment_verification_batches
             );
             println!(
-                "  Raw checkpoints: {} reused windows, {} decoded windows, {} writes, {} logical bytes committed ({} uncompressed)",
+                "  Raw checkpoints: {} reused windows, {} decoded windows, {} writes, {} logical bytes committed ({} uncompressed), {} bytes reread for borders",
                 cache.segment_hits,
                 cache.segment_decodes,
                 cache.segment_writes,
                 cache.segment_bytes,
-                cache.segment_unpacked_bytes
+                cache.segment_unpacked_bytes,
+                cache.segment_replay_bytes
             );
         }
         if cache.validation == CacheValidation::Fast {

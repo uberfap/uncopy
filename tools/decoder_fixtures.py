@@ -8,7 +8,7 @@ def encode(destination, *args):
     return destination
 
 
-def generated_files(root):
+def generated_files(root, planar=False):
     root.mkdir()
     source = encode(root / "source.mp4", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=30",
                     "-c:v", "libx264", "-preset", "veryfast", "-threads", 3, "-g", 90,
@@ -18,7 +18,9 @@ def generated_files(root):
                   "-threads", 2, "-preset", "fast")
     padded = encode(root / "padded.mkv", "-i", source, "-t", 9,
                     "-vf", r"scale=640:360,pad=640:480:0:60:black,select=not(eq(mod(n\,4)\,1))",
-                    "-fps_mode", "vfr", "-c:v", "mpeg4", "-threads", 2, "-q:v", 3)
+                    "-fps_mode", "vfr",
+                    *(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", 2, "-preset", "fast"]
+                      if planar else ["-c:v", "mpeg4", "-threads", 2, "-q:v", 3]))
     bars = encode(root / "bars.mp4", "-f", "lavfi", "-i", "smptebars=s=640x360:r=24:d=8",
                   "-c:v", "libx264", "-threads", 2)
     return [bars, padded, source, turn]

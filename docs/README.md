@@ -130,6 +130,20 @@ can move edges at 1/64-frame increments. At least half of each dimension
 must remain. This is not exhaustive arbitrary cropping: a coarse candidate
 must first survive fingerprint retrieval and temporal verification. Two
 independently cropped versions and moving crops are not yet searched.
+On beta.4 development builds, a separate 4 Hz pass also tries a centered
+3/64 inset on all four edges of sources longer than eight seconds. When
+8 Hz grids are already available, a second pass tests only the intervening
+eighths of a second and doubles the minimum anchor count from six to twelve.
+The 4 Hz evidence takes priority. Only unmatched file pairs with a short
+whole-frame target (at most eight seconds, 8–32 samples at 4 Hz or 16–64 at
+8 Hz) can receive these additional results. The search requires close RGB
+anchors, at least 90% target duration and sample coverage, signed motion
+agreement and a substantial improvement over the full frame. It rejects a
+candidate if even one thumbnail channel has a temporal standard deviation
+above eight in the signed RGB difference. This conservative heuristic can
+miss low-motion clips or localized edits. It uses existing grids without
+another media decode. Existing matches keep their evidence and ranking.
+
 The crop pass also searches a separate border-normalized target index,
 so a fixed crop can align with footage embedded within stable black padding.
 Both matched rectangles are reported; this is not arbitrary two-sided crop search.
@@ -1184,12 +1198,28 @@ and inset edits.
 ### Independent visual decode concurrency
 
 `--decode-jobs` sets the visual fingerprint queue ceiling independently of
-`--jobs` (inspection and matching). Omitting it retains the existing shared
-limit. For example, `uncopy find-excerpts --jobs 20 --decode-jobs 4 --hwaccel cuda ./Videos`
+`--jobs` (inspection and matching). Without either scheduling option the limits are shared. For example, `uncopy find-excerpts --jobs 20 --decode-jobs 4 --hwaccel cuda ./Videos`
 requests four concurrent decode groups and up to twenty general workers.
 This does not guarantee GPU utilization or throughput, and it does not change
 sampling, fingerprint cache keys, matching order, or retry policies. The visual
 report records `metrics.decode_jobs`; pair execution records `decode_workers`.
+
+For software scans, try `uncopy find-excerpts --decode-cpu-budget auto ./Videos`.
+This experimental option uses available logical parallelism once at startup.
+A number from 1 to 256 sets an explicit input-thread ceiling. The planner
+uses one decoder thread below four, two at budgets 4–7, and four at 8 or
+more. It fits up to four workers within that budget, independently of
+inspection and matching jobs. For example, a budget of eight selects two
+workers with four input threads each. Filters and other work are additional.
+The planner cannot distinguish performance and efficiency cores, measure
+competing load or control total CPU and memory use. It never switches
+decoder profiles partway through a scan.
+
+Use this option on `find-excerpts` or `compare-timelines` without explicit
+`--decoder-threads`, `--decode-jobs` or hardware acceleration. Resolved
+thread counts select the same cache namespace as their manual equivalents.
+Changing the thread count can trigger a cold scan. For repeated measurements
+see [calibration](decoder-experiments.md#evidence-gated-calibration-66).
 
 The separate experimental CLI `--checkpoint-seconds 5..120` profile
 requires strict persistent caching and narrowly supported software inputs.

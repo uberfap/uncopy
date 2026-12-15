@@ -117,6 +117,8 @@ pub struct DecodeTuning {
     pub stream_grids: bool,
     #[serde(default)]
     pub decode_jobs: Option<u8>,
+    #[serde(default)]
+    pub resume: bool,
 }
 
 impl Default for DecodeTuning {
@@ -125,12 +127,21 @@ impl Default for DecodeTuning {
             decoder_threads: 1,
             stream_grids: false,
             decode_jobs: None,
+            resume: false,
         }
     }
 }
 
 impl DecodeTuning {
-    pub fn validate(self) -> Result<(), String> {
+    pub fn validate(self, options: &ScanOptions, has_cache: bool) -> Result<(), String> {
+        if self.resume
+            && (!has_cache
+                || options.recover_partial
+                || self.stream_grids
+                || !matches!(options.decoder, Decoder::Software))
+        {
+            return Err("Resuming requires a strict cache, software decoding, streaming off and partial recovery off.".into());
+        }
         if !(1..=8).contains(&self.decoder_threads) {
             return Err("Decoder threads must be between 1 and 8.".into());
         }
@@ -161,7 +172,7 @@ impl ScanPlan {
             return Err("The trusted scan worker executable is unavailable.".into());
         }
         validate_inputs(&self.inputs, &self.options)?;
-        self.tuning.validate()?;
+        self.tuning.validate(&self.options, self.cache.is_some())?;
         if !self.report.is_absolute()
             || !self.report.parent().is_some_and(Path::is_dir)
             || self.report.try_exists().map_err(|e| e.to_string())?
@@ -196,6 +207,17 @@ impl ScanPlan {
         }
         if let Some(jobs) = self.tuning.decode_jobs {
             command.arg("--decode-jobs").arg(jobs.to_string());
+        }
+        if self.tuning.resume {
+            command.args([
+                "--checkpoint-seconds",
+                "60",
+                "--checkpoint-continuous",
+                "--checkpoint-batch-windows",
+                "2",
+                "--checkpoint-auto-min-seconds",
+                "300",
+            ]);
         }
         if self.options.recover_partial {
             command.arg("--recover-partial");
@@ -491,6 +513,11 @@ mod tests {
         assert!(!args.contains(&std::ffi::OsStr::new("--decoder-threads")));
         assert!(!args.contains(&std::ffi::OsStr::new("--stream-grids")));
         assert!(!args.contains(&std::ffi::OsStr::new("--decode-jobs")));
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.to_string_lossy().starts_with("--checkpoint"))
+        );
         for jobs in [0, 33] {
             plan.tuning.decode_jobs = Some(jobs);
             assert!(plan.command(&exe).is_err());
@@ -504,6 +531,7 @@ mod tests {
             decoder_threads: 4,
             stream_grids: true,
             decode_jobs: Some(2),
+            ..DecodeTuning::default()
         };
         let tuned = plan.command(&exe).unwrap();
         let args: Vec<_> = tuned.get_args().collect();
@@ -520,6 +548,57 @@ mod tests {
         std::fs::write(&report, b"keep").unwrap();
         assert!(plan.command(&exe).is_err());
         assert_eq!(std::fs::read(report).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn resume_is_runtime_only_and_requires_a_compatible_strict_plan() {
+        let legacy: DecodeTuning =
+            serde_json::from_str(r#"{"decoder_threads":1,"stream_grids":false}"#).unwrap();
+        assert!(!legacy.resume);
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let mut plan = ScanPlan {
+            inputs: vec![dir.path().to_owned()],
+            report: dir.path().join("evidence.json"),
+            cache: None,
+            options: ScanOptions::default(),
+            tuning: DecodeTuning {
+                resume: true,
+                ..legacy
+            },
+        };
+        assert!(plan.command(&exe).is_err());
+        plan.cache = Some(dir.path().join("cache"));
+        for decoder in [Decoder::Auto, Decoder::Cuda, Decoder::D3d11va, Decoder::Qsv] {
+            plan.options.decoder = decoder;
+            assert!(plan.command(&exe).is_err());
+        }
+        plan.options.decoder = Decoder::Software;
+        plan.options.recover_partial = true;
+        assert!(plan.command(&exe).is_err());
+        plan.options.recover_partial = false;
+        plan.tuning.stream_grids = true;
+        assert!(plan.command(&exe).is_err());
+        plan.tuning.stream_grids = false;
+        let command = plan.command(&exe).unwrap();
+        let args: Vec<_> = command.get_args().collect();
+        assert!(args.windows(7).any(|w| w
+            == [
+                "--checkpoint-seconds",
+                "60",
+                "--checkpoint-continuous",
+                "--checkpoint-batch-windows",
+                "2",
+                "--checkpoint-auto-min-seconds",
+                "300"
+            ]));
+        assert!(!args.contains(&std::ffi::OsStr::new("--fast-cache")));
+        assert!(
+            serde_json::to_value(&plan.options)
+                .unwrap()
+                .get("resume")
+                .is_none()
+        );
     }
 
     #[cfg(windows)]
@@ -541,6 +620,7 @@ mod tests {
                 decoder_threads: 2,
                 stream_grids: true,
                 decode_jobs: Some(1),
+                ..DecodeTuning::default()
             },
         };
         let output = Mutex::new(ScanOutput::default());
@@ -566,5 +646,160 @@ mod tests {
         assert_eq!(data["decoder"]["stream_grids"], true);
         assert_eq!(data["metrics"]["decode_jobs"], 1);
         assert!(output.into_inner().unwrap().progress.is_some());
+    }
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires FFmpeg and the same-version Windows CLI"]
+    fn real_cli_worker_reuses_verified_minutes_after_cancellation() {
+        use std::{
+            fs,
+            sync::{
+                Mutex,
+                atomic::{AtomicBool, Ordering},
+            },
+            thread,
+            time::{Duration, Instant},
+        };
+
+        fn encode(args: &[&str], output: &Path) {
+            assert!(
+                Command::new("ffmpeg")
+                    .args(["-nostdin", "-v", "error"])
+                    .args(args)
+                    .args([
+                        "-threads",
+                        "2",
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "ultrafast",
+                        "-g",
+                        "48",
+                        "-sc_threshold",
+                        "0"
+                    ])
+                    .arg(output)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        fn published(cache: &Path) -> bool {
+            fs::read_dir(cache.join("raw-checkpoints-v2"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|dir| dir.path().join("00000-00060.ucrg").is_file())
+        }
+
+        fn payloads(cache: &Path) -> Vec<Vec<u8>> {
+            let mut result = Vec::new();
+            for entry in fs::read_dir(cache).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|ext| ext == "ucfp") {
+                    let bytes = fs::read(path).unwrap();
+                    // Cache keys and trailing checksums depend on decoder settings.
+                    result.push(bytes[40..bytes.len() - 32].to_vec());
+                }
+            }
+            assert_eq!(result.len(), 2);
+            result.sort();
+            result
+        }
+
+        let exe = PathBuf::from(std::env::var_os("UNCOPY_SCAN_TEST_CLI").unwrap());
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let source = dir.join("source.mp4");
+        let clip = dir.join("clip.mp4");
+        encode(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=24:duration=301",
+            ],
+            &source,
+        );
+        encode(
+            &["-ss", "142", "-i", source.to_str().unwrap(), "-t", "5"],
+            &clip,
+        );
+        let cache = dir.join("resume");
+        let mut plan = ScanPlan {
+            inputs: vec![source, clip],
+            report: dir.join("interrupted.json"),
+            cache: Some(cache.clone()),
+            options: ScanOptions {
+                sampling: Sampling::Dense,
+                workers: 1,
+                ..ScanOptions::default()
+            },
+            tuning: DecodeTuning {
+                resume: true,
+                ..DecodeTuning::default()
+            },
+        };
+        let cancel = AtomicBool::new(false);
+        let output = Mutex::new(ScanOutput::default());
+        let result = thread::scope(|scope| {
+            let worker = scope.spawn(|| run(&exe, &plan, &cancel, &output));
+            let started = Instant::now();
+            while !worker.is_finished()
+                && !published(&cache)
+                && started.elapsed() < Duration::from_secs(90)
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            cancel.store(true, Ordering::Release);
+            worker.join().unwrap().unwrap()
+        });
+        assert_eq!(result, WorkerExit::Canceled);
+        assert!(published(&cache) && !plan.report.exists());
+
+        let complete = |plan: &ScanPlan| -> serde_json::Value {
+            let output = Mutex::new(ScanOutput::default());
+            let status = run(&exe, plan, &AtomicBool::new(false), &output).unwrap();
+            assert_eq!(
+                status,
+                WorkerExit::Exited {
+                    success: true,
+                    code: Some(0)
+                },
+                "{output:?}"
+            );
+            serde_json::from_slice(&fs::read(&plan.report).unwrap()).unwrap()
+        };
+        plan.report = dir.join("resumed.json");
+        let resumed = complete(&plan);
+        assert!(resumed["checkpoint"]["hits"].as_u64().unwrap() > 0);
+        assert!(resumed["checkpoint"]["decodes"].as_u64().unwrap() > 0);
+        assert_eq!(
+            resumed["decoder"]["checkpoint_sequential"][0]["reason"],
+            "below_minimum_duration"
+        );
+        plan.report = dir.join("warm.json");
+        let warm = complete(&plan);
+        assert_eq!(warm["metrics"]["decoder_processes"], 0);
+        plan.report = dir.join("reference.json");
+        plan.tuning.resume = false;
+        plan.cache = Some(dir.join("reference"));
+        let reference = complete(&plan);
+        assert!(!reference["matches"].as_array().unwrap().is_empty());
+        for field in [
+            "videos",
+            "matches",
+            "review_groups",
+            "issues",
+            "partial_videos",
+            "timeline_recovered",
+            "suppressed_lookups",
+            "suppressed_rate_groups",
+        ] {
+            assert_eq!(reference[field], resumed[field], "{field}");
+            assert_eq!(reference[field], warm[field], "{field}");
+        }
+        assert_eq!(payloads(&cache), payloads(&dir.join("reference")));
     }
 }

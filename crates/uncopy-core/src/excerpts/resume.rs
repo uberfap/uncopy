@@ -4,6 +4,8 @@ use super::*;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 
+mod assembly;
+use assembly::Assembly;
 mod continuous;
 mod packing;
 
@@ -209,6 +211,10 @@ fn checkpoint_path(root: &Path, window: Window) -> PathBuf {
 }
 
 fn read_record(path: &Path, key: blake3::Hash, window: Window) -> io::Result<Record> {
+    Ok(read_sized_record(path, key, window)?.0)
+}
+
+fn read_sized_record(path: &Path, key: blake3::Hash, window: Window) -> io::Result<(Record, u64)> {
     let file = File::open(path)?;
     let payload = HEADER_BYTES + window.count() * 8;
     let minimum = payload + CHECKSUM_BYTES + 1;
@@ -242,7 +248,7 @@ fn read_record(path: &Path, key: blake3::Hash, window: Window) -> io::Result<Rec
     };
     let record = Record { times, raw };
     record.validate(window)?;
-    Ok(record)
+    Ok((record, size))
 }
 
 /// A validated, unpublished record. Boxed slices retain only their exact
@@ -711,7 +717,7 @@ pub(super) fn decode(
     let windows = &plan.windows;
     let batch_limit = usize::from(context.options.checkpoint_batch_windows.unwrap_or(1));
     check_source(stats)?;
-    let mut assembly = grids::Collector::complete();
+    let mut assembly = Assembly::new();
     let mut times = Vec::new();
     let mut previous = None;
     let mut pending = PendingBatch::default();
@@ -750,9 +756,7 @@ pub(super) fn decode(
                 "resumable window overlap differs from previous window",
             ));
         }
-        current.append(window, &mut times, |raw| {
-            assembly.push_bytes(raw, context.stage)
-        })?;
+        assembly.push(&current, window, &mut times, context.stage)?;
         // Coverage counts owned samples once, even when restored. Actual
         // decoder work (including overlap) is recorded independently.
         context
@@ -769,62 +773,9 @@ pub(super) fn decode(
     if times.len() != expected {
         return Err(invalid("resumable assembly is incomplete"));
     }
-    let assembled = assembly.finish(context.stage)?;
-    decoder::validate_samples(&mut times, assembled.decoded_bytes()?, None, false)?;
+    assembly.validate(&mut times)?;
     pending.flush(plan, stats, &mut check_source)?;
-    context.stage.record_spool(assembled.spool_bytes()?);
-    // The cache owner performs the mandatory full-source verification
-    // after fingerprint assembly, before returning or publishing it.
-    finish_assembly(path, duration, context, times, assembled)
-}
-
-// Checkpoints cannot be combined with partial recovery or crop search. If
-// both border axes were ruled out, only full-frame thumbnails are needed.
-fn finish_assembly(
-    path: &Path,
-    duration: f64,
-    context: &DecodeContext<'_, '_>,
-    times: Vec<f64>,
-    assembled: grids::Grids,
-) -> io::Result<Decoded> {
-    match assembled {
-        grids::Grids::Replay(spool) => replay_grids(
-            path.to_owned(),
-            duration,
-            false,
-            context,
-            GridReplay {
-                spool,
-                named: None,
-                times,
-                partial: None,
-                preserve_timeline: false,
-            },
-        ),
-        grids::Grids::Full(mut samples) => {
-            if samples.len() != times.len() {
-                return Err(invalid("incomplete assembly thumbnails"));
-            }
-            let _timer = context.stage.fingerprint_timer();
-            samples.shrink_to_fit();
-            for (sample, time) in samples.iter_mut().zip(times) {
-                sample.time = time;
-            }
-            Ok(Decoded {
-                software_fallback: false,
-                timeline_recovered: false,
-                partial: None,
-                clips: vec![Clip {
-                    path: path.to_owned(),
-                    duration,
-                    region: VisualRegion::FULL,
-                    is_crop: false,
-                    samples,
-                }],
-                crop_source: None,
-            })
-        }
-    }
+    assembly.finish(path, duration, plan, stats, context.stage)
 }
 
 pub(super) fn cleanup(root: &Path, windows: &[Window]) {
@@ -925,6 +876,119 @@ mod tests {
         assert_eq!(fractional.samples(8), 58);
         assert_eq!(windows.len(), 2);
         assert_eq!(windows[1].count() - windows[1].overlap(), 18);
+    }
+
+    #[test]
+    fn replay_rejects_missing_damaged_or_validly_replaced_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let plan = CheckpointPlan {
+            root: temp.path().to_owned(),
+            key: blake3::hash(b"source"),
+            windows: plan(cfr24(7), 5, 8).unwrap(),
+        };
+        let stage = Stage::new("replay", 1, None);
+        let padded = |window| {
+            let mut r = record(window);
+            for grid in r.raw.as_chunks_mut::<GRID_BYTES>().0 {
+                grid.fill(160);
+                grid[..64 * 8 * 3].fill(0);
+                grid[64 * 56 * 3..].fill(0);
+            }
+            r
+        };
+        let publish = |window, r| {
+            let prepared = PreparedRecord::new(window, r).unwrap();
+            publish_record(&plan.root, plan.key, window, &prepared).unwrap()
+        };
+        let build = || {
+            let mut assembly = Assembly::new();
+            let mut times = Vec::new();
+            for &window in &plan.windows {
+                assembly
+                    .push(&padded(window), window, &mut times, &stage)
+                    .unwrap();
+            }
+            assembly.validate(&mut times).unwrap();
+            assembly
+        };
+        let finish = |assembly: Assembly| {
+            assembly.finish(
+                Path::new("test"),
+                7.,
+                &plan,
+                &mut Default::default(),
+                &stage,
+            )
+        };
+        let last = plan.windows[1];
+        publish(plan.windows[0], padded(plan.windows[0]));
+        assert!(finish(build()).is_err());
+        fs::write(checkpoint_path(&plan.root, last), b"bad").unwrap();
+        assert!(finish(build()).is_err());
+        for change in 0..3 {
+            let assembly = build();
+            let mut other = padded(last);
+            match change {
+                0 => other.raw[0] ^= 1, // lookbehind
+                1 => other.raw[last.overlap() * GRID_BYTES] ^= 1,
+                _ => other.times[last.overlap()] += 0.00001, // within CFR tolerance
+            }
+            publish(last, other);
+            assert!(
+                finish(assembly)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("changed")
+            );
+        }
+        publish(last, padded(last));
+        let result = finish(build()).unwrap();
+        assert_eq!(result.clips.len(), 2);
+        assert_eq!(result.clips[1].region.y, 8);
+        assert_eq!(result.clips[1].samples.len(), 56);
+        assert!(
+            result.clips[1]
+                .samples
+                .iter()
+                .all(|s| s.frame == [160; BYTES])
+        );
+        assert_eq!(stage.spool_bytes(), 0);
+    }
+
+    #[test]
+    fn late_border_exclusion_needs_no_spool_or_record_reads() {
+        let plan = CheckpointPlan {
+            root: PathBuf::new(),
+            key: blake3::hash(b"late"),
+            windows: plan(cfr24(9), 5, 8).unwrap(),
+        };
+        let stage = Stage::new("fixture", 1, None);
+        let mut assembly = Assembly::new();
+        let mut times = Vec::new();
+        for &window in &plan.windows {
+            let mut r = record(window);
+            for grid in r.raw.as_chunks_mut::<GRID_BYTES>().0 {
+                grid.fill(255);
+                grid[..64 * 8 * 3].fill(0);
+                grid[64 * 56 * 3..].fill(0);
+            }
+            if window.start > 0 {
+                r.raw[window.overlap() * GRID_BYTES..].fill(42);
+            }
+            assembly.push(&r, window, &mut times, &stage).unwrap();
+        }
+        let mut stats = FingerprintCacheStats::default();
+        let decoded = assembly
+            .finish(Path::new("test"), 9., &plan, &mut stats, &stage)
+            .unwrap();
+        assert_eq!(stats.segment_replay_bytes, 0);
+        assert_eq!(stage.spool_bytes(), 0);
+        assert_eq!(decoded.clips.len(), 1);
+        let samples = &decoded.clips[0].samples;
+        assert_eq!(samples.len(), 72);
+        assert_eq!(samples[39].frame[0], 0);
+        assert_eq!(samples[40].frame, [42; BYTES]);
     }
 
     #[test]

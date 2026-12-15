@@ -3,9 +3,9 @@
 use crate::{
     AudioProgress, AudioSearchOptions, AudioSearchReport, CacheValidation, DecodeOptions,
     ExcerptOptions, ExcerptReport, ScanExecution, ScanProgress, ScanReport, audio_tracks,
-    excerpts::content_identity,
+    excerpts::{content_identity, content_snapshot},
     pair_analysis::{self, PairAnalysis},
-    scan_audio_intervals_with_progress, scan_exact, scan_excerpts_with_decoder,
+    scan_audio_intervals_with_progress, scan_excerpts_with_decoder,
     spatial_features::pair_search::{self, PairSearch},
     track_analysis, tracks,
 };
@@ -159,13 +159,19 @@ impl Analysis {
     /// None means probing was not requested. An error means a requested
     /// inventory was unavailable or stale, not that tracks were absent.
     pub fn track_comparison(&self) -> io::Result<Option<track_analysis::Comparison<'_>>> {
+        // Successful inventories are bound to these canonical paths,
+        // lengths and digests at construction. compare() rehashes both
+        // sources itself immediately before producing its findings.
+        if let (Some(Ok(left)), Some(Ok(right))) = (&self.left_tracks, &self.right_tracks) {
+            return track_analysis::compare(left, right).map(Some);
+        }
         self.revalidate()?;
-        match (&self.left_tracks, &self.right_tracks) {
-            (None, None) => Ok(None),
-            (Some(Ok(left)), Some(Ok(right))) => track_analysis::compare(left, right).map(Some),
-            _ => Err(io::Error::other(
+        if self.left_tracks.is_none() && self.right_tracks.is_none() {
+            Ok(None)
+        } else {
+            Err(io::Error::other(
                 "track inventory unavailable; inspect probe results",
-            )),
+            ))
         }
     }
 }
@@ -223,12 +229,15 @@ fn analyze_inner(
         return Err(io::Error::other("expected distinct regular media files"));
     }
     stage("Hash source files");
-    let before_left = content_identity(&left)?;
-    let before_right = content_identity(&right)?;
+    let (before_left, left_meta) = content_snapshot(&left)?;
+    let (before_right, right_meta) = content_snapshot(&right)?;
     let paths = [&left, &right];
     let exact = options.exact.then(|| {
         stage("Exact comparison");
-        scan_exact(paths)
+        crate::exact::hashed_pair([
+            (&left, &left_meta, before_left.hash_key()),
+            (&right, &right_meta, before_right.hash_key()),
+        ])
     });
     let visual = options.visual.map(|config| {
         stage("Visual intervals");
@@ -308,12 +317,24 @@ fn analyze_inner(
     };
     // A successfully returned probe or spatial report must be bound to
     // this same pair snapshot; failed stages remain explicit errors.
-    for (probe, digest) in [
-        (&analysis.left_tracks, analysis.left_digest),
-        (&analysis.right_tracks, analysis.right_digest),
+    for (probe, path, digest, bytes) in [
+        (
+            &analysis.left_tracks,
+            &analysis.left,
+            analysis.left_digest,
+            analysis.byte_lengths.0,
+        ),
+        (
+            &analysis.right_tracks,
+            &analysis.right,
+            analysis.right_digest,
+            analysis.byte_lengths.1,
+        ),
     ] {
         if let Some(Ok(inventory)) = probe
-            && inventory.digest() != digest
+            && (inventory.path() != path
+                || inventory.digest() != digest
+                || inventory.byte_len() != bytes)
         {
             return Err(io::Error::other("track inventory identity mismatch"));
         }
@@ -363,6 +384,64 @@ mod tests {
         assert!(report.audio_tracks().is_none());
         fs::write(&a, b"new bytes!").unwrap();
         assert!(report.pair().is_err());
+    }
+
+    #[test]
+    fn exact_snapshot_preserves_scanner_order_and_storage_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.bin");
+        let b = dir.path().join("b.bin");
+        let link = dir.path().join("link.bin");
+        fs::write(&a, b"abc").unwrap();
+        fs::copy(&a, &b).unwrap();
+        fs::hard_link(&a, &link).unwrap();
+        for other in [&b, &link] {
+            let actual = analyze(other, &a, Options::default()).unwrap();
+            let expected = crate::scan_exact([other, &a]);
+            let groups = &actual.exact().unwrap().groups;
+            assert_eq!(groups.len(), 1);
+            assert_eq!(groups[0].paths, expected.groups[0].paths);
+            assert_eq!(groups[0].size_bytes, expected.groups[0].size_bytes);
+            assert_eq!(groups[0].distinct_files, expected.groups[0].distinct_files);
+        }
+        for bytes in [b"def".as_slice(), b"abcd"] {
+            fs::write(&b, bytes).unwrap();
+            let actual = analyze(&a, &b, Options::default()).unwrap();
+            assert!(actual.exact().unwrap().groups.is_empty());
+            assert!(matches!(
+                actual.pair().unwrap().bytes,
+                ByteEvidence::NoGroupReported
+            ));
+        }
+        let skipped = analyze(
+            &a,
+            &b,
+            Options {
+                exact: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(skipped.exact().is_none());
+        assert!(matches!(
+            skipped.pair().unwrap().bytes,
+            ByteEvidence::NotAnalyzed
+        ));
+    }
+
+    #[test]
+    fn changed_input_invalidates_prehashed_pair_before_return() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        fs::write(&a, b"abc").unwrap();
+        fs::copy(&a, &b).unwrap();
+        let result = analyze_with_progress(&a, &b, Options::default(), &|event| {
+            if let Progress::Stage("Exact comparison") = event {
+                fs::write(&b, b"def").unwrap();
+            }
+        });
+        assert!(result.is_err());
     }
 
     #[test]

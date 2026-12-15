@@ -5,7 +5,6 @@ explicit list of supported files only. Local reports may contain private paths.
 No throughput recommendation is made if a pass is incomplete or changes evidence.
 """
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,7 +17,7 @@ import time
 import threading
 import sys
 
-from decoder_benchmark import fingerprint, tool_version, summarize
+from decoder_benchmark import fingerprint, payloads, tool_version, summarize
 from decoder_fixtures import encode
 from evidence import compare, read_json, report_schema
 
@@ -135,31 +134,6 @@ def select_inputs(root, count, minimum, maximum, seconds, progress=False):
     raise ValueError(f"Only {len(eligible)} eligible MP4s found after {attempted} probes; need {count}")
 
 
-def payloads(cache):
-    """Compare exact fingerprint payloads, excluding profile key and checksum."""
-    values = []
-    for path in sorted(cache.glob("*.ucfp")):
-        size = path.stat().st_size
-        if size <= 72:
-            raise ValueError("truncated fingerprint")
-        digest = hashlib.sha256()
-        with path.open("rb") as file:
-            if file.read(8) != b"UNCPFP01":
-                raise ValueError("unexpected fingerprint format")
-            file.seek(40)
-            remaining = size - 72
-            while remaining:
-                data = file.read(min(remaining, 1024 * 1024))
-                if not data:
-                    raise ValueError("truncated fingerprint payload")
-                digest.update(data)
-                remaining -= len(data)
-        values.append(digest.hexdigest())
-    if not values:
-        raise ValueError("no completed fingerprint payloads")
-    return sorted(values)
-
-
 def nonnegative(value):
     return type(value) is int and value >= 0
 
@@ -173,8 +147,12 @@ def validate_checkpoint(checkpoint, batch, phase):
         return ["invalid checkpoint counters"]
     hits, decodes, writes, stored, raw, batches, hashes, hashed = (
         checkpoint[key] for key in fields)
+    # Older reference executables have no border replay counter.
+    replay = checkpoint.get("replay_bytes", 0)
+    if not nonnegative(replay) or replay > stored:
+        return ["invalid checkpoint replay bytes"]
     if phase == "warm":
-        if any((hits, decodes, writes, stored, raw, batches)):
+        if any((hits, decodes, writes, stored, raw, batches, replay)):
             return ["warm pass performed checkpoint work"]
     elif (hits != 0 or decodes == 0 or decodes != writes
           or not 0 < stored <= raw or not (decodes + batch - 1) // batch <= batches <= decodes

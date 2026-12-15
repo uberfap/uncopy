@@ -96,6 +96,9 @@ class CheckpointBenchmarkTests(unittest.TestCase):
         row = dict(hits=0, decodes=8, writes=8, bytes_written=100, unpacked_bytes=200,
                    verification_batches=2, source_hashes=5, source_bytes_hashed=500)
         self.assertEqual(validate_checkpoint(row, 4, "cold"), [])
+        self.assertEqual(validate_checkpoint({**row, "replay_bytes": 100}, 4, "cold"), [])
+        for bad in [True, -1, 101, None]:
+            self.assertTrue(validate_checkpoint({**row, "replay_bytes": bad}, 4, "cold"))
         self.assertTrue(validate_checkpoint(row, 1, "cold"))
         self.assertTrue(validate_checkpoint({**row, "verification_batches": 1}, 4, "cold"))
         self.assertTrue(validate_checkpoint({**row, "bytes_written": 201}, 4, "cold"))

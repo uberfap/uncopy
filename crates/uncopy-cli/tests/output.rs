@@ -287,3 +287,59 @@ fn desktop_worker_requires_start_authorization_before_creating_report() {
     assert!(report.is_file());
     assert!(String::from_utf8_lossy(&completed.stderr).contains("uncopy-progress-v1 "));
 }
+
+#[test]
+fn software_budget_resolves_before_scanning_and_rejects_mixed_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("report.json");
+    let input = dir.path().join("empty");
+    fs::create_dir(&input).unwrap();
+    let run = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_uncopy"))
+            .args([
+                "find-excerpts",
+                "--jobs",
+                "7",
+                "--no-progress",
+                "--json-report",
+            ])
+            .arg(&report)
+            .arg(&input)
+            .arg("--decode-cpu-budget")
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    for flags in [
+        &["0"][..],
+        &["257"],
+        &["invalid"],
+        &["auto", "--hwaccel", "cuda"],
+        &["8", "--decode-jobs", "1"],
+        &["8", "--decoder-threads", "1"],
+    ] {
+        assert!(!run(flags).status.success(), "{flags:?}");
+        assert!(!report.exists());
+    }
+    for value in ["auto", "8"] {
+        let output = run(&[value]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+        assert_eq!(data["metrics"]["jobs"], 7);
+        let workers = data["metrics"]["decode_jobs"].as_u64().unwrap();
+        let threads = data["decoder"]["decoder_threads"].as_u64().unwrap();
+        if value == "8" {
+            assert_eq!((workers, threads), (2, 4));
+        } else {
+            assert!(
+                workers * threads
+                    <= std::thread::available_parallelism().map_or(1, |n| n.get()) as u64
+            );
+        }
+        fs::remove_file(&report).unwrap();
+    }
+}

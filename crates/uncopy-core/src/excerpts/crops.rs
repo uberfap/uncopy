@@ -3,6 +3,8 @@ use super::*;
 use crate::spatial::{GRID, GridFrame};
 use std::fs::File;
 
+mod small;
+
 pub(super) struct CropSource {
     pub(super) path: PathBuf,
     pub(super) duration: f64,
@@ -168,7 +170,8 @@ pub(super) fn search(
     search_rates: bool,
     report: &mut ExcerptReport,
     stage: &Stage<'_>,
-) {
+) -> Vec<IntervalMatch> {
+    let mut additional = Vec::new();
     let views: Vec<_> = clips
         .iter()
         .filter(|clip| clip.region.is_full_frame())
@@ -182,7 +185,7 @@ pub(super) fn search(
         .map(|clip| ClipView::new(clip, hz, decoded_hz))
         .collect();
     if views.len() < 2 {
-        return;
+        return additional;
     }
     let index = build_index(&views);
     let border_index = build_index(&borders);
@@ -197,6 +200,7 @@ pub(super) fn search(
         .collect();
     let inset_index = build_index(&inset_views);
     let inset_regions = border_hypotheses(&inset_views);
+    let small_enabled = views.iter().any(|v| small::short(v, hz));
     for source in sources {
         stage.start(&source.path);
         for (targets, postings, candidates) in [
@@ -223,8 +227,33 @@ pub(super) fn search(
                 }),
             }
         }
+        if small_enabled {
+            match small::search(source, hz, &views, &index, report) {
+                Ok(matches) => additional.extend(matches),
+                Err(error) => report.issues.push(ScanIssue {
+                    path: source.path.clone(),
+                    error,
+                }),
+            }
+        }
         stage.complete(&source.path);
     }
+    additional
+}
+
+// Wait for both ordinary crop passes, including rate hypotheses. A new
+// geometry cannot displace or re-rank evidence for an already found pair.
+pub(super) fn append_missing(matches: &mut Vec<IntervalMatch>, mut additional: Vec<IntervalMatch>) {
+    if additional.is_empty() {
+        return;
+    }
+    fn pair(m: &IntervalMatch) -> (&Path, &Path) {
+        let (a, b) = (m.left.as_path(), m.right.as_path());
+        (a.min(b), a.max(b))
+    }
+    let existing: HashSet<_> = matches.iter().map(pair).collect();
+    additional.retain(|m| !existing.contains(&pair(m)));
+    matches.extend(additional);
 }
 
 // Try measured padding geometry before coarse hypotheses. Inset/expand

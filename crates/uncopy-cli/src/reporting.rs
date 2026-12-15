@@ -467,12 +467,13 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
     {
         write!(
             out,
-            "\"checkpoint\":{{\"hits\":{},\"decodes\":{},\"writes\":{},\"bytes_written\":{},\"unpacked_bytes\":{},\"verification_batches\":{},\"source_hashes\":{},\"source_bytes_hashed\":{}}},",
+            "\"checkpoint\":{{\"hits\":{},\"decodes\":{},\"writes\":{},\"bytes_written\":{},\"unpacked_bytes\":{},\"replay_bytes\":{},\"verification_batches\":{},\"source_hashes\":{},\"source_bytes_hashed\":{}}},",
             cache.segment_hits,
             cache.segment_decodes,
             cache.segment_writes,
             cache.segment_bytes,
             cache.segment_unpacked_bytes,
+            cache.segment_replay_bytes,
             cache.segment_verification_batches,
             cache.source_hashes,
             cache.source_bytes_hashed

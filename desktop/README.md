@@ -13,6 +13,20 @@ must be installed separately on PATH. The installer is unsigned;
 its SHA-256 is recorded in the release's package manifest. No build tools
 are needed for the installer.
 
+### Windows taskbar icon troubleshooting
+
+If upgrading from a preview shows the former blue play icon, close Uncopy,
+unpin the old taskbar shortcut, and launch the installed Uncopy from the
+Start menu before pinning it again. The old preview and installed executable
+can occupy different paths. Unpinning does not change scans or review data.
+If the old icon still appears on a newly launched, unpinned app, report
+whether the title-bar and taskbar icons differ. Do not delete application data
+or change the application identifier to refresh an icon.
+
+Installer CI checks both small and large shell-extracted icons from the
+installed executable against the intended ICO. This checks executable
+resources, not Explorer's existing shortcut or icon cache.
+
 ## Build from source
 
 From this directory, install Node.js 22.12+ and stable Rust with the
@@ -65,8 +79,23 @@ Streaming can reduce temporary storage on full-frame videos. It keeps the
 same timestamp and border checks. Both settings start at the reference
 values (one thread, streaming off) and use separate caches when changed.
 They apply only to the current launch and appear in the resulting visual
-report. The job history format stays compatible with beta.2. The worker
-does not resume jobs interrupted before a report was written.
+report. The job history format stays compatible with beta.2. No settings are added to saved jobs.
+
+### Recovering an interrupted scan on Windows
+
+Enable **Decoder settings → Save progress for long videos** before starting.
+This experimental option uses software decoding and the strict app cache.
+Streaming and partial recovery must be off. Eligible H.264 MP4/MOV videos
+of at least five minutes use continuous 60-second windows, with up to two
+windows verified per batch. Shorter videos and unsupported timelines use
+ordinary scanning. Cache storage and additional source hashing cost time and
+disk space. A progress percentage does not guarantee a completed checkpoint.
+
+After cancellation or interruption, start a new scan with the same files,
+sampling, thread settings and option enabled. The worker checks the source
+and reuses only verified work. The previous job remains in history. A new
+completed report contains the checkpoint counters and fallback reasons.
+There is no automatic restart or reuse of an unfinished report.
 
 ### Review playback
 

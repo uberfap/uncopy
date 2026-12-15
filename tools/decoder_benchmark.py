@@ -23,7 +23,8 @@ DEFAULT_PROFILES = ("software", "cuda", "cuda-thumbnail")
 PROFILES = (*DEFAULT_PROFILES, "software-scale-first", "cuda-scale-first",
             "d3d11va", "qsv", "vaapi", "software-threads2",
             "software-threads4", "software-threads8", "cuda-threads2", "cuda-threads4",
-            "cuda-thumbnail-selected", "software-stream", "software-stream-threads2",
+            "cuda-thumbnail-selected", "cuda-planar", "cuda-planar-stream",
+            "software-stream", "software-stream-threads2",
             "software-stream-threads4", "cuda-stream", "cuda-thumbnail-selected-stream")
 
 
@@ -50,6 +51,31 @@ def fingerprint(path):
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def payloads(cache):
+    """Compare exact fingerprint payloads, excluding profile key and checksum."""
+    values = []
+    for path in sorted(cache.glob("*.ucfp")):
+        size = path.stat().st_size
+        if size <= 72:
+            raise ValueError("truncated fingerprint")
+        digest = hashlib.sha256()
+        with path.open("rb") as file:
+            if file.read(8) != b"UNCPFP01":
+                raise ValueError("unexpected fingerprint format")
+            file.seek(40)
+            remaining = size - 72
+            while remaining:
+                data = file.read(min(remaining, 1024 * 1024))
+                if not data:
+                    raise ValueError("truncated fingerprint payload")
+                digest.update(data)
+                remaining -= len(data)
+        values.append(digest.hexdigest())
+    if not values:
+        raise ValueError("no completed fingerprint payloads")
+    return sorted(values)
 
 
 def summarize(report):
@@ -117,6 +143,12 @@ def run(exe, files, directory, profile, jobs, phase, resources=False):
             metrics=report["metrics"],
             **summarize(report),
         )
+        # Outside the timed subprocess. Calibration compares every cold,
+        # warm and reference payload against one software control.
+        try:
+            row["fingerprint_payload_sha256"] = payloads(directory / "cache")
+        except (OSError, ValueError) as error:
+            row["payload_error"] = str(error)
         return row, report
     return row, None
 
@@ -134,6 +166,8 @@ def check_run(row, report, files):
     if report is None:
         problems.append("no report")
         return False
+    if "payload_error" in row:
+        problems.append("could not read completed fingerprint payloads")
     if row["issues"] or row["partial_videos"]:
         problems.append("incomplete decode")
     if row["analyzed"] != len(files) or row["metrics"]["discovered_files"] != len(files):
@@ -207,12 +241,18 @@ def main(argv=None):
     parser.add_argument("--counterbalance", action="store_true",
                         help="reverse candidate combination order on even trials after software baseline")
     parser.add_argument("--generated", action="store_true", help="generate four controls instead of using files")
+    parser.add_argument("--planar-fixtures", action="store_true",
+                        help="use H264 instead of MPEG4 for the generated padded VFR control")
     parser.add_argument("files", nargs="*", type=Path)
     args = parser.parse_args(argv)
     if not 1 <= args.repeat <= 20:
         parser.error("repeat must be 1..20")
     if args.generated and args.files:
         parser.error("--generated cannot be combined with files")
+    if args.planar_fixtures and not args.generated:
+        parser.error("--planar-fixtures requires --generated")
+    if args.generated and not args.planar_fixtures and any(p.startswith("cuda-planar") for p in args.profiles):
+        parser.error("CUDA planar requires --planar-fixtures with --generated")
     if any(not 1 <= jobs <= 32 for jobs in args.jobs):
         parser.error("jobs must be 1..32")
     if len(set(args.jobs)) != len(args.jobs) or len(set(args.profiles)) != len(args.profiles):
@@ -228,7 +268,7 @@ def main(argv=None):
     args.output_dir.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="decoder-", dir=args.output_dir.resolve()))
     if args.generated:
-        files = generated_files(root / "generated")
+        files = generated_files(root / "generated", planar=args.planar_fixtures)
     # Hash outside the timed interval. These are fresh fingerprint caches,
     # not a claim that the operating system file cache is cold.
     binaries = {"candidate": exe}
@@ -241,6 +281,7 @@ def main(argv=None):
         "repeats": args.repeat,
         "counterbalance": args.counterbalance,
         "generated_controls": args.generated,
+        "planar_fixtures": args.planar_fixtures,
         "profiles": args.profiles,
         "workers": args.jobs,
         "sampling": "dense",
@@ -313,6 +354,8 @@ def main(argv=None):
             run_profile = profile.partition("-threads")[0].removesuffix("-stream")
             if run_profile == "cuda-thumbnail-selected":
                 run_profile = "cuda-thumbnail"
+            elif run_profile == "cuda-planar":
+                run_profile = "cuda"
         cold, report = measured(directory, role, run_profile, jobs, "cold")
         cold["comparison_profile"] = profile
         usable = check_run(cold, report, files)

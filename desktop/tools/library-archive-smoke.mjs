@@ -25,7 +25,7 @@ let releaseCancel;
 const cancelGate = new Promise(resolve=>{releaseCancel=resolve;});
 // Only this scan lifecycle is simulated. The separate Rust CI controller
 // fixture runs the real contained CLI; report opening below uses real Rust.
-let workerAvailable=false, activeScan=null, cancelRequests=0, pickerCanceled=true;
+let workerAvailable=false, activeScan=null, cancelRequests=0, canceledPickers=0;
 const jobs=[];
 const scanProgress={
   schema:1,kind:"progress",stage:"Load/decode fingerprints",workers:4,
@@ -111,8 +111,8 @@ async function invoke(command,args) {
       assert.deepEqual(Object.keys(args).sort(),["kind","options","tuning"]);
       assert.equal(args.kind,"folder");
       assert.deepEqual(args.options,{sampling:"adaptive",decoder:"software",workers:4,recover_partial:false});
-      assert.deepEqual(args.tuning,pickerCanceled ? {decoder_threads:1,stream_grids:false,decode_jobs:null} : {decoder_threads:2,stream_grids:true,decode_jobs:2});
-      if(pickerCanceled) {pickerCanceled=false;return {value:null};}
+      assert.deepEqual(args.tuning,canceledPickers<2 ? {decoder_threads:1,stream_grids:false,decode_jobs:null,resume:canceledPickers===1} : {decoder_threads:2,stream_grids:true,decode_jobs:2,resume:false});
+      if(canceledPickers<2) {canceledPickers++;return {value:null};}
       activeScan={id:"job-00000000000"+(jobs.length+1),schema:1,engine_version:"0.6.0-beta.2",
         created_unix_seconds:1700000000+jobs.length,updated_unix_seconds:1700000000+jobs.length,
         inputs:["synthetic-folder"],options:args.options,state:"running",report:null,exit_code:null,
@@ -320,9 +320,25 @@ try {
   await page.waitForFunction(()=>!document.querySelector("button.primary")?.disabled);
   assert.equal(jobs.length,0);
   await configuration.locator("summary").click();
+  const saveProgress=configuration.getByRole("checkbox",{name:/Save progress/});
+  const streaming=configuration.getByRole("checkbox",{name:/Stream fingerprints/});
+  const partial=configuration.getByRole("checkbox",{name:/Retain safely paired/});
+  const decoder=configuration.getByRole("combobox",{name:"Decoder",exact:true});
+  assert.equal(await saveProgress.isChecked(),false);
+  await partial.check();
+  assert.equal(await saveProgress.isDisabled(),true);
+  await partial.uncheck();
+  await saveProgress.check();
+  for(const field of [streaming,partial,decoder])assert.equal(await field.isDisabled(),true);
+  await startScan.click();
+  await page.waitForFunction(()=>!document.querySelector("button.primary")?.disabled);
+  assert.equal(canceledPickers,2);
+  assert.equal(jobs.length,0);
+  await saveProgress.uncheck();
   await configuration.getByRole("combobox",{name:"Decode workers"}).selectOption({label:"2"});
   await configuration.getByRole("combobox",{name:"Threads per worker"}).selectOption({label:"2"});
-  await configuration.getByRole("checkbox",{name:/Stream fingerprints/}).check();
+  await streaming.check();
+  assert.equal(await saveProgress.isDisabled(),true);
   await configuration.getByText(/4 requested decoder threads/).waitFor();
   await configuration.locator("summary").click();
   await startScan.click();

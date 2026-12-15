@@ -97,6 +97,9 @@ def aggregate(rows, matrix, repeats):
         if batch is None:
             ordinary[name] = item["median_wall_seconds"]
         else:
+            if all("replay_bytes" in r["checkpoint"] for r in cold):
+                item["median_replay_bytes"] = median(
+                    r["checkpoint"]["replay_bytes"] for r in cold)
             item["median_source_bytes_hashed"] = median(
                 r["checkpoint"]["source_bytes_hashed"] for r in cold)
             item["median_verification_batches"] = median(

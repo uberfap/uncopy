@@ -31,6 +31,8 @@
   let recoverPartial = $state(false);
   let decoderThreads = $state(1);
   let streamGrids = $state(false);
+  let resume = $state(false);
+  let canResume = $derived(decoder==="software" && !recoverPartial && !streamGrids);
   let decodeJobs = $state(0);
   let effectiveDecodeJobs = $derived(decodeJobs || (workers ?? 0));
   let requestedThreads = $derived(effectiveDecodeJobs * decoderThreads);
@@ -96,7 +98,7 @@
     try {
       const id=await invoke<string|null>("start_scan",{kind,options:{
         sampling,decoder,workers,recover_partial:recoverPartial
-      },tuning:{decoder_threads:decoderThreads,stream_grids:streamGrids,decode_jobs:decodeJobs || null}});
+      },tuning:{decoder_threads:decoderThreads,stream_grids:streamGrids,decode_jobs:decodeJobs || null,resume}});
       if (!stopped && id) {selection=id;detail=undefined;request++;page=0;}
     } catch(e) {if (!stopped) error=String(e);}
     finally {busy=false;void refresh(true);}
@@ -154,14 +156,14 @@
         <label>Sampling<select bind:value={sampling} disabled={busy || !!active || disabled}>
           <option value="adaptive">Adaptive</option><option value="standard">Standard</option><option value="dense">Dense</option><option value="micro">Micro (experimental)</option>
         </select></label>
-        <label>Decoder<select bind:value={decoder} disabled={busy || !!active || disabled}>
+        <label>Decoder<select bind:value={decoder} disabled={resume || busy || !!active || disabled}>
           <option value="software">Software (default)</option><option value="auto">Auto</option><option value="cuda">CUDA</option><option value="cuda-fallback">CUDA with software fallback</option><option value="cuda-thumbnail">CUDA thumbnail (experimental)</option><option value="d3d11va">D3D11VA</option><option value="qsv">Intel Quick Sync</option><option value="vaapi">VAAPI</option>
         </select></label>
         <label>Workers<input type="number" min="1" max="32" step="1" bind:value={workers} disabled={busy || !!active || disabled}/></label>
       </div>
-      <label class="check"><input type="checkbox" bind:checked={recoverPartial} disabled={busy || !!active || disabled}/>Retain safely paired partial decodes (incomplete evidence)</label>
+      <label class="check"><input type="checkbox" bind:checked={recoverPartial} disabled={resume || busy || !!active || disabled}/>Retain safely paired partial decodes (incomplete evidence)</label>
       <details class="tuning">
-        <summary>Decoder settings <small>{decoderThreads} {decoderThreads===1?"thread":"threads"} per worker{streamGrids?" · Streaming":""}</small></summary>
+        <summary>Decoder settings <small>{decoderThreads} {decoderThreads===1?"thread":"threads"} per worker{streamGrids?" · Streaming":""}{resume?" · Resume":""}</small></summary>
         <div class="tuning-controls">
           <label>Decode workers
             <select bind:value={decodeJobs} disabled={busy || !!active || disabled}>
@@ -185,8 +187,16 @@
               {/if}
             </small>
           {/if}
-          <label class="check"><input type="checkbox" bind:checked={streamGrids} disabled={busy || !!active || disabled}/>Stream fingerprints to reduce temporary file use</label>
+          <label class="check"><input type="checkbox" bind:checked={streamGrids} disabled={resume || busy || !!active || disabled}/>Stream fingerprints to reduce temporary file use</label>
           <small>Extra threads and streaming are experimental and use separate caches. Changing only decode workers preserves the cache. Videos with borders may still need temporary files.</small>
+          <label class="check"><input type="checkbox" bind:checked={resume} disabled={!canResume || busy || !!active || disabled}/>Save progress for long videos (experimental)</label>
+          {#if !canResume}
+            <small>Choose software decoding and turn off streaming and partial recovery to save progress.</small>
+          {:else if resume}
+            <small>After an interruption, enable this again and scan the same files with the same sampling and thread settings. A new scan reuses verified minutes of eligible H.264 MP4/MOV videos at least five minutes long. Shorter or unsupported videos scan normally. Extra disk space and source checks can slow the first scan.</small>
+          {:else}
+            <small>Save verified minutes of eligible videos for reuse after an interruption.</small>
+          {/if}
         </div>
       </details>
       <small>Software is the reference decoder. Hardware decoding is experimental. Choose a folder to scan it recursively, or select individual files.</small>

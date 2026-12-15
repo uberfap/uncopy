@@ -40,7 +40,7 @@ def timed(command):
     return result, time.perf_counter() - start
 
 
-def scenes(path, seed, seconds, gop, size):
+def scenes(path, seed, seconds, gop, size, square_pixels=False):
     # Repeated three-frame scenes give 8 unique temporal anchors per second.
     rng = random.Random(seed)
     raw = path.with_suffix(".rgb")
@@ -49,8 +49,9 @@ def scenes(path, seed, seconds, gop, size):
             cells = [bytes(rng.randrange(24, 232) for _ in range(3)) for _ in range(48)]
             image = b"".join(cells[(y // 8) * 8 + x // 8] for y in range(48) for x in range(64))
             file.write(image * 3)
+    filter_graph = "scale=" + size + ":flags=bilinear" + (",setsar=1" if square_pixels else "")
     encode(path, "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", "64x48",
-           "-framerate", FPS, "-i", raw, "-vf", "scale=" + size + ":flags=bilinear",
+           "-framerate", FPS, "-i", raw, "-vf", filter_graph,
            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-threads", 2, "-preset", "veryfast",
            "-bf", 3, "-g", gop, "-sc_threshold", 0)
     return path
