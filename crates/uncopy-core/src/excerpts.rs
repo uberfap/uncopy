@@ -29,7 +29,7 @@ mod review;
 mod rotation;
 mod simd;
 pub use cache::{CacheValidation, FingerprintCacheStats};
-pub(crate) use cache::{ContentIdentity, content_identity};
+pub(crate) use cache::{ContentIdentity, content_identity, content_snapshot};
 use decoder::DecodeContext;
 pub use decoder::{DecodeOptions, HardwareAcceleration, PartialDecode};
 use descriptor::Blocks;

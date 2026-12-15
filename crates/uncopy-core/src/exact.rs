@@ -214,12 +214,35 @@ fn hash_file(path: &Path, expected_size: u64) -> io::Result<(blake3::Hash, Optio
     if after.len() != expected_size || before.modified()? != after.modified()? {
         return Err(io::Error::other("file changed during hashing"));
     }
-    #[cfg(unix)]
-    let identity = {
-        use std::os::unix::fs::MetadataExt;
-        Some((after.dev(), after.ino()))
-    };
-    #[cfg(not(unix))]
-    let identity = None;
-    Ok((hasher.finalize(), identity))
+    Ok((hasher.finalize(), file_identity(&after)))
+}
+
+#[cfg(unix)]
+fn file_identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_identity(_: &std::fs::Metadata) -> Option<FileIdentity> {
+    None
+}
+
+/// Two distinct canonical paths, each already hashed under the pair
+/// analysis guards. Preserve the scanner's path order and hard-link count.
+pub(crate) fn hashed_pair(
+    [(a, left, a_hash), (b, right, b_hash)]: [(&Path, &std::fs::Metadata, [u8; 32]); 2],
+) -> ScanReport {
+    let mut report = ScanReport::default();
+    if left.len() == right.len() && a_hash == b_hash {
+        let distinct_files = file_identity(left)
+            .zip(file_identity(right))
+            .map(|(x, y)| if x == y { 1 } else { 2 });
+        report.groups.push(DuplicateGroup {
+            size_bytes: left.len(),
+            distinct_files,
+            paths: vec![a.min(b).to_owned(), a.max(b).to_owned()],
+        });
+    }
+    report
 }

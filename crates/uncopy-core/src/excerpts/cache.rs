@@ -424,6 +424,12 @@ impl ContentIdentity {
 }
 
 pub(crate) fn content_identity(path: &Path) -> io::Result<ContentIdentity> {
+    content_snapshot(path).map(|(identity, _)| identity)
+}
+
+// Keep the descriptor metadata for pair analysis. This is only constructed
+// after reading the complete file, never from a cached inventory hint.
+pub(crate) fn content_snapshot(path: &Path) -> io::Result<(ContentIdentity, fs::Metadata)> {
     let mut file = File::open(path)?;
     let before = file.metadata()?;
     let mut hash = blake3::Hasher::new();
@@ -436,12 +442,13 @@ pub(crate) fn content_identity(path: &Path) -> io::Result<ContentIdentity> {
     {
         return Err(io::Error::other("source changed while hashing"));
     }
-    Ok(ContentIdentity {
+    let identity = ContentIdentity {
         hash: hash.finalize(),
         len: before.len(),
         modified: before.modified()?,
         stamp: inventory::metadata_stamp(&before)?,
-    })
+    };
+    Ok((identity, before))
 }
 
 fn invalid() -> io::Error {
