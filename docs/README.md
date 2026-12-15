@@ -131,9 +131,12 @@ must remain. This is not exhaustive arbitrary cropping: a coarse candidate
 must first survive fingerprint retrieval and temporal verification. Two
 independently cropped versions and moving crops are not yet searched.
 On beta.4 development builds, a separate 4 Hz pass also tries a centered
-3/64 inset on all four edges of sources longer than eight seconds. Only
-unmatched file pairs with a short whole-frame target (at most eight seconds,
-8–32 samples) can receive these additional results. It requires close RGB
+3/64 inset on all four edges of sources longer than eight seconds. When
+8 Hz grids are already available, a second pass tests only the intervening
+eighths of a second and doubles the minimum anchor count from six to twelve.
+The 4 Hz evidence takes priority. Only unmatched file pairs with a short
+whole-frame target (at most eight seconds, 8–32 samples at 4 Hz or 16–64 at
+8 Hz) can receive these additional results. The search requires close RGB
 anchors, at least 90% target duration and sample coverage, signed motion
 agreement and a substantial improvement over the full frame. It rejects a
 candidate if even one thumbnail channel has a temporal standard deviation

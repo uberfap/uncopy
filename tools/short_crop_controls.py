@@ -30,9 +30,9 @@ def seeded(root, name, seed, repeat=False):
                   "-g", 90, "-sc_threshold", 0)
 
 
-def excerpt(root, name, source, filters):
+def excerpt(root, name, source, filters, start=18):
     return encode(root / (name + ".mp4"), "-threads", 2, "-i", source,
-                  "-ss", 18, "-t", 5, "-vf", filters, "-c:v", "libx264",
+                  "-ss", start, "-t", 5, "-vf", filters, "-c:v", "libx264",
                   "-preset", "veryfast", "-threads", 2)
 
 
@@ -52,6 +52,10 @@ def cases(root):
                           ("turn", SMALL + ",transpose=clock"), ("full", "scale=640:360"),
                           ("large", "crop=960:540,scale=640:360")]:
         yield name, [source, excerpt(root, name, source, filters), other], [18]
+    # Halfway between two ordinary 4 Hz slots. Require the exact 8 Hz
+    # position so either neighbouring quarter-second fails the control.
+    odd = excerpt(root, "half-step", source, SMALL, start=14.125)
+    yield "half-step", [source, odd, other], [14.125]
     repeated = seeded(root, "z-repeat", 572, repeat=True)
     yield "repeated", [repeated, excerpt(root, "twice", repeated, SMALL)], [3, 18]
 
@@ -72,13 +76,14 @@ def check(name, files, starts, report):
     matches = sorted(report["matches"], key=lambda m: m["left_interval"]["start_seconds"])
     if len(matches) != len(starts):
         raise ValueError(f"{name}: expected {len(starts)} alignments, got {len(matches)}")
+    tolerance = 0.001 if name == "half-step" else 0.125
     for start, match in zip(starts, matches):
         left, right = match["left_interval"], match["right_interval"]
         if ([Path(match[k]).name for k in ("left", "right")] != [f.name for f in files[:2]]
-                or abs(left["start_seconds"] - start) > 0.125
-                or abs(left["end_seconds"] - start - 5) > 0.125
+                or abs(left["start_seconds"] - start) > tolerance
+                or abs(left["end_seconds"] - start - 5) > tolerance
                 or right["coverage"] < 0.95
-                or abs(match["offset_seconds"] + start) > 0.125
+                or abs(match["offset_seconds"] + start) > tolerance
                 or match["transform"] != ("Rotate90Clockwise" if name == "turn" else "Identity")
                 or match["spatial_match"] != ("FullFrame" if name == "full" else "Crop")
                 or name not in ("full", "large") and match["left_region"] != INSET):
