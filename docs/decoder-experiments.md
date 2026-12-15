@@ -781,7 +781,7 @@ all underlying codec work; seek dependencies and startup cost remain.
 
 ### Audio-assisted sparse visual discovery (#110)
 
-The research-only hybrid lab adds the existing CLI acoustic matcher to
+The first version of the research-only hybrid lab added the existing CLI acoustic matcher to
 the keyframe proposal pass. On a generated 36-second source with
 eight-second GOPs, separate zero-origin WAV tracks supply known audio
 offsets for short visual excerpts. One positive has no audio; one
@@ -811,3 +811,47 @@ generation and shares selective replay; no controlled end-to-end
 acceleration claim. Audio scanning itself has costs and can miss,
 mislocalize or find repeated content; it is not an authoritative
 exclusion gate. No production hooks or default changes.
+
+
+### Sharing verified source windows across queries (#61, #110)
+
+Run the hybrid command above to generate the schema 2 research report.
+It adds a silent stream copy between keyframes, using the first five
+displayed seconds so decode preroll and trailing B frames are excluded
+from the query. A unique peak of at least four distinct four-packet
+anchors can propose one in-range offset on the fixture grid. The lab
+checks all four rotations regardless of payload identity. This bounded
+packet index is specific to the short generated clips.
+
+Before seeking, take the union of touching or overlapping half-open
+intervals across all queries. Check every returned timestamp and RGB
+grid against the exhaustive reference. Search the resulting descriptors
+again across queries, restricting offsets **before ranking** to those for
+which an entire dense query fits in a decoded interval. The second pass
+cannot trigger additional seeks. Every candidate still requires visual
+verification. The exhaustive reference is an independent test oracle,
+never an input to proposal ranking.
+
+Generated Linux run with FFmpeg 7.1.6, 36 seconds, GOP 192, 8 Hz and
+seven queries. Localization includes the correct quarter turn.
+
+| Channels | Planted queries localized |
+| --- | ---: |
+| Keyframes alone | 1/5 |
+| Keyframes and audio | 3/5 |
+| Packet anchors alone | 1/5 |
+| Combined with covered-window search | 5/5 |
+
+The 12 distinct audio/visual ranges requested 516 samples. The silent
+packet copy added 40. Merging all 13 ranges produced four seeks and 178
+selected samples, plus five keyframes in the separate sparse pass. The
+silent crop was found because another query covered its interval. The
+shared-soundtrack negative generated 12 incorrect offset/orientation
+proposals. Across all queries 48 incorrect proposals yielded zero false
+confirmations. The static control remained unmatched.
+
+Counts compare requested outputs, excluding decoder dependencies.
+The 110 dense ticks outside the replay ranges remain unknown. A silent
+re-encode without overlapping queries can still be missed. The lab times
+packet probing, audio retrieval, shared replay and verification separately.
+It does not establish a general speedup or product recall guarantee.
