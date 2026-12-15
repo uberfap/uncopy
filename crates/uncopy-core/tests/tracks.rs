@@ -165,6 +165,7 @@ fn decoded_audio_matches_reordered_streams_without_matching_extra_track() {
             .iter()
             .all(|t| matches!(t.outcome, Outcome::Decoded(_)))
     );
+    assert!(report.track_comparison().unwrap().is_some());
     let left = report.left_tracks().unwrap().as_ref().unwrap();
     let right = report.right_tracks().unwrap().as_ref().unwrap();
     let capped = compare(left, right, 1).unwrap();
@@ -172,6 +173,9 @@ fn decoded_audio_matches_reordered_streams_without_matching_extra_track() {
     assert!(matches!(capped.right[1].outcome, Outcome::BudgetSkipped));
     assert!(capped.matches.is_empty());
     assert!(compare(left, right, 0).is_err());
-    fs::write(&b, b"changed").unwrap();
+    let mut changed = fs::read(&b).unwrap();
+    changed[0] ^= 1;
+    fs::write(&b, changed).unwrap();
+    assert!(report.track_comparison().is_err());
     assert!(compare(left, right, 3).is_err());
 }

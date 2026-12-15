@@ -159,13 +159,19 @@ impl Analysis {
     /// None means probing was not requested. An error means a requested
     /// inventory was unavailable or stale, not that tracks were absent.
     pub fn track_comparison(&self) -> io::Result<Option<track_analysis::Comparison<'_>>> {
+        // Successful inventories are bound to these canonical paths,
+        // lengths and digests at construction. compare() rehashes both
+        // sources itself immediately before producing its findings.
+        if let (Some(Ok(left)), Some(Ok(right))) = (&self.left_tracks, &self.right_tracks) {
+            return track_analysis::compare(left, right).map(Some);
+        }
         self.revalidate()?;
-        match (&self.left_tracks, &self.right_tracks) {
-            (None, None) => Ok(None),
-            (Some(Ok(left)), Some(Ok(right))) => track_analysis::compare(left, right).map(Some),
-            _ => Err(io::Error::other(
+        if self.left_tracks.is_none() && self.right_tracks.is_none() {
+            Ok(None)
+        } else {
+            Err(io::Error::other(
                 "track inventory unavailable; inspect probe results",
-            )),
+            ))
         }
     }
 }
@@ -311,12 +317,24 @@ fn analyze_inner(
     };
     // A successfully returned probe or spatial report must be bound to
     // this same pair snapshot; failed stages remain explicit errors.
-    for (probe, digest) in [
-        (&analysis.left_tracks, analysis.left_digest),
-        (&analysis.right_tracks, analysis.right_digest),
+    for (probe, path, digest, bytes) in [
+        (
+            &analysis.left_tracks,
+            &analysis.left,
+            analysis.left_digest,
+            analysis.byte_lengths.0,
+        ),
+        (
+            &analysis.right_tracks,
+            &analysis.right,
+            analysis.right_digest,
+            analysis.byte_lengths.1,
+        ),
     ] {
         if let Some(Ok(inventory)) = probe
-            && inventory.digest() != digest
+            && (inventory.path() != path
+                || inventory.digest() != digest
+                || inventory.byte_len() != bytes)
         {
             return Err(io::Error::other("track inventory identity mismatch"));
         }
