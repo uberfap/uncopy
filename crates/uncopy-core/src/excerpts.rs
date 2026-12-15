@@ -1175,6 +1175,7 @@ pub fn scan_excerpts_with_experiments(
         }
     }
     if options.crop_search {
+        let mut additional = Vec::new();
         for hz in [STANDARD_HZ, DENSE_HZ] {
             if hz > decoded_hz {
                 continue;
@@ -1188,7 +1189,7 @@ pub fn scan_excerpts_with_experiments(
                 crop_sources.len(),
                 execution.progress,
             );
-            crops::search(
+            additional.extend(crops::search(
                 &crop_sources,
                 &clips,
                 hz,
@@ -1196,9 +1197,10 @@ pub fn scan_excerpts_with_experiments(
                 options.rate_search,
                 &mut report,
                 &stage,
-            );
+            ));
             report.metrics.stages.push(stage.finish());
         }
+        crops::append_missing(&mut report.matches, additional);
     }
     if experiments.photometric {
         report.photometric = Some(photometric::search(
