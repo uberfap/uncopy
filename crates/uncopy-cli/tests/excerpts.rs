@@ -3285,7 +3285,10 @@ fn automatic_checkpoints_keep_short_and_unsupported_sources_in_ordinary_cache() 
     // unsupported source needs another eligibility probe.
     assert_eq!(warm_stats.source_hashes, 3);
     assert_eq!(warm_stats.duration_probes, 1);
-    assert_eq!(warm_stats.checkpoint_sequential, stats.checkpoint_sequential);
+    assert_eq!(
+        warm_stats.checkpoint_sequential,
+        stats.checkpoint_sequential
+    );
     assert_eq!(
         format!("{:?}", warm.matches),
         format!("{:?}", reference.matches)
