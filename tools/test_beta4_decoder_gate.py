@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from beta4_decoder_gate import command_for, expected_budget, plan, run_gate, select_inputs
+from beta4_decoder_gate import command_for, expected_budget, plan, run_gate, select_inputs, validate
 from test_checkpoint_matrix import report as base_report
 
 
@@ -75,6 +75,18 @@ class Beta4GateTests(unittest.TestCase):
             self.assertEqual(info["duration_seconds"], 360)
             with self.assertRaises(ValueError):
                 select_inputs(root, 4, 30, 300, 65, 60, 4, inspect=inspect, progress=False)
+
+    def test_mixed_launch_validation_accounts_for_timeline_retry(self):
+        files = [Path(f"{i}.mp4") for i in range(4)]
+        row, report, _ = measure("candidate-resume", Path("exe"), files,
+                                 Path("run"), "cold", SETTINGS)
+        report["timeline_recovered"] = [dict(path=str(files[-1]))]
+        report["metrics"]["decoder_processes"] = 5
+        self.assertEqual(validate("candidate-resume", "cold", report, row, 4,
+                                  SETTINGS, False), [])
+        report["metrics"]["decoder_processes"] = 6
+        self.assertIn("unexpected mixed decode session count",
+                      validate("candidate-resume", "cold", report, row, 4, SETTINGS, False))
 
     @patch("beta4_decoder_gate.tool_version", return_value="fixture")
     def test_complete_repeated_gate(self, _):
