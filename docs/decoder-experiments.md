@@ -673,3 +673,37 @@ Sparse misses and crop misses are measured, not suppressed or treated
 as gate failures. This intentionally cannot authorize replacement of
 exhaustive analysis. Even identical output sample counts do not measure
 all underlying codec work; seek dependencies and startup cost remain.
+
+
+### Audio-assisted sparse visual discovery (#110)
+
+The research-only hybrid lab adds the existing CLI acoustic matcher to
+the keyframe proposal pass. On a generated 36-second source with
+eight-second GOPs, separate zero-origin WAV tracks supply known audio
+offsets for short visual excerpts. One positive has no audio; one
+unrelated visual clip deliberately shares the original soundtrack.
+An acoustic match does not establish a visual match.
+
+Keep every visual proposal and add at most two ranked acoustic offset
+peaks per query, each expanded by one 8 Hz bucket in either direction
+and four orientations. Deduplicate candidates and reuse dense seek
+windows within the generated run. Every proposed match requires exact
+replay of the requested dense reference grids and subsequent visual
+descriptor verification. This lab's descriptor is not product evidence.
+Report missing audio, proposal sources, correct/wrong offsets, replay
+windows and samples, and observed stage costs independently. The
+generated gate requires the between-keyframes positive and shared-audio
+negative to actually receive the planted acoustic offset. The negative
+must not verify visually. Missing proposals remain unknown.
+
+```sh
+python tools/decoder_hybrid.py --uncopy target/debug/uncopy --output hybrid-controls.json
+```
+
+This experiment uses separately generated WAVs, not arbitrary muxed
+audio and video: mapping decoded PCM time to playback time remains a
+prerequisite for production integration. Timing excludes fixture
+generation and shares selective replay; no controlled end-to-end
+acceleration claim. Audio scanning itself has costs and can miss,
+mislocalize or find repeated content; it is not an authoritative
+exclusion gate. No production hooks or default changes.
