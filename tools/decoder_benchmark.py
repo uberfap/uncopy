@@ -213,6 +213,22 @@ def check_run(row, report, files):
                                             for item in assignments)
             for lane in lanes
         }
+        restricted = decoder.get("software_only", [])
+        probes = decoder.get("admission_probes")
+        software_paths = {item.get("path") for item in assignments
+                          if item.get("hardware_requested") == "software"}
+        restricted_paths = {item.get("path") for item in restricted}
+        if (type(probes) is not int or not 1 <= probes <= len(files)
+                or len(restricted_paths) != len(restricted)
+                or not restricted_paths <= software_paths
+                or any(item.get("reason") != "unsupported_planar_metadata"
+                       for item in restricted)):
+            problems.append("invalid mixed admission evidence")
+        row["admission_probes"] = probes
+        row["software_only_count"] = len(restricted)
+        row["admission_seconds"] = next(
+            (stage["seconds"] for stage in row["metrics"].get("stages", [])
+             if stage["stage"] == "Plan decode lanes"), None)
     if row["issues"] or row["partial_videos"]:
         problems.append("incomplete decode")
     if row["analyzed"] != len(files) or row["metrics"]["discovered_files"] != len(files):
@@ -449,6 +465,8 @@ def main(argv=None):
                 if mixed_settings(profile, jobs):
                     parity = warm["cold_comparison"]
                     if (report["decoder"].get("assignments") != second["decoder"].get("assignments")
+                            or report["decoder"].get("software_only") != second["decoder"].get("software_only")
+                            or cold["admission_probes"] != warm["admission_probes"]
                             or not cold.get("fingerprint_payload_sha256")
                             or cold["fingerprint_payload_sha256"] != warm.get("fingerprint_payload_sha256")
                             or parity.get("diagnostic_changes") or parity.get("invariant_counter_changes")):
