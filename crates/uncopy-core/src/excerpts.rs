@@ -1100,7 +1100,9 @@ pub fn scan_excerpts_with_plan(
     let mut crop_sources = Vec::new();
     for (path, duration, result, stats, strict_identity, lane_options) in decoded {
         if lanes.len() > 1 {
-            report.decoder_assignments.insert(path.clone(), lane_options);
+            report
+                .decoder_assignments
+                .insert(path.clone(), lane_options);
         }
         if let Some(total) = &mut report.cache {
             total.merge(stats);

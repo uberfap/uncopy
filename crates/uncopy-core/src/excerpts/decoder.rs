@@ -633,8 +633,16 @@ mod tests {
     #[test]
     fn mixed_plan_preserves_separate_profile_keys_and_single_scan_options() {
         let single = DecodeOptions::default().with_software_budget(16);
-        let lanes = DecodePlan::single(single).lanes(20, false, false, false).unwrap();
-        assert_eq!(lanes, [DecodeLane { options: single, jobs: 4 }]);
+        let lanes = DecodePlan::single(single)
+            .lanes(20, false, false, false)
+            .unwrap();
+        assert_eq!(
+            lanes,
+            [DecodeLane {
+                options: single,
+                jobs: 4
+            }]
+        );
         let plan = DecodePlan {
             primary: DecodeOptions {
                 hardware: HardwareAcceleration::CudaPlanar,
@@ -667,11 +675,29 @@ mod tests {
         );
         assert_ne!(key(lanes[0].options), key(lanes[1].options));
         assert_ne!(key(lanes[1].options), key(lanes[2].options));
-        for (cache, strict, crop) in [(false, true, false), (true, false, false), (true, true, true)] {
+        for (cache, strict, crop) in [
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
             assert!(plan.lanes(20, cache, strict, crop).is_err());
         }
-        assert!(DecodePlan { software_jobs: 32, ..plan }.lanes(20, true, true, false).is_err());
-        assert!(DecodePlan { software_threads: Some(0), ..plan }.lanes(20, true, true, false).is_err());
+        assert!(
+            DecodePlan {
+                software_jobs: 32,
+                ..plan
+            }
+            .lanes(20, true, true, false)
+            .is_err()
+        );
+        assert!(
+            DecodePlan {
+                software_threads: Some(0),
+                ..plan
+            }
+            .lanes(20, true, true, false)
+            .is_err()
+        );
     }
 
     #[test]
