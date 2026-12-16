@@ -545,3 +545,6 @@ mod tests {
         assert_eq!(stats.rgb_comparisons, 0);
     }
 }
+
+#[cfg(test)]
+mod saturation;
