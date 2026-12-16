@@ -119,7 +119,7 @@ def summarize(report):
     )
 
 
-def run(exe, files, directory, profile, jobs, phase, resources=False):
+def run(exe, files, directory, profile, jobs, phase, resources=False, lane_weights=None):
     destination = directory / (phase + ".json")
     log = directory / (phase + ".log")
     hardware, scale_first, threads = profile_settings(profile)
@@ -132,6 +132,8 @@ def run(exe, files, directory, profile, jobs, phase, resources=False):
                      "--software-decode-threads", "4"]
         if len(lanes) == 3:
             lane_args += ["--qsv-decode-jobs", "1"]
+        if lane_weights is not None:
+            lane_args += ["--decode-lane-weights", ",".join(map(str, lane_weights))]
     command = [
         str(exe), "find-excerpts", "--sampling", "dense",
         "--hwaccel", hardware, "--jobs", str(jobs), "--summary", *lane_args,
@@ -206,8 +208,11 @@ def check_run(row, report, files):
                 or row["metrics"].get("decode_jobs") != row["jobs"]
                 or len(assignments) != len(files) or len(paths) != len(files)
                 or paths != {item["path"] for item in report["videos"]}
-                or observed != expected):
+                or (observed != expected if row.get("requested_lane_weights") is None
+                    else not observed <= expected)):
             problems.append("incomplete or unexpected mixed lane assignments")
+        if decoder.get("lane_weights") != row.get("requested_lane_weights"):
+            problems.append("unexpected mixed lane weights")
         row["lane_counts"] = {
             lane["hardware_requested"]: sum(item.get("hardware_requested") == lane["hardware_requested"]
                                             for item in assignments)
@@ -325,6 +330,8 @@ def main(argv=None):
     parser.add_argument("--jobs", nargs="+", type=int, default=[4])
     parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=list(DEFAULT_PROFILES))
     parser.add_argument("--warm", action="store_true")
+    parser.add_argument("--mixed-lane-weights",
+                        help="relative per-worker CUDA, software, QSV speeds (1..1000 each)")
     parser.add_argument("--allow-cuda-recovery-diagnostic", action="store_true",
                         help="allow only additional CUDA planar recovery flags with exact payload parity")
     parser.add_argument("--require-exact-payloads", action="store_true",
@@ -354,6 +361,16 @@ def main(argv=None):
     if args.require_exact_payloads and "software" not in args.profiles:
         parser.error("--require-exact-payloads requires the current-build software reference")
     mixed = any("-mixed-" in profile for profile in args.profiles)
+    lane_weights = None
+    if args.mixed_lane_weights is not None:
+        try:
+            lane_weights = [int(value) for value in args.mixed_lane_weights.split(",")]
+        except ValueError:
+            parser.error("mixed lane weights must be three integers in 1..1000")
+        if len(lane_weights) != 3 or not all(1 <= weight <= 1000 for weight in lane_weights):
+            parser.error("mixed lane weights must be three integers in 1..1000")
+        if not mixed:
+            parser.error("mixed lane weights require a mixed profile")
     if mixed:
         if "software" not in args.profiles:
             parser.error("mixed profiles require the software reference")
@@ -395,6 +412,7 @@ def main(argv=None):
         "require_exact_payloads": args.require_exact_payloads,
         "allow_cuda_recovery_diagnostic": args.allow_cuda_recovery_diagnostic,
         "profiles": args.profiles,
+        "mixed_lane_weights": lane_weights,
         "workers": args.jobs,
         "sampling": "dense",
         "warm": args.warm,
@@ -418,7 +436,11 @@ def main(argv=None):
         if not unchanged():
             parser.error("executable or input changed before benchmark pass")
         extra = {"resources": True} if args.resources else {}
+        if lane_weights is not None and mixed_settings(profile, jobs):
+            extra["lane_weights"] = lane_weights
         row, report = run(binary, files, directory, profile, jobs, phase, **extra)
+        if "lane_weights" in extra:
+            row["requested_lane_weights"] = lane_weights
         row.update(build_role=role, executable_sha256=expected[role], trial=trial)
         if args.generated and report is not None:
             row["localization"] = localization(report)

@@ -940,6 +940,12 @@ completion time across individual workers. Without the option, the
 original capacity heuristic is unchanged. Weights are reported separately
 and do not alter fingerprint keys or worker limits. Changing weights or
 adding files may change assignments and cause new profile-specific decodes.
+The benchmark accepts `--mixed-lane-weights 2,1,1` to apply the
+same explicit weights to its mixed profiles only; run separate matrices
+to compare weights. A weighted configuration may legitimately leave a
+lane idle, so the harness reports zero assignments rather than forcing
+use of a slower device. Every assignment must still use a configured lane,
+and exact software/cold-warm parity and zero warm probes remain mandatory.
 No measured device rates, thermal feedback or adaptive fallback yet.
 Do not silently substitute profiles or promote the mixed default.
 

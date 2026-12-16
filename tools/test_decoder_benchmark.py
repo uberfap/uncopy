@@ -98,6 +98,43 @@ class DecoderBenchmark(unittest.TestCase):
                 with patch.object(benchmark, "run", faulty):
                     self.assertEqual(benchmark.main(args), 1)
 
+    def test_weighted_mixed_runs_record_weights_and_allow_idle_lanes(self):
+        base = ["--uncopy", __file__, "--output-dir", str(self.root),
+                "--profiles", "software", "cuda-planar-mixed-stream",
+                "--jobs", "2", "--warm"]
+        args = [*base, "--mixed-lane-weights", "1,3,1", *map(str, self.files)]
+
+        def weighted(*arguments, lane_weights=None):
+            row, report = self.mixed_fake(*arguments)
+            if "-mixed-" in row["profile"]:
+                self.assertEqual(lane_weights, [1, 3, 1])
+                report["decoder"]["lane_weights"] = lane_weights
+                report["decoder"]["assignments"][0].update(
+                    hardware_requested="software", decoder_threads=4)
+            else:
+                self.assertIsNone(lane_weights)
+            return row, report
+
+        with patch.object(benchmark, "run", weighted):
+            self.assertEqual(benchmark.main(args), 0)
+        rows = self.rows()
+        self.assertEqual(rows[2]["requested_lane_weights"], [1, 3, 1])
+        self.assertEqual(rows[2]["lane_counts"], {"cuda-planar": 0, "software": 2})
+        self.assertEqual(rows[3]["admission_probes"], 0)
+
+        def wrong_weights(*arguments, **kwargs):
+            row, report = weighted(*arguments, **kwargs)
+            if "-mixed-" in row["profile"]:
+                report["decoder"]["lane_weights"] = [1, 1, 1]
+            return row, report
+
+        with patch.object(benchmark, "run", wrong_weights):
+            self.assertEqual(benchmark.main(args), 1)
+        for value in ("0,1,1", "1,2", "1,2,1001", "x,1,1"):
+            with self.assertRaises(SystemExit):
+                benchmark.main([*base, "--mixed-lane-weights", value,
+                                *map(str, self.files)])
+
     def test_cuda_recovery_exception_requires_exact_payloads_and_no_other_drift(self):
         args = ["--uncopy", __file__, "--output-dir", str(self.root),
                 "--profiles", "software", "cuda-planar-stream",
