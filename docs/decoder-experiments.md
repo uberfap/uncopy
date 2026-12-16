@@ -946,7 +946,14 @@ to compare weights. A weighted configuration may legitimately leave a
 lane idle, so the harness reports zero assignments rather than forcing
 use of a slower device. Every assignment must still use a configured lane,
 and exact software/cold-warm parity and zero warm probes remain mandatory.
-No measured device rates, thermal feedback or adaptive fallback yet.
+Mixed reports also include per-lane fresh attempts, successful fresh
+sources, cache hits, completed source duration and summed successful
+fresh worker time (including validation, fingerprinting and cache I/O).
+The benchmark reports source seconds per worker-second and per-lane
+median/range across valid cold trials. These are workload-specific
+pipeline observations, not isolated hardware decoder rates or guarantees.
+Warm hits, failed decodes and idle lanes do not contribute a rate.
+No automatic rate selection, thermal feedback or adaptive fallback yet.
 Do not silently substitute profiles or promote the mixed default.
 
 Generated no-GPU subprocess controls cover all three lanes, exact

@@ -7,6 +7,7 @@ locally, including paths. Exact evidence differences are recorded, not hidden.
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 from pathlib import Path
@@ -218,6 +219,31 @@ def check_run(row, report, files):
                                             for item in assignments)
             for lane in lanes
         }
+        lane_work = decoder.get("lane_work", [])
+        row["lane_work"] = lane_work
+        rates = row["lane_source_seconds_per_worker_second"] = {}
+        if [item.get("hardware_requested") for item in lane_work] != [
+                lane["hardware_requested"] for lane in lanes]:
+            problems.append("missing or unexpected mixed lane work observations")
+        else:
+            for item in lane_work:
+                hardware = item["hardware_requested"]
+                counts = [item.get(key) for key in ("fresh_attempts", "completed_sources", "cache_hits")]
+                seconds = [item.get(key) for key in ("completed_source_seconds", "completed_worker_seconds")]
+                if (any(type(n) is not int or n < 0 for n in counts)
+                        or any(type(n) not in (int, float) or not math.isfinite(n) or n < 0 for n in seconds)):
+                    problems.append("invalid mixed lane work observation")
+                    continue
+                attempts, completed, hits = counts
+                source_seconds, worker_seconds = seconds
+                if (attempts != completed or completed + hits != row["lane_counts"][hardware]
+                        or (completed == 0 and (source_seconds != 0 or worker_seconds != 0))
+                        or (completed > 0 and (source_seconds <= 0 or worker_seconds <= 0))
+                        or (row["phase"] == "warm" and attempts != 0)):
+                    problems.append("inconsistent mixed lane work observation")
+                    continue
+                if completed:
+                    rates[hardware] = source_seconds / worker_seconds
         restricted = decoder.get("software_only", [])
         probes = decoder.get("admission_probes")
         software_paths = {item.get("path") for item in assignments
@@ -298,6 +324,16 @@ def aggregates(rows, repeats):
                 values = [r.get(metric) for r in valid]
                 if None not in values:
                     stats[metric] = dict(median=median(values), minimum=min(values), maximum=max(values))
+            if phase == "cold" and all("lane_source_seconds_per_worker_second" in r for r in valid):
+                rates = {}
+                for row in valid:
+                    for lane, rate in row["lane_source_seconds_per_worker_second"].items():
+                        rates.setdefault(lane, []).append(rate)
+                stats["lane_source_seconds_per_worker_second"] = {
+                    lane: dict(median=median(values), minimum=min(values), maximum=max(values),
+                               observations=len(values))
+                    for lane, values in rates.items()
+                }
         candidates = roles.get("candidate", [])
         if len(candidates) == repeats:
             for label in ("wall", "decode"):

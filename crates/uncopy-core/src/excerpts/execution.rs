@@ -89,6 +89,17 @@ pub struct StageTiming {
     pub elapsed: Duration,
 }
 
+/// Per-lane observations of the successful fresh source pipeline.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DecodeLaneWork {
+    pub fresh_attempts: usize,
+    pub completed_sources: usize,
+    pub cache_hits: usize,
+    pub completed_source_seconds: f64,
+    /// Sum of successful fresh worker times, including validation and cache I/O.
+    pub completed_worker_seconds: f64,
+}
+
 #[derive(Debug, Default)]
 pub struct ScanMetrics {
     pub jobs: usize,
@@ -98,6 +109,8 @@ pub struct ScanMetrics {
     pub decode_lanes: Vec<super::DecodeLane>,
     /// Explicit relative CUDA, software and QSV per-worker speeds.
     pub decode_lane_weights: Option<[u16; 3]>,
+    /// Observations in the same order as decode_lanes, for mixed scans only.
+    pub decode_lane_work: Vec<DecodeLaneWork>,
     /// Actual metadata probe attempts for whole content groups in mixed mode.
     pub decoder_admission_probes: usize,
     pub decoder: super::DecodeOptions,

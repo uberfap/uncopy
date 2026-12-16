@@ -1056,6 +1056,17 @@ done
     assert_eq!(cold["metrics"]["decode_jobs"], 3);
     assert_eq!(cold["metrics"]["decoder_processes"], 3);
     assert_eq!(cold["decoder"]["admission_probes"], 3);
+    let work = cold["decoder"]["lane_work"].as_array().unwrap();
+    assert_eq!(work.len(), 3);
+    for lane in work {
+        assert_eq!(lane["fresh_attempts"], 1);
+        assert_eq!(lane["completed_sources"], 1);
+        assert_eq!(lane["completed_source_seconds"], 6.0);
+        assert!(lane["completed_worker_seconds"].as_f64().unwrap() > 0.0);
+    }
+    assert_eq!(work[0]["cache_hits"], 1);
+    assert_eq!(work[1]["cache_hits"], 0);
+    assert_eq!(work[2]["cache_hits"], 0);
     assert_eq!(cold["decoder"]["software_only"], serde_json::json!([]));
     assert!(!cold["matches"].as_array().unwrap().is_empty());
     assert_eq!(cold["decoder"]["hardware_requested"], "mixed");
@@ -1080,6 +1091,16 @@ done
     let warm = run("mixed-warm", "warm-no-admission", true, Some(&cache));
     assert_eq!(warm["decoder"]["admission_probes"], 0);
     assert_eq!(warm["metrics"]["decoder_processes"], 0);
+    let warm_work = warm["decoder"]["lane_work"].as_array().unwrap();
+    for lane in warm_work {
+        assert_eq!(lane["fresh_attempts"], 0);
+        assert_eq!(lane["completed_sources"], 0);
+        assert_eq!(lane["completed_source_seconds"], 0.0);
+        assert_eq!(lane["completed_worker_seconds"], 0.0);
+    }
+    assert_eq!(warm_work[0]["cache_hits"], 2);
+    assert_eq!(warm_work[1]["cache_hits"], 1);
+    assert_eq!(warm_work[2]["cache_hits"], 1);
     assert_eq!(
         warm["decoder"]["assignments"],
         cold["decoder"]["assignments"]
