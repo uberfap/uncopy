@@ -153,3 +153,40 @@ fn replay_preserves_both_occurrences_and_excludes_a_same_key_negative() {
     offsets.sort_by(f64::total_cmp);
     assert_eq!(offsets, [4.0, 200.0]);
 }
+
+
+// Compare the bounded multi-query replay to an independent per-pair
+// short-first search. A single short query has fewer than MAX_POSTINGS
+// total samples, so this oracle never suppresses a target lookup.
+#[test]
+fn batched_replay_agrees_with_unsuppressed_pair_oracle() {
+    let mut seed = 193;
+    let frames: Vec<_> = (0..2080).map(|_| texture(&mut seed)).collect();
+    let cases = [
+        (31, VisualTransform::Rotate270Clockwise),
+        (1501, VisualTransform::ReflectMainDiagonal),
+    ];
+    let make_query = |index: usize| {
+        let (start, transform) = cases[index];
+        clip(
+            if index == 0 { "b" } else { "c" },
+            frames[start..start + 42].iter().map(|f| transform.apply(f)),
+        )
+    };
+    let recovered = replay(vec![
+        clip("a", frames.iter().copied()),
+        make_query(0),
+        make_query(1),
+    ])
+    .unwrap();
+    assert_eq!(recovered.suppressed_lookups, 0);
+    let mut oracle_matches = Vec::new();
+    for index in 0..cases.len() {
+        let oracle = search(&[make_query(index), clip("a", frames.iter().copied())]);
+        assert_eq!(oracle.suppressed_lookups, 0);
+        assert_eq!(oracle.matches.len(), 1);
+        oracle_matches.extend(oracle.matches);
+    }
+    assert_eq!(recovered.matches, coalesce(oracle_matches));
+    assert_eq!(recovered.metrics.decoder_processes, 0);
+}
