@@ -96,6 +96,8 @@ pub struct ScanMetrics {
     pub decode_jobs: usize,
     /// Requested lane limits, not hardware execution attestation.
     pub decode_lanes: Vec<super::DecodeLane>,
+    /// Number of metadata screens for whole content groups in mixed mode.
+    pub decoder_admission_probes: usize,
     pub decoder: super::DecodeOptions,
     pub discovered_files: usize,
     pub fingerprint_samples: usize,
@@ -381,18 +383,27 @@ pub(super) fn parallel_map<T: Send, R: Send>(
     })
 }
 
-/// Stable lane routing from already prioritized groups. Duration is a cost
-/// proxy; dividing assigned work by capacity assumes equal worker speeds.
-/// Never steal across profiles: completion timing must not change evidence.
+/// Reserve work restricted to one lane before distributing flexible groups.
+/// The cost proxy is duration, not a measured per-device throughput rate.
+/// Completion timing never changes assignments or fingerprint profiles.
 pub(super) fn lane_assignments(
-    costs: impl IntoIterator<Item = f64>,
+    costs: impl IntoIterator<Item = (f64, Option<usize>)>,
     capacities: &[usize],
 ) -> Vec<usize> {
     assert!(!capacities.is_empty() && capacities.iter().all(|n| *n > 0));
+    let costs: Vec<_> = costs.into_iter().collect();
     let mut loads = vec![0.0_f64; capacities.len()];
+    for &(cost, forced) in &costs {
+        if let Some(lane) = forced {
+            loads[lane] += cost;
+        }
+    }
     costs
         .into_iter()
-        .map(|cost| {
+        .map(|(cost, forced)| {
+            if let Some(lane) = forced {
+                return lane;
+            }
             let lane = (0..capacities.len())
                 .min_by(|&a, &b| {
                     (loads[a] / capacities[a] as f64)
@@ -411,7 +422,7 @@ pub(super) fn lane_assignments(
 pub(super) fn parallel_lanes<T: Send, R: Send>(
     items: Vec<T>,
     capacities: &[usize],
-    cost: impl Fn(&T) -> f64,
+    cost: impl Fn(&T) -> (f64, Option<usize>),
     work: impl Fn(usize, T) -> R + Sync,
 ) -> Vec<R> {
     assert!(capacities.iter().sum::<usize>() <= 32);
@@ -483,14 +494,14 @@ mod tests {
     fn lane_routing_is_stable_and_uses_independent_limits() {
         let capacities = [2, 1, 1];
         let costs = [90.0, 60.0, 40.0, 30.0, 20.0, 10.0, 5.0, 1.0];
-        let assigned = lane_assignments(costs, &capacities);
+        let assigned = lane_assignments(costs.map(|cost| (cost, None)), &capacities);
         assert_eq!(assigned, [0, 1, 2, 2, 0, 0, 0, 1]);
         let active = std::array::from_fn::<_, 3, _>(|_| AtomicUsize::new(0));
         let peak = std::array::from_fn::<_, 3, _>(|_| AtomicUsize::new(0));
         let result = parallel_lanes(
             costs.to_vec(),
             &capacities,
-            |cost| *cost,
+            |cost| (*cost, None),
             |lane, cost| {
                 let n = active[lane].fetch_add(1, Ordering::SeqCst) + 1;
                 peak[lane].fetch_max(n, Ordering::SeqCst);
@@ -504,6 +515,21 @@ mod tests {
             assert!((1..=capacities[lane]).contains(&peak[lane].load(Ordering::SeqCst)));
             assert_eq!(active[lane].load(Ordering::SeqCst), 0);
         }
+    }
+
+    #[test]
+    fn restricted_work_is_reserved_before_flexible_assignments() {
+        let costs = [(100.0, None), (90.0, None), (80.0, Some(1)), (10.0, None)];
+        assert_eq!(lane_assignments(costs, &[1, 1, 1]), [0, 2, 1, 1]);
+        assert_eq!(
+            parallel_lanes(
+                costs.to_vec(),
+                &[1, 1, 1],
+                |cost| *cost,
+                |lane, cost| (lane, cost.0),
+            ),
+            [(0, 100.0), (2, 90.0), (1, 80.0), (1, 10.0)]
+        );
     }
 
     #[test]

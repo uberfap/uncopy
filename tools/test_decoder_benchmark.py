@@ -15,7 +15,7 @@ class DecoderBenchmark(unittest.TestCase):
         self.root = Path(directory.name)
         self.files = [self.root / name for name in ("left.mp4", "right.mp4")]
         for path in self.files:
-            path.touch()
+            path.write_bytes(path.name.encode())
         self.args = ["--uncopy", __file__, "--output-dir", str(self.root),
                      "--profiles", "cuda", "software", "--warm", *map(str, self.files)]
 
@@ -42,7 +42,7 @@ class DecoderBenchmark(unittest.TestCase):
         lanes = benchmark.mixed_settings(profile, jobs)
         if lanes:
             report["decoder"] = dict(
-                lanes=lanes,
+                lanes=lanes, admission_probes=len(files), software_only=[],
                 assignments=[dict(path=str(path),
                                   hardware_requested=lane["hardware_requested"],
                                   decoder_threads=lane["decoder_threads"])
@@ -71,7 +71,7 @@ class DecoderBenchmark(unittest.TestCase):
             self.assertEqual(benchmark.main(args), 0)
         rows = self.rows()
         self.assertEqual(rows[2]["lane_counts"], {"cuda-planar": 1, "software": 1})
-        for failure in ("unassigned", "payload", "warm_assignment"):
+        for failure in ("unassigned", "payload", "warm_assignment", "bad_admission", "warm_admission"):
             with self.subTest(failure=failure):
                 def faulty(*arguments):
                     row, report = self.mixed_fake(*arguments)
@@ -80,11 +80,70 @@ class DecoderBenchmark(unittest.TestCase):
                             report["decoder"]["assignments"].pop()
                         elif failure == "payload":
                             row["fingerprint_payload_sha256"] = ["a", "changed"]
+                        elif failure == "bad_admission":
+                            report["decoder"]["software_only"] = [
+                                dict(path=str(self.files[0]), reason="unsupported_planar_metadata")]
                         elif row["phase"] == "warm":
-                            report["decoder"]["assignments"].reverse()
+                            if failure == "warm_admission":
+                                report["decoder"]["software_only"] = [
+                                    dict(path=str(self.files[1]), reason="unsupported_planar_metadata")]
+                            else:
+                                report["decoder"]["assignments"].reverse()
                     return row, report
                 with patch.object(benchmark, "run", faulty):
                     self.assertEqual(benchmark.main(args), 1)
+
+    def test_cuda_recovery_exception_requires_exact_payloads_and_no_other_drift(self):
+        args = ["--uncopy", __file__, "--output-dir", str(self.root),
+                "--profiles", "software", "cuda-planar-stream",
+                "--require-exact-payloads", "--warm", *map(str, self.files)]
+
+        def recovered(*arguments):
+            row, report = self.mixed_fake(*arguments)
+            if row["profile"] == "cuda-planar-stream":
+                report["timeline_recovered"] = [str(self.files[0])]
+            return row, report
+
+        with patch.object(benchmark, "run", recovered):
+            self.assertEqual(benchmark.main(args), 1)
+            self.assertEqual(benchmark.main(["--allow-cuda-recovery-diagnostic", *args]), 0)
+
+        for drift in ("payload", "matches", "unknown_source"):
+            with self.subTest(drift=drift):
+                def faulty(*arguments):
+                    row, report = recovered(*arguments)
+                    if row["profile"] == "cuda-planar-stream":
+                        if drift == "payload":
+                            row["fingerprint_payload_sha256"] = ["a", "changed"]
+                        elif drift == "matches":
+                            report["matches"].append({"left": "a", "right": "b"})
+                        else:
+                            report["timeline_recovered"] = ["not a scanned source"]
+                    return row, report
+                with patch.object(benchmark, "run", faulty):
+                    self.assertEqual(benchmark.main(["--allow-cuda-recovery-diagnostic", *args]), 1)
+
+    def test_exact_gate_rejects_complete_single_lane_payload_drift(self):
+        args = ["--uncopy", __file__, "--output-dir", str(self.root),
+                "--profiles", "software", "cuda-planar-stream",
+                "--require-exact-payloads", "--warm", *map(str, self.files)]
+        with patch.object(benchmark, "run", self.mixed_fake):
+            self.assertEqual(benchmark.main(args), 0)
+        for phase in ("cold", "warm"):
+            with self.subTest(phase=phase):
+                def faulty(*arguments):
+                    row, report = self.mixed_fake(*arguments)
+                    if row["profile"] == "cuda-planar-stream" and row["phase"] == phase:
+                        row["fingerprint_payload_sha256"] = ["a", "different"]
+                    return row, report
+                with patch.object(benchmark, "run", faulty):
+                    self.assertEqual(benchmark.main(args), 1)
+        with patch.object(benchmark, "run", self.fake):
+            self.assertEqual(benchmark.main(args), 1)
+        with self.assertRaises(SystemExit):
+            benchmark.main(["--uncopy", __file__, "--output-dir", str(self.root),
+                            "--profiles", "cuda-planar-stream",
+                            "--require-exact-payloads", *map(str, self.files)])
 
     def test_comparisons_are_order_independent_and_report_drift(self):
         def changed(*args):

@@ -249,6 +249,123 @@ done
 }
 
 #[test]
+fn cuda_fixed_origin_restart_preserves_payload_and_warm_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let shim = |name: &str, body: &str| {
+        let path = root.join(name);
+        fs::write(
+            &path,
+            format!("#!/bin/sh\nset -eu\nif [ \"$1\" = -version ]; then echo fixture; exit 0; fi\n{body}"),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    shim(
+        "ffprobe",
+        r#"
+case " $* " in
+    *" stream=codec_name,pix_fmt:"*) printf 'codec_name=h264\npix_fmt=yuv420p\n' ;;
+    *) echo 2 ;;
+esac
+"#,
+    );
+    shim(
+        "ffmpeg",
+        r#"
+case " $* " in
+    *" -frames:v 1 -f null "*)
+        echo '[showinfo] config in time_base: 1/1000, frame_rate: 30/1' >&2
+        echo '[showinfo] n:0 pts:23 pts_time:0.023' >&2
+        exit 0 ;;
+    *" -hwaccel cuda "*"setpts=PTS-(23),"*)
+        dd if=/dev/zero bs=12288 count=10 2>/dev/null
+        echo '[showinfo] config in time_base: 1/1000' >&2
+        echo '[showinfo] n:0 pts:0 pts_time:0' >&2
+        echo '[showinfo] n:1 pts:125 pts_time:0.125' >&2
+        echo '[showinfo] n:2 pts:250 pts_time:0.25' >&2
+        echo '[showinfo] config in time_base: 1/1000' >&2
+        echo '[showinfo] n:0 pts:280 pts_time:0.28' >&2
+        echo '[showinfo] n:1 pts:375 pts_time:0.375' >&2
+        echo '[showinfo] n:2 pts:500 pts_time:0.5' >&2
+        echo '[showinfo] n:3 pts:625 pts_time:0.625' >&2
+        echo '[showinfo] n:4 pts:750 pts_time:0.75' >&2
+        echo '[showinfo] n:5 pts:875 pts_time:0.875' >&2
+        echo '[showinfo] n:6 pts:1000 pts_time:1' >&2
+        exit 0 ;;
+    *" -hwaccel cuda "*)
+        dd if=/dev/zero bs=12288 count=3 2>/dev/null
+        echo '[showinfo] n:0 pts_time:0' >&2
+        echo '[showinfo] n:1 pts_time:0.125' >&2
+        echo '[showinfo] n:0 pts_time:0' >&2
+        exit 0 ;;
+esac
+dd if=/dev/zero bs=12288 count=9 2>/dev/null
+for row in '0 0' '1 0.125' '2 0.25' '3 0.375' '4 0.5' '5 0.625' '6 0.75' '7 0.875' '8 1'; do
+    set -- $row
+    echo "[showinfo] n:$1 pts_time:$2" >&2
+done
+"#,
+    );
+    let source = root.join("source.mp4");
+    fs::write(&source, b"immutable fixture").unwrap();
+    let run = |label: &str, profile: &str, cache: &std::path::Path| {
+        let destination = root.join(format!("{label}.json"));
+        let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+            .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .args([
+                "find-excerpts",
+                "--sampling",
+                "dense",
+                "--no-progress",
+                "--summary",
+                "--stream-grids",
+                "--hwaccel",
+                profile,
+                "--cache-dir",
+            ])
+            .arg(cache)
+            .arg("--json-report")
+            .arg(&destination)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{label}: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&fs::read(destination).unwrap()).unwrap()
+    };
+    let software = root.join("software-cache");
+    let cuda = root.join("cuda-cache");
+    let reference = run("software", "software", &software);
+    let repaired = run("cuda", "cuda-planar", &cuda);
+    assert_eq!(reference["metrics"]["fingerprint_samples"], 9);
+    assert_eq!(repaired["metrics"]["fingerprint_samples"], 9);
+    assert_eq!(repaired["metrics"]["decoder_processes"], 3);
+    assert_eq!(repaired["metrics"]["decoded_samples"], 14);
+    assert_eq!(repaired["timeline_recovered"].as_array().unwrap().len(), 1);
+    let payload = |cache: &std::path::Path| {
+        let entries: Vec<_> = fs::read_dir(cache)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "ucfp"))
+            .collect();
+        assert_eq!(entries.len(), 1);
+        let bytes = fs::read(&entries[0]).unwrap();
+        bytes[40..bytes.len() - 32].to_vec()
+    };
+    assert_eq!(payload(&software), payload(&cuda));
+    let warm = run("warm", "cuda-planar", &cuda);
+    assert_eq!(warm["metrics"]["decoder_processes"], 0);
+    assert_eq!(warm["metrics"]["fingerprint_samples"], 9);
+    assert_eq!(warm["timeline_recovered"], repaired["timeline_recovered"]);
+    assert_eq!(payload(&software), payload(&cuda));
+}
+
+#[test]
 fn raw_checkpoint_restart_survives_process_termination_and_corruption() {
     use std::{
         path::{Path, PathBuf},
@@ -814,7 +931,16 @@ fn mixed_lanes_keep_content_groups_and_profile_caches_separate() {
         "ffprobe",
         r#"
 case " $* " in
-    *" stream=codec_name,pix_fmt"*) printf 'codec_name=h264\npix_fmt=yuv420p\n' ;;
+    *" stream=codec_name,pix_fmt"*)
+        for arg do :; done
+        case "$MODE:$arg" in
+            unsupported:*/a.mp4|unsupported:*/b.mp4|unsupported-no-software:*/a.mp4|unsupported-no-software:*/b.mp4)
+                printf 'codec_name=mpeg4\npix_fmt=yuv420p\n' ;;
+            probe-failure:*/a.mp4)
+                echo 'metadata probe failed' >&2
+                exit 1 ;;
+            *) printf 'codec_name=h264\npix_fmt=yuv420p\n' ;;
+        esac ;;
     *) echo 6 ;;
 esac
 "#,
@@ -889,14 +1015,15 @@ done
                 if mixed { "cuda-planar" } else { "software" },
             ]);
         if mixed {
-            command.args([
-                "--software-decode-jobs",
-                "1",
-                "--software-decode-threads",
-                "4",
-                "--qsv-decode-jobs",
-                "1",
-            ]);
+            command.args(["--qsv-decode-jobs", "1"]);
+            if mode != "unsupported-no-software" {
+                command.args([
+                    "--software-decode-jobs",
+                    "1",
+                    "--software-decode-threads",
+                    "4",
+                ]);
+            }
         } else {
             command.args(["--decoder-threads", "4"]);
         }
@@ -911,7 +1038,10 @@ done
             .unwrap();
         assert_eq!(
             output.status.success(),
-            mode != "qsv-failure",
+            !matches!(
+                mode,
+                "qsv-failure" | "probe-failure" | "unsupported-no-software"
+            ),
             "{label}: {} {}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
@@ -922,6 +1052,8 @@ done
     assert_eq!(cold["metrics"]["jobs"], 4);
     assert_eq!(cold["metrics"]["decode_jobs"], 3);
     assert_eq!(cold["metrics"]["decoder_processes"], 3);
+    assert_eq!(cold["decoder"]["admission_probes"], 3);
+    assert_eq!(cold["decoder"]["software_only"], serde_json::json!([]));
     assert!(!cold["matches"].as_array().unwrap().is_empty());
     assert_eq!(cold["decoder"]["hardware_requested"], "mixed");
     assert_eq!(cold["decoder"]["lanes"].as_array().unwrap().len(), 3);
@@ -977,6 +1109,70 @@ done
     assert_eq!(recovered["metrics"]["decoder_processes"], 1);
     assert_eq!(recovered["videos"], cold["videos"]);
     assert_eq!(recovered["matches"], cold["matches"]);
+
+    // Reserve the byte-identical unsupported group for software before
+    // distributing the two eligible groups. Do not retry a GPU failure.
+    let restricted_cache = root.join("restricted-cache");
+    let restricted = run("restricted", "unsupported", true, Some(&restricted_cache));
+    assert_eq!(restricted["decoder"]["admission_probes"], 3);
+    assert_eq!(restricted["metrics"]["decoder_processes"], 3);
+    let assignments = restricted["decoder"]["assignments"].as_array().unwrap();
+    assert_eq!(assignments[0]["hardware_requested"], "software");
+    assert_eq!(assignments[1]["hardware_requested"], "software");
+    assert_eq!(assignments[2]["hardware_requested"], "cuda-planar");
+    assert_eq!(assignments[3]["hardware_requested"], "qsv");
+    let software_only = restricted["decoder"]["software_only"].as_array().unwrap();
+    assert_eq!(software_only.len(), 2);
+    assert_eq!(software_only[0]["path"], assignments[0]["path"]);
+    assert_eq!(software_only[1]["path"], assignments[1]["path"]);
+    assert_eq!(software_only[0]["reason"], "unsupported_planar_metadata");
+    assert_eq!(restricted["matches"], cold["matches"]);
+    let warm = run(
+        "restricted-warm",
+        "unsupported",
+        true,
+        Some(&restricted_cache),
+    );
+    assert_eq!(warm["metrics"]["decoder_processes"], 0);
+    assert_eq!(
+        warm["decoder"]["assignments"],
+        restricted["decoder"]["assignments"]
+    );
+    assert_eq!(
+        warm["decoder"]["software_only"],
+        restricted["decoder"]["software_only"]
+    );
+
+    let unavailable = run(
+        "no-software",
+        "unsupported-no-software",
+        true,
+        Some(&root.join("no-software-cache")),
+    );
+    assert_eq!(unavailable["issues"].as_array().unwrap().len(), 2);
+    assert_eq!(unavailable["videos"].as_array().unwrap().len(), 2);
+    assert_eq!(unavailable["metrics"]["decoder_processes"], 2);
+    assert_eq!(
+        unavailable["decoder"]["assignments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let failed_probe = run(
+        "failed-probe",
+        "probe-failure",
+        true,
+        Some(&root.join("failed-probe-cache")),
+    );
+    assert_eq!(failed_probe["issues"].as_array().unwrap().len(), 2);
+    assert_eq!(failed_probe["videos"].as_array().unwrap().len(), 2);
+    assert_eq!(failed_probe["metrics"]["decoder_processes"], 2);
+    assert_eq!(
+        failed_probe["decoder"]["software_only"],
+        serde_json::json!([])
+    );
 }
 
 #[test]
