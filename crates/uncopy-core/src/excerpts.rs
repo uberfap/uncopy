@@ -1058,7 +1058,9 @@ pub fn scan_excerpts_with_plan(
                 Err(error) if error.kind() == io::ErrorKind::Unsupported => {
                     if let Some(lane) = software {
                         for (path, _, _) in &group {
-                            report.decoder_software_only.insert(path.clone(), "unsupported_planar_metadata");
+                            report
+                                .decoder_software_only
+                                .insert(path.clone(), "unsupported_planar_metadata");
                         }
                         admitted.push((group, Some(lane)));
                     } else {
@@ -1086,13 +1088,22 @@ pub fn scan_excerpts_with_plan(
         report.metrics.stages.push(stage.finish());
     }
     let count = admitted.iter().map(|(group, _)| group.len()).sum();
-    let total_seconds = admitted.iter().flat_map(|(group, _)| group.iter()).map(|item| item.1).sum();
+    let total_seconds = admitted
+        .iter()
+        .flat_map(|(group, _)| group.iter())
+        .map(|item| item.1)
+        .sum();
     let fingerprints = Stage::new("Load/decode fingerprints", count, execution.progress);
     fingerprints.video_plan(total_seconds);
     let mut decoded: Vec<_> = execution::parallel_lanes(
         admitted,
         &capacities,
-        |(group, forced)| (group.iter().map(|item| item.1).fold(0.0_f64, f64::max), *forced),
+        |(group, forced)| {
+            (
+                group.iter().map(|item| item.1).fold(0.0_f64, f64::max),
+                *forced,
+            )
+        },
         |lane, (group, _)| {
             let context = DecodeContext {
                 options: lanes[lane].options,

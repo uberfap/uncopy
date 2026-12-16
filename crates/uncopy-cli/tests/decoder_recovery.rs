@@ -921,7 +921,10 @@ done
             .unwrap();
         assert_eq!(
             output.status.success(),
-            !matches!(mode, "qsv-failure" | "probe-failure" | "unsupported-no-software"),
+            !matches!(
+                mode,
+                "qsv-failure" | "probe-failure" | "unsupported-no-software"
+            ),
             "{label}: {} {}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
@@ -1007,10 +1010,21 @@ done
     assert_eq!(software_only[1]["path"], assignments[1]["path"]);
     assert_eq!(software_only[0]["reason"], "unsupported_planar_metadata");
     assert_eq!(restricted["matches"], cold["matches"]);
-    let warm = run("restricted-warm", "unsupported", true, Some(&restricted_cache));
+    let warm = run(
+        "restricted-warm",
+        "unsupported",
+        true,
+        Some(&restricted_cache),
+    );
     assert_eq!(warm["metrics"]["decoder_processes"], 0);
-    assert_eq!(warm["decoder"]["assignments"], restricted["decoder"]["assignments"]);
-    assert_eq!(warm["decoder"]["software_only"], restricted["decoder"]["software_only"]);
+    assert_eq!(
+        warm["decoder"]["assignments"],
+        restricted["decoder"]["assignments"]
+    );
+    assert_eq!(
+        warm["decoder"]["software_only"],
+        restricted["decoder"]["software_only"]
+    );
 
     let unavailable = run(
         "no-software",
@@ -1021,7 +1035,13 @@ done
     assert_eq!(unavailable["issues"].as_array().unwrap().len(), 2);
     assert_eq!(unavailable["videos"].as_array().unwrap().len(), 2);
     assert_eq!(unavailable["metrics"]["decoder_processes"], 2);
-    assert_eq!(unavailable["decoder"]["assignments"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        unavailable["decoder"]["assignments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 
     let failed_probe = run(
         "failed-probe",
@@ -1032,7 +1052,10 @@ done
     assert_eq!(failed_probe["issues"].as_array().unwrap().len(), 2);
     assert_eq!(failed_probe["videos"].as_array().unwrap().len(), 2);
     assert_eq!(failed_probe["metrics"]["decoder_processes"], 2);
-    assert_eq!(failed_probe["decoder"]["software_only"], serde_json::json!([]));
+    assert_eq!(
+        failed_probe["decoder"]["software_only"],
+        serde_json::json!([])
+    );
 }
 
 #[test]
