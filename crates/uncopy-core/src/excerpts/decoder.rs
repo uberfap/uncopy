@@ -134,9 +134,8 @@ impl DecodePlan {
             jobs: self.primary.effective_decode_jobs(scan_jobs),
         };
         let mut lanes = vec![primary];
-        if self.software_threads.is_some()
-            && (self.software_jobs == 0
-                || !self.software_threads.is_some_and(|n| (1..=8).contains(&n)))
+        if let Some(threads) = self.software_threads
+            && (self.software_jobs == 0 || !(1..=8).contains(&threads))
         {
             return Err("software lane threads require software workers and a value of 1..=8");
         }
@@ -630,6 +629,50 @@ pub(super) fn validate_samples(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_plan_preserves_separate_profile_keys_and_single_scan_options() {
+        let single = DecodeOptions::default().with_software_budget(16);
+        let lanes = DecodePlan::single(single).lanes(20, false, false, false).unwrap();
+        assert_eq!(lanes, [DecodeLane { options: single, jobs: 4 }]);
+        let plan = DecodePlan {
+            primary: DecodeOptions {
+                hardware: HardwareAcceleration::CudaPlanar,
+                decode_jobs: Some(1),
+                stream_grids: true,
+                ..Default::default()
+            },
+            software_jobs: 2,
+            software_threads: Some(4),
+            qsv_jobs: 1,
+        };
+        let lanes = plan.lanes(20, true, true, false).unwrap();
+        assert_eq!(lanes.iter().map(|lane| lane.jobs).sum::<usize>(), 4);
+        assert_eq!(lanes[0].options, plan.primary);
+        assert_eq!(lanes[1].options.hardware, HardwareAcceleration::Software);
+        assert_eq!(lanes[1].options.decoder_threads, 4);
+        assert_eq!(lanes[2].options.hardware, HardwareAcceleration::Qsv);
+        let key = |options: DecodeOptions| {
+            let mut hash = blake3::Hasher::new();
+            options.signature(&mut hash);
+            hash.finalize()
+        };
+        assert_eq!(
+            key(lanes[1].options),
+            key(DecodeOptions {
+                stream_grids: true,
+                decoder_threads: 4,
+                ..Default::default()
+            })
+        );
+        assert_ne!(key(lanes[0].options), key(lanes[1].options));
+        assert_ne!(key(lanes[1].options), key(lanes[2].options));
+        for (cache, strict, crop) in [(false, true, false), (true, false, false), (true, true, true)] {
+            assert!(plan.lanes(20, cache, strict, crop).is_err());
+        }
+        assert!(DecodePlan { software_jobs: 32, ..plan }.lanes(20, true, true, false).is_err());
+        assert!(DecodePlan { software_threads: Some(0), ..plan }.lanes(20, true, true, false).is_err());
+    }
 
     #[test]
     fn software_budget_bounds_threads_and_preserves_equivalent_cache_profiles() {
