@@ -42,7 +42,7 @@ def read_entry(path):
         last = -1.0
         for _ in range(samples):
             time, = struct.unpack_from("<d", data, offset)
-            if not math.isfinite(time) or time <= last:
+            if not math.isfinite(time) or time < 0 or time <= last:
                 raise ValueError("invalid timestamp order")
             frames[time] = data[offset + 8:offset + RECORD_BYTES]
             last = time
@@ -69,16 +69,20 @@ def compare_variants(reference, candidate):
     for (region, left), (other_region, right) in zip(reference, candidate):
         common = left.keys() & right.keys()
         changed = sorted(t for t in common if left[t] != right[t])
-        errors = [abs(a - b) for t in changed for a, b in zip(left[t], right[t])]
+        total_error = maximum_error = 0
+        for t in changed:
+            errors = [abs(a - b) for a, b in zip(left[t], right[t])]
+            total_error += sum(errors)
+            maximum_error = max(maximum_error, max(errors))
         output.append(dict(region_equal=region == other_region,
                            reference_samples=len(left), candidate_samples=len(right),
                            missing_timestamps=len(left.keys() - right.keys()),
                            extra_timestamps=len(right.keys() - left.keys()),
                            changed_common_frames=len(changed),
                            first_changed_time=changed[0] if changed else None,
-                           maximum_channel_difference=max(errors, default=0),
+                           maximum_channel_difference=maximum_error,
                            mean_absolute_difference_on_common_frames=(
-                               sum(errors) / (len(common) * FRAME_BYTES) if common else None)))
+                               total_error / (len(common) * FRAME_BYTES) if common else None)))
     return output
 
 
