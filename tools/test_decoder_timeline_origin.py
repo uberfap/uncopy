@@ -13,7 +13,7 @@ import unittest
 @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg required")
 class TimelineOrigin(unittest.TestCase):
     def test_nonzero_origin_changes_absolute_bucket_selection(self):
-        prefix = "settb=1/30000,setpts=PTS+900,"
+        prefix = "settb=1/30000,setpts=PTS+600,"
         normal = r"select=isnan(prev_selected_t)+gt(floor(t*8)\,floor(prev_selected_t*8))"
         recovery = r"select=isnan(prev_selected_t)+not(eq(floor(t*8)\,floor(prev_selected_t*8)))"
 
@@ -32,10 +32,17 @@ class TimelineOrigin(unittest.TestCase):
 
         reference = frames("setpts=PTS-STARTPTS," + normal)
         absolute = frames(recovery)
-        fixed = frames("setpts=PTS-900," + recovery)
+        fixed = frames("setpts=PTS-600," + recovery)
         self.assertEqual(len(reference), 16)
         self.assertEqual(reference, fixed)
-        self.assertEqual(absolute[0][0], 900)
+        # Relative timestamps from the absolute selector reproduce the
+        # observed 30 fps / 8 Hz phase pattern without private media.
+        self.assertEqual([pts for pts, _ in reference[:12]],
+                         [0, 4000, 8000, 12000, 15000, 19000,
+                          23000, 27000, 30000, 34000, 38000, 42000])
+        self.assertEqual([pts - 600 for pts, _ in absolute[:12]],
+                         [0, 4000, 7000, 11000, 15000, 19000,
+                          22000, 26000, 30000, 34000, 37000, 41000])
         self.assertNotEqual([checksum for _, checksum in reference],
                             [checksum for _, checksum in absolute])
 
