@@ -274,7 +274,7 @@ esac
         "ffmpeg",
         r#"
 case " $* " in
-    *" -frames:v 1 "*" -f null "*)
+    *" -frames:v 1 -f null "*)
         echo '[showinfo] config in time_base: 1/1000, frame_rate: 30/1' >&2
         echo '[showinfo] n:0 pts:23 pts_time:0.023' >&2
         exit 0 ;;
