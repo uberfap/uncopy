@@ -218,7 +218,8 @@ def check_run(row, report, files):
         software_paths = {item.get("path") for item in assignments
                           if item.get("hardware_requested") == "software"}
         restricted_paths = {item.get("path") for item in restricted}
-        if (type(probes) is not int or not 1 <= probes <= len(files)
+        minimum_probes = 1 if row["phase"] == "cold" else 0
+        if (type(probes) is not int or not minimum_probes <= probes <= len(files)
                 or len(restricted_paths) != len(restricted)
                 or not restricted_paths <= software_paths
                 or any(item.get("reason") != "unsupported_planar_metadata"
@@ -516,9 +517,10 @@ def main(argv=None):
                         warm["problems"].append("exact warm payload, diagnostic or counter parity failed")
                 if mixed_settings(profile, jobs):
                     if (report["decoder"].get("assignments") != second["decoder"].get("assignments")
-                            or report["decoder"].get("software_only") != second["decoder"].get("software_only")
-                            or cold["admission_probes"] != warm["admission_probes"]):
+                            or report["decoder"].get("software_only") != second["decoder"].get("software_only")):
                         warm["problems"].append("mixed warm assignment parity failed")
+                    if role == "candidate" and warm["admission_probes"] != 0:
+                        warm["problems"].append("mixed warm pass repeated admission probes")
                 if role == "candidate":
                     compare_reference(warm, second, reference_runs)
             record(warm)
