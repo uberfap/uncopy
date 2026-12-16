@@ -42,7 +42,8 @@ class DecoderBenchmark(unittest.TestCase):
         lanes = benchmark.mixed_settings(profile, jobs)
         if lanes:
             report["decoder"] = dict(
-                lanes=lanes, admission_probes=len(files), software_only=[],
+                lanes=lanes, admission_probes=len(files) if phase == "cold" else 0,
+                software_only=[],
                 assignments=[dict(path=str(path),
                                   hardware_requested=lane["hardware_requested"],
                                   decoder_threads=lane["decoder_threads"])
@@ -71,7 +72,9 @@ class DecoderBenchmark(unittest.TestCase):
             self.assertEqual(benchmark.main(args), 0)
         rows = self.rows()
         self.assertEqual(rows[2]["lane_counts"], {"cuda-planar": 1, "software": 1})
-        for failure in ("unassigned", "payload", "warm_assignment", "bad_admission", "warm_admission"):
+        self.assertEqual(rows[3]["admission_probes"], 0)
+        for failure in ("unassigned", "payload", "warm_assignment", "bad_admission",
+                        "warm_admission", "warm_reprobe"):
             with self.subTest(failure=failure):
                 def faulty(*arguments):
                     row, report = self.mixed_fake(*arguments)
@@ -87,6 +90,8 @@ class DecoderBenchmark(unittest.TestCase):
                             if failure == "warm_admission":
                                 report["decoder"]["software_only"] = [
                                     dict(path=str(self.files[1]), reason="unsupported_planar_metadata")]
+                            elif failure == "warm_reprobe":
+                                report["decoder"]["admission_probes"] = len(self.files)
                             else:
                                 report["decoder"]["assignments"].reverse()
                     return row, report

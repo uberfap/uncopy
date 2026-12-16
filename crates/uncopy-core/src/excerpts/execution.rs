@@ -96,7 +96,7 @@ pub struct ScanMetrics {
     pub decode_jobs: usize,
     /// Requested lane limits, not hardware execution attestation.
     pub decode_lanes: Vec<super::DecodeLane>,
-    /// Number of metadata screens for whole content groups in mixed mode.
+    /// Actual metadata probe attempts for whole content groups in mixed mode.
     pub decoder_admission_probes: usize,
     pub decoder: super::DecodeOptions,
     pub discovered_files: usize,
