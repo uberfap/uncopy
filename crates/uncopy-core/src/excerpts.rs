@@ -375,7 +375,7 @@ fn decode(
     crop_search: bool,
     context: &DecodeContext<'_, '_>,
 ) -> io::Result<Decoded> {
-    decode_attempt(path, duration, sampling_hz, crop_search, context, false)
+    decode_attempt(path, duration, sampling_hz, crop_search, context, false, None)
 }
 
 fn decode_attempt(
@@ -385,6 +385,7 @@ fn decode_attempt(
     crop_search: bool,
     context: &DecodeContext<'_, '_>,
     preserve_timeline: bool,
+    fixed_origin: Option<decoder::FixedOrigin>,
 ) -> io::Result<Decoded> {
     // Select the first decoded frame in each PTS bucket.
     // Unlike the fps filter, select does not synthesize duplicate frames.
@@ -396,7 +397,7 @@ fn decode_attempt(
     let named = crop_search.then(tempfile::NamedTempFile::new).transpose()?;
     let spool = match &named {
         Some(file) => Some(file.reopen()?),
-        None if context.options.stream_grids => None,
+        None if context.options.stream_grids && fixed_origin.is_none() => None,
         None => Some(tempfile::tempfile()?),
     };
     let stdout = match &spool {
@@ -435,6 +436,9 @@ fn decode_attempt(
             .options
             .planar_filter(sampling_hz, preserve_timeline, surface);
     }
+    if let Some(origin) = fixed_origin {
+        filter = format!("setpts=PTS-({}),{filter}", origin.tick);
+    }
     let process_timer = context.stage.decoder_timer();
     let mut child = command
         .args(["-protocol_whitelist", "file", "-i"])
@@ -469,9 +473,10 @@ fn decode_attempt(
             .take()
             .map(|pipe| scope.spawn(|| grids::drain(pipe, &streamed_bytes, context.stage)));
         let reader = scope.spawn(|| {
-            decoder::collect_timestamps(
+            decoder::collect_timestamps_with_origin(
                 BufReader::new(stderr),
-                preserve_timeline,
+                preserve_timeline && fixed_origin.is_none(),
+                fixed_origin,
                 |seconds, samples| {
                     context
                         .stage
@@ -546,11 +551,46 @@ fn decode_attempt(
     if !preserve_timeline && stream.reinitializations > 0 {
         drop(grids);
         drop(named);
-        return decode_attempt(path, duration, sampling_hz, crop_search, context, true);
+        let origin = if context.options.hardware == HardwareAcceleration::CudaPlanar {
+            Some(decoder::probe_fixed_origin(&path, duration, sampling_hz, context)?)
+        } else {
+            None
+        };
+        return decode_attempt(
+            path,
+            duration,
+            sampling_hz,
+            crop_search,
+            context,
+            true,
+            origin,
+        );
     }
     let failure = (!status.success()).then(|| format!("FFmpeg {status}: {diagnostics}"));
-    let partial =
-        decoder::validate_samples(&mut times, bytes, failure, context.options.recover_partial)?;
+    // The fixed-origin retry is deliberately complete-only. Validate raw
+    // pairing and monotonicity before removing any reset-introduced grids.
+    let partial = decoder::validate_samples(
+        &mut times,
+        bytes,
+        failure,
+        context.options.recover_partial && fixed_origin.is_none(),
+    )?;
+    let grids = if let Some(origin) = fixed_origin {
+        if stream.fixed_slots.len() != times.len() {
+            return Err(io::Error::other("fixed-origin timestamp count mismatch"));
+        }
+        let keep = decoder::fixed_keep_indices(&stream.fixed_slots, origin, sampling_hz)?;
+        let grids::Grids::Replay(mut file) = grids else {
+            return Err(io::Error::other("fixed-origin retry requires a raw spool"));
+        };
+        let _timer = context.stage.fingerprint_timer();
+        let moved = grids::compact(&mut file, times.len(), &keep)?;
+        context.stage.record_spool(moved);
+        times = keep.into_iter().map(|index| times[index]).collect();
+        grids::Grids::Replay(file)
+    } else {
+        grids
+    };
     let spool = match grids {
         grids::Grids::Replay(file) => file,
         grids::Grids::Full(mut samples) => {
