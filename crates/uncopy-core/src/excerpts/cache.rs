@@ -176,6 +176,79 @@ impl Store {
         Ok((identity, checked_duration(path, identity, stats)?, false))
     }
 
+    /// Cache only a definitive metadata decision for strictly hashed content.
+    /// The schema tag must change when the planar admission rules change.
+    /// Actual hardware decoding still performs its own surface validation.
+    pub(super) fn planar_admission(
+        &self,
+        path: &Path,
+        identity: ContentIdentity,
+        stats: &mut FingerprintCacheStats,
+        probed: &mut bool,
+    ) -> io::Result<bool> {
+        debug_assert_eq!(stats.validation, CacheValidation::Strict);
+        identity.check(path)?;
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"uncopy-planar-admission-v1");
+        hash.update(self.inventory_decoder.as_bytes());
+        hash.update(identity.hash.as_bytes());
+        let key = hash.finalize();
+        let dir = self.dir.join("planar-admission-v1");
+        let entry = dir.join(format!("{}.ucad", key.to_hex()));
+        let read = || -> io::Result<bool> {
+            let mut file = File::open(&entry)?;
+            let mut bytes = [0; 65];
+            file.read_exact(&mut bytes)?;
+            if file.read(&mut [0])? != 0
+                || &bytes[..32] != key.as_bytes()
+                || &bytes[33..] != blake3::hash(&bytes[..33]).as_bytes()
+            {
+                return Err(invalid());
+            }
+            match bytes[32] {
+                0 => Ok(false),
+                1 => Ok(true),
+                _ => Err(invalid()),
+            }
+        };
+        match read() {
+            Ok(eligible) => {
+                identity.check(path)?;
+                return Ok(eligible);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => stats.warnings.push(ScanIssue {
+                path: entry.clone(),
+                error,
+            }),
+        }
+
+        *probed = true;
+        let eligible = match decoder::cuda_planar_surface(path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => false,
+            Err(error) => return Err(error),
+        };
+        identity.check(path)?;
+        let write = || -> io::Result<()> {
+            fs::create_dir_all(&dir)?;
+            let mut bytes = [0; 65];
+            bytes[..32].copy_from_slice(key.as_bytes());
+            bytes[32] = u8::from(eligible);
+            let checksum = blake3::hash(&bytes[..33]);
+            bytes[33..].copy_from_slice(checksum.as_bytes());
+            let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+            temp.write_all(&bytes)?;
+            temp.as_file().sync_all()?;
+            temp.persist(&entry).map_err(|error| error.error)?;
+            Ok(())
+        };
+        if let Err(error) = write() {
+            stats.warnings.push(ScanIssue { path: entry, error });
+        }
+        Ok(eligible)
+    }
+
     fn key(&self, content: blake3::Hash, hz: u32) -> blake3::Hash {
         self.profile_key(self.decoder, content, hz)
     }

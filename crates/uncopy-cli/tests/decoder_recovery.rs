@@ -936,7 +936,7 @@ case " $* " in
         case "$MODE:$arg" in
             unsupported:*/a.mp4|unsupported:*/b.mp4|unsupported-no-software:*/a.mp4|unsupported-no-software:*/b.mp4)
                 printf 'codec_name=mpeg4\npix_fmt=yuv420p\n' ;;
-            probe-failure:*/a.mp4)
+            warm-no-admission:*|probe-failure:*/a.mp4)
                 echo 'metadata probe failed' >&2
                 exit 1 ;;
             *) printf 'codec_name=h264\npix_fmt=yuv420p\n' ;;
@@ -1074,7 +1074,8 @@ done
     observed.sort();
     assert_eq!(observed, ["cuda", "qsv", "software"]);
 
-    let warm = run("mixed-warm", "good", true, Some(&cache));
+    let warm = run("mixed-warm", "warm-no-admission", true, Some(&cache));
+    assert_eq!(warm["decoder"]["admission_probes"], 0);
     assert_eq!(warm["metrics"]["decoder_processes"], 0);
     assert_eq!(
         warm["decoder"]["assignments"],
@@ -1082,6 +1083,23 @@ done
     );
     assert_eq!(warm["matches"], cold["matches"]);
     assert_eq!(warm["videos"], cold["videos"]);
+
+    // A corrupt decision must be reprobed, even with completed fingerprints.
+    let admission_dir = cache.join("planar-admission-v1");
+    let entries: Vec<_> = fs::read_dir(&admission_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(entries.len(), 3);
+    fs::write(&entries[0], b"corrupt").unwrap();
+    let repaired = run("mixed-repaired", "good", true, Some(&cache));
+    assert_eq!(repaired["decoder"]["admission_probes"], 1);
+    assert_eq!(repaired["metrics"]["decoder_processes"], 0);
+    assert_eq!(
+        repaired["decoder"]["assignments"],
+        cold["decoder"]["assignments"]
+    );
+    assert_eq!(repaired["matches"], cold["matches"]);
 
     // Only the content previously assigned to software can reuse that
     // profile's entry. CUDA and QSV records must not leak into software.
@@ -1134,6 +1152,7 @@ done
         Some(&restricted_cache),
     );
     assert_eq!(warm["metrics"]["decoder_processes"], 0);
+    assert_eq!(warm["decoder"]["admission_probes"], 0);
     assert_eq!(
         warm["decoder"]["assignments"],
         restricted["decoder"]["assignments"]
@@ -1173,6 +1192,20 @@ done
         failed_probe["decoder"]["software_only"],
         serde_json::json!([])
     );
+    // Transient probe errors are never memoized. Retry only the failed group.
+    let retried = run(
+        "retried-probe",
+        "good",
+        true,
+        Some(&root.join("failed-probe-cache")),
+    );
+    assert_eq!(retried["decoder"]["admission_probes"], 1);
+    assert_eq!(retried["matches"], cold["matches"]);
+
+    // Even a same-length content change invalidates the admission key.
+    fs::write(&inputs[3], b"newer").unwrap();
+    let changed = run("changed-content", "good", true, Some(&cache));
+    assert_eq!(changed["decoder"]["admission_probes"], 1);
 }
 
 #[test]

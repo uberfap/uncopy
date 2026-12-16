@@ -1086,9 +1086,9 @@ pub fn scan_excerpts_with_plan(
     }
     execution::prioritize_decode_groups(&mut groups, |item| item.1);
     // Both hardware lanes initially share the narrow planar admission scope.
-    // Probe each distinct content group before scheduling. An unsupported
-    // surface is not a failed hardware decode; a genuine probe error remains
-    // a scan issue. No runtime fallback or cross-profile cache reuse.
+    // Resolve each distinct content group's admission before scheduling.
+    // Strict content identities permit cached definitive metadata decisions.
+    // Genuine probe errors remain scan issues; no cross-profile payload reuse.
     let software = lanes
         .iter()
         .position(|lane| lane.options.hardware == HardwareAcceleration::Software);
@@ -1097,18 +1097,29 @@ pub fn scan_excerpts_with_plan(
         admitted.extend(groups.into_iter().map(|group| (group, None)));
     } else {
         let stage = Stage::new("Plan decode lanes", groups.len(), execution.progress);
-        report.metrics.decoder_admission_probes = groups.len();
+        // Mixed mode requires a strict persistent cache and inspected identities.
+        let store = &cache.as_ref().expect("mixed decoder stores")[0];
         let screened = parallel_map(groups, jobs, |group| {
-            let path = &group[0].0;
+            let (path, _, identity) = &group[0];
             stage.start(path);
-            let result = decoder::cuda_planar_surface(path);
+            let mut stats = FingerprintCacheStats {
+                validation,
+                ..Default::default()
+            };
+            let mut probed = false;
+            let (identity, _) = identity.expect("strict mixed source identity");
+            let result = store.planar_admission(path, identity, &mut stats, &mut probed);
             stage.complete(path);
-            (group, result)
+            (group, result, stats, probed)
         });
-        for (group, result) in screened {
+        for (group, result, stats, probed) in screened {
+            report.metrics.decoder_admission_probes += usize::from(probed);
+            if let Some(total) = &mut report.cache {
+                total.merge(stats);
+            }
             match result {
-                Ok(_) => admitted.push((group, None)),
-                Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                Ok(true) => admitted.push((group, None)),
+                Ok(false) => {
                     if let Some(lane) = software {
                         for (path, _, _) in &group {
                             report

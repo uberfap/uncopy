@@ -923,9 +923,13 @@ errors are issues, not implicit fallback. Reserve all software-only
 duration before assigning flexible groups by capacity. Actual decoder
 admission and strict source checks remain authoritative.
 
-The report records the number of group screens and software-only source
-paths with their reason. Screening runs even on warm scans; its separate
-stage time must be included in total wall time. This is not hardware
+The report records actual group probe counts and software-only source
+paths with their reason. Definitive metadata decisions are cached separately
+from fingerprints, keyed by strict content hash, primary decoder/tool
+signature and admission schema. Unchanged warm scans need no admission
+subprocesses; missing or corrupt decisions are reprobed and transient
+probe errors are never cached. The planning stage remains part of total
+wall time. Actual decoding still validates its own surface. This is not hardware
 availability detection or proof of exact parity for an arbitrary codec.
 No measured device rates, thermal feedback or adaptive fallback yet.
 A library addition can change assignments and cause new profile-specific
