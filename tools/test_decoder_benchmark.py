@@ -34,6 +34,58 @@ class DecoderBenchmark(unittest.TestCase):
     def rows(self):
         return json.loads(next(self.root.glob("decoder-*/summary.json")).read_text())["runs"]
 
+    def mixed_fake(self, exe, files, directory, profile, jobs, phase):
+        row, report = self.fake(exe, files, directory, profile, jobs, phase)
+        row["requested_stream_grids"] = "-stream" in profile
+        row["fingerprint_payload_sha256"] = ["a", "b"]
+        report["videos"] = [{"path": str(path)} for path in files]
+        lanes = benchmark.mixed_settings(profile, jobs)
+        if lanes:
+            report["decoder"] = dict(
+                lanes=lanes,
+                assignments=[dict(path=str(path),
+                                  hardware_requested=lane["hardware_requested"],
+                                  decoder_threads=lane["decoder_threads"])
+                             for path, lane in zip(files, lanes)])
+            row["metrics"]["decode_jobs"] = jobs
+        return row, report
+
+    def test_mixed_profiles_require_reference_and_sufficient_budget(self):
+        self.assertEqual(benchmark.profile_settings("cuda-planar-mixed-stream"),
+                         ("mixed", False, 1))
+        self.assertEqual([lane["workers"] for lane in
+                          benchmark.mixed_settings("cuda-planar-mixed-qsv-stream", 4)],
+                         [1, 2, 1])
+        for extra in (["--profiles", "cuda-planar-mixed-stream"],
+                      ["--profiles", "software", "cuda-planar-mixed-qsv-stream",
+                       "--jobs", "2"]):
+            with self.assertRaises(SystemExit):
+                benchmark.main(["--uncopy", __file__, "--output-dir", str(self.root),
+                                *extra, "--", *map(str, self.files)])
+
+    def test_mixed_profile_requires_all_lanes_and_stable_exact_payloads(self):
+        args = ["--uncopy", __file__, "--output-dir", str(self.root),
+                "--profiles", "software", "cuda-planar-mixed-stream",
+                "--jobs", "2", "--warm", *map(str, self.files)]
+        with patch.object(benchmark, "run", self.mixed_fake):
+            self.assertEqual(benchmark.main(args), 0)
+        rows = self.rows()
+        self.assertEqual(rows[2]["lane_counts"], {"cuda-planar": 1, "software": 1})
+        for failure in ("unassigned", "payload", "warm_assignment"):
+            with self.subTest(failure=failure):
+                def faulty(*arguments):
+                    row, report = self.mixed_fake(*arguments)
+                    if "-mixed-" in row["profile"]:
+                        if failure == "unassigned":
+                            report["decoder"]["assignments"].pop()
+                        elif failure == "payload":
+                            row["fingerprint_payload_sha256"] = ["a", "changed"]
+                        elif row["phase"] == "warm":
+                            report["decoder"]["assignments"].reverse()
+                    return row, report
+                with patch.object(benchmark, "run", faulty):
+                    self.assertEqual(benchmark.main(args), 1)
+
     def test_comparisons_are_order_independent_and_report_drift(self):
         def changed(*args):
             row, report = self.fake(*args)
