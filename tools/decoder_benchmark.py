@@ -25,10 +25,27 @@ PROFILES = (*DEFAULT_PROFILES, "software-scale-first", "cuda-scale-first",
             "software-threads4", "software-threads8", "cuda-threads2", "cuda-threads4",
             "cuda-thumbnail-selected", "cuda-planar", "cuda-planar-stream",
             "software-stream", "software-stream-threads2",
-            "software-stream-threads4", "cuda-stream", "cuda-thumbnail-selected-stream")
+            "software-stream-threads4", "cuda-stream", "cuda-thumbnail-selected-stream",
+            "cuda-planar-mixed-stream", "cuda-planar-mixed-qsv-stream")
+
+
+def mixed_settings(profile, jobs):
+    if profile not in ("cuda-planar-mixed-stream", "cuda-planar-mixed-qsv-stream"):
+        return []
+    qsv = int(profile == "cuda-planar-mixed-qsv-stream")
+    software = jobs - 1 - qsv
+    if software < 1:
+        raise ValueError("mixed profiles require at least one worker per lane")
+    lanes = [dict(hardware_requested="cuda-planar", workers=1, decoder_threads=1),
+             dict(hardware_requested="software", workers=software, decoder_threads=4)]
+    if qsv:
+        lanes.append(dict(hardware_requested="qsv", workers=1, decoder_threads=1))
+    return lanes
 
 
 def profile_settings(profile):
+    if profile in ("cuda-planar-mixed-stream", "cuda-planar-mixed-qsv-stream"):
+        return "mixed", False, 1
     base, marker, value = profile.partition("-threads")
     base = base.removesuffix("-stream")
     threads = int(value) if marker else 1
@@ -106,9 +123,18 @@ def run(exe, files, directory, profile, jobs, phase, resources=False):
     destination = directory / (phase + ".json")
     log = directory / (phase + ".log")
     hardware, scale_first, threads = profile_settings(profile)
+    lanes = mixed_settings(profile, jobs)
+    lane_args = []
+    if lanes:
+        hardware = "cuda-planar"
+        lane_args = ["--decode-jobs", "1",
+                     "--software-decode-jobs", str(lanes[1]["workers"]),
+                     "--software-decode-threads", "4"]
+        if len(lanes) == 3:
+            lane_args += ["--qsv-decode-jobs", "1"]
     command = [
         str(exe), "find-excerpts", "--sampling", "dense",
-        "--hwaccel", hardware, "--jobs", str(jobs), "--summary",
+        "--hwaccel", hardware, "--jobs", str(jobs), "--summary", *lane_args,
         *(["--stream-grids"] if "-stream" in profile else []),
         *(["--scale-first"] if scale_first else []),
         *(["--decoder-threads", str(threads)] if threads != 1 else []),
@@ -168,6 +194,25 @@ def check_run(row, report, files):
         return False
     if "payload_error" in row:
         problems.append("could not read completed fingerprint payloads")
+    lanes = mixed_settings(row["profile"], row["jobs"])
+    if lanes:
+        decoder = report.get("decoder", {})
+        assignments = decoder.get("assignments", [])
+        expected = {(lane["hardware_requested"], lane["decoder_threads"]) for lane in lanes}
+        observed = {(item.get("hardware_requested"), item.get("decoder_threads"))
+                    for item in assignments}
+        paths = {item.get("path") for item in assignments}
+        if (decoder.get("lanes") != lanes
+                or row["metrics"].get("decode_jobs") != row["jobs"]
+                or len(assignments) != len(files) or len(paths) != len(files)
+                or paths != {item["path"] for item in report["videos"]}
+                or observed != expected):
+            problems.append("incomplete or unexpected mixed lane assignments")
+        row["lane_counts"] = {
+            lane["hardware_requested"]: sum(item.get("hardware_requested") == lane["hardware_requested"]
+                                            for item in assignments)
+            for lane in lanes
+        }
     if row["issues"] or row["partial_videos"]:
         problems.append("incomplete decode")
     if row["analyzed"] != len(files) or row["metrics"]["discovered_files"] != len(files):
@@ -255,6 +300,18 @@ def main(argv=None):
         parser.error("CUDA planar requires --planar-fixtures with --generated")
     if any(not 1 <= jobs <= 32 for jobs in args.jobs):
         parser.error("jobs must be 1..32")
+    mixed = any("-mixed-" in profile for profile in args.profiles)
+    if mixed:
+        if "software" not in args.profiles:
+            parser.error("mixed profiles require the software reference")
+        if args.reference:
+            parser.error("mixed profiles use the current build software baseline, not legacy executables")
+        try:
+            for profile in args.profiles:
+                for jobs in args.jobs:
+                    mixed_settings(profile, jobs)
+        except ValueError as error:
+            parser.error(str(error))
     if len(set(args.jobs)) != len(args.jobs) or len(set(args.profiles)) != len(args.profiles):
         parser.error("duplicate jobs or profiles")
     exe = args.uncopy.resolve(strict=True)
@@ -316,6 +373,7 @@ def main(argv=None):
 
     rows = []
     baseline = None
+    baseline_payloads = None
     failed = False
 
     def compare_reference(row, report, reference_runs):
@@ -343,7 +401,7 @@ def main(argv=None):
         checkpoint(root, rows, provenance)
 
     def passes(role, profile, jobs, reference_runs):
-        nonlocal baseline
+        nonlocal baseline, baseline_payloads
         name = f"{profile}-j{jobs}-r{trial}"
         directory = root / (name if role == "candidate" else "reference-" + name)
         directory.mkdir()
@@ -362,12 +420,20 @@ def main(argv=None):
         if usable and role == "candidate":
             if profile == "software" and baseline is None:
                 baseline = report
+                baseline_payloads = cold.get("fingerprint_payload_sha256")
             if baseline is not None:
                 cold["software_comparison"] = compare(baseline, report)
                 if not cold["software_comparison"]["evidence_equal"]:
                     cold["problems"].append("different evidence from software")
             elif "software" in args.profiles:
                 cold["problems"].append("software reference unavailable")
+            if mixed_settings(profile, jobs):
+                parity = cold.get("software_comparison", {})
+                if (not baseline_payloads
+                        or cold.get("fingerprint_payload_sha256") != baseline_payloads
+                        or parity.get("diagnostic_changes")
+                        or parity.get("invariant_counter_changes")):
+                    cold["problems"].append("mixed payload, diagnostic or counter parity failed")
             compare_reference(cold, report, reference_runs)
         record(cold)
         results = {"cold": (cold, report)}
@@ -380,6 +446,13 @@ def main(argv=None):
                 warm["cold_comparison"] = compare(report, second)
                 if not warm["cold_comparison"]["evidence_equal"]:
                     warm["problems"].append("different evidence from cold pass")
+                if mixed_settings(profile, jobs):
+                    parity = warm["cold_comparison"]
+                    if (report["decoder"].get("assignments") != second["decoder"].get("assignments")
+                            or not cold.get("fingerprint_payload_sha256")
+                            or cold["fingerprint_payload_sha256"] != warm.get("fingerprint_payload_sha256")
+                            or parity.get("diagnostic_changes") or parity.get("invariant_counter_changes")):
+                        warm["problems"].append("mixed warm assignment or payload parity failed")
                 if role == "candidate":
                     compare_reference(warm, second, reference_runs)
             record(warm)
