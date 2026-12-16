@@ -20,7 +20,7 @@ mod pair_report;
 mod progress;
 mod reporting;
 use uncopy_core::{
-    CacheValidation, DecodeOptions, ExcerptOptions, ExcerptSampling, FileSelection,
+    CacheValidation, DecodeOptions, DecodePlan, ExcerptOptions, ExcerptSampling, FileSelection,
     HardwareAcceleration, ScanExecution, ScanMetrics, ScanProgress, ScanReport, SpatialMatch,
     TimelineSide, scan,
 };
@@ -198,6 +198,15 @@ struct ExecutionArgs {
     /// Independent visual decode workers (default: same as --jobs).
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=32))]
     decode_jobs: Option<u8>,
+    /// Experimental additional software workers alongside CUDA planar.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=31))]
+    software_decode_jobs: u8,
+    /// Independent input thread count for the software lane.
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=8))]
+    software_decode_threads: Option<u8>,
+    /// Experimental additional Intel Quick Sync workers alongside CUDA planar.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=31))]
+    qsv_decode_jobs: u8,
     /// Experimental software input-thread budget (auto or 1..256).
     /// Sets up to four workers with up to four decoder threads each.
     #[arg(
@@ -299,7 +308,7 @@ impl ExecutionArgs {
             eprintln!("uncopy: --decode-cpu-budget requires software decoding");
             return false;
         }
-        if let Err(error) = self.decoder().validate_checkpoint(cached, !fast, crop) {
+        if let Err(error) = self.plan().lanes(self.jobs(), cached, !fast, crop) {
             eprintln!("uncopy: {error}");
             return false;
         }
@@ -338,6 +347,15 @@ impl ExecutionArgs {
         }
     }
 
+    fn plan(&self) -> DecodePlan {
+        DecodePlan {
+            primary: self.decoder(),
+            software_jobs: self.software_decode_jobs,
+            software_threads: self.software_decode_threads,
+            qsv_jobs: self.qsv_decode_jobs,
+        }
+    }
+
     fn jobs(&self) -> usize {
         self.jobs
             .map(usize::from)
@@ -352,7 +370,9 @@ impl ExecutionArgs {
             });
         }
         let jobs = self.jobs();
-        let decode_jobs = self.decoder().effective_decode_jobs(jobs);
+        let decode_jobs = self.decoder().effective_decode_jobs(jobs)
+            + usize::from(self.software_decode_jobs)
+            + usize::from(self.qsv_decode_jobs);
         progress::run(jobs, decode_jobs, self.progress_json, scan)
     }
 }
@@ -821,15 +841,15 @@ fn find_excerpts(
     } else {
         CacheValidation::Strict
     };
-    let decoder = execution.decoder();
+    let plan = execution.plan();
     let report = execution.run(|execution| {
-        uncopy_core::scan_excerpts_with_experiments(
+        uncopy_core::scan_excerpts_with_plan(
             paths,
             options,
             cache_dir.as_deref(),
             validation,
             execution,
-            decoder,
+            plan,
             experiments,
         )
     });
@@ -1212,15 +1232,16 @@ fn compare_timelines(
     if options.sampling == ExcerptSampling::Adaptive {
         options.sampling = ExcerptSampling::Dense;
     }
-    let decoder = execution.decoder();
+    let plan = execution.plan();
     let evidence = execution.run(|execution| {
-        uncopy_core::scan_excerpts_with_decoder(
+        uncopy_core::scan_excerpts_with_plan(
             paths,
             options,
             cache_dir.as_deref(),
             validation,
             execution,
-            decoder,
+            plan,
+            uncopy_core::VisualExperiments::default(),
         )
     });
     let started = std::time::Instant::now();
@@ -1344,6 +1365,16 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
         metrics.jobs, metrics.discovered_files, decoded, matches
     );
     println!("  Decode worker limit: {}", metrics.decode_jobs);
+    if metrics.decode_lanes.len() > 1 {
+        for lane in &metrics.decode_lanes {
+            println!(
+                "    Requested {} lane: {} workers, {} input threads each",
+                lane.options.hardware.profile(),
+                lane.jobs,
+                lane.options.effective_decoder_threads()
+            );
+        }
+    }
     println!("  Decoder profile: {:?}", metrics.decoder);
     for stage in &metrics.stages {
         println!("  {}: {:.3}s", stage.stage, stage.elapsed.as_secs_f64());

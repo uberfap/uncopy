@@ -276,6 +276,7 @@ pub(super) fn validate_report_paths(report: &ExcerptReport) -> io::Result<()> {
         .chain(report.partial_videos.keys().map(|p| p.as_path()))
         .chain(report.timeline_recovered.iter().map(|p| p.as_path()))
         .chain(report.software_fallbacks.iter().map(|p| p.as_path()))
+        .chain(report.decoder_assignments.keys().map(|p| p.as_path()))
         .chain(
             report
                 .cache
@@ -417,7 +418,11 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
     write!(
         out,
         "\"decoder\":{{\"hardware_requested\":{},\"scale_first\":{},\"decoder_threads\":{},\"stream_grids\":{},\"software_fallbacks\":[",
-        quoted(report.metrics.decoder.hardware.profile()),
+        quoted(if report.metrics.decode_lanes.len() > 1 {
+            "mixed"
+        } else {
+            report.metrics.decoder.hardware.profile()
+        }),
         report.metrics.decoder.scale_first,
         report.metrics.decoder.effective_decoder_threads(),
         report.metrics.decoder.stream_grids
@@ -433,6 +438,35 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
         )?;
     }
     write!(out, "]")?;
+    if report.metrics.decode_lanes.len() > 1 {
+        write!(out, ",\"lanes\":[")?;
+        for (i, lane) in report.metrics.decode_lanes.iter().enumerate() {
+            if i > 0 {
+                write!(out, ",")?;
+            }
+            write!(
+                out,
+                "{{\"hardware_requested\":{},\"workers\":{},\"decoder_threads\":{}}}",
+                quoted(lane.options.hardware.profile()),
+                lane.jobs,
+                lane.options.effective_decoder_threads()
+            )?;
+        }
+        write!(out, "],\"assignments\":[")?;
+        for (i, (path, options)) in report.decoder_assignments.iter().enumerate() {
+            if i > 0 {
+                write!(out, ",")?;
+            }
+            write!(
+                out,
+                "{{\"path\":{},\"hardware_requested\":{},\"decoder_threads\":{}}}",
+                json_path(path),
+                quoted(options.hardware.profile()),
+                options.effective_decoder_threads()
+            )?;
+        }
+        write!(out, "]")?;
+    }
     if let Some(seconds) = report.metrics.decoder.checkpoint_seconds {
         write!(
             out,
