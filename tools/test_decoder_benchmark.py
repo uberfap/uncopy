@@ -42,7 +42,7 @@ class DecoderBenchmark(unittest.TestCase):
         lanes = benchmark.mixed_settings(profile, jobs)
         if lanes:
             report["decoder"] = dict(
-                lanes=lanes,
+                lanes=lanes, admission_probes=len(files), software_only=[],
                 assignments=[dict(path=str(path),
                                   hardware_requested=lane["hardware_requested"],
                                   decoder_threads=lane["decoder_threads"])
@@ -71,7 +71,7 @@ class DecoderBenchmark(unittest.TestCase):
             self.assertEqual(benchmark.main(args), 0)
         rows = self.rows()
         self.assertEqual(rows[2]["lane_counts"], {"cuda-planar": 1, "software": 1})
-        for failure in ("unassigned", "payload", "warm_assignment"):
+        for failure in ("unassigned", "payload", "warm_assignment", "bad_admission", "warm_admission"):
             with self.subTest(failure=failure):
                 def faulty(*arguments):
                     row, report = self.mixed_fake(*arguments)
@@ -80,8 +80,15 @@ class DecoderBenchmark(unittest.TestCase):
                             report["decoder"]["assignments"].pop()
                         elif failure == "payload":
                             row["fingerprint_payload_sha256"] = ["a", "changed"]
+                        elif failure == "bad_admission":
+                            report["decoder"]["software_only"] = [
+                                dict(path=str(self.files[0]), reason="unsupported_planar_metadata")]
                         elif row["phase"] == "warm":
-                            report["decoder"]["assignments"].reverse()
+                            if failure == "warm_admission":
+                                report["decoder"]["software_only"] = [
+                                    dict(path=str(self.files[1]), reason="unsupported_planar_metadata")]
+                            else:
+                                report["decoder"]["assignments"].reverse()
                     return row, report
                 with patch.object(benchmark, "run", faulty):
                     self.assertEqual(benchmark.main(args), 1)
