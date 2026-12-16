@@ -190,7 +190,6 @@ fn batched_replay_agrees_with_unsuppressed_pair_oracle() {
     assert_eq!(recovered.metrics.decoder_processes, 0);
 }
 
-
 /// Research only: process a bounded number of target/short-query batches.
 /// Charge all sample pairs and eight orientations at both cadences, even
 /// when pruning would avoid most of that retrieval work. This limits the
