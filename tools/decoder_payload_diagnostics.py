@@ -12,6 +12,7 @@ import json
 import math
 from pathlib import Path
 import struct
+from statistics import median
 
 FRAME_BYTES = 16 * 16 * 3
 RECORD_BYTES = 8 + FRAME_BYTES
@@ -64,6 +65,37 @@ def read_cache(root, row):
     return grouped
 
 
+def sequence_diagnostics(left, right):
+    """Report order alignment and unique exact RGB anchors, not identity proof."""
+    def delta_stats(deltas):
+        return dict(count=len(deltas), minimum=min(deltas, default=None),
+                    median=median(deltas) if deltas else None,
+                    maximum=max(deltas, default=None))
+
+    a, b = list(left), list(right)
+    shifts = []
+    for shift in range(-2, 3):
+        pairs = [(t, b[i + shift]) for i, t in enumerate(a)
+                 if 0 <= i + shift < len(b)]
+        if pairs:
+            exact = [(t, u) for t, u in pairs if left[t] == right[u]]
+            shifts.append(dict(candidate_index_minus_reference=shift,
+                               paired_samples=len(pairs), exact_rgb=len(exact),
+                               timestamp_delta_seconds=delta_stats([u - t for t, u in pairs])))
+    # Ambiguous repeating/static RGB fingerprints are not unique anchors.
+    def unique(frames):
+        counts = Counter(frames.values())
+        return {frame: t for t, frame in frames.items() if counts[frame] == 1}
+
+    l, r = unique(left), unique(right)
+    common = l.keys() & r.keys()
+    return dict(reference_first_times=a[:12], candidate_first_times=b[:12],
+                reference_last_times=a[-4:], candidate_last_times=b[-4:],
+                index_alignment=shifts,
+                unique_exact_rgb_timestamp_delta_seconds=delta_stats(
+                    [r[frame] - l[frame] for frame in common]))
+
+
 def compare_variants(reference, candidate):
     output = []
     for (region, left), (other_region, right) in zip(reference, candidate):
@@ -76,6 +108,7 @@ def compare_variants(reference, candidate):
             maximum_error = max(maximum_error, max(errors))
         output.append(dict(region_equal=region == other_region,
                            reference_samples=len(left), candidate_samples=len(right),
+                           sequence=sequence_diagnostics(left, right),
                            missing_timestamps=len(left.keys() - right.keys()),
                            extra_timestamps=len(right.keys() - left.keys()),
                            changed_common_frames=len(changed),

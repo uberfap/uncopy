@@ -9,6 +9,24 @@ from decoder_payload_diagnostics import read_entry, compare_variants, FRAME_BYTE
 
 
 class PayloadDiagnostics(unittest.TestCase):
+    def test_shifted_exact_frames_are_not_rgb_conversion_errors(self):
+        def frame(value):
+            return bytes([value]) * FRAME_BYTES
+        region = (0, 0, 64, 64)
+        left = [(region, {0.: frame(1), .125: frame(2), .25: frame(3),
+                          .375: frame(3)})]
+        right = [(region, {0.: frame(1), .14: frame(2), .265: frame(3),
+                           .39: frame(3), .515: frame(4)})]
+        row, = compare_variants(left, right)
+        self.assertEqual(row["missing_timestamps"], 3)
+        sequence = row["sequence"]
+        aligned = next(s for s in sequence["index_alignment"]
+                       if s["candidate_index_minus_reference"] == 0)
+        self.assertEqual(aligned["exact_rgb"], 4)
+        unique = sequence["unique_exact_rgb_timestamp_delta_seconds"]
+        self.assertEqual(unique["count"], 2)
+        self.assertAlmostEqual(unique["maximum"], .015)
+
     def test_exact_timestamp_and_pixel_drift(self):
         def entry(root, name, frames):
             payload = struct.pack("<IdB4BQ", 8, 2.0, 1, 0, 0, 64, 64, len(frames))
