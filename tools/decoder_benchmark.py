@@ -296,6 +296,8 @@ def main(argv=None):
     parser.add_argument("--jobs", nargs="+", type=int, default=[4])
     parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=list(DEFAULT_PROFILES))
     parser.add_argument("--warm", action="store_true")
+    parser.add_argument("--require-exact-payloads", action="store_true",
+                        help="require exact candidate software payload, diagnostic and counter parity")
     parser.add_argument("--resources", action="store_true",
                         help="sample optional process-tree and NVIDIA device-wide counters")
     parser.add_argument("--repeat", type=int, default=1, help="independent runs per combination (1..20)")
@@ -316,6 +318,8 @@ def main(argv=None):
         parser.error("CUDA planar requires --planar-fixtures with --generated")
     if any(not 1 <= jobs <= 32 for jobs in args.jobs):
         parser.error("jobs must be 1..32")
+    if args.require_exact_payloads and "software" not in args.profiles:
+        parser.error("--require-exact-payloads requires the current-build software reference")
     mixed = any("-mixed-" in profile for profile in args.profiles)
     if mixed:
         if "software" not in args.profiles:
@@ -355,6 +359,7 @@ def main(argv=None):
         "counterbalance": args.counterbalance,
         "generated_controls": args.generated,
         "planar_fixtures": args.planar_fixtures,
+        "require_exact_payloads": args.require_exact_payloads,
         "profiles": args.profiles,
         "workers": args.jobs,
         "sampling": "dense",
@@ -443,13 +448,15 @@ def main(argv=None):
                     cold["problems"].append("different evidence from software")
             elif "software" in args.profiles:
                 cold["problems"].append("software reference unavailable")
-            if mixed_settings(profile, jobs):
+            if args.require_exact_payloads or mixed_settings(profile, jobs):
                 parity = cold.get("software_comparison", {})
                 if (not baseline_payloads
+                        or len(baseline_payloads) != len(files)
                         or cold.get("fingerprint_payload_sha256") != baseline_payloads
+                        or not parity.get("evidence_equal")
                         or parity.get("diagnostic_changes")
                         or parity.get("invariant_counter_changes")):
-                    cold["problems"].append("mixed payload, diagnostic or counter parity failed")
+                    cold["problems"].append("exact software payload, diagnostic or counter parity failed")
             compare_reference(cold, report, reference_runs)
         record(cold)
         results = {"cold": (cold, report)}
@@ -462,15 +469,18 @@ def main(argv=None):
                 warm["cold_comparison"] = compare(report, second)
                 if not warm["cold_comparison"]["evidence_equal"]:
                     warm["problems"].append("different evidence from cold pass")
-                if mixed_settings(profile, jobs):
+                if (role == "candidate"
+                        and (args.require_exact_payloads or mixed_settings(profile, jobs))):
                     parity = warm["cold_comparison"]
-                    if (report["decoder"].get("assignments") != second["decoder"].get("assignments")
-                            or report["decoder"].get("software_only") != second["decoder"].get("software_only")
-                            or cold["admission_probes"] != warm["admission_probes"]
-                            or not cold.get("fingerprint_payload_sha256")
+                    if (not cold.get("fingerprint_payload_sha256")
                             or cold["fingerprint_payload_sha256"] != warm.get("fingerprint_payload_sha256")
                             or parity.get("diagnostic_changes") or parity.get("invariant_counter_changes")):
-                        warm["problems"].append("mixed warm assignment or payload parity failed")
+                        warm["problems"].append("exact warm payload, diagnostic or counter parity failed")
+                if mixed_settings(profile, jobs):
+                    if (report["decoder"].get("assignments") != second["decoder"].get("assignments")
+                            or report["decoder"].get("software_only") != second["decoder"].get("software_only")
+                            or cold["admission_probes"] != warm["admission_probes"]):
+                        warm["problems"].append("mixed warm assignment parity failed")
                 if role == "candidate":
                     compare_reference(warm, second, reference_runs)
             record(warm)

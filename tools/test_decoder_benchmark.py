@@ -93,6 +93,28 @@ class DecoderBenchmark(unittest.TestCase):
                 with patch.object(benchmark, "run", faulty):
                     self.assertEqual(benchmark.main(args), 1)
 
+    def test_exact_gate_rejects_complete_single_lane_payload_drift(self):
+        args = ["--uncopy", __file__, "--output-dir", str(self.root),
+                "--profiles", "software", "cuda-planar-stream",
+                "--require-exact-payloads", "--warm", *map(str, self.files)]
+        with patch.object(benchmark, "run", self.mixed_fake):
+            self.assertEqual(benchmark.main(args), 0)
+        for phase in ("cold", "warm"):
+            with self.subTest(phase=phase):
+                def faulty(*arguments):
+                    row, report = self.mixed_fake(*arguments)
+                    if row["profile"] == "cuda-planar-stream" and row["phase"] == phase:
+                        row["fingerprint_payload_sha256"] = ["a", "different"]
+                    return row, report
+                with patch.object(benchmark, "run", faulty):
+                    self.assertEqual(benchmark.main(args), 1)
+        with patch.object(benchmark, "run", self.fake):
+            self.assertEqual(benchmark.main(args), 1)
+        with self.assertRaises(SystemExit):
+            benchmark.main(["--uncopy", __file__, "--output-dir", str(self.root),
+                            "--profiles", "cuda-planar-stream",
+                            "--require-exact-payloads", *map(str, self.files)])
+
     def test_comparisons_are_order_independent_and_report_drift(self):
         def changed(*args):
             row, report = self.fake(*args)
