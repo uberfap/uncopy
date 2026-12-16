@@ -92,6 +92,98 @@ impl Default for DecodeOptions {
     }
 }
 
+/// Explicit, deterministic lane configuration. Only the primary profile is
+/// used in ordinary scans; mixed mode is a separate opt-in experiment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DecodePlan {
+    pub primary: DecodeOptions,
+    pub software_jobs: u8,
+    /// Separate input thread limit for the software lane. None uses the primary limit.
+    pub software_threads: Option<u8>,
+    pub qsv_jobs: u8,
+}
+
+/// A requested decoder profile and its worker ceiling, not device attestation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodeLane {
+    pub options: DecodeOptions,
+    pub jobs: usize,
+}
+
+impl DecodePlan {
+    pub fn single(primary: DecodeOptions) -> Self {
+        Self {
+            primary,
+            ..Self::default()
+        }
+    }
+
+    /// All lanes retain their individual fingerprint signatures. The initial
+    /// experiment refuses checkpoint, crop, partial and metadata-only modes.
+    pub fn lanes(
+        self,
+        scan_jobs: usize,
+        persistent_cache: bool,
+        strict_validation: bool,
+        crop_search: bool,
+    ) -> Result<Vec<DecodeLane>, &'static str> {
+        self.primary
+            .validate_checkpoint(persistent_cache, strict_validation, crop_search)?;
+        let primary = DecodeLane {
+            options: self.primary,
+            jobs: self.primary.effective_decode_jobs(scan_jobs),
+        };
+        let mut lanes = vec![primary];
+        if self.software_threads.is_some()
+            && (self.software_jobs == 0
+                || !self.software_threads.is_some_and(|n| (1..=8).contains(&n)))
+        {
+            return Err("software lane threads require software workers and a value of 1..=8");
+        }
+        if self.software_jobs == 0 && self.qsv_jobs == 0 {
+            return Ok(lanes);
+        }
+        if self.primary.hardware != HardwareAcceleration::CudaPlanar {
+            return Err("mixed decode lanes require an explicit CUDA planar primary");
+        }
+        if !persistent_cache || !strict_validation || crop_search {
+            return Err("mixed decode lanes require a strict persistent cache without crop search");
+        }
+        if self.primary.recover_partial || self.primary.scale_first {
+            return Err("mixed decode lanes do not support partial recovery or scale-first");
+        }
+        if primary.jobs + usize::from(self.software_jobs) + usize::from(self.qsv_jobs) > 32 {
+            return Err("combined decode lane worker limit must not exceed 32");
+        }
+        for (hardware, jobs, threads) in [
+            (
+                HardwareAcceleration::Software,
+                self.software_jobs,
+                self.software_threads
+                    .unwrap_or(self.primary.effective_decoder_threads()),
+            ),
+            (
+                HardwareAcceleration::Qsv,
+                self.qsv_jobs,
+                self.primary.effective_decoder_threads(),
+            ),
+        ] {
+            if jobs > 0 {
+                lanes.push(DecodeLane {
+                    options: DecodeOptions {
+                        hardware,
+                        decode_jobs: Some(jobs),
+                        decoder_threads: threads,
+                        ..self.primary
+                    },
+                    jobs: usize::from(jobs),
+                });
+            }
+        }
+        Ok(lanes)
+    }
+}
+
 impl DecodeOptions {
     /// Opt-in, scan-wide software scheduling heuristic. Prefer two or more
     /// simultaneous files when possible and use measured thread tiers.

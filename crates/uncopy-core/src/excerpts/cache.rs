@@ -91,34 +91,58 @@ pub(super) struct Store {
     dir: PathBuf,
     decoder: blake3::Hash,
     sequential_decoder: blake3::Hash,
+    inventory_decoder: blake3::Hash,
 }
 
 impl Store {
+    #[cfg(test)]
     pub(super) fn open(dir: &Path, decoder: DecodeOptions) -> io::Result<Self> {
+        Ok(Self::open_profiles(dir, [decoder])?.remove(0))
+    }
+
+    /// Share tool-version probes and the primary inventory, but not payload keys.
+    pub(super) fn open_profiles(
+        dir: &Path,
+        decoders: impl IntoIterator<Item = DecodeOptions>,
+    ) -> io::Result<Vec<Self>> {
         fs::create_dir_all(dir)?;
-        let mut signature = blake3::Hasher::new();
-        signature.update(FINGERPRINT_VERSION);
-        decoder.signature(&mut signature);
-        let mut sequential = blake3::Hasher::new();
-        sequential.update(FINGERPRINT_VERSION);
-        decoder.without_checkpoints().signature(&mut sequential);
+        let mut versions = Vec::new();
         for program in ["ffmpeg", "ffprobe"] {
-            // Cache setup must not hang before the decoder watchdog starts.
             let output =
                 crate::media_process::capture(Command::new(program).arg("-version"), 256 * 1024)?;
             if !output.status.success() {
                 return Err(io::Error::other(format!("{program} -version failed")));
             }
-            signature.update(program.as_bytes());
-            signature.update(&output.stdout);
-            sequential.update(program.as_bytes());
-            sequential.update(&output.stdout);
+            versions.push((program, output.stdout));
         }
-        Ok(Self {
-            dir: dir.to_path_buf(),
-            decoder: signature.finalize(),
-            sequential_decoder: sequential.finalize(),
-        })
+        let signature = |decoder: DecodeOptions| {
+            let mut hash = blake3::Hasher::new();
+            hash.update(FINGERPRINT_VERSION);
+            decoder.signature(&mut hash);
+            for (program, version) in &versions {
+                hash.update(program.as_bytes());
+                hash.update(version);
+            }
+            hash.finalize()
+        };
+        let mut stores: Vec<_> = decoders
+            .into_iter()
+            .map(|options| {
+                let decoder = signature(options);
+                Self {
+                    dir: dir.to_path_buf(),
+                    decoder,
+                    sequential_decoder: signature(options.without_checkpoints()),
+                    inventory_decoder: decoder,
+                }
+            })
+            .collect();
+        if let Some(primary) = stores.first().map(|store| store.decoder) {
+            for store in &mut stores {
+                store.inventory_decoder = primary;
+            }
+        }
+        Ok(stores)
     }
 
     /// Resolve the source before choosing the common sampling cadence.
@@ -641,11 +665,13 @@ mod tests {
             dir: dir.path().to_owned(),
             decoder: blake3::hash(b"decoder A"),
             sequential_decoder: blake3::hash(b"decoder A"),
+            inventory_decoder: blake3::hash(b"decoder A"),
         };
         let other = Store {
             dir: dir.path().to_owned(),
             decoder: blake3::hash(b"decoder B"),
             sequential_decoder: blake3::hash(b"decoder B"),
+            inventory_decoder: blake3::hash(b"decoder B"),
         };
         assert_ne!(store.key(old.hash, 4), store.key(new.hash, 4));
         assert_ne!(store.key(old.hash, 4), store.key(old.hash, 8));
