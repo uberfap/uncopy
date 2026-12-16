@@ -545,8 +545,18 @@ pub(super) fn probe_fixed_origin(
             .args(["-protocol_whitelist", "file", "-i"])
             .arg(path)
             .args([
-                "-map", "0:V:0", "-an", "-sn", "-dn", "-vf", &filter, "-frames:v", "1",
-                "-f", "null", "-",
+                "-map",
+                "0:V:0",
+                "-an",
+                "-sn",
+                "-dn",
+                "-vf",
+                &filter,
+                "-frames:v",
+                "1",
+                "-f",
+                "null",
+                "-",
             ]),
         4096,
     )?;
@@ -570,10 +580,7 @@ pub(super) fn fixed_keep_indices(
     let mut last_bucket = None;
     let mut keep = Vec::with_capacity(slots.len());
     for (i, &(tick, reset)) in slots.iter().enumerate() {
-        if tick < 0
-            || (i == 0 && tick != 0)
-            || last_tick.is_some_and(|last| tick <= last)
-        {
+        if tick < 0 || (i == 0 && tick != 0) || last_tick.is_some_and(|last| tick <= last) {
             return Err(io::Error::other("invalid fixed-origin timestamp sequence"));
         }
         let bucket = i128::from(tick) * i128::from(num) * i128::from(hz) / i128::from(den);
@@ -1108,14 +1115,19 @@ mod tests {
         assert_eq!(origin.tick, 353);
         let slots = [(0, false), (2048, false), (2560, true), (4096, false)];
         assert_eq!(fixed_keep_indices(&slots, origin, 8).unwrap(), [0, 1, 3]);
-        assert!(fixed_keep_indices(&[(0, false), (2048, false), (2560, false)], origin, 8).is_err());
+        assert!(
+            fixed_keep_indices(&[(0, false), (2048, false), (2560, false)], origin, 8).is_err()
+        );
         assert!(fixed_keep_indices(&[(0, false), (2048, false), (1024, true)], origin, 8).is_err());
         let input = b"[showinfo] config in time_base: 1/15360\n[showinfo] n:0 pts:0 pts_time:0\n[showinfo] n:1 pts:2048 pts_time:0.133333\n[showinfo] config in time_base: 1/15360\n[showinfo] n:0 pts:2560 pts_time:0.166667\n";
-        let stream = collect_timestamps_with_origin(&input[..], false, Some(origin), |_, _| {}).unwrap();
+        let stream =
+            collect_timestamps_with_origin(&input[..], false, Some(origin), |_, _| {}).unwrap();
         assert_eq!(stream.fixed_slots, slots[..3]);
         assert_eq!(stream.times, [0.0, 0.133333, 0.166667]);
         let changed = b"[showinfo] config in time_base: 1/30\n";
-        assert!(collect_timestamps_with_origin(&changed[..], false, Some(origin), |_, _| {}).is_err());
+        assert!(
+            collect_timestamps_with_origin(&changed[..], false, Some(origin), |_, _| {}).is_err()
+        );
     }
 
     #[test]

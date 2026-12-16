@@ -375,7 +375,15 @@ fn decode(
     crop_search: bool,
     context: &DecodeContext<'_, '_>,
 ) -> io::Result<Decoded> {
-    decode_attempt(path, duration, sampling_hz, crop_search, context, false, None)
+    decode_attempt(
+        path,
+        duration,
+        sampling_hz,
+        crop_search,
+        context,
+        false,
+        None,
+    )
 }
 
 fn decode_attempt(
@@ -552,7 +560,12 @@ fn decode_attempt(
         drop(grids);
         drop(named);
         let origin = if context.options.hardware == HardwareAcceleration::CudaPlanar {
-            Some(decoder::probe_fixed_origin(&path, duration, sampling_hz, context)?)
+            Some(decoder::probe_fixed_origin(
+                &path,
+                duration,
+                sampling_hz,
+                context,
+            )?)
         } else {
             None
         };
