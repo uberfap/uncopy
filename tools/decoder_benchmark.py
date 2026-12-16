@@ -451,7 +451,7 @@ def main(argv=None):
             if args.require_exact_payloads or mixed_settings(profile, jobs):
                 parity = cold.get("software_comparison", {})
                 if (not baseline_payloads
-                        or len(baseline_payloads) != len(files)
+                        or len(baseline_payloads) != len(set(inputs))
                         or cold.get("fingerprint_payload_sha256") != baseline_payloads
                         or not parity.get("evidence_equal")
                         or parity.get("diagnostic_changes")

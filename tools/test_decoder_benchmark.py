@@ -15,7 +15,7 @@ class DecoderBenchmark(unittest.TestCase):
         self.root = Path(directory.name)
         self.files = [self.root / name for name in ("left.mp4", "right.mp4")]
         for path in self.files:
-            path.touch()
+            path.write_bytes(path.name.encode())
         self.args = ["--uncopy", __file__, "--output-dir", str(self.root),
                      "--profiles", "cuda", "software", "--warm", *map(str, self.files)]
 
