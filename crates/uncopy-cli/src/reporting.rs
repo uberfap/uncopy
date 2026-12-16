@@ -482,7 +482,36 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
                 quoted(reason)
             )?;
         }
+        write!(out, "],\"lane_work\":[")?;
+        for (i, (lane, work)) in report
+            .metrics
+            .decode_lanes
+            .iter()
+            .zip(&report.metrics.decode_lane_work)
+            .enumerate()
+        {
+            if i > 0 {
+                write!(out, ",")?;
+            }
+            write!(
+                out,
+                concat!(
+                    "{{\"hardware_requested\":{},\"fresh_attempts\":{},",
+                    "\"completed_sources\":{},\"cache_hits\":{},",
+                    "\"completed_source_seconds\":{:.9},\"completed_worker_seconds\":{:.9}}}"
+                ),
+                quoted(lane.options.hardware.profile()),
+                work.fresh_attempts,
+                work.completed_sources,
+                work.cache_hits,
+                work.completed_source_seconds,
+                work.completed_worker_seconds
+            )?;
+        }
         write!(out, "]")?;
+    }
+    if let Some([cuda, software, qsv]) = report.metrics.decode_lane_weights {
+        write!(out, ",\"lane_weights\":[{cuda},{software},{qsv}]")?;
     }
     if let Some(seconds) = report.metrics.decoder.checkpoint_seconds {
         write!(

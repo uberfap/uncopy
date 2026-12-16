@@ -49,7 +49,21 @@ class DecoderBenchmark(unittest.TestCase):
                                   decoder_threads=lane["decoder_threads"])
                              for path, lane in zip(files, lanes)])
             row["metrics"]["decode_jobs"] = jobs
+            self.fake_lane_work(row, report)
         return row, report
+
+    def fake_lane_work(self, row, report):
+        decoder = report["decoder"]
+        work = []
+        for lane in decoder["lanes"]:
+            hardware = lane["hardware_requested"]
+            count = sum(item["hardware_requested"] == hardware for item in decoder["assignments"])
+            fresh = count if row["phase"] == "cold" else 0
+            work.append(dict(hardware_requested=hardware, fresh_attempts=fresh,
+                             completed_sources=fresh, cache_hits=count - fresh,
+                             completed_source_seconds=6.0 * fresh,
+                             completed_worker_seconds=2.0 * fresh))
+        decoder["lane_work"] = work
 
     def test_mixed_profiles_require_reference_and_sufficient_budget(self):
         self.assertEqual(benchmark.profile_settings("cuda-planar-mixed-stream"),
@@ -73,8 +87,10 @@ class DecoderBenchmark(unittest.TestCase):
         rows = self.rows()
         self.assertEqual(rows[2]["lane_counts"], {"cuda-planar": 1, "software": 1})
         self.assertEqual(rows[3]["admission_probes"], 0)
+        self.assertEqual(rows[2]["lane_source_seconds_per_worker_second"],
+                         {"cuda-planar": 3.0, "software": 3.0})
         for failure in ("unassigned", "payload", "warm_assignment", "bad_admission",
-                        "warm_admission", "warm_reprobe"):
+                        "warm_admission", "warm_reprobe", "bad_lane_work"):
             with self.subTest(failure=failure):
                 def faulty(*arguments):
                     row, report = self.mixed_fake(*arguments)
@@ -83,6 +99,8 @@ class DecoderBenchmark(unittest.TestCase):
                             report["decoder"]["assignments"].pop()
                         elif failure == "payload":
                             row["fingerprint_payload_sha256"] = ["a", "changed"]
+                        elif failure == "bad_lane_work":
+                            report["decoder"]["lane_work"][0]["completed_worker_seconds"] = -1.0
                         elif failure == "bad_admission":
                             report["decoder"]["software_only"] = [
                                 dict(path=str(self.files[0]), reason="unsupported_planar_metadata")]
@@ -97,6 +115,44 @@ class DecoderBenchmark(unittest.TestCase):
                     return row, report
                 with patch.object(benchmark, "run", faulty):
                     self.assertEqual(benchmark.main(args), 1)
+
+    def test_weighted_mixed_runs_record_weights_and_allow_idle_lanes(self):
+        base = ["--uncopy", __file__, "--output-dir", str(self.root),
+                "--profiles", "software", "cuda-planar-mixed-stream",
+                "--jobs", "2", "--warm"]
+        args = [*base, "--mixed-lane-weights", "1,3,1", *map(str, self.files)]
+
+        def weighted(*arguments, lane_weights=None):
+            row, report = self.mixed_fake(*arguments)
+            if "-mixed-" in row["profile"]:
+                self.assertEqual(lane_weights, [1, 3, 1])
+                report["decoder"]["lane_weights"] = lane_weights
+                report["decoder"]["assignments"][0].update(
+                    hardware_requested="software", decoder_threads=4)
+                self.fake_lane_work(row, report)
+            else:
+                self.assertIsNone(lane_weights)
+            return row, report
+
+        with patch.object(benchmark, "run", weighted):
+            self.assertEqual(benchmark.main(args), 0)
+        rows = self.rows()
+        self.assertEqual(rows[2]["requested_lane_weights"], [1, 3, 1])
+        self.assertEqual(rows[2]["lane_counts"], {"cuda-planar": 0, "software": 2})
+        self.assertEqual(rows[3]["admission_probes"], 0)
+
+        def wrong_weights(*arguments, **kwargs):
+            row, report = weighted(*arguments, **kwargs)
+            if "-mixed-" in row["profile"]:
+                report["decoder"]["lane_weights"] = [1, 1, 1]
+            return row, report
+
+        with patch.object(benchmark, "run", wrong_weights):
+            self.assertEqual(benchmark.main(args), 1)
+        for value in ("0,1,1", "1,2", "1,2,1001", "x,1,1"):
+            with self.assertRaises(SystemExit):
+                benchmark.main([*base, "--mixed-lane-weights", value,
+                                *map(str, self.files)])
 
     def test_cuda_recovery_exception_requires_exact_payloads_and_no_other_drift(self):
         args = ["--uncopy", __file__, "--output-dir", str(self.root),

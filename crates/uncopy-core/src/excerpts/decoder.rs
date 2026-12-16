@@ -101,6 +101,9 @@ pub struct DecodePlan {
     /// Separate input thread limit for the software lane. None uses the primary limit.
     pub software_threads: Option<u8>,
     pub qsv_jobs: u8,
+    /// Optional relative per-worker throughput: CUDA, software, QSV (1..=1000).
+    /// Scheduling only; absent preserves the original capacity heuristic.
+    pub lane_weights: Option<[u16; 3]>,
 }
 
 /// A requested decoder profile and its worker ceiling, not device attestation.
@@ -138,6 +141,14 @@ impl DecodePlan {
             && (self.software_jobs == 0 || !(1..=8).contains(&threads))
         {
             return Err("software lane threads require software workers and a value of 1..=8");
+        }
+        if let Some(weights) = self.lane_weights {
+            if weights.iter().any(|weight| !(1..=1000).contains(weight)) {
+                return Err("decode lane weights must be in 1..=1000");
+            }
+            if self.software_jobs == 0 && self.qsv_jobs == 0 {
+                return Err("decode lane weights require mixed decoder lanes");
+            }
         }
         if self.software_jobs == 0 && self.qsv_jobs == 0 {
             return Ok(lanes);
@@ -820,6 +831,7 @@ mod tests {
             software_jobs: 2,
             software_threads: Some(4),
             qsv_jobs: 1,
+            lane_weights: None,
         };
         let lanes = plan.lanes(20, true, true, false).unwrap();
         assert_eq!(lanes.iter().map(|lane| lane.jobs).sum::<usize>(), 4);

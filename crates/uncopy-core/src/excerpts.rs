@@ -34,7 +34,9 @@ use decoder::DecodeContext;
 pub use decoder::{DecodeLane, DecodeOptions, DecodePlan, HardwareAcceleration, PartialDecode};
 use descriptor::Blocks;
 pub use descriptor::{MotionEvidence, MotionScaleEvidence};
-pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming};
+pub use execution::{
+    DecodeLaneWork, ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming,
+};
 use execution::{Stage, parallel_map};
 pub use local::LocalReport;
 pub use matching::MatchingStats;
@@ -981,6 +983,17 @@ pub fn scan_excerpts_with_plan(
         }
     };
     let capacities: Vec<_> = lanes.iter().map(|lane| lane.jobs).collect();
+    let lane_weights: Option<Vec<_>> = plan.lane_weights.map(|weights| {
+        lanes
+            .iter()
+            .map(|lane| match lane.options.hardware {
+                HardwareAcceleration::CudaPlanar => weights[0],
+                HardwareAcceleration::Software => weights[1],
+                HardwareAcceleration::Qsv => weights[2],
+                _ => unreachable!("validated mixed lane"),
+            })
+            .collect()
+    });
     let discovery_stage = Stage::new("Discovery", 0, execution.progress);
     let mut discovery = ScanReport::default();
     let paths = discover(roots, video_extension, &mut discovery);
@@ -991,6 +1004,10 @@ pub fn scan_excerpts_with_plan(
     report.metrics.jobs = jobs;
     report.metrics.decode_jobs = capacities.iter().sum();
     report.metrics.decode_lanes = lanes.clone();
+    report.metrics.decode_lane_weights = plan.lane_weights;
+    if lanes.len() > 1 {
+        report.metrics.decode_lane_work = vec![DecodeLaneWork::default(); lanes.len()];
+    }
     report.metrics.decoder = decoder;
     report.metrics.discovered_files = paths.len();
     report.metrics.stages.push(discovery_stage.finish());
@@ -1162,6 +1179,7 @@ pub fn scan_excerpts_with_plan(
     let mut decoded: Vec<_> = execution::parallel_lanes(
         admitted,
         &capacities,
+        lane_weights.as_deref(),
         |(group, forced)| {
             (
                 group.iter().map(|item| item.1).fold(0.0_f64, f64::max),
@@ -1186,6 +1204,7 @@ pub fn scan_excerpts_with_plan(
                         .as_ref()
                         .filter(|_| validation == CacheValidation::Strict)
                         .map(|(identity, _)| *identity);
+                    let started = std::time::Instant::now();
                     let result = if let (Some(store), Some((identity, reused))) = (store, identity)
                     {
                         store.get_or_decode(
@@ -1203,6 +1222,7 @@ pub fn scan_excerpts_with_plan(
                         }
                         decode(path.clone(), duration, hz, options.crop_search, &context)
                     };
+                    let elapsed = started.elapsed().as_secs_f64();
                     fingerprints.video_complete(
                         &path,
                         duration,
@@ -1216,7 +1236,8 @@ pub fn scan_excerpts_with_plan(
                         result,
                         stats,
                         strict_identity,
-                        lanes[lane].options,
+                        lane,
+                        elapsed,
                     )
                 })
                 .collect::<Vec<_>>()
@@ -1229,11 +1250,23 @@ pub fn scan_excerpts_with_plan(
     decoded.sort_by(|a, b| a.0.cmp(&b.0));
     let mut clips = Vec::new();
     let mut crop_sources = Vec::new();
-    for (path, duration, result, stats, strict_identity, lane_options) in decoded {
+    for (path, duration, result, stats, strict_identity, lane, elapsed) in decoded {
         if lanes.len() > 1 {
             report
                 .decoder_assignments
-                .insert(path.clone(), lane_options);
+                .insert(path.clone(), lanes[lane].options);
+            let work = &mut report.metrics.decode_lane_work[lane];
+            work.fresh_attempts += stats.decode_attempts;
+            work.cache_hits += stats.hits;
+            if stats.decode_attempts > 0
+                && result
+                    .as_ref()
+                    .is_ok_and(|d| d.partial.is_none() && !d.software_fallback)
+            {
+                work.completed_sources += 1;
+                work.completed_source_seconds += duration;
+                work.completed_worker_seconds += elapsed;
+            }
         }
         if let Some(total) = &mut report.cache {
             total.merge(stats);

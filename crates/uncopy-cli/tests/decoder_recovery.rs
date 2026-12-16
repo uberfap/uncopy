@@ -1016,6 +1016,9 @@ done
             ]);
         if mixed {
             command.args(["--qsv-decode-jobs", "1"]);
+            if mode == "weighted" {
+                command.args(["--decode-lane-weights", "1,2,1"]);
+            }
             if mode != "unsupported-no-software" {
                 command.args([
                     "--software-decode-jobs",
@@ -1053,6 +1056,17 @@ done
     assert_eq!(cold["metrics"]["decode_jobs"], 3);
     assert_eq!(cold["metrics"]["decoder_processes"], 3);
     assert_eq!(cold["decoder"]["admission_probes"], 3);
+    let work = cold["decoder"]["lane_work"].as_array().unwrap();
+    assert_eq!(work.len(), 3);
+    for lane in work {
+        assert_eq!(lane["fresh_attempts"], 1);
+        assert_eq!(lane["completed_sources"], 1);
+        assert_eq!(lane["completed_source_seconds"], 6.0);
+        assert!(lane["completed_worker_seconds"].as_f64().unwrap() > 0.0);
+    }
+    assert_eq!(work[0]["cache_hits"], 1);
+    assert_eq!(work[1]["cache_hits"], 0);
+    assert_eq!(work[2]["cache_hits"], 0);
     assert_eq!(cold["decoder"]["software_only"], serde_json::json!([]));
     assert!(!cold["matches"].as_array().unwrap().is_empty());
     assert_eq!(cold["decoder"]["hardware_requested"], "mixed");
@@ -1077,6 +1091,16 @@ done
     let warm = run("mixed-warm", "warm-no-admission", true, Some(&cache));
     assert_eq!(warm["decoder"]["admission_probes"], 0);
     assert_eq!(warm["metrics"]["decoder_processes"], 0);
+    let warm_work = warm["decoder"]["lane_work"].as_array().unwrap();
+    for lane in warm_work {
+        assert_eq!(lane["fresh_attempts"], 0);
+        assert_eq!(lane["completed_sources"], 0);
+        assert_eq!(lane["completed_source_seconds"], 0.0);
+        assert_eq!(lane["completed_worker_seconds"], 0.0);
+    }
+    assert_eq!(warm_work[0]["cache_hits"], 2);
+    assert_eq!(warm_work[1]["cache_hits"], 1);
+    assert_eq!(warm_work[2]["cache_hits"], 1);
     assert_eq!(
         warm["decoder"]["assignments"],
         cold["decoder"]["assignments"]
@@ -1202,6 +1226,30 @@ done
     assert_eq!(retried["decoder"]["admission_probes"], 1);
     assert_eq!(retried["matches"], cold["matches"]);
 
+    // Unequal weights can leave a configured lane idle. Preserve evidence
+    // and repeat exactly the same profile assignments on the warm pass.
+    let weighted_cache = root.join("weighted-cache");
+    let weighted = run("weighted-cold", "weighted", true, Some(&weighted_cache));
+    assert_eq!(
+        weighted["decoder"]["lane_weights"],
+        serde_json::json!([1, 2, 1])
+    );
+    let assignments = weighted["decoder"]["assignments"].as_array().unwrap();
+    assert_eq!(assignments[0]["hardware_requested"], "software");
+    assert_eq!(assignments[1]["hardware_requested"], "software");
+    assert_eq!(assignments[2]["hardware_requested"], "cuda-planar");
+    assert_eq!(assignments[3]["hardware_requested"], "software");
+    assert_eq!(weighted["metrics"]["decoder_processes"], 3);
+    assert_eq!(weighted["matches"], cold["matches"]);
+    let weighted_warm = run("weighted-warm", "weighted", true, Some(&weighted_cache));
+    assert_eq!(weighted_warm["decoder"]["admission_probes"], 0);
+    assert_eq!(weighted_warm["metrics"]["decoder_processes"], 0);
+    assert_eq!(
+        weighted_warm["decoder"]["assignments"],
+        weighted["decoder"]["assignments"]
+    );
+    assert_eq!(weighted_warm["matches"], weighted["matches"]);
+
     // Even a same-length content change invalidates the admission key.
     fs::write(&inputs[3], b"newer").unwrap();
     let changed = run("changed-content", "good", true, Some(&cache));
@@ -1240,6 +1288,7 @@ fn invalid_mixed_budgets_are_refused_before_scanning() {
             "5",
         ],
         vec!["--software-decode-threads", "4"],
+        vec!["--decode-lane-weights", "1,2,1"],
         vec![
             "--hwaccel",
             "cuda-planar",

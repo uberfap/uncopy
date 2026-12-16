@@ -931,9 +931,30 @@ subprocesses; missing or corrupt decisions are reprobed and transient
 probe errors are never cached. The planning stage remains part of total
 wall time. Actual decoding still validates its own surface. This is not hardware
 availability detection or proof of exact parity for an arbitrary codec.
-No measured device rates, thermal feedback or adaptive fallback yet.
-A library addition can change assignments and cause new profile-specific
-decodes. Do not silently substitute profiles or promote the mixed default.
+The optional `--decode-lane-weights 2,1,1` selects static relative
+per-worker CUDA, software and QSV speeds (three integers, each 1..1000).
+For example, this models one CUDA worker as twice as fast as one software
+worker. It is not a measured rate: calibrate it on representative media.
+The weighted planner reserves restricted groups, then minimizes estimated
+completion time across individual workers. Without the option, the
+original capacity heuristic is unchanged. Weights are reported separately
+and do not alter fingerprint keys or worker limits. Changing weights or
+adding files may change assignments and cause new profile-specific decodes.
+The benchmark accepts `--mixed-lane-weights 2,1,1` to apply the
+same explicit weights to its mixed profiles only; run separate matrices
+to compare weights. A weighted configuration may legitimately leave a
+lane idle, so the harness reports zero assignments rather than forcing
+use of a slower device. Every assignment must still use a configured lane,
+and exact software/cold-warm parity and zero warm probes remain mandatory.
+Mixed reports also include per-lane fresh attempts, successful fresh
+sources, cache hits, completed source duration and summed successful
+fresh worker time (including validation, fingerprinting and cache I/O).
+The benchmark reports source seconds per worker-second and per-lane
+median/range across valid cold trials. These are workload-specific
+pipeline observations, not isolated hardware decoder rates or guarantees.
+Warm hits, failed decodes and idle lanes do not contribute a rate.
+No automatic rate selection, thermal feedback or adaptive fallback yet.
+Do not silently substitute profiles or promote the mixed default.
 
 Generated no-GPU subprocess controls cover all three lanes, exact
 fingerprint identity separation, positive evidence, stable warm mapping,
