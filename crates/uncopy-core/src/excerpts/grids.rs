@@ -188,7 +188,7 @@ mod tests {
         let mut data = Vec::new();
         file.read_to_end(&mut data).unwrap();
         assert_eq!(data.len(), 4 * GRID_BYTES);
-        for (grid, expected) in data.chunks_exact(GRID_BYTES).zip([0, 1, 3, 4]) {
+        for (grid, expected) in data.as_chunks::<GRID_BYTES>().0.iter().zip([0, 1, 3, 4]) {
             assert!(grid.iter().all(|&value| value == expected));
         }
     }
