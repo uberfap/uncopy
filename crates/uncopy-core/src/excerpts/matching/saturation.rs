@@ -154,7 +154,6 @@ fn replay_preserves_both_occurrences_and_excludes_a_same_key_negative() {
     assert_eq!(offsets, [4.0, 200.0]);
 }
 
-
 // Compare the bounded multi-query replay to an independent per-pair
 // short-first search. A single short query has fewer than MAX_POSTINGS
 // total samples, so this oracle never suppresses a target lookup.
