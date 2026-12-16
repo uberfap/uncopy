@@ -93,6 +93,36 @@ class DecoderBenchmark(unittest.TestCase):
                 with patch.object(benchmark, "run", faulty):
                     self.assertEqual(benchmark.main(args), 1)
 
+    def test_cuda_recovery_exception_requires_exact_payloads_and_no_other_drift(self):
+        args = ["--uncopy", __file__, "--output-dir", str(self.root),
+                "--profiles", "software", "cuda-planar-stream",
+                "--require-exact-payloads", "--warm", *map(str, self.files)]
+
+        def recovered(*arguments):
+            row, report = self.mixed_fake(*arguments)
+            if row["profile"] == "cuda-planar-stream":
+                report["timeline_recovered"] = [str(self.files[0])]
+            return row, report
+
+        with patch.object(benchmark, "run", recovered):
+            self.assertEqual(benchmark.main(args), 1)
+            self.assertEqual(benchmark.main(["--allow-cuda-recovery-diagnostic", *args]), 0)
+
+        for drift in ("payload", "matches", "unknown_source"):
+            with self.subTest(drift=drift):
+                def faulty(*arguments):
+                    row, report = recovered(*arguments)
+                    if row["profile"] == "cuda-planar-stream":
+                        if drift == "payload":
+                            row["fingerprint_payload_sha256"] = ["a", "changed"]
+                        elif drift == "matches":
+                            report["matches"].append({"left": "a", "right": "b"})
+                        else:
+                            report["timeline_recovered"] = ["not a scanned source"]
+                    return row, report
+                with patch.object(benchmark, "run", faulty):
+                    self.assertEqual(benchmark.main(["--allow-cuda-recovery-diagnostic", *args]), 1)
+
     def test_exact_gate_rejects_complete_single_lane_payload_drift(self):
         args = ["--uncopy", __file__, "--output-dir", str(self.root),
                 "--profiles", "software", "cuda-planar-stream",

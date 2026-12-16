@@ -245,6 +245,34 @@ def check_run(row, report, files):
     return not problems
 
 
+def cuda_recovery_only(baseline, report, row, comparison, baseline_payloads):
+    """Recognize explicitly requested diagnostic-only recovery differences.
+
+    Keep the raw comparison intact. This is a research gate for the corrected
+    CUDA planar retry, not permission to ignore missing or changed evidence.
+    Payload comparison is a multiset comparison, not per-source proof.
+    """
+    if (set(comparison["evidence_changes"]) != {"timeline_recovered"}
+            or comparison["diagnostic_changes"] or comparison["invariant_counter_changes"]
+            or not baseline_payloads
+            or row.get("fingerprint_payload_sha256") != baseline_payloads):
+        return False
+    before, after = baseline["timeline_recovered"], report["timeline_recovered"]
+    if len(set(before)) != len(before) or len(set(after)) != len(after):
+        return False
+    added = set(after) - set(before)
+    if not added or not set(before) <= set(after):
+        return False
+    if row["profile"] in ("cuda-planar", "cuda-planar-stream"):
+        eligible = {video["path"] for video in report["videos"]}
+    elif "-mixed-" in row["profile"]:
+        eligible = {item["path"] for item in report["decoder"]["assignments"]
+                    if item["hardware_requested"] == "cuda-planar"}
+    else:
+        return False
+    return added <= eligible
+
+
 def aggregates(rows, repeats):
     """Only publish ratios for a complete group of valid paired runs."""
     groups = {}
@@ -296,6 +324,8 @@ def main(argv=None):
     parser.add_argument("--jobs", nargs="+", type=int, default=[4])
     parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=list(DEFAULT_PROFILES))
     parser.add_argument("--warm", action="store_true")
+    parser.add_argument("--allow-cuda-recovery-diagnostic", action="store_true",
+                        help="allow only additional CUDA planar recovery flags with exact payload parity")
     parser.add_argument("--require-exact-payloads", action="store_true",
                         help="require exact candidate software payload, diagnostic and counter parity")
     parser.add_argument("--resources", action="store_true",
@@ -318,6 +348,8 @@ def main(argv=None):
         parser.error("CUDA planar requires --planar-fixtures with --generated")
     if any(not 1 <= jobs <= 32 for jobs in args.jobs):
         parser.error("jobs must be 1..32")
+    if args.allow_cuda_recovery_diagnostic and not args.require_exact_payloads:
+        parser.error("--allow-cuda-recovery-diagnostic requires --require-exact-payloads")
     if args.require_exact_payloads and "software" not in args.profiles:
         parser.error("--require-exact-payloads requires the current-build software reference")
     mixed = any("-mixed-" in profile for profile in args.profiles)
@@ -360,6 +392,7 @@ def main(argv=None):
         "generated_controls": args.generated,
         "planar_fixtures": args.planar_fixtures,
         "require_exact_payloads": args.require_exact_payloads,
+        "allow_cuda_recovery_diagnostic": args.allow_cuda_recovery_diagnostic,
         "profiles": args.profiles,
         "workers": args.jobs,
         "sampling": "dense",
@@ -444,7 +477,11 @@ def main(argv=None):
                 baseline_payloads = cold.get("fingerprint_payload_sha256")
             if baseline is not None:
                 cold["software_comparison"] = compare(baseline, report)
-                if not cold["software_comparison"]["evidence_equal"]:
+                comparison = cold["software_comparison"]
+                cold["cuda_recovery_diagnostic_only"] = (
+                    args.allow_cuda_recovery_diagnostic
+                    and cuda_recovery_only(baseline, report, cold, comparison, baseline_payloads))
+                if not comparison["evidence_equal"] and not cold["cuda_recovery_diagnostic_only"]:
                     cold["problems"].append("different evidence from software")
             elif "software" in args.profiles:
                 cold["problems"].append("software reference unavailable")
@@ -453,7 +490,8 @@ def main(argv=None):
                 if (not baseline_payloads
                         or len(baseline_payloads) != len(set(inputs))
                         or cold.get("fingerprint_payload_sha256") != baseline_payloads
-                        or not parity.get("evidence_equal")
+                        or (not parity.get("evidence_equal")
+                            and not cold.get("cuda_recovery_diagnostic_only"))
                         or parity.get("diagnostic_changes")
                         or parity.get("invariant_counter_changes")):
                     cold["problems"].append("exact software payload, diagnostic or counter parity failed")
