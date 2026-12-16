@@ -484,6 +484,9 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
         }
         write!(out, "]")?;
     }
+    if let Some([cuda, software, qsv]) = report.metrics.decode_lane_weights {
+        write!(out, ",\"lane_weights\":[{cuda},{software},{qsv}]")?;
+    }
     if let Some(seconds) = report.metrics.decoder.checkpoint_seconds {
         write!(
             out,

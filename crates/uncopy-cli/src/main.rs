@@ -207,6 +207,9 @@ struct ExecutionArgs {
     /// Experimental additional Intel Quick Sync workers alongside CUDA planar.
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=31))]
     qsv_decode_jobs: u8,
+    /// Relative per-worker CUDA, software, QSV throughput (three integers, 1..=1000).
+    #[arg(long, value_name = "CUDA,SOFTWARE,QSV", value_parser = parse_lane_weights)]
+    decode_lane_weights: Option<[u16; 3]>,
     /// Experimental software input-thread budget (auto or 1..256).
     /// Sets up to four workers with up to four decoder threads each.
     #[arg(
@@ -302,6 +305,20 @@ fn parse_decode_budget(value: &str) -> Result<u16, String> {
         .ok_or_else(|| "expected auto or a budget from 1 through 256".to_string())
 }
 
+fn parse_lane_weights(value: &str) -> Result<[u16; 3], String> {
+    let invalid = || "expected three comma-separated lane weights in 1..=1000".to_string();
+    let weights: Vec<_> = value
+        .split(',')
+        .map(|part| {
+            part.parse::<u16>()
+                .ok()
+                .filter(|n| (1..=1000).contains(n))
+                .ok_or_else(invalid)
+        })
+        .collect::<Result<_, _>>()?;
+    weights.try_into().map_err(|_| invalid())
+}
+
 impl ExecutionArgs {
     fn validate_checkpoint(&self, cached: bool, fast: bool, crop: bool) -> bool {
         if self.decode_cpu_budget.is_some() && !matches!(self.hwaccel, HardwareArg::Software) {
@@ -353,6 +370,7 @@ impl ExecutionArgs {
             software_jobs: self.software_decode_jobs,
             software_threads: self.software_decode_threads,
             qsv_jobs: self.qsv_decode_jobs,
+            lane_weights: self.decode_lane_weights,
         }
     }
 
@@ -1374,6 +1392,9 @@ fn print_metrics(metrics: &ScanMetrics, decoded: usize, matches: usize) {
                 lane.options.effective_decoder_threads()
             );
         }
+    }
+    if let Some([cuda, software, qsv]) = metrics.decode_lane_weights {
+        println!("  Relative lane weights: CUDA {cuda}, software {software}, QSV {qsv}");
     }
     println!("  Decoder profile: {:?}", metrics.decoder);
     for stage in &metrics.stages {

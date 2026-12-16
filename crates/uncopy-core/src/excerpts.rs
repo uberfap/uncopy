@@ -981,6 +981,17 @@ pub fn scan_excerpts_with_plan(
         }
     };
     let capacities: Vec<_> = lanes.iter().map(|lane| lane.jobs).collect();
+    let lane_weights: Option<Vec<_>> = plan.lane_weights.map(|weights| {
+        lanes
+            .iter()
+            .map(|lane| match lane.options.hardware {
+                HardwareAcceleration::CudaPlanar => weights[0],
+                HardwareAcceleration::Software => weights[1],
+                HardwareAcceleration::Qsv => weights[2],
+                _ => unreachable!("validated mixed lane"),
+            })
+            .collect()
+    });
     let discovery_stage = Stage::new("Discovery", 0, execution.progress);
     let mut discovery = ScanReport::default();
     let paths = discover(roots, video_extension, &mut discovery);
@@ -991,6 +1002,7 @@ pub fn scan_excerpts_with_plan(
     report.metrics.jobs = jobs;
     report.metrics.decode_jobs = capacities.iter().sum();
     report.metrics.decode_lanes = lanes.clone();
+    report.metrics.decode_lane_weights = plan.lane_weights;
     report.metrics.decoder = decoder;
     report.metrics.discovered_files = paths.len();
     report.metrics.stages.push(discovery_stage.finish());
@@ -1162,6 +1174,7 @@ pub fn scan_excerpts_with_plan(
     let mut decoded: Vec<_> = execution::parallel_lanes(
         admitted,
         &capacities,
+        lane_weights.as_deref(),
         |(group, forced)| {
             (
                 group.iter().map(|item| item.1).fold(0.0_f64, f64::max),

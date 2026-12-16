@@ -931,9 +931,17 @@ subprocesses; missing or corrupt decisions are reprobed and transient
 probe errors are never cached. The planning stage remains part of total
 wall time. Actual decoding still validates its own surface. This is not hardware
 availability detection or proof of exact parity for an arbitrary codec.
+The optional `--decode-lane-weights 2,1,1` selects static relative
+per-worker CUDA, software and QSV speeds (three integers, each 1..1000).
+For example, this models one CUDA worker as twice as fast as one software
+worker. It is not a measured rate: calibrate it on representative media.
+The weighted planner reserves restricted groups, then minimizes estimated
+completion time across individual workers. Without the option, the
+original capacity heuristic is unchanged. Weights are reported separately
+and do not alter fingerprint keys or worker limits. Changing weights or
+adding files may change assignments and cause new profile-specific decodes.
 No measured device rates, thermal feedback or adaptive fallback yet.
-A library addition can change assignments and cause new profile-specific
-decodes. Do not silently substitute profiles or promote the mixed default.
+Do not silently substitute profiles or promote the mixed default.
 
 Generated no-GPU subprocess controls cover all three lanes, exact
 fingerprint identity separation, positive evidence, stable warm mapping,

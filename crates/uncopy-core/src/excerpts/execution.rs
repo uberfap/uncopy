@@ -96,6 +96,8 @@ pub struct ScanMetrics {
     pub decode_jobs: usize,
     /// Requested lane limits, not hardware execution attestation.
     pub decode_lanes: Vec<super::DecodeLane>,
+    /// Explicit relative CUDA, software and QSV per-worker speeds.
+    pub decode_lane_weights: Option<[u16; 3]>,
     /// Actual metadata probe attempts for whole content groups in mixed mode.
     pub decoder_admission_probes: usize,
     pub decoder: super::DecodeOptions,
@@ -417,11 +419,51 @@ pub(super) fn lane_assignments(
         .collect()
 }
 
+/// Predict completion on individual workers using user-supplied relative speeds.
+/// Reserve restricted groups first. This is a static estimate, not device
+/// attestation or measured runtime feedback.
+pub(super) fn weighted_lane_assignments(
+    costs: impl IntoIterator<Item = (f64, Option<usize>)>,
+    capacities: &[usize],
+    weights: &[u16],
+) -> Vec<usize> {
+    assert_eq!(capacities.len(), weights.len());
+    assert!(!capacities.is_empty() && capacities.iter().all(|n| *n > 0));
+    assert!(weights.iter().all(|n| *n > 0));
+    let costs: Vec<_> = costs.into_iter().collect();
+    let mut loads: Vec<_> = capacities.iter().map(|&n| vec![0.0_f64; n]).collect();
+    let mut assignments = vec![0; costs.len()];
+    for restricted in [true, false] {
+        for (index, &(cost, forced)) in costs.iter().enumerate() {
+            if forced.is_some() != restricted {
+                continue;
+            }
+            let mut best: Option<(f64, usize, usize)> = None;
+            for (lane, workers) in loads.iter().enumerate() {
+                if forced.is_some_and(|required| required != lane) {
+                    continue;
+                }
+                for (worker, &load) in workers.iter().enumerate() {
+                    let finish = load + cost / f64::from(weights[lane]);
+                    if best.is_none_or(|(previous, _, _)| finish.total_cmp(&previous).is_lt()) {
+                        best = Some((finish, lane, worker));
+                    }
+                }
+            }
+            let (finish, lane, worker) = best.expect("eligible weighted lane");
+            loads[lane][worker] = finish;
+            assignments[index] = lane;
+        }
+    }
+    assignments
+}
+
 /// Run independently bounded worker pools concurrently, preserving input order.
 /// Empty lanes never spawn a coordinator or worker.
 pub(super) fn parallel_lanes<T: Send, R: Send>(
     items: Vec<T>,
     capacities: &[usize],
+    weights: Option<&[u16]>,
     cost: impl Fn(&T) -> (f64, Option<usize>),
     work: impl Fn(usize, T) -> R + Sync,
 ) -> Vec<R> {
@@ -429,7 +471,10 @@ pub(super) fn parallel_lanes<T: Send, R: Send>(
     if capacities.len() == 1 {
         return parallel_map(items, capacities[0], |item| work(0, item));
     }
-    let assignments = lane_assignments(items.iter().map(cost), capacities);
+    let assignments = match weights {
+        Some(weights) => weighted_lane_assignments(items.iter().map(cost), capacities, weights),
+        None => lane_assignments(items.iter().map(cost), capacities),
+    };
     let mut queues: Vec<Vec<_>> = capacities.iter().map(|_| Vec::new()).collect();
     for ((index, item), lane) in items.into_iter().enumerate().zip(assignments) {
         queues[lane].push((index, item));
@@ -501,6 +546,7 @@ mod tests {
         let result = parallel_lanes(
             costs.to_vec(),
             &capacities,
+            None,
             |cost| (*cost, None),
             |lane, cost| {
                 let n = active[lane].fetch_add(1, Ordering::SeqCst) + 1;
@@ -518,6 +564,34 @@ mod tests {
     }
 
     #[test]
+    fn weighted_routing_reserves_restricted_work_and_models_individual_workers() {
+        let costs = [(100.0, None), (90.0, None), (80.0, Some(1)), (10.0, None)];
+        let weights = [2, 1, 1];
+        assert_eq!(
+            weighted_lane_assignments(costs, &[1, 1, 1], &weights),
+            [0, 2, 1, 0]
+        );
+        assert_eq!(
+            parallel_lanes(
+                costs.to_vec(),
+                &[1, 1, 1],
+                Some(&weights),
+                |cost| *cost,
+                |lane, cost| (lane, cost.0),
+            ),
+            [(0, 100.0), (2, 90.0), (1, 80.0), (0, 10.0)]
+        );
+        assert_eq!(
+            weighted_lane_assignments(
+                [100.0, 90.0, 80.0, 70.0].map(|cost| (cost, None)),
+                &[2, 1],
+                &[1, 2],
+            ),
+            [1, 0, 0, 1]
+        );
+    }
+
+    #[test]
     fn restricted_work_is_reserved_before_flexible_assignments() {
         let costs = [(100.0, None), (90.0, None), (80.0, Some(1)), (10.0, None)];
         assert_eq!(lane_assignments(costs, &[1, 1, 1]), [0, 2, 1, 1]);
@@ -525,6 +599,7 @@ mod tests {
             parallel_lanes(
                 costs.to_vec(),
                 &[1, 1, 1],
+                None,
                 |cost| *cost,
                 |lane, cost| (lane, cost.0),
             ),
