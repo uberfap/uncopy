@@ -189,3 +189,88 @@ fn batched_replay_agrees_with_unsuppressed_pair_oracle() {
     assert_eq!(recovered.matches, coalesce(oracle_matches));
     assert_eq!(recovered.metrics.decoder_processes, 0);
 }
+
+
+/// Research only: process a bounded number of target/short-query batches.
+/// Charge all sample pairs and eight orientations at both cadences, even
+/// when pruning would avoid most of that retrieval work. This limits the
+/// posting visits, not the verifier's runtime or total process memory.
+fn replay_targets(
+    queries: &[&Clip],
+    targets: &[&Clip],
+    mut budget: usize,
+) -> (Vec<IntervalMatch>, usize, usize) {
+    let mut matches = Vec::new();
+    let mut completed = 0;
+    let mut skipped = 0;
+    for target in targets {
+        for batch in queries.chunks(2) {
+            let samples: usize = batch.iter().map(|q| q.samples.len()).sum();
+            let pairs = target
+                .samples
+                .len()
+                .saturating_mul(samples)
+                .saturating_add(samples.saturating_mul(samples));
+            let charge = pairs.saturating_mul(16);
+            if target.samples.len() > 4096
+                || batch.iter().any(|q| q.samples.len() > 64)
+                || samples > MAX_POSTINGS
+                || charge > budget
+            {
+                skipped += 1;
+                continue;
+            }
+            budget -= charge;
+            let mut report = ExcerptReport::default();
+            for hz in [STANDARD_HZ, DENSE_HZ] {
+                let stage = Stage::new("Replay targets", batch.len() + 1, None);
+                super::search_refs(
+                    batch.iter().copied().chain(std::iter::once(*target)),
+                    hz,
+                    DENSE_HZ,
+                    1,
+                    false,
+                    &mut report,
+                    &stage,
+                );
+            }
+            assert_eq!(report.suppressed_lookups, 0);
+            matches.extend(
+                report
+                    .matches
+                    .into_iter()
+                    .filter(|m| m.left == target.path || m.right == target.path),
+            );
+            completed += 1;
+        }
+    }
+    (coalesce(matches), completed, skipped)
+}
+
+#[test]
+fn multiple_targets_reuse_borrowed_fingerprints_and_report_exhaustion() {
+    let mut seed = 391;
+    let frames: Vec<_> = (0..2080).map(|_| texture(&mut seed)).collect();
+    let source = clip("a", frames.iter().copied());
+    let negative = clip("d", (0..2080).map(|_| texture(&mut seed)));
+    let first = clip("b", frames[31..73].iter().copied());
+    let second = clip(
+        "c",
+        frames[1501..1543]
+            .iter()
+            .map(|f| VisualTransform::ReflectMainDiagonal.apply(f)),
+    );
+    let queries = [&first, &second];
+    let targets = [&source, &negative];
+    let charge = 16 * (2080 * 84 + 84 * 84);
+    let (hits, completed, skipped) = replay_targets(&queries, &targets, 2 * charge);
+    assert_eq!((completed, skipped), (2, 0));
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().all(|m| m.right == source.path));
+    let (bounded, completed, skipped) = replay_targets(&queries, &targets, charge);
+    assert_eq!((completed, skipped), (1, 1));
+    assert_eq!(bounded, hits);
+    let (none, completed, skipped) = replay_targets(&queries, &targets, charge - 1);
+    assert_eq!((completed, skipped), (0, 2));
+    assert!(none.is_empty());
+}
