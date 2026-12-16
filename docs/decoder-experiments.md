@@ -887,3 +887,53 @@ against 8.153 s exhaustive. These timings include competing work and
 fixed ordering. They establish neither a universal speedup nor display
 equivalence for arbitrary inputs. Keep reuse test-only. Never extend a
 visual match to audio, track retention or deletion safety.
+
+
+### Explicit CUDA planar, software and QSV lanes (#74)
+
+This opt-in experiment reworks the earlier #75 prototype on beta.4.
+`DecodePlan::single` preserves the old API and options; a mixed plan
+requires an explicit CUDA planar primary, a strict persistent cache, no
+crop search, no checkpoints, no partial recovery and no scale-first.
+The combined worker ceiling is 32. Software input threads are independent
+of the hardware lanes. `--decode-cpu-budget` remains a single-software
+profile option; it is not a mixed-plan CPU-resource controller.
+
+```powershell
+uncopy find-excerpts --sampling dense --hwaccel cuda-planar --decode-jobs 1 --software-decode-jobs 2 --software-decode-threads 4 --qsv-decode-jobs 1 --stream-grids --cache-dir CACHE PATH
+```
+
+Whole byte-identical content groups remain on one lane. The planner uses
+duration as a cost proxy, assigned footage divided by worker count, and
+stable lane order for ties. Independent pools execute concurrently; do
+not steal between profiles based on completion timing. Reassemble results
+in the original deterministic matching order. Each lane uses its exact
+fingerprint signature, including transport and input thread count, with
+shared version probes and the primary inventory key. Ordinary, continuous
+and sequential checkpoint cache keys remain unchanged. Report requested
+lane ceilings and per-input profile/thread assignment, including failures.
+A requested device is not proof of hardware execution.
+
+The first version has no automatic codec admission, measured device rates,
+thermal feedback or adaptive fallback. Unsupported assigned sources fail
+explicitly. A library addition can change planned assignments and cause
+new profile-specific decodes. Do not silently substitute a different
+profile or promote a mixed plan to the default.
+
+Generated no-GPU subprocess controls cover all three lanes, exact
+fingerprint identity separation, positive evidence, stable warm mapping,
+one content group containing byte-identical aliases, failed-lane isolation
+and selective recomputation. Physical-device validation is separate.
+
+```powershell
+python tools/decoder_benchmark.py --uncopy target/release/uncopy.exe --output-dir mixed-lanes --generated --planar-fixtures --profiles software software-stream-threads4 cuda-planar-stream cuda-planar-mixed-stream cuda-planar-mixed-qsv-stream --jobs 3 --repeat 2 --warm --counterbalance --resources
+```
+
+The two mixed profiles use one CUDA planar worker, one optional QSV
+worker, and the remaining total workers on four-thread software; all use
+streaming transport. Require the current-build software reference,
+complete assignment coverage and all requested lanes exercised, exact
+payload multiset, ordinary evidence, diagnostics and invariant counters.
+Warm assignments and payloads must agree with the corresponding cold
+pass, with zero decoding. These experiments do not establish that
+simultaneous hardware use improves throughput on representative footage.
