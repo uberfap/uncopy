@@ -796,3 +796,259 @@ fn checkpoint_options_refuse_incompatible_scans_before_report_creation() {
     assert!(!output.status.success());
     assert!(!report.exists());
 }
+
+#[test]
+fn mixed_lanes_keep_content_groups_and_profile_caches_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let shim = |name: &str, body: &str| {
+        let path = root.join(name);
+        fs::write(
+            &path,
+            format!("#!/bin/sh\nset -eu\nif [ \"$1\" = -version ]; then echo fixture; exit 0; fi\n{body}"),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    shim(
+        "ffprobe",
+        r#"
+case " $* " in
+    *" stream=codec_name,pix_fmt"*) printf 'codec_name=h264\npix_fmt=yuv420p\n' ;;
+    *) echo 6 ;;
+esac
+"#,
+    );
+    shim(
+        "ffmpeg",
+        r#"
+case " $* " in
+    *" -hwaccel cuda "*) profile=cuda ;;
+    *" -hwaccel qsv "*) profile=qsv ;;
+    *) profile=software ;;
+esac
+case " $* " in
+    *" -threads 4 "*) [ "$profile" = software ] ;;
+    *) [ "$profile" != software ] ;;
+esac
+case "$profile" in
+    cuda|qsv)
+        case " $* " in
+            *"select="*"hwdownload,format=nv12,format=yuv420p,format=rgb24,scale=64:64:flags=area"*) ;;
+            *) exit 2 ;;
+        esac ;;
+esac
+printf '%s\n' "$profile" >> "$CALLS"
+if [ "$MODE" = qsv-failure ] && [ "$profile" = qsv ]; then
+    echo "device unavailable" >&2
+    exit 1
+fi
+# Non-flat, time-varying RGB grids exercise actual alignment evidence.
+LC_ALL=C awk 'BEGIN {
+    for (i=0;i<48;i++)
+        for (y=0;y<64;y++)
+            for (x=0;x<64;x++)
+                printf "%c%c%c", (x*3+y*2+i*11)%256, (y*5+x+i*19)%256, (x*7+y*13+i*29)%256
+}'
+i=0
+while [ "$i" -lt 48 ]; do
+    echo "[showinfo] n: $i pts_time: $(printf '%d.%03d' "$((i / 8))" "$(((i % 8) * 125))")" >&2
+    i=$((i + 1))
+done
+"#,
+    );
+    let inputs = [
+        root.join("a.mp4"),
+        root.join("b.mp4"),
+        root.join("c.mp4"),
+        root.join("d.mp4"),
+    ];
+    for (path, bytes) in inputs.iter().zip([b"first", b"first", b"third", b"other"]) {
+        fs::write(path, bytes).unwrap();
+    }
+    let calls = root.join("calls");
+    let cache = root.join("cache");
+    let run = |label: &str, mode: &str, mixed: bool, cache_dir: Option<&std::path::Path>| {
+        let report = root.join(format!("{label}.json"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_uncopy"));
+        command
+            .env("CALLS", &calls)
+            .env("MODE", mode)
+            .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .args([
+                "find-excerpts",
+                "--sampling",
+                "dense",
+                "--jobs",
+                "4",
+                "--decode-jobs",
+                "1",
+                "--no-progress",
+                "--summary",
+                "--hwaccel",
+                if mixed { "cuda-planar" } else { "software" },
+            ]);
+        if mixed {
+            command.args([
+                "--software-decode-jobs",
+                "1",
+                "--software-decode-threads",
+                "4",
+                "--qsv-decode-jobs",
+                "1",
+            ]);
+        } else {
+            command.args(["--decoder-threads", "4"]);
+        }
+        if let Some(cache_dir) = cache_dir {
+            command.arg("--cache-dir").arg(cache_dir);
+        }
+        let output = command
+            .arg("--json-report")
+            .arg(&report)
+            .args(&inputs)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.success(),
+            mode != "qsv-failure",
+            "{label}: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&fs::read(report).unwrap()).unwrap()
+    };
+    let cold = run("mixed-cold", "good", true, Some(&cache));
+    assert_eq!(cold["metrics"]["jobs"], 4);
+    assert_eq!(cold["metrics"]["decode_jobs"], 3);
+    assert_eq!(cold["metrics"]["decoder_processes"], 3);
+    assert!(!cold["matches"].as_array().unwrap().is_empty());
+    assert_eq!(cold["decoder"]["hardware_requested"], "mixed");
+    assert_eq!(cold["decoder"]["lanes"].as_array().unwrap().len(), 3);
+    let assignments = cold["decoder"]["assignments"].as_array().unwrap();
+    assert_eq!(assignments.len(), 4);
+    assert_eq!(assignments[0]["hardware_requested"], "cuda-planar");
+    assert_eq!(assignments[1]["hardware_requested"], "cuda-planar");
+    assert_eq!(assignments[2]["hardware_requested"], "software");
+    assert_eq!(assignments[3]["hardware_requested"], "qsv");
+    assert_eq!(assignments[0]["decoder_threads"], 1);
+    assert_eq!(assignments[2]["decoder_threads"], 4);
+    assert_eq!(assignments[3]["decoder_threads"], 1);
+    let mut observed = fs::read_to_string(&calls)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    observed.sort();
+    assert_eq!(observed, ["cuda", "qsv", "software"]);
+
+    let warm = run("mixed-warm", "good", true, Some(&cache));
+    assert_eq!(warm["metrics"]["decoder_processes"], 0);
+    assert_eq!(
+        warm["decoder"]["assignments"],
+        cold["decoder"]["assignments"]
+    );
+    assert_eq!(warm["matches"], cold["matches"]);
+    assert_eq!(warm["videos"], cold["videos"]);
+
+    // Only the content previously assigned to software can reuse that
+    // profile's entry. CUDA and QSV records must not leak into software.
+    let software = run("software", "good", false, Some(&cache));
+    assert_eq!(software["metrics"]["decoder_processes"], 2);
+    assert_eq!(software["matches"], cold["matches"]);
+    assert_eq!(software["videos"], cold["videos"]);
+
+    // A failed lane must not publish a reusable fingerprint. Successful
+    // sibling lanes are retained and only the failed group is recomputed.
+    let recovery_cache = root.join("recovery-cache");
+    let failed_cached = run(
+        "mixed-cached-failure",
+        "qsv-failure",
+        true,
+        Some(&recovery_cache),
+    );
+    assert_eq!(failed_cached["issues"].as_array().unwrap().len(), 1);
+    assert_eq!(failed_cached["videos"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        failed_cached["decoder"]["software_fallbacks"],
+        serde_json::json!([])
+    );
+    let recovered = run("mixed-recovered", "good", true, Some(&recovery_cache));
+    assert_eq!(recovered["metrics"]["decoder_processes"], 1);
+    assert_eq!(recovered["videos"], cold["videos"]);
+    assert_eq!(recovered["matches"], cold["matches"]);
+}
+
+#[test]
+fn invalid_mixed_budgets_are_refused_before_scanning() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("input.mp4");
+    fs::write(&source, b"not a video").unwrap();
+    let cases = [
+        vec!["--software-decode-jobs", "1"],
+        vec!["--hwaccel", "cuda-fallback", "--qsv-decode-jobs", "1"],
+        vec![
+            "--hwaccel",
+            "cuda-planar",
+            "--decode-jobs",
+            "32",
+            "--qsv-decode-jobs",
+            "1",
+        ],
+        vec![
+            "--hwaccel",
+            "cuda-planar",
+            "--software-decode-jobs",
+            "1",
+            "--fast-cache",
+        ],
+        vec![
+            "--hwaccel",
+            "cuda-planar",
+            "--software-decode-jobs",
+            "1",
+            "--checkpoint-seconds",
+            "5",
+        ],
+        vec!["--software-decode-threads", "4"],
+        vec![
+            "--hwaccel",
+            "cuda-planar",
+            "--software-decode-jobs",
+            "1",
+            "--recover-partial",
+        ],
+    ];
+    for args in cases {
+        let destination = dir.path().join("report.json");
+        let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+            .arg("find-excerpts")
+            .args(args)
+            .arg("--cache-dir")
+            .arg(dir.path().join("cache"))
+            .arg("--json-report")
+            .arg(&destination)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(!destination.exists());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("uncopy:"));
+    }
+    let destination = dir.path().join("uncached.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+        .args([
+            "find-excerpts",
+            "--hwaccel",
+            "cuda-planar",
+            "--software-decode-jobs",
+            "1",
+            "--json-report",
+        ])
+        .arg(&destination)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!destination.exists());
+}
