@@ -269,6 +269,8 @@ pub struct ExcerptReport {
     pub software_fallbacks: Vec<PathBuf>,
     /// Requested profile per dispatched source in a mixed scan, including failures.
     pub decoder_assignments: BTreeMap<PathBuf, DecodeOptions>,
+    /// Sources conservatively restricted to software by the mixed-lane screen.
+    pub decoder_software_only: BTreeMap<PathBuf, &'static str>,
     /// Present only when a persistent cache was requested.
     pub cache: Option<FingerprintCacheStats>,
     pub issues: Vec<ScanIssue>,
@@ -1011,10 +1013,7 @@ pub fn scan_excerpts_with_plan(
     } else {
         options.sampling.rate(shortest)
     };
-    let fingerprints = Stage::new("Load/decode fingerprints", probed.len(), execution.progress);
-    let total_seconds: f64 = probed.iter().map(|(_, duration, _)| duration).sum();
-    fingerprints.video_plan(total_seconds);
-    report.metrics.source_video_seconds = total_seconds;
+    report.metrics.source_video_seconds = probed.iter().map(|(_, duration, _)| duration).sum();
     let hz = report.sampling_hz;
     // Keep byte-identical content in the same worker group. That lets the
     // first path populate the cache before a second path attempts reuse.
@@ -1033,11 +1032,68 @@ pub fn scan_excerpts_with_plan(
         }
     }
     execution::prioritize_decode_groups(&mut groups, |item| item.1);
+    // Both hardware lanes initially share the narrow planar admission scope.
+    // Probe each distinct content group before scheduling. An unsupported
+    // surface is not a failed hardware decode; a genuine probe error remains
+    // a scan issue. No runtime fallback or cross-profile cache reuse.
+    let software = lanes
+        .iter()
+        .position(|lane| lane.options.hardware == HardwareAcceleration::Software);
+    let mut admitted = Vec::new();
+    if lanes.len() == 1 {
+        admitted.extend(groups.into_iter().map(|group| (group, None)));
+    } else {
+        let stage = Stage::new("Plan decode lanes", groups.len(), execution.progress);
+        report.metrics.decoder_admission_probes = groups.len();
+        let screened = parallel_map(groups, jobs, |group| {
+            let path = &group[0].0;
+            stage.start(path);
+            let result = decoder::cuda_planar_surface(path);
+            stage.complete(path);
+            (group, result)
+        });
+        for (group, result) in screened {
+            match result {
+                Ok(_) => admitted.push((group, None)),
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                    if let Some(lane) = software {
+                        for (path, _, _) in &group {
+                            report.decoder_software_only.insert(path.clone(), "unsupported_planar_metadata");
+                        }
+                        admitted.push((group, Some(lane)));
+                    } else {
+                        for (path, _, _) in group {
+                            report.issues.push(ScanIssue {
+                                path,
+                                error: io::Error::new(
+                                    io::ErrorKind::Unsupported,
+                                    "mixed decoder admission requires a software lane for this source",
+                                ),
+                            });
+                        }
+                    }
+                }
+                Err(error) => {
+                    for (path, _, _) in group {
+                        report.issues.push(ScanIssue {
+                            path,
+                            error: io::Error::new(error.kind(), error.to_string()),
+                        });
+                    }
+                }
+            }
+        }
+        report.metrics.stages.push(stage.finish());
+    }
+    let count = admitted.iter().map(|(group, _)| group.len()).sum();
+    let total_seconds = admitted.iter().flat_map(|(group, _)| group.iter()).map(|item| item.1).sum();
+    let fingerprints = Stage::new("Load/decode fingerprints", count, execution.progress);
+    fingerprints.video_plan(total_seconds);
     let mut decoded: Vec<_> = execution::parallel_lanes(
-        groups,
+        admitted,
         &capacities,
-        |group| group.iter().map(|item| item.1).fold(0.0_f64, f64::max),
-        |lane, group| {
+        |(group, forced)| (group.iter().map(|item| item.1).fold(0.0_f64, f64::max), *forced),
+        |lane, (group, _)| {
             let context = DecodeContext {
                 options: lanes[lane].options,
                 stage: &fingerprints,

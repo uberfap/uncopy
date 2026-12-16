@@ -277,6 +277,7 @@ pub(super) fn validate_report_paths(report: &ExcerptReport) -> io::Result<()> {
         .chain(report.timeline_recovered.iter().map(|p| p.as_path()))
         .chain(report.software_fallbacks.iter().map(|p| p.as_path()))
         .chain(report.decoder_assignments.keys().map(|p| p.as_path()))
+        .chain(report.decoder_software_only.keys().map(|p| p.as_path()))
         .chain(
             report
                 .cache
@@ -463,6 +464,22 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
                 json_path(path),
                 quoted(options.hardware.profile()),
                 options.effective_decoder_threads()
+            )?;
+        }
+        write!(
+            out,
+            "],\"admission_probes\":{},\"software_only\":[",
+            report.metrics.decoder_admission_probes
+        )?;
+        for (i, (path, reason)) in report.decoder_software_only.iter().enumerate() {
+            if i > 0 {
+                write!(out, ",")?;
+            }
+            write!(
+                out,
+                "{{\"path\":{},\"reason\":{}}}",
+                json_path(path),
+                quoted(reason)
             )?;
         }
         write!(out, "]")?;
