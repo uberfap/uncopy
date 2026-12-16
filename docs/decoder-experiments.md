@@ -914,11 +914,22 @@ and sequential checkpoint cache keys remain unchanged. Report requested
 lane ceilings and per-input profile/thread assignment, including failures.
 A requested device is not proof of hardware execution.
 
-The first version has no automatic codec admission, measured device rates,
-thermal feedback or adaptive fallback. Unsupported assigned sources fail
-explicitly. A library addition can change planned assignments and cause
-new profile-specific decodes. Do not silently substitute a different
-profile or promote a mixed plan to the default.
+Mixed mode screens each byte-identical group using the existing bounded
+CUDA planar metadata probe. Both hardware lanes share its conservative
+H.264/HEVC 4:2:0 and no-stream-side-data admission scope. Unsupported
+metadata restricts a group to software before any decoding; when no
+software lane exists, that group is reported as an issue. Actual probe
+errors are issues, not implicit fallback. Reserve all software-only
+duration before assigning flexible groups by capacity. Actual decoder
+admission and strict source checks remain authoritative.
+
+The report records the number of group screens and software-only source
+paths with their reason. Screening runs even on warm scans; its separate
+stage time must be included in total wall time. This is not hardware
+availability detection or proof of exact parity for an arbitrary codec.
+No measured device rates, thermal feedback or adaptive fallback yet.
+A library addition can change assignments and cause new profile-specific
+decodes. Do not silently substitute profiles or promote the mixed default.
 
 Generated no-GPU subprocess controls cover all three lanes, exact
 fingerprint identity separation, positive evidence, stable warm mapping,
