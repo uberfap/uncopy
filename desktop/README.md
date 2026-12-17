@@ -230,3 +230,9 @@ calibrated probabilities. Load the sidecar again after reopening the application
 Changing only the decode worker limit leaves the fingerprint cache unchanged.
 The setting is per-launch; the report records the configured decode limit and
 job history keeps its original schema.
+
+## Animated comparison demos
+
+[Interactive wipe (GIF)](../docs/assets/screenshots/desktop-wipe.gif) · [Opacity overlay (GIF)](../docs/assets/screenshots/desktop-overlay.gif)
+
+Recorded from the actual Svelte reviewer using synthetic comparison footage.

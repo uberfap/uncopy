@@ -296,3 +296,9 @@ If Uncopy is useful to you, [star the repository](https://github.com/uberfap/unc
 ## License
 
 Uncopy is distributed under the [MIT License](LICENSE).
+
+## Animated comparison demos
+
+[Interactive wipe (GIF)](docs/assets/screenshots/desktop-wipe.gif) · [Opacity overlay (GIF)](docs/assets/screenshots/desktop-overlay.gif)
+
+Recorded from the actual Svelte reviewer using synthetic comparison footage.
