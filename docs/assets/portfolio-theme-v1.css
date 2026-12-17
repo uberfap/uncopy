@@ -1,0 +1,65 @@
+/* Website-only monochrome palette, aligned with the personal portfolio.
+   Keep the shared desktop tokens and authentic application screenshots intact. */
+:root, :root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --side: #f6f6f6;
+  --line: #dedede;
+  --text: #171717;
+  --muted: #626262;
+  --blue: #171717;
+  --tint: #eeeeee;
+  --primary: #171717;
+  --primary-hover: #333333;
+  --on-primary: #ffffff;
+  --shadow: #0000000a;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #111111;
+  --side: #1b1b1b;
+  --line: #373737;
+  --text: #f1f1f1;
+  --muted: #b0b0b0;
+  --blue: #eeeeee;
+  --tint: #252525;
+  --primary: #eeeeee;
+  --primary-hover: #cccccc;
+  --on-primary: #111111;
+  --shadow: #00000020;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --bg: #111111;
+    --side: #1b1b1b;
+    --line: #373737;
+    --text: #f1f1f1;
+    --muted: #b0b0b0;
+    --blue: #eeeeee;
+    --tint: #252525;
+    --primary: #eeeeee;
+    --primary-hover: #cccccc;
+    --on-primary: #111111;
+    --shadow: #00000020;
+  }
+}
+:root { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.brand img, .scene-art { filter: grayscale(1); }
+.brand-dot, .eyebrow, .feature-index, .steps article > span { color: var(--muted); }
+h1 { font-weight: 690; letter-spacing: -.05em; }
+h1 em { color: var(--muted); }
+.button { border-radius: 5px; transition: background .15s; }
+.button:hover { transform: none; text-decoration: underline; text-underline-offset: 3px; }
+.secondary { background: var(--bg); }
+.demo, .features article, .packages article {
+  border-radius: 8px;
+  background: var(--side);
+  box-shadow: none;
+}
+.features article, .packages article { background: var(--bg); }
+.terminal { border-radius: 8px; }
+.theme-control select, .copy, .desktop-capture img { border-radius: 5px; }
+.text-link { text-decoration: underline; text-underline-offset: 4px; }
+.packages img { filter: grayscale(1); }
+@media (prefers-reduced-motion: reduce) { .button { transition: none; } }
