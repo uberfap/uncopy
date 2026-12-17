@@ -248,3 +248,14 @@ and [CLI](https://github.com/uberfap/uncopy/actions/runs/50137015040), in order.
 passed on Linux and Windows, including the version, help and exact-duplicate checks.
 Public installation pins now use 0.6.0. Experimental hardware and matching paths
 remain opt-in; macOS compatibility remains unverified.
+
+## Explicit repository publication requests
+
+When manual dispatch is unavailable, an intentional commit to
+`.github/crates-publish-request` containing a published stable tag requests
+publication through the same trusted workflow and `crates-io` environment.
+Only pushes to main changing that specific file trigger this route. The job
+validates the released tag and version, publishes core before CLI, skips
+already indexed non-yanked versions on retry, and verifies fresh installations
+on Linux and Windows. All existing environment protections still apply.
+Ordinary development pushes do not request registry publication.
