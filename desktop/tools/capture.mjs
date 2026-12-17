@@ -99,7 +99,7 @@ try {
     const currentTheme = () => site.locator("html").getAttribute("data-theme");
     const palette = () => site.locator("html").evaluate(el =>
       getComputedStyle(el).getPropertyValue("--bg").trim());
-    const expected = theme === "dark" ? "#18191c" : "#ffffff";
+    const expected = theme === "dark" ? "#111111" : "#ffffff";
     if (await currentTheme() !== theme || await palette() !== expected)
       throw Error("wrong initial website palette");
     const other = theme === "dark" ? "light" : "dark";
@@ -123,7 +123,7 @@ try {
     page.on("pageerror", e => errors.push(String(e)));
     await page.exposeBinding("captureIPC", (_source, command, args) => invoke(command, args));
     await page.goto("http://127.0.0.1:4173/screenshot.html", { waitUntil: "networkidle" });
-    const expected = theme === "dark" ? "#18191c" : "#ffffff";
+    const expected = theme === "dark" ? "#111111" : "#ffffff";
     await page.locator(".window").waitFor();
     const palette = () => page.locator(".window").evaluate(el =>
       getComputedStyle(el).getPropertyValue("--bg").trim());

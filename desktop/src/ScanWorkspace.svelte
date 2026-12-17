@@ -207,7 +207,7 @@
     </section>
     {#if active}
       <section class="panel active-job" aria-label="Active scan">
-        <div class="heading"><h2>{stateLabel(active.state)}</h2><small>{active.inputs.length} selected inputs</small></div>
+        <div class="heading"><h2>{stateLabel(active.state)}</h2><small>{active.inputs.length} selected {active.inputs.length===1?"input":"inputs"}</small></div>
         <p>{progress?.stage ?? active.message}</p>
         {#if fraction !== null}<progress max="1" value={fraction} aria-label="Current stage progress"></progress>
         <small>{(fraction*100).toFixed(1)}% of current stage · not whole-scan completion</small>{:else}<progress aria-label="Current stage progress"></progress>{/if}
@@ -262,16 +262,17 @@
   .history-panel,.job-details {grid-column:1/-1;}
   .new-scan {grid-column:1;}
   .new-scan.solo {grid-column:1/-1;}
-  .active-job {grid-column:2;}
-  .new-scan > .actions,.active-job > .actions {margin-top:auto;}
+  .active-job {grid-column:2;align-self:start;}
+  .new-scan > .actions {margin-top:auto;}
+  .active-job > .actions {margin-top:4px;}
   .new-scan.solo > .actions {margin-top:0;}
   .intro h1 {font-size:clamp(34px,3vw,44px);margin:8px 0;}
   .intro p {margin:0;color:var(--muted);max-width:80ch;line-height:1.55;}
-  .panel,.notice {display:flex;flex-direction:column;gap:16px;border:1px solid var(--line);border-radius:18px;padding:24px;background:var(--side);min-width:0;}
+  .panel,.notice {display:flex;flex-direction:column;gap:16px;border:1px solid var(--line);border-radius:8px;padding:24px;background:var(--side);min-width:0;}
   .panel small,.notice small {white-space:normal;}
   .panel p {color:var(--muted);}
-  .active-job {border-color:var(--blue);}
-  .stats div {background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:14px;}
+  .active-job {border-color:var(--line);}
+  .stats div {background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:14px;}
   .stats strong {font-size:22px;font-variant-numeric:tabular-nums;}
   .actions button {min-height:44px;border:1px solid var(--line);}
   .options label {padding:12px;}
@@ -289,7 +290,11 @@
   .tuning-controls select {min-height:36px;margin-inline-start:8px;}
   .tuning-controls small {line-height:1.45;color:var(--muted);}
   .options select,.options input {min-width:0;max-width:100%;}
-  progress {width:100%;height:12px;accent-color:var(--blue);}
+  progress {width:100%;height:14px;border:0;border-radius:4px;overflow:hidden;accent-color:var(--blue);}
+  progress[value] {appearance:none;background:var(--line);}
+  progress[value]::-webkit-progress-bar {background:var(--line);border-radius:4px;}
+  progress[value]::-webkit-progress-value {background:var(--blue);border-radius:4px;}
+  progress[value]::-moz-progress-bar {background:var(--blue);border-radius:4px;}
   .job {border-bottom:1px solid var(--line);padding-bottom:8px;}
   .job-main {flex:1;justify-content:space-between;text-align:left;min-width:0;}
   .job-main span:first-child {display:flex;flex-direction:column;gap:4px;}
