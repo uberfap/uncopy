@@ -4,9 +4,9 @@ use eframe::egui;
 // CSS source of truth: docs/assets/theme.css.
 pub fn accent(dark: bool) -> egui::Color32 {
     if dark {
-        egui::Color32::from_rgb(101, 166, 255)
+        egui::Color32::from_rgb(238, 238, 238)
     } else {
-        egui::Color32::from_rgb(0, 102, 238)
+        egui::Color32::from_rgb(23, 23, 23)
     }
 }
 
@@ -24,17 +24,17 @@ pub fn configure_style(ctx: &egui::Context) {
     let dark = style.visuals.dark_mode;
     let (bg, side, line, tint) = if dark {
         (
-            Color32::from_rgb(24, 25, 28),
-            Color32::from_rgb(33, 34, 38),
-            Color32::from_rgb(55, 56, 63),
-            Color32::from_rgb(25, 52, 90),
+            Color32::from_rgb(17, 17, 17),
+            Color32::from_rgb(27, 27, 27),
+            Color32::from_rgb(55, 55, 55),
+            Color32::from_rgb(37, 37, 37),
         )
     } else {
         (
             Color32::WHITE,
-            Color32::from_rgb(244, 245, 248),
-            Color32::from_rgb(222, 223, 230),
-            Color32::from_rgb(222, 235, 255),
+            Color32::from_rgb(246, 246, 246),
+            Color32::from_rgb(222, 222, 222),
+            Color32::from_rgb(238, 238, 238),
         )
     };
     style.visuals = if dark {

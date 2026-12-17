@@ -91,34 +91,58 @@ pub(super) struct Store {
     dir: PathBuf,
     decoder: blake3::Hash,
     sequential_decoder: blake3::Hash,
+    inventory_decoder: blake3::Hash,
 }
 
 impl Store {
+    #[cfg(test)]
     pub(super) fn open(dir: &Path, decoder: DecodeOptions) -> io::Result<Self> {
+        Ok(Self::open_profiles(dir, [decoder])?.remove(0))
+    }
+
+    /// Share tool-version probes and the primary inventory, but not payload keys.
+    pub(super) fn open_profiles(
+        dir: &Path,
+        decoders: impl IntoIterator<Item = DecodeOptions>,
+    ) -> io::Result<Vec<Self>> {
         fs::create_dir_all(dir)?;
-        let mut signature = blake3::Hasher::new();
-        signature.update(FINGERPRINT_VERSION);
-        decoder.signature(&mut signature);
-        let mut sequential = blake3::Hasher::new();
-        sequential.update(FINGERPRINT_VERSION);
-        decoder.without_checkpoints().signature(&mut sequential);
+        let mut versions = Vec::new();
         for program in ["ffmpeg", "ffprobe"] {
-            // Cache setup must not hang before the decoder watchdog starts.
             let output =
                 crate::media_process::capture(Command::new(program).arg("-version"), 256 * 1024)?;
             if !output.status.success() {
                 return Err(io::Error::other(format!("{program} -version failed")));
             }
-            signature.update(program.as_bytes());
-            signature.update(&output.stdout);
-            sequential.update(program.as_bytes());
-            sequential.update(&output.stdout);
+            versions.push((program, output.stdout));
         }
-        Ok(Self {
-            dir: dir.to_path_buf(),
-            decoder: signature.finalize(),
-            sequential_decoder: sequential.finalize(),
-        })
+        let signature = |decoder: DecodeOptions| {
+            let mut hash = blake3::Hasher::new();
+            hash.update(FINGERPRINT_VERSION);
+            decoder.signature(&mut hash);
+            for (program, version) in &versions {
+                hash.update(program.as_bytes());
+                hash.update(version);
+            }
+            hash.finalize()
+        };
+        let mut stores: Vec<_> = decoders
+            .into_iter()
+            .map(|options| {
+                let decoder = signature(options);
+                Self {
+                    dir: dir.to_path_buf(),
+                    decoder,
+                    sequential_decoder: signature(options.without_checkpoints()),
+                    inventory_decoder: decoder,
+                }
+            })
+            .collect();
+        if let Some(primary) = stores.first().map(|store| store.decoder) {
+            for store in &mut stores {
+                store.inventory_decoder = primary;
+            }
+        }
+        Ok(stores)
     }
 
     /// Resolve the source before choosing the common sampling cadence.
@@ -150,6 +174,79 @@ impl Store {
             return Ok((identity, duration, true));
         }
         Ok((identity, checked_duration(path, identity, stats)?, false))
+    }
+
+    /// Cache only a definitive metadata decision for strictly hashed content.
+    /// The schema tag must change when the planar admission rules change.
+    /// Actual hardware decoding still performs its own surface validation.
+    pub(super) fn planar_admission(
+        &self,
+        path: &Path,
+        identity: ContentIdentity,
+        stats: &mut FingerprintCacheStats,
+        probed: &mut bool,
+    ) -> io::Result<bool> {
+        debug_assert_eq!(stats.validation, CacheValidation::Strict);
+        identity.check(path)?;
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"uncopy-planar-admission-v1");
+        hash.update(self.inventory_decoder.as_bytes());
+        hash.update(identity.hash.as_bytes());
+        let key = hash.finalize();
+        let dir = self.dir.join("planar-admission-v1");
+        let entry = dir.join(format!("{}.ucad", key.to_hex()));
+        let read = || -> io::Result<bool> {
+            let mut file = File::open(&entry)?;
+            let mut bytes = [0; 65];
+            file.read_exact(&mut bytes)?;
+            if file.read(&mut [0])? != 0
+                || &bytes[..32] != key.as_bytes()
+                || &bytes[33..] != blake3::hash(&bytes[..33]).as_bytes()
+            {
+                return Err(invalid());
+            }
+            match bytes[32] {
+                0 => Ok(false),
+                1 => Ok(true),
+                _ => Err(invalid()),
+            }
+        };
+        match read() {
+            Ok(eligible) => {
+                identity.check(path)?;
+                return Ok(eligible);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => stats.warnings.push(ScanIssue {
+                path: entry.clone(),
+                error,
+            }),
+        }
+
+        *probed = true;
+        let eligible = match decoder::cuda_planar_surface(path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => false,
+            Err(error) => return Err(error),
+        };
+        identity.check(path)?;
+        let write = || -> io::Result<()> {
+            fs::create_dir_all(&dir)?;
+            let mut bytes = [0; 65];
+            bytes[..32].copy_from_slice(key.as_bytes());
+            bytes[32] = u8::from(eligible);
+            let checksum = blake3::hash(&bytes[..33]);
+            bytes[33..].copy_from_slice(checksum.as_bytes());
+            let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+            temp.write_all(&bytes)?;
+            temp.as_file().sync_all()?;
+            temp.persist(&entry).map_err(|error| error.error)?;
+            Ok(())
+        };
+        if let Err(error) = write() {
+            stats.warnings.push(ScanIssue { path: entry, error });
+        }
+        Ok(eligible)
     }
 
     fn key(&self, content: blake3::Hash, hz: u32) -> blake3::Hash {
@@ -641,11 +738,13 @@ mod tests {
             dir: dir.path().to_owned(),
             decoder: blake3::hash(b"decoder A"),
             sequential_decoder: blake3::hash(b"decoder A"),
+            inventory_decoder: blake3::hash(b"decoder A"),
         };
         let other = Store {
             dir: dir.path().to_owned(),
             decoder: blake3::hash(b"decoder B"),
             sequential_decoder: blake3::hash(b"decoder B"),
+            inventory_decoder: blake3::hash(b"decoder B"),
         };
         assert_ne!(store.key(old.hash, 4), store.key(new.hash, 4));
         assert_ne!(store.key(old.hash, 4), store.key(old.hash, 8));

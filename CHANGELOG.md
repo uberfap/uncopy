@@ -4,6 +4,31 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.0 — Unreleased
+
+- Prepare the first stable 0.6-series release. Existing software decoding,
+  matching thresholds, source read-only behavior and desktop defaults remain
+  unchanged. Experimental searches and acceleration remain opt-in.
+- Add experimental, explicitly configured heterogeneous CUDA planar, software
+  and QSV visual decode lanes. Keep independent worker ceilings and fingerprint
+  profile identities; reserve unsupported source groups for software.
+- Cache definitive mixed-lane codec admission decisions by strictly verified
+  content, decoder/tool signature and admission schema. Unchanged warm scans
+  avoid admission subprocesses. Missing or corrupt decisions are reprobed;
+  transient failures are not cached.
+- Recover a validated CUDA planar playback timeline when required, preserving
+  separate cache identity and explicit recovery diagnostics. Hardware parity
+  is limited to tested inputs; unsupported or failed decoding remains visible.
+- Offer optional relative lane throughput weights and per-lane successful
+  fresh-source observations for controlled benchmarking. No automatic hardware
+  selection, inferred device rate or default change.
+- Add bounded short-excerpt saturation replay regression controls. These are
+  test-only: no new production search path or relaxed verification threshold.
+- Rust callers may use the experimental `DecodePlan` and
+  `scan_excerpts_with_plan` APIs. Mixed reports add lane assignments, admission
+  diagnostics and observations; the existing report schema remains additive.
+  Use defaults for newly added public configuration fields.
+
 ## 0.6.0-beta.4 — 2026-12-15
 
 - Save verified minutes for eligible long videos in the Windows desktop

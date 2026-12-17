@@ -183,10 +183,24 @@ pub(super) fn search(
     report: &mut ExcerptReport,
     stage: &Stage<'_>,
 ) {
+    search_refs(clips.iter(), hz, decoded_hz, jobs, micro, report, stage);
+}
+
+// The replay lab can borrow existing clips in a different order without
+// cloning any thumbnail buffers. Ordinary scans retain their original order.
+fn search_refs<'a>(
+    clips: impl IntoIterator<Item = &'a Clip>,
+    hz: u32,
+    decoded_hz: u32,
+    jobs: usize,
+    micro: bool,
+    report: &mut ExcerptReport,
+    stage: &Stage<'_>,
+) {
     let step = 1.0 / f64::from(hz);
     let began = Instant::now();
     let views: Vec<_> = clips
-        .iter()
+        .into_iter()
         .map(|clip| ClipView::new(clip, hz, decoded_hz))
         .collect();
     let mut index = Index::new();
@@ -545,3 +559,6 @@ mod tests {
         assert_eq!(stats.rgb_comparisons, 0);
     }
 }
+
+#[cfg(test)]
+mod saturation;

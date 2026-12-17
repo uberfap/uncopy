@@ -88,6 +88,62 @@ async function invoke(command, args) {
   }
 }
 
+
+// Capture real reviewer controls, not simulated UI images. All frames use
+// generated fixture footage; fixed frame counts and a bounded GIF size.
+// Check visible footage pixels, not just changing sliders or labels.
+// Ignore the outer stage, where the wipe handle moves at its endpoints.
+async function assertVisibleDifference(page, before, after, name) {
+  const ratio = await page.evaluate(async ({before, after}) => {
+    async function pixels(encoded) {
+      const img = new Image();
+      img.src = "data:image/png;base64," + encoded;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0);
+      const x = Math.floor(img.width * .25), y = Math.floor(img.height * .15);
+      const w = Math.floor(img.width * .5), h = Math.floor(img.height * .7);
+      return ctx.getImageData(x, y, w, h).data;
+    }
+    const a = await pixels(before), b = await pixels(after);
+    let changed = 0;
+    for (let i=0; i<a.length; i+=4) {
+      if (Math.max(Math.abs(a[i]-b[i]), Math.abs(a[i+1]-b[i+1]), Math.abs(a[i+2]-b[i+2])) >= 32) changed++;
+    }
+    return changed / (a.length / 4);
+  }, {before:before.toString("base64"), after:after.toString("base64")});
+  if (ratio < .012) throw Error(name + " does not visibly change the central footage: " + ratio);
+  console.log(name + " changed central footage pixels: " + (100*ratio).toFixed(2) + "%");
+}
+
+async function animate(page, name, positions, setPosition) {
+  const stage = page.locator(".stage");
+  const endpoints = new Map();
+  const dir = resolve(output, name + "-frames");
+  await mkdir(dir, { recursive: true });
+  for (const [i, position] of positions.entries()) {
+    await setPosition(position);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.screenshot({path: resolve(dir, `frame-${String(i).padStart(3, "0")}.png`), animations: "disabled"});
+    if (position === Math.min(...positions) || position === Math.max(...positions)) {
+      endpoints.set(position, await stage.screenshot({animations: "disabled"}));
+    }
+  }
+  await assertVisibleDifference(page, endpoints.get(Math.min(...positions)), endpoints.get(Math.max(...positions)), name);
+  const gif = resolve(output, name + ".gif");
+  await exec("ffmpeg", ["-nostdin", "-v", "error", "-y", "-framerate", "8",
+    "-i", resolve(dir, "frame-%03d.png"), "-filter_complex_threads", "1",
+    "-filter_complex", "[0:v]scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=bayer:bayer_scale=3",
+    "-loop", "0", gif], {timeout: 60000});
+  const result = await exec("ffprobe", ["-v", "error", "-count_frames", "-select_streams", "v:0",
+    "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", gif]);
+  if (Number(result.stdout.trim()) !== positions.length) throw Error("incomplete GIF: " + name);
+  if ((await readFile(gif)).length > 8 * 1024 * 1024) throw Error("GIF exceeds size budget: " + name);
+}
+
 const browser = await chromium.launch({ headless: true });
 try {
   for (const theme of ["light", "dark"]) {
@@ -99,7 +155,7 @@ try {
     const currentTheme = () => site.locator("html").getAttribute("data-theme");
     const palette = () => site.locator("html").evaluate(el =>
       getComputedStyle(el).getPropertyValue("--bg").trim());
-    const expected = theme === "dark" ? "#18191c" : "#ffffff";
+    const expected = theme === "dark" ? "#111111" : "#ffffff";
     if (await currentTheme() !== theme || await palette() !== expected)
       throw Error("wrong initial website palette");
     const other = theme === "dark" ? "light" : "dark";
@@ -123,7 +179,7 @@ try {
     page.on("pageerror", e => errors.push(String(e)));
     await page.exposeBinding("captureIPC", (_source, command, args) => invoke(command, args));
     await page.goto("http://127.0.0.1:4173/screenshot.html", { waitUntil: "networkidle" });
-    const expected = theme === "dark" ? "#18191c" : "#ffffff";
+    const expected = theme === "dark" ? "#111111" : "#ffffff";
     await page.locator(".window").waitFor();
     const palette = () => page.locator(".window").evaluate(el =>
       getComputedStyle(el).getPropertyValue("--bg").trim());
@@ -151,6 +207,21 @@ try {
     if (theme === "dark") {
       await page.getByRole("button", { name: "Wipe", exact: true }).click();
       await page.screenshot({ path: resolve(output, "desktop-wipe.png"), animations: "disabled" });
+      const handle = page.getByTitle("Drag to reveal A or B");
+      await handle.focus();
+      const positions = [50,40,30,20,10,10,20,30,40,50,60,70,80,90,90,80,70,60,50];
+      let previous = 50;
+      await animate(page, "desktop-wipe", positions, async position => {
+        const key = position < previous ? "ArrowLeft" : "ArrowRight";
+        for (let i=0; i<Math.abs(position-previous)/2; i++) await handle.press(key);
+        previous = position;
+      });
+      await page.getByRole("button", { name: "Overlay", exact: true }).click();
+      const opacity = page.getByRole("slider", { name: "B opacity" });
+      await animate(page, "desktop-overlay", [50,40,30,20,10,0,0,10,20,30,40,50,60,70,80,90,100,100,90,80,70,60,50], async position => {
+        await opacity.fill(String(position));
+      });
+      if (errors.length || await page.getByRole("alert").count()) throw Error("animation contains UI errors");
     }
     await page.close();
   }

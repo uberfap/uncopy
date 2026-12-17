@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths: ['desktop/src/**', 'desktop/tools/capture.mjs', 'desktop/tools/screenshot-entry.ts', 'desktop/screenshot.html', 'docs/assets/theme.css', 'docs/assets/social-preview-*.svg', '.github/workflows/documentation-captures.yml']
   pull_request:
-    paths: ['desktop/tools/capture.mjs', 'desktop/tools/screenshot-entry.ts', 'desktop/screenshot.html', '.github/workflows/documentation-captures.yml']
+    paths: ['desktop/src/**', 'desktop/tools/capture.mjs', 'desktop/tools/screenshot-entry.ts', 'desktop/screenshot.html', 'docs/index.html', 'docs/assets/theme.css', 'docs/assets/portfolio-theme-*.css', 'docs/assets/social-preview-*.svg', '.github/workflows/documentation-captures.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,15 +34,17 @@ jobs:
         with:
           node-version: 22
       - run: rustup toolchain install stable --profile minimal
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: Generate original footage and re-encoded excerpt
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+      - name: Generate original footage and visibly watermarked excerpt
         shell: bash
         run: |
           set -eu
           mkdir -p "$RUNNER_TEMP/uncopy-capture/media"
           fixture="$RUNNER_TEMP/uncopy-capture"
           ffmpeg -nostdin -v error -f lavfi -i "testsrc2=size=960x540:rate=12" -t 12 -c:v mpeg4 -q:v 3 "$fixture/media/studio-original.mp4"
-          ffmpeg -nostdin -v error -ss 3 -i "$fixture/media/studio-original.mp4" -t 6 -vf scale=640:360 -c:v mpeg4 -q:v 4 "$fixture/media/studio-excerpt.mp4"
+          # A small central watermark survives alignment, making A/B changes obvious.
+          # The engine must discover the relationship without changing matching thresholds.
+          ffmpeg -nostdin -v error -ss 3 -i "$fixture/media/studio-original.mp4" -t 6 -vf "scale=640:360,drawbox=x=242:y=112:w=156:h=40:color=black@0.90:t=fill,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text=RE-ENCODED:fontsize=16:fontcolor=white:x=(w-tw)/2:y=124" -c:v mpeg4 -q:v 7 "$fixture/media/studio-excerpt.mp4"
           cargo +stable run --release --locked -p uncopy -- find-excerpts --sampling dense --no-progress --summary --json-report "$fixture/evidence.json" "$fixture/media"
           cargo +stable run --release --locked -p uncopy-review --example export_preview_model -- "$fixture/evidence.json" > "$fixture/model.json"
       - name: Install frontend and capture browser
@@ -70,7 +72,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: desktop-documentation-captures
-          path: ${{ runner.temp }}/uncopy-capture/images/desktop-*.png
+          path: |
+            ${{ runner.temp }}/uncopy-capture/images/desktop-*.png
+            ${{ runner.temp }}/uncopy-capture/images/desktop-*.gif
           if-no-files-found: error
       - name: Upload website theme captures
         if: always()

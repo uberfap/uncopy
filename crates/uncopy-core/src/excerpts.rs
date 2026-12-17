@@ -31,10 +31,12 @@ mod simd;
 pub use cache::{CacheValidation, FingerprintCacheStats};
 pub(crate) use cache::{ContentIdentity, content_identity, content_snapshot};
 use decoder::DecodeContext;
-pub use decoder::{DecodeOptions, HardwareAcceleration, PartialDecode};
+pub use decoder::{DecodeLane, DecodeOptions, DecodePlan, HardwareAcceleration, PartialDecode};
 use descriptor::Blocks;
 pub use descriptor::{MotionEvidence, MotionScaleEvidence};
-pub use execution::{ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming};
+pub use execution::{
+    DecodeLaneWork, ProgressObserver, ScanExecution, ScanMetrics, ScanProgress, StageTiming,
+};
 use execution::{Stage, parallel_map};
 pub use local::LocalReport;
 pub use matching::MatchingStats;
@@ -267,6 +269,10 @@ pub struct ExcerptReport {
     /// Inputs whose retained samples all came from a software restart after
     /// NVDEC surface exhaustion. These fingerprints are never cached.
     pub software_fallbacks: Vec<PathBuf>,
+    /// Requested profile per dispatched source in a mixed scan, including failures.
+    pub decoder_assignments: BTreeMap<PathBuf, DecodeOptions>,
+    /// Sources conservatively restricted to software by the mixed-lane screen.
+    pub decoder_software_only: BTreeMap<PathBuf, &'static str>,
     /// Present only when a persistent cache was requested.
     pub cache: Option<FingerprintCacheStats>,
     pub issues: Vec<ScanIssue>,
@@ -371,7 +377,15 @@ fn decode(
     crop_search: bool,
     context: &DecodeContext<'_, '_>,
 ) -> io::Result<Decoded> {
-    decode_attempt(path, duration, sampling_hz, crop_search, context, false)
+    decode_attempt(
+        path,
+        duration,
+        sampling_hz,
+        crop_search,
+        context,
+        false,
+        None,
+    )
 }
 
 fn decode_attempt(
@@ -381,6 +395,7 @@ fn decode_attempt(
     crop_search: bool,
     context: &DecodeContext<'_, '_>,
     preserve_timeline: bool,
+    fixed_origin: Option<decoder::FixedOrigin>,
 ) -> io::Result<Decoded> {
     // Select the first decoded frame in each PTS bucket.
     // Unlike the fps filter, select does not synthesize duplicate frames.
@@ -392,7 +407,7 @@ fn decode_attempt(
     let named = crop_search.then(tempfile::NamedTempFile::new).transpose()?;
     let spool = match &named {
         Some(file) => Some(file.reopen()?),
-        None if context.options.stream_grids => None,
+        None if context.options.stream_grids && fixed_origin.is_none() => None,
         None => Some(tempfile::tempfile()?),
     };
     let stdout = match &spool {
@@ -431,6 +446,9 @@ fn decode_attempt(
             .options
             .planar_filter(sampling_hz, preserve_timeline, surface);
     }
+    if let Some(origin) = fixed_origin {
+        filter = format!("setpts=PTS-({}),{filter}", origin.tick);
+    }
     let process_timer = context.stage.decoder_timer();
     let mut child = command
         .args(["-protocol_whitelist", "file", "-i"])
@@ -465,9 +483,10 @@ fn decode_attempt(
             .take()
             .map(|pipe| scope.spawn(|| grids::drain(pipe, &streamed_bytes, context.stage)));
         let reader = scope.spawn(|| {
-            decoder::collect_timestamps(
+            decoder::collect_timestamps_with_origin(
                 BufReader::new(stderr),
-                preserve_timeline,
+                preserve_timeline && fixed_origin.is_none(),
+                fixed_origin,
                 |seconds, samples| {
                     context
                         .stage
@@ -542,11 +561,51 @@ fn decode_attempt(
     if !preserve_timeline && stream.reinitializations > 0 {
         drop(grids);
         drop(named);
-        return decode_attempt(path, duration, sampling_hz, crop_search, context, true);
+        let origin = if context.options.hardware == HardwareAcceleration::CudaPlanar {
+            Some(decoder::probe_fixed_origin(
+                &path,
+                duration,
+                sampling_hz,
+                context,
+            )?)
+        } else {
+            None
+        };
+        return decode_attempt(
+            path,
+            duration,
+            sampling_hz,
+            crop_search,
+            context,
+            true,
+            origin,
+        );
     }
     let failure = (!status.success()).then(|| format!("FFmpeg {status}: {diagnostics}"));
-    let partial =
-        decoder::validate_samples(&mut times, bytes, failure, context.options.recover_partial)?;
+    // The fixed-origin retry is deliberately complete-only. Validate raw
+    // pairing and monotonicity before removing any reset-introduced grids.
+    let partial = decoder::validate_samples(
+        &mut times,
+        bytes,
+        failure,
+        context.options.recover_partial && fixed_origin.is_none(),
+    )?;
+    let grids = if let Some(origin) = fixed_origin {
+        if stream.fixed_slots.len() != times.len() {
+            return Err(io::Error::other("fixed-origin timestamp count mismatch"));
+        }
+        let keep = decoder::fixed_keep_indices(&stream.fixed_slots, origin, sampling_hz)?;
+        let grids::Grids::Replay(mut file) = grids else {
+            return Err(io::Error::other("fixed-origin retry requires a raw spool"));
+        };
+        let _timer = context.stage.fingerprint_timer();
+        let moved = grids::compact(&mut file, times.len(), &keep)?;
+        context.stage.record_spool(moved);
+        times = keep.into_iter().map(|index| times[index]).collect();
+        grids::Grids::Replay(file)
+    } else {
+        grids
+    };
     let spool = match grids {
         grids::Grids::Replay(file) => file,
         grids::Grids::Full(mut samples) => {
@@ -882,21 +941,59 @@ pub fn scan_excerpts_with_experiments(
     decoder: DecodeOptions,
     experiments: VisualExperiments,
 ) -> ExcerptReport {
+    scan_excerpts_with_plan(
+        roots,
+        options,
+        cache_dir,
+        validation,
+        execution,
+        DecodePlan::single(decoder),
+        experiments,
+    )
+}
+
+/// Experimental explicit mixed-profile scan. Ordinary scans use a single plan.
+pub fn scan_excerpts_with_plan(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    options: ExcerptOptions,
+    cache_dir: Option<&Path>,
+    validation: CacheValidation,
+    execution: ScanExecution<'_>,
+    plan: DecodePlan,
+    experiments: VisualExperiments,
+) -> ExcerptReport {
     let started = std::time::Instant::now();
     let jobs = execution.jobs.clamp(1, 32);
-    if let Err(error) = decoder.validate_checkpoint(
+    let decoder = plan.primary;
+    let lanes = match plan.lanes(
+        jobs,
         cache_dir.is_some(),
         validation == CacheValidation::Strict,
         options.crop_search,
     ) {
-        return ExcerptReport {
-            issues: vec![ScanIssue {
-                path: PathBuf::from("decoder settings"),
-                error: io::Error::other(error),
-            }],
-            ..Default::default()
-        };
-    }
+        Ok(lanes) => lanes,
+        Err(error) => {
+            return ExcerptReport {
+                issues: vec![ScanIssue {
+                    path: PathBuf::from("decoder settings"),
+                    error: io::Error::other(error),
+                }],
+                ..Default::default()
+            };
+        }
+    };
+    let capacities: Vec<_> = lanes.iter().map(|lane| lane.jobs).collect();
+    let lane_weights: Option<Vec<_>> = plan.lane_weights.map(|weights| {
+        lanes
+            .iter()
+            .map(|lane| match lane.options.hardware {
+                HardwareAcceleration::CudaPlanar => weights[0],
+                HardwareAcceleration::Software => weights[1],
+                HardwareAcceleration::Qsv => weights[2],
+                _ => unreachable!("validated mixed lane"),
+            })
+            .collect()
+    });
     let discovery_stage = Stage::new("Discovery", 0, execution.progress);
     let mut discovery = ScanReport::default();
     let paths = discover(roots, video_extension, &mut discovery);
@@ -905,7 +1002,12 @@ pub fn scan_excerpts_with_experiments(
         ..Default::default()
     };
     report.metrics.jobs = jobs;
-    report.metrics.decode_jobs = decoder.effective_decode_jobs(jobs);
+    report.metrics.decode_jobs = capacities.iter().sum();
+    report.metrics.decode_lanes = lanes.clone();
+    report.metrics.decode_lane_weights = plan.lane_weights;
+    if lanes.len() > 1 {
+        report.metrics.decode_lane_work = vec![DecodeLaneWork::default(); lanes.len()];
+    }
     report.metrics.decoder = decoder;
     report.metrics.discovered_files = paths.len();
     report.metrics.stages.push(discovery_stage.finish());
@@ -921,8 +1023,8 @@ pub fn scan_excerpts_with_experiments(
             stats.bypass_reason = Some("crop search requires raw analysis grids".into());
             return None;
         }
-        match cache::Store::open(dir, decoder) {
-            Ok(store) => Some(store),
+        match cache::Store::open_profiles(dir, lanes.iter().map(|lane| lane.options)) {
+            Ok(stores) => Some(stores),
             Err(error) => {
                 stats.warnings.push(ScanIssue {
                     path: dir.to_owned(),
@@ -932,10 +1034,14 @@ pub fn scan_excerpts_with_experiments(
             }
         }
     });
-    if decoder.checkpoint_seconds.is_some() && cache.is_none() {
+    if (decoder.checkpoint_seconds.is_some() || lanes.len() > 1) && cache.is_none() {
         report.issues.push(ScanIssue {
             path: cache_dir.unwrap().to_owned(),
-            error: io::Error::other("resumable checkpoint store could not be opened"),
+            error: io::Error::other(if lanes.len() > 1 {
+                "mixed decoder stores could not be opened"
+            } else {
+                "resumable checkpoint store could not be opened"
+            }),
         });
         return report;
     }
@@ -946,7 +1052,7 @@ pub fn scan_excerpts_with_experiments(
             validation,
             ..Default::default()
         };
-        let result = if let Some(store) = &cache {
+        let result = if let Some(store) = cache.as_ref().and_then(|stores| stores.first()) {
             store
                 .inspect(&path, &mut stats)
                 .map(|(identity, duration, reused)| (duration, Some((identity, reused))))
@@ -977,14 +1083,7 @@ pub fn scan_excerpts_with_experiments(
     } else {
         options.sampling.rate(shortest)
     };
-    let fingerprints = Stage::new("Load/decode fingerprints", probed.len(), execution.progress);
-    let total_seconds: f64 = probed.iter().map(|(_, duration, _)| duration).sum();
-    fingerprints.video_plan(total_seconds);
-    report.metrics.source_video_seconds = total_seconds;
-    let context = DecodeContext {
-        options: decoder,
-        stage: &fingerprints,
-    };
+    report.metrics.source_video_seconds = probed.iter().map(|(_, duration, _)| duration).sum();
     let hz = report.sampling_hz;
     // Keep byte-identical content in the same worker group. That lets the
     // first path populate the cache before a second path attempts reuse.
@@ -1003,46 +1102,147 @@ pub fn scan_excerpts_with_experiments(
         }
     }
     execution::prioritize_decode_groups(&mut groups, |item| item.1);
-    let mut decoded: Vec<_> = parallel_map(groups, report.metrics.decode_jobs, |group| {
-        group
-            .into_iter()
-            .map(|(path, duration, identity)| {
-                fingerprints.start(&path);
-                let mut stats = FingerprintCacheStats {
-                    validation,
-                    ..Default::default()
-                };
-                let strict_identity = identity
-                    .as_ref()
-                    .filter(|_| validation == CacheValidation::Strict)
-                    .map(|(identity, _)| *identity);
-                let result = if let (Some(store), Some((identity, reused))) = (&cache, identity) {
-                    store.get_or_decode(
-                        &path,
-                        (identity, reused),
-                        duration,
-                        hz,
-                        &mut stats,
-                        &context,
-                    )
-                } else {
-                    if cache_requested {
-                        stats.bypassed += 1;
-                        stats.decode_attempts += 1;
+    // Both hardware lanes initially share the narrow planar admission scope.
+    // Resolve each distinct content group's admission before scheduling.
+    // Strict content identities permit cached definitive metadata decisions.
+    // Genuine probe errors remain scan issues; no cross-profile payload reuse.
+    let software = lanes
+        .iter()
+        .position(|lane| lane.options.hardware == HardwareAcceleration::Software);
+    let mut admitted = Vec::new();
+    if lanes.len() == 1 {
+        admitted.extend(groups.into_iter().map(|group| (group, None)));
+    } else {
+        let stage = Stage::new("Plan decode lanes", groups.len(), execution.progress);
+        // Mixed mode requires a strict persistent cache and inspected identities.
+        let store = &cache.as_ref().expect("mixed decoder stores")[0];
+        let screened = parallel_map(groups, jobs, |group| {
+            let (path, _, identity) = &group[0];
+            stage.start(path);
+            let mut stats = FingerprintCacheStats {
+                validation,
+                ..Default::default()
+            };
+            let mut probed = false;
+            let (identity, _) = identity.expect("strict mixed source identity");
+            let result = store.planar_admission(path, identity, &mut stats, &mut probed);
+            stage.complete(path);
+            (group, result, stats, probed)
+        });
+        for (group, result, stats, probed) in screened {
+            report.metrics.decoder_admission_probes += usize::from(probed);
+            if let Some(total) = &mut report.cache {
+                total.merge(stats);
+            }
+            match result {
+                Ok(true) => admitted.push((group, None)),
+                Ok(false) => {
+                    if let Some(lane) = software {
+                        for (path, _, _) in &group {
+                            report
+                                .decoder_software_only
+                                .insert(path.clone(), "unsupported_planar_metadata");
+                        }
+                        admitted.push((group, Some(lane)));
+                    } else {
+                        for (path, _, _) in group {
+                            report.issues.push(ScanIssue {
+                                path,
+                                error: io::Error::new(
+                                    io::ErrorKind::Unsupported,
+                                    "mixed decoder admission requires a software lane for this source",
+                                ),
+                            });
+                        }
                     }
-                    decode(path.clone(), duration, hz, options.crop_search, &context)
-                };
-                fingerprints.video_complete(
-                    &path,
-                    duration,
-                    result.as_ref().is_ok_and(|d| d.partial.is_none()),
-                    result.as_ref().is_ok_and(|d| d.partial.is_some()),
-                );
-                fingerprints.complete(&path);
-                (path, duration, result, stats, strict_identity)
-            })
-            .collect::<Vec<_>>()
-    })
+                }
+                Err(error) => {
+                    for (path, _, _) in group {
+                        report.issues.push(ScanIssue {
+                            path,
+                            error: io::Error::new(error.kind(), error.to_string()),
+                        });
+                    }
+                }
+            }
+        }
+        report.metrics.stages.push(stage.finish());
+    }
+    let count = admitted.iter().map(|(group, _)| group.len()).sum();
+    let total_seconds = admitted
+        .iter()
+        .flat_map(|(group, _)| group.iter())
+        .map(|item| item.1)
+        .sum();
+    let fingerprints = Stage::new("Load/decode fingerprints", count, execution.progress);
+    fingerprints.video_plan(total_seconds);
+    let mut decoded: Vec<_> = execution::parallel_lanes(
+        admitted,
+        &capacities,
+        lane_weights.as_deref(),
+        |(group, forced)| {
+            (
+                group.iter().map(|item| item.1).fold(0.0_f64, f64::max),
+                *forced,
+            )
+        },
+        |lane, (group, _)| {
+            let context = DecodeContext {
+                options: lanes[lane].options,
+                stage: &fingerprints,
+            };
+            let store = cache.as_ref().map(|stores| &stores[lane]);
+            group
+                .into_iter()
+                .map(|(path, duration, identity)| {
+                    fingerprints.start(&path);
+                    let mut stats = FingerprintCacheStats {
+                        validation,
+                        ..Default::default()
+                    };
+                    let strict_identity = identity
+                        .as_ref()
+                        .filter(|_| validation == CacheValidation::Strict)
+                        .map(|(identity, _)| *identity);
+                    let started = std::time::Instant::now();
+                    let result = if let (Some(store), Some((identity, reused))) = (store, identity)
+                    {
+                        store.get_or_decode(
+                            &path,
+                            (identity, reused),
+                            duration,
+                            hz,
+                            &mut stats,
+                            &context,
+                        )
+                    } else {
+                        if cache_requested {
+                            stats.bypassed += 1;
+                            stats.decode_attempts += 1;
+                        }
+                        decode(path.clone(), duration, hz, options.crop_search, &context)
+                    };
+                    let elapsed = started.elapsed().as_secs_f64();
+                    fingerprints.video_complete(
+                        &path,
+                        duration,
+                        result.as_ref().is_ok_and(|d| d.partial.is_none()),
+                        result.as_ref().is_ok_and(|d| d.partial.is_some()),
+                    );
+                    fingerprints.complete(&path);
+                    (
+                        path,
+                        duration,
+                        result,
+                        stats,
+                        strict_identity,
+                        lane,
+                        elapsed,
+                    )
+                })
+                .collect::<Vec<_>>()
+        },
+    )
     .into_iter()
     .flatten()
     .collect();
@@ -1050,7 +1250,24 @@ pub fn scan_excerpts_with_experiments(
     decoded.sort_by(|a, b| a.0.cmp(&b.0));
     let mut clips = Vec::new();
     let mut crop_sources = Vec::new();
-    for (path, duration, result, stats, strict_identity) in decoded {
+    for (path, duration, result, stats, strict_identity, lane, elapsed) in decoded {
+        if lanes.len() > 1 {
+            report
+                .decoder_assignments
+                .insert(path.clone(), lanes[lane].options);
+            let work = &mut report.metrics.decode_lane_work[lane];
+            work.fresh_attempts += stats.decode_attempts;
+            work.cache_hits += stats.hits;
+            if stats.decode_attempts > 0
+                && result
+                    .as_ref()
+                    .is_ok_and(|d| d.partial.is_none() && !d.software_fallback)
+            {
+                work.completed_sources += 1;
+                work.completed_source_seconds += duration;
+                work.completed_worker_seconds += elapsed;
+            }
+        }
         if let Some(total) = &mut report.cache {
             total.merge(stats);
         }

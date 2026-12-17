@@ -33,8 +33,25 @@ From this directory, install Node.js 22.12+ and stable Rust with the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
 On Windows use MSVC build tools and WebView2. Put FFmpeg on PATH for previews.
 
-    npm ci
-    npm run tauri dev
+On Windows, build the matching scan worker into the desktop debug target directory before launching the native development app. From the repository root in PowerShell, with the default Cargo target directory:
+
+```powershell
+cargo build --locked -p uncopy --target-dir desktop/src-tauri/target
+if ($LASTEXITCODE -ne 0) { throw "Scan worker build failed" }
+cd desktop
+npm.cmd ci
+npm.cmd run tauri dev
+```
+
+This places `uncopy.exe` beside `uncopy-desktop.exe` in
+`desktop/src-tauri/target/debug`. If you override the native target directory
+or target triple, build the worker for that same directory and triple.
+Rebuild the worker after changing the engine version. The app deliberately
+does not fall back to an arbitrary executable on PATH. An unavailable worker
+disables new scans but does not prevent reviewing existing reports.
+
+On other platforms, the reviewer can be launched with `npm ci` and
+`npm run tauri dev`; the native scan worker currently requires Windows.
 
 Open the original schema-1 visual evidence JSON. Choose an alignment, then
 load the two local frames and scrub the matching interval. Times follow the

@@ -887,3 +887,89 @@ against 8.153 s exhaustive. These timings include competing work and
 fixed ordering. They establish neither a universal speedup nor display
 equivalence for arbitrary inputs. Keep reuse test-only. Never extend a
 visual match to audio, track retention or deletion safety.
+
+
+### Explicit CUDA planar, software and QSV lanes (#74)
+
+This opt-in experiment reworks the earlier #75 prototype on beta.4.
+`DecodePlan::single` preserves the old API and options; a mixed plan
+requires an explicit CUDA planar primary, a strict persistent cache, no
+crop search, no checkpoints, no partial recovery and no scale-first.
+The combined worker ceiling is 32. Software input threads are independent
+of the hardware lanes. `--decode-cpu-budget` remains a single-software
+profile option; it is not a mixed-plan CPU-resource controller.
+
+```powershell
+uncopy find-excerpts --sampling dense --hwaccel cuda-planar --decode-jobs 1 --software-decode-jobs 2 --software-decode-threads 4 --qsv-decode-jobs 1 --stream-grids --cache-dir CACHE PATH
+```
+
+Whole byte-identical content groups remain on one lane. The planner uses
+duration as a cost proxy, assigned footage divided by worker count, and
+stable lane order for ties. Independent pools execute concurrently; do
+not steal between profiles based on completion timing. Reassemble results
+in the original deterministic matching order. Each lane uses its exact
+fingerprint signature, including transport and input thread count, with
+shared version probes and the primary inventory key. Ordinary, continuous
+and sequential checkpoint cache keys remain unchanged. Report requested
+lane ceilings and per-input profile/thread assignment, including failures.
+A requested device is not proof of hardware execution.
+
+Mixed mode screens each byte-identical group using the existing bounded
+CUDA planar metadata probe. Both hardware lanes share its conservative
+H.264/HEVC 4:2:0 and no-stream-side-data admission scope. Unsupported
+metadata restricts a group to software before any decoding; when no
+software lane exists, that group is reported as an issue. Actual probe
+errors are issues, not implicit fallback. Reserve all software-only
+duration before assigning flexible groups by capacity. Actual decoder
+admission and strict source checks remain authoritative.
+
+The report records actual group probe counts and software-only source
+paths with their reason. Definitive metadata decisions are cached separately
+from fingerprints, keyed by strict content hash, primary decoder/tool
+signature and admission schema. Unchanged warm scans need no admission
+subprocesses; missing or corrupt decisions are reprobed and transient
+probe errors are never cached. The planning stage remains part of total
+wall time. Actual decoding still validates its own surface. This is not hardware
+availability detection or proof of exact parity for an arbitrary codec.
+The optional `--decode-lane-weights 2,1,1` selects static relative
+per-worker CUDA, software and QSV speeds (three integers, each 1..1000).
+For example, this models one CUDA worker as twice as fast as one software
+worker. It is not a measured rate: calibrate it on representative media.
+The weighted planner reserves restricted groups, then minimizes estimated
+completion time across individual workers. Without the option, the
+original capacity heuristic is unchanged. Weights are reported separately
+and do not alter fingerprint keys or worker limits. Changing weights or
+adding files may change assignments and cause new profile-specific decodes.
+The benchmark accepts `--mixed-lane-weights 2,1,1` to apply the
+same explicit weights to its mixed profiles only; run separate matrices
+to compare weights. A weighted configuration may legitimately leave a
+lane idle, so the harness reports zero assignments rather than forcing
+use of a slower device. Every assignment must still use a configured lane,
+and exact software/cold-warm parity and zero warm probes remain mandatory.
+Mixed reports also include per-lane fresh attempts, successful fresh
+sources, cache hits, completed source duration and summed successful
+fresh worker time (including validation, fingerprinting and cache I/O).
+The benchmark reports source seconds per worker-second and per-lane
+median/range across valid cold trials. These are workload-specific
+pipeline observations, not isolated hardware decoder rates or guarantees.
+Warm hits, failed decodes and idle lanes do not contribute a rate.
+No automatic rate selection, thermal feedback or adaptive fallback yet.
+Do not silently substitute profiles or promote the mixed default.
+
+Generated no-GPU subprocess controls cover all three lanes, exact
+fingerprint identity separation, positive evidence, stable warm mapping,
+one content group containing byte-identical aliases, failed-lane isolation
+and selective recomputation. Physical-device validation is separate.
+
+```powershell
+python tools/decoder_benchmark.py --uncopy target/release/uncopy.exe --output-dir mixed-lanes --generated --planar-fixtures --profiles software software-stream-threads4 cuda-planar-stream cuda-planar-mixed-stream cuda-planar-mixed-qsv-stream --jobs 3 --repeat 2 --warm --counterbalance --resources
+```
+
+The two mixed profiles use one CUDA planar worker, one optional QSV
+worker, and the remaining total workers on four-thread software; all use
+streaming transport. Require the current-build software reference,
+complete assignment coverage and all requested lanes exercised, exact
+payload multiset, ordinary evidence, diagnostics and invariant counters.
+Warm assignments and payloads must agree with the corresponding cold
+pass, with zero decoding. These experiments do not establish that
+simultaneous hardware use improves throughput on representative footage.

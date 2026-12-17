@@ -46,7 +46,7 @@ pub(super) fn metadata_stamp(meta: &fs::Metadata) -> io::Result<blake3::Hash> {
 fn key(store: &Store, path: &Path) -> blake3::Hash {
     let mut hash = blake3::Hasher::new();
     hash.update(MAGIC);
-    hash.update(store.decoder.as_bytes());
+    hash.update(store.inventory_decoder.as_bytes());
     // Encoded OS strings are only compared on the local platform. Paths
     // are canonicalized during discovery and never persisted as strings.
     hash.update(path.as_os_str().as_encoded_bytes());
@@ -136,6 +136,7 @@ mod tests {
             dir: dir.path().join("cache"),
             decoder: blake3::hash(b"decoder A"),
             sequential_decoder: blake3::hash(b"decoder A"),
+            inventory_decoder: blake3::hash(b"decoder A"),
         };
         let identity = content_identity(&path).unwrap();
         save(&store, &path, identity, 3.5).unwrap();
@@ -147,8 +148,18 @@ mod tests {
             dir: store.dir.clone(),
             decoder: blake3::hash(b"decoder B"),
             sequential_decoder: blake3::hash(b"decoder B"),
+            inventory_decoder: blake3::hash(b"decoder B"),
         };
         assert!(load(&other, &path).unwrap().is_none());
+        let shared_inventory = Store {
+            inventory_decoder: store.inventory_decoder,
+            ..other
+        };
+        assert!(load(&shared_inventory, &path).unwrap().is_some());
+        assert_ne!(
+            shared_inventory.key(identity.hash, 8),
+            store.key(identity.hash, 8)
+        );
 
         let renamed = dir.path().join("renamed");
         fs::rename(&path, &renamed).unwrap();
@@ -173,6 +184,7 @@ mod tests {
             dir: PathBuf::new(),
             decoder: blake3::hash(b"decoder"),
             sequential_decoder: blake3::hash(b"decoder"),
+            inventory_decoder: blake3::hash(b"decoder"),
         };
         let a = Path::new(OsStr::from_bytes(b"video-\xff.mp4"));
         let b = Path::new(OsStr::from_bytes(b"video-\xfe.mp4"));

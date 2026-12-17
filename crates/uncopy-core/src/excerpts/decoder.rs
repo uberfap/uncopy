@@ -92,6 +92,108 @@ impl Default for DecodeOptions {
     }
 }
 
+/// Explicit, deterministic lane configuration. Only the primary profile is
+/// used in ordinary scans; mixed mode is a separate opt-in experiment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DecodePlan {
+    pub primary: DecodeOptions,
+    pub software_jobs: u8,
+    /// Separate input thread limit for the software lane. None uses the primary limit.
+    pub software_threads: Option<u8>,
+    pub qsv_jobs: u8,
+    /// Optional relative per-worker throughput: CUDA, software, QSV (1..=1000).
+    /// Scheduling only; absent preserves the original capacity heuristic.
+    pub lane_weights: Option<[u16; 3]>,
+}
+
+/// A requested decoder profile and its worker ceiling, not device attestation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodeLane {
+    pub options: DecodeOptions,
+    pub jobs: usize,
+}
+
+impl DecodePlan {
+    pub fn single(primary: DecodeOptions) -> Self {
+        Self {
+            primary,
+            ..Self::default()
+        }
+    }
+
+    /// All lanes retain their individual fingerprint signatures. The initial
+    /// experiment refuses checkpoint, crop, partial and metadata-only modes.
+    pub fn lanes(
+        self,
+        scan_jobs: usize,
+        persistent_cache: bool,
+        strict_validation: bool,
+        crop_search: bool,
+    ) -> Result<Vec<DecodeLane>, &'static str> {
+        self.primary
+            .validate_checkpoint(persistent_cache, strict_validation, crop_search)?;
+        let primary = DecodeLane {
+            options: self.primary,
+            jobs: self.primary.effective_decode_jobs(scan_jobs),
+        };
+        let mut lanes = vec![primary];
+        if let Some(threads) = self.software_threads
+            && (self.software_jobs == 0 || !(1..=8).contains(&threads))
+        {
+            return Err("software lane threads require software workers and a value of 1..=8");
+        }
+        if let Some(weights) = self.lane_weights {
+            if weights.iter().any(|weight| !(1..=1000).contains(weight)) {
+                return Err("decode lane weights must be in 1..=1000");
+            }
+            if self.software_jobs == 0 && self.qsv_jobs == 0 {
+                return Err("decode lane weights require mixed decoder lanes");
+            }
+        }
+        if self.software_jobs == 0 && self.qsv_jobs == 0 {
+            return Ok(lanes);
+        }
+        if self.primary.hardware != HardwareAcceleration::CudaPlanar {
+            return Err("mixed decode lanes require an explicit CUDA planar primary");
+        }
+        if !persistent_cache || !strict_validation || crop_search {
+            return Err("mixed decode lanes require a strict persistent cache without crop search");
+        }
+        if self.primary.recover_partial || self.primary.scale_first {
+            return Err("mixed decode lanes do not support partial recovery or scale-first");
+        }
+        if primary.jobs + usize::from(self.software_jobs) + usize::from(self.qsv_jobs) > 32 {
+            return Err("combined decode lane worker limit must not exceed 32");
+        }
+        for (hardware, jobs, threads) in [
+            (
+                HardwareAcceleration::Software,
+                self.software_jobs,
+                self.software_threads
+                    .unwrap_or(self.primary.effective_decoder_threads()),
+            ),
+            (
+                HardwareAcceleration::Qsv,
+                self.qsv_jobs,
+                self.primary.effective_decoder_threads(),
+            ),
+        ] {
+            if jobs > 0 {
+                lanes.push(DecodeLane {
+                    options: DecodeOptions {
+                        hardware,
+                        decode_jobs: Some(jobs),
+                        decoder_threads: threads,
+                        ..self.primary
+                    },
+                    jobs: usize::from(jobs),
+                });
+            }
+        }
+        Ok(lanes)
+    }
+}
+
 impl DecodeOptions {
     /// Opt-in, scan-wide software scheduling heuristic. Prefer two or more
     /// simultaneous files when possible and use measured thread tiers.
@@ -198,7 +300,7 @@ impl DecodeOptions {
             hash.update(b"uncopy-qsv-selected-planar-v2");
         }
         if self.hardware == HardwareAcceleration::CudaPlanar {
-            hash.update(b"uncopy-cuda-selected-planar-v1");
+            hash.update(b"uncopy-cuda-selected-planar-v2-fixed-recovery");
         }
         if self.stream_grids {
             hash.update(b"uncopy-stream-grids-v1");
@@ -371,6 +473,141 @@ pub(super) struct DecodeContext<'a, 'b> {
     pub stage: &'a Stage<'b>,
 }
 
+// The first-frame probe uses the same decoder and transfer graph as the
+// retry. Do not assume a container start_pts is the actual decoded origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FixedOrigin {
+    pub tick: i64,
+    time_base: (u32, u32),
+}
+
+fn showinfo_time_base(line: &str) -> io::Result<Option<(u32, u32)>> {
+    let Some((_, tail)) = line.split_once("config in time_base:") else {
+        return Ok(None);
+    };
+    let parsed = tail
+        .trim()
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .next()
+        .and_then(|value| value.split_once('/'))
+        .and_then(|(n, d)| Some((n.parse::<u32>().ok()?, d.parse::<u32>().ok()?)))
+        .filter(|&(n, d)| n > 0 && d > 0);
+    parsed
+        .map(Some)
+        .ok_or_else(|| io::Error::other("invalid showinfo timebase"))
+}
+
+fn showinfo_tick(line: &str) -> io::Result<i64> {
+    line.split_once(" pts:")
+        .and_then(|(_, tail)| tail.split_whitespace().next())
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|tick| tick.unsigned_abs() <= (1_u64 << 52))
+        .ok_or_else(|| io::Error::other("invalid fixed-origin timestamp tick"))
+}
+
+fn origin_from_log(log: &str) -> io::Result<FixedOrigin> {
+    let mut time_base = None;
+    for line in log.lines().filter(|line| line.contains("showinfo")) {
+        if let Some(base) = showinfo_time_base(line)? {
+            time_base = Some(base);
+        }
+        if line.contains(" n:") {
+            let time_base =
+                time_base.ok_or_else(|| io::Error::other("missing decoded origin timebase"))?;
+            return Ok(FixedOrigin {
+                tick: showinfo_tick(line)?,
+                time_base,
+            });
+        }
+    }
+    Err(io::Error::other("missing decoded origin frame"))
+}
+
+pub(super) fn probe_fixed_origin(
+    path: &Path,
+    duration: f64,
+    hz: u32,
+    context: &DecodeContext<'_, '_>,
+) -> io::Result<FixedOrigin> {
+    let surface = cuda_planar_surface(path)?;
+    let planar = context.options.planar_filter(hz, true, surface);
+    let (_, tail) = planar
+        .split_once(",hwdownload,")
+        .ok_or_else(|| io::Error::other("missing planar transfer"))?;
+    let filter = format!("select=isnan(prev_selected_t),hwdownload,{tail}");
+    let mut command = Command::new("ffmpeg");
+    command.args([
+        "-hide_banner",
+        "-nostdin",
+        "-nostats",
+        "-v",
+        "info",
+        "-xerror",
+        "-filter_threads",
+        "1",
+        "-threads",
+        &context.options.effective_decoder_threads().to_string(),
+    ]);
+    context.options.configure(&mut command);
+    let _timer = context.stage.decoder_timer();
+    context.stage.video_attempt(path, duration);
+    let output = crate::media_process::capture(
+        command
+            .args(["-protocol_whitelist", "file", "-i"])
+            .arg(path)
+            .args([
+                "-map",
+                "0:V:0",
+                "-an",
+                "-sn",
+                "-dn",
+                "-vf",
+                &filter,
+                "-frames:v",
+                "1",
+                "-f",
+                "null",
+                "-",
+            ]),
+        4096,
+    )?;
+    if !output.status.success() {
+        return Err(io::Error::other("fixed-origin first-frame decode failed"));
+    }
+    let origin = origin_from_log(&String::from_utf8_lossy(&output.stderr))?;
+    context.stage.video_progress(path, duration, 0.0, 1);
+    Ok(origin)
+}
+
+/// Keep the first selected frame in each bucket across graph restarts.
+/// Only an observed counter reset may introduce a redundant bucket.
+pub(super) fn fixed_keep_indices(
+    slots: &[(i64, bool)],
+    origin: FixedOrigin,
+    hz: u32,
+) -> io::Result<Vec<usize>> {
+    let (num, den) = origin.time_base;
+    let mut last_tick = None;
+    let mut last_bucket = None;
+    let mut keep = Vec::with_capacity(slots.len());
+    for (i, &(tick, reset)) in slots.iter().enumerate() {
+        if tick < 0 || (i == 0 && tick != 0) || last_tick.is_some_and(|last| tick <= last) {
+            return Err(io::Error::other("invalid fixed-origin timestamp sequence"));
+        }
+        let bucket = i128::from(tick) * i128::from(num) * i128::from(hz) / i128::from(den);
+        if last_bucket == Some(bucket) {
+            if !reset {
+                return Err(io::Error::other("unexpected repeated sampling bucket"));
+            }
+        } else {
+            keep.push(i);
+        }
+        last_tick = Some(tick);
+        last_bucket = Some(bucket);
+    }
+    Ok(keep)
+}
+
 pub(super) const SURFACE_ERROR: &str = "No decoder surfaces left";
 
 pub(super) struct TimestampStream {
@@ -378,15 +615,28 @@ pub(super) struct TimestampStream {
     pub diagnostics: String,
     pub surface_exhausted: bool,
     pub reinitializations: usize,
+    pub fixed_slots: Vec<(i64, bool)>,
 }
 
 /// Drain stderr while FFmpeg is running. Keep exact sampled timestamps,
 /// but only a bounded diagnostic tail instead of all showinfo lines.
+#[cfg(test)]
 pub(super) fn collect_timestamps(
+    input: impl BufRead,
+    preserve_timeline: bool,
+    progress: impl FnMut(f64, usize),
+) -> io::Result<TimestampStream> {
+    collect_timestamps_with_origin(input, preserve_timeline, None, progress)
+}
+
+pub(super) fn collect_timestamps_with_origin(
     mut input: impl BufRead,
     preserve_timeline: bool,
+    fixed: Option<FixedOrigin>,
     mut progress: impl FnMut(f64, usize),
 ) -> io::Result<TimestampStream> {
+    let mut fixed_slots = Vec::new();
+    let mut fixed_base = None;
     let mut times = Vec::new();
     let mut origin = None;
     let mut reinitializations = 0;
@@ -413,6 +663,15 @@ pub(super) fn collect_timestamps(
         {
             surface_exhausted = true;
         }
+        if let Some(fixed) = fixed
+            && line.contains("showinfo")
+            && let Some(base) = showinfo_time_base(line)?
+        {
+            if base != fixed.time_base {
+                return Err(io::Error::other("fixed-origin filter timebase changed"));
+            }
+            fixed_base = Some(base);
+        }
         if line.contains("showinfo") && line.contains(" n:") {
             // Keep a slot for every sampled frame, including a malformed
             // timestamp. Silently dropping a slot would shift RGB alignment.
@@ -420,8 +679,17 @@ pub(super) fn collect_timestamps(
                 .split_once(" n:")
                 .and_then(|(_, tail)| tail.split_whitespace().next())
                 .and_then(|value| value.parse::<usize>().ok());
-            if number == Some(0) && previous_number.is_some() {
+            let reset = number == Some(0) && previous_number.is_some();
+            if reset {
                 reinitializations += 1;
+            }
+            if fixed.is_some() {
+                if fixed_base.is_none()
+                    || (!reset && number != Some(previous_number.map_or(0, |n| n + 1)))
+                {
+                    return Err(io::Error::other("invalid fixed-origin showinfo sequence"));
+                }
+                fixed_slots.push((showinfo_tick(line)?, reset));
             }
             previous_number = number;
             let mut time = line
@@ -457,6 +725,7 @@ pub(super) fn collect_timestamps(
         times,
         diagnostics: tail.into_iter().collect::<Vec<_>>().join("\n"),
         reinitializations,
+        fixed_slots,
     })
 }
 
@@ -538,6 +807,77 @@ pub(super) fn validate_samples(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_plan_preserves_separate_profile_keys_and_single_scan_options() {
+        let single = DecodeOptions::default().with_software_budget(16);
+        let lanes = DecodePlan::single(single)
+            .lanes(20, false, false, false)
+            .unwrap();
+        assert_eq!(
+            lanes,
+            [DecodeLane {
+                options: single,
+                jobs: 4
+            }]
+        );
+        let plan = DecodePlan {
+            primary: DecodeOptions {
+                hardware: HardwareAcceleration::CudaPlanar,
+                decode_jobs: Some(1),
+                stream_grids: true,
+                ..Default::default()
+            },
+            software_jobs: 2,
+            software_threads: Some(4),
+            qsv_jobs: 1,
+            lane_weights: None,
+        };
+        let lanes = plan.lanes(20, true, true, false).unwrap();
+        assert_eq!(lanes.iter().map(|lane| lane.jobs).sum::<usize>(), 4);
+        assert_eq!(lanes[0].options, plan.primary);
+        assert_eq!(lanes[1].options.hardware, HardwareAcceleration::Software);
+        assert_eq!(lanes[1].options.decoder_threads, 4);
+        assert_eq!(lanes[2].options.hardware, HardwareAcceleration::Qsv);
+        let key = |options: DecodeOptions| {
+            let mut hash = blake3::Hasher::new();
+            options.signature(&mut hash);
+            hash.finalize()
+        };
+        assert_eq!(
+            key(lanes[1].options),
+            key(DecodeOptions {
+                stream_grids: true,
+                decoder_threads: 4,
+                ..Default::default()
+            })
+        );
+        assert_ne!(key(lanes[0].options), key(lanes[1].options));
+        assert_ne!(key(lanes[1].options), key(lanes[2].options));
+        for (cache, strict, crop) in [
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            assert!(plan.lanes(20, cache, strict, crop).is_err());
+        }
+        assert!(
+            DecodePlan {
+                software_jobs: 32,
+                ..plan
+            }
+            .lanes(20, true, true, false)
+            .is_err()
+        );
+        assert!(
+            DecodePlan {
+                software_threads: Some(0),
+                ..plan
+            }
+            .lanes(20, true, true, false)
+            .is_err()
+        );
+    }
 
     #[test]
     fn software_budget_bounds_threads_and_preserves_equivalent_cache_profiles() {
@@ -776,6 +1116,30 @@ mod tests {
             signature(options(HardwareAcceleration::CudaThumbnail))
         );
         assert_ne!(signature(selected), signature(DecodeOptions::default()));
+    }
+
+    #[test]
+    fn fixed_origin_keeps_first_bucket_and_rejects_unexplained_duplicates() {
+        let origin = origin_from_log(
+            "[showinfo] config in time_base: 1/15360, frame_rate: 30/1\n[showinfo] n:0 pts:353 pts_time:0.022982",
+        )
+        .unwrap();
+        assert_eq!(origin.tick, 353);
+        let slots = [(0, false), (2048, false), (2560, true), (4096, false)];
+        assert_eq!(fixed_keep_indices(&slots, origin, 8).unwrap(), [0, 1, 3]);
+        assert!(
+            fixed_keep_indices(&[(0, false), (2048, false), (2560, false)], origin, 8).is_err()
+        );
+        assert!(fixed_keep_indices(&[(0, false), (2048, false), (1024, true)], origin, 8).is_err());
+        let input = b"[showinfo] config in time_base: 1/15360\n[showinfo] n:0 pts:0 pts_time:0\n[showinfo] n:1 pts:2048 pts_time:0.133333\n[showinfo] config in time_base: 1/15360\n[showinfo] n:0 pts:2560 pts_time:0.166667\n";
+        let stream =
+            collect_timestamps_with_origin(&input[..], false, Some(origin), |_, _| {}).unwrap();
+        assert_eq!(stream.fixed_slots, slots[..3]);
+        assert_eq!(stream.times, [0.0, 0.133333, 0.166667]);
+        let changed = b"[showinfo] config in time_base: 1/30\n";
+        assert!(
+            collect_timestamps_with_origin(&changed[..], false, Some(origin), |_, _| {}).is_err()
+        );
     }
 
     #[test]

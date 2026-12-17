@@ -15,7 +15,7 @@ class DecoderBenchmark(unittest.TestCase):
         self.root = Path(directory.name)
         self.files = [self.root / name for name in ("left.mp4", "right.mp4")]
         for path in self.files:
-            path.touch()
+            path.write_bytes(path.name.encode())
         self.args = ["--uncopy", __file__, "--output-dir", str(self.root),
                      "--profiles", "cuda", "software", "--warm", *map(str, self.files)]
 
@@ -33,6 +33,178 @@ class DecoderBenchmark(unittest.TestCase):
 
     def rows(self):
         return json.loads(next(self.root.glob("decoder-*/summary.json")).read_text())["runs"]
+
+    def mixed_fake(self, exe, files, directory, profile, jobs, phase):
+        row, report = self.fake(exe, files, directory, profile, jobs, phase)
+        row["requested_stream_grids"] = "-stream" in profile
+        row["fingerprint_payload_sha256"] = ["a", "b"]
+        report["videos"] = [{"path": str(path)} for path in files]
+        lanes = benchmark.mixed_settings(profile, jobs)
+        if lanes:
+            report["decoder"] = dict(
+                lanes=lanes, admission_probes=len(files) if phase == "cold" else 0,
+                software_only=[],
+                assignments=[dict(path=str(path),
+                                  hardware_requested=lane["hardware_requested"],
+                                  decoder_threads=lane["decoder_threads"])
+                             for path, lane in zip(files, lanes)])
+            row["metrics"]["decode_jobs"] = jobs
+            self.fake_lane_work(row, report)
+        return row, report
+
+    def fake_lane_work(self, row, report):
+        decoder = report["decoder"]
+        work = []
+        for lane in decoder["lanes"]:
+            hardware = lane["hardware_requested"]
+            count = sum(item["hardware_requested"] == hardware for item in decoder["assignments"])
+            fresh = count if row["phase"] == "cold" else 0
+            work.append(dict(hardware_requested=hardware, fresh_attempts=fresh,
+                             completed_sources=fresh, cache_hits=count - fresh,
+                             completed_source_seconds=6.0 * fresh,
+                             completed_worker_seconds=2.0 * fresh))
+        decoder["lane_work"] = work
+
+    def test_mixed_profiles_require_reference_and_sufficient_budget(self):
+        self.assertEqual(benchmark.profile_settings("cuda-planar-mixed-stream"),
+                         ("mixed", False, 1))
+        self.assertEqual([lane["workers"] for lane in
+                          benchmark.mixed_settings("cuda-planar-mixed-qsv-stream", 4)],
+                         [1, 2, 1])
+        for extra in (["--profiles", "cuda-planar-mixed-stream"],
+                      ["--profiles", "software", "cuda-planar-mixed-qsv-stream",
+                       "--jobs", "2"]):
+            with self.assertRaises(SystemExit):
+                benchmark.main(["--uncopy", __file__, "--output-dir", str(self.root),
+                                *extra, "--", *map(str, self.files)])
+
+    def test_mixed_profile_requires_all_lanes_and_stable_exact_payloads(self):
+        args = ["--uncopy", __file__, "--output-dir", str(self.root),
+                "--profiles", "software", "cuda-planar-mixed-stream",
+                "--jobs", "2", "--warm", *map(str, self.files)]
+        with patch.object(benchmark, "run", self.mixed_fake):
+            self.assertEqual(benchmark.main(args), 0)
+        rows = self.rows()
+        self.assertEqual(rows[2]["lane_counts"], {"cuda-planar": 1, "software": 1})
+        self.assertEqual(rows[3]["admission_probes"], 0)
+        self.assertEqual(rows[2]["lane_source_seconds_per_worker_second"],
+                         {"cuda-planar": 3.0, "software": 3.0})
+        for failure in ("unassigned", "payload", "warm_assignment", "bad_admission",
+                        "warm_admission", "warm_reprobe", "bad_lane_work"):
+            with self.subTest(failure=failure):
+                def faulty(*arguments):
+                    row, report = self.mixed_fake(*arguments)
+                    if "-mixed-" in row["profile"]:
+                        if failure == "unassigned":
+                            report["decoder"]["assignments"].pop()
+                        elif failure == "payload":
+                            row["fingerprint_payload_sha256"] = ["a", "changed"]
+                        elif failure == "bad_lane_work":
+                            report["decoder"]["lane_work"][0]["completed_worker_seconds"] = -1.0
+                        elif failure == "bad_admission":
+                            report["decoder"]["software_only"] = [
+                                dict(path=str(self.files[0]), reason="unsupported_planar_metadata")]
+                        elif row["phase"] == "warm":
+                            if failure == "warm_admission":
+                                report["decoder"]["software_only"] = [
+                                    dict(path=str(self.files[1]), reason="unsupported_planar_metadata")]
+                            elif failure == "warm_reprobe":
+                                report["decoder"]["admission_probes"] = len(self.files)
+                            else:
+                                report["decoder"]["assignments"].reverse()
+                    return row, report
+                with patch.object(benchmark, "run", faulty):
+                    self.assertEqual(benchmark.main(args), 1)
+
+    def test_weighted_mixed_runs_record_weights_and_allow_idle_lanes(self):
+        base = ["--uncopy", __file__, "--output-dir", str(self.root),
+                "--profiles", "software", "cuda-planar-mixed-stream",
+                "--jobs", "2", "--warm"]
+        args = [*base, "--mixed-lane-weights", "1,3,1", *map(str, self.files)]
+
+        def weighted(*arguments, lane_weights=None):
+            row, report = self.mixed_fake(*arguments)
+            if "-mixed-" in row["profile"]:
+                self.assertEqual(lane_weights, [1, 3, 1])
+                report["decoder"]["lane_weights"] = lane_weights
+                report["decoder"]["assignments"][0].update(
+                    hardware_requested="software", decoder_threads=4)
+                self.fake_lane_work(row, report)
+            else:
+                self.assertIsNone(lane_weights)
+            return row, report
+
+        with patch.object(benchmark, "run", weighted):
+            self.assertEqual(benchmark.main(args), 0)
+        rows = self.rows()
+        self.assertEqual(rows[2]["requested_lane_weights"], [1, 3, 1])
+        self.assertEqual(rows[2]["lane_counts"], {"cuda-planar": 0, "software": 2})
+        self.assertEqual(rows[3]["admission_probes"], 0)
+
+        def wrong_weights(*arguments, **kwargs):
+            row, report = weighted(*arguments, **kwargs)
+            if "-mixed-" in row["profile"]:
+                report["decoder"]["lane_weights"] = [1, 1, 1]
+            return row, report
+
+        with patch.object(benchmark, "run", wrong_weights):
+            self.assertEqual(benchmark.main(args), 1)
+        for value in ("0,1,1", "1,2", "1,2,1001", "x,1,1"):
+            with self.assertRaises(SystemExit):
+                benchmark.main([*base, "--mixed-lane-weights", value,
+                                *map(str, self.files)])
+
+    def test_cuda_recovery_exception_requires_exact_payloads_and_no_other_drift(self):
+        args = ["--uncopy", __file__, "--output-dir", str(self.root),
+                "--profiles", "software", "cuda-planar-stream",
+                "--require-exact-payloads", "--warm", *map(str, self.files)]
+
+        def recovered(*arguments):
+            row, report = self.mixed_fake(*arguments)
+            if row["profile"] == "cuda-planar-stream":
+                report["timeline_recovered"] = [str(self.files[0])]
+            return row, report
+
+        with patch.object(benchmark, "run", recovered):
+            self.assertEqual(benchmark.main(args), 1)
+            self.assertEqual(benchmark.main(["--allow-cuda-recovery-diagnostic", *args]), 0)
+
+        for drift in ("payload", "matches", "unknown_source"):
+            with self.subTest(drift=drift):
+                def faulty(*arguments):
+                    row, report = recovered(*arguments)
+                    if row["profile"] == "cuda-planar-stream":
+                        if drift == "payload":
+                            row["fingerprint_payload_sha256"] = ["a", "changed"]
+                        elif drift == "matches":
+                            report["matches"].append({"left": "a", "right": "b"})
+                        else:
+                            report["timeline_recovered"] = ["not a scanned source"]
+                    return row, report
+                with patch.object(benchmark, "run", faulty):
+                    self.assertEqual(benchmark.main(["--allow-cuda-recovery-diagnostic", *args]), 1)
+
+    def test_exact_gate_rejects_complete_single_lane_payload_drift(self):
+        args = ["--uncopy", __file__, "--output-dir", str(self.root),
+                "--profiles", "software", "cuda-planar-stream",
+                "--require-exact-payloads", "--warm", *map(str, self.files)]
+        with patch.object(benchmark, "run", self.mixed_fake):
+            self.assertEqual(benchmark.main(args), 0)
+        for phase in ("cold", "warm"):
+            with self.subTest(phase=phase):
+                def faulty(*arguments):
+                    row, report = self.mixed_fake(*arguments)
+                    if row["profile"] == "cuda-planar-stream" and row["phase"] == phase:
+                        row["fingerprint_payload_sha256"] = ["a", "different"]
+                    return row, report
+                with patch.object(benchmark, "run", faulty):
+                    self.assertEqual(benchmark.main(args), 1)
+        with patch.object(benchmark, "run", self.fake):
+            self.assertEqual(benchmark.main(args), 1)
+        with self.assertRaises(SystemExit):
+            benchmark.main(["--uncopy", __file__, "--output-dir", str(self.root),
+                            "--profiles", "cuda-planar-stream",
+                            "--require-exact-payloads", *map(str, self.files)])
 
     def test_comparisons_are_order_independent_and_report_drift(self):
         def changed(*args):

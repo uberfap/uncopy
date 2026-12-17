@@ -1,0 +1,275 @@
+//! Offline test for #62. Reuse 16x16 fingerprints and the existing verifier.
+//! No changes to the production ordering, cap, cache or public API.
+use super::*;
+
+fn search(clips: &[Clip]) -> ExcerptReport {
+    let mut report = ExcerptReport::default();
+    for hz in [STANDARD_HZ, DENSE_HZ] {
+        let stage = Stage::new("Replay", clips.len(), None);
+        super::search(clips, hz, DENSE_HZ, 1, false, &mut report, &stage);
+    }
+    report.matches = coalesce(report.matches);
+    report
+}
+
+/// This lab admits one small batch, with exactly one long target. Every
+/// posting lookup sees only *earlier* clips. If all the other samples
+/// together fit the cap, even a constant band can never overflow a lookup.
+/// Bound the target separately since it is queried in all eight orientations.
+fn replay(mut clips: Vec<Clip>) -> Option<ExcerptReport> {
+    if clips.len() < 2 || clips.len() > 3 {
+        return None;
+    }
+    clips.sort_by_key(|c| c.samples.len());
+    let (target, queries) = clips.split_last()?;
+    if target.samples.len() > 4096 || queries.iter().any(|c| c.samples.len() > 64) {
+        return None;
+    }
+    if queries.iter().map(|c| c.samples.len()).sum::<usize>() > MAX_POSTINGS {
+        return None;
+    }
+    Some(search(&clips))
+}
+
+// Vary texture while preserving all coarse block sums. Neither static
+// frames nor temporal duplication are necessary to saturate these keys.
+fn texture(seed: &mut u32) -> Frame {
+    let mut rgb = [0; BYTES];
+    for cell in 0..16 {
+        let mut offsets = [45_i16; 16];
+        offsets[..8].fill(-45);
+        for i in (1..16).rev() {
+            *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            offsets.swap(i, (*seed >> 8) as usize % (i + 1));
+        }
+        for (i, offset) in offsets.iter().enumerate() {
+            let x = cell % 4 * 4 + i % 4;
+            let y = cell / 4 * 4 + i / 4;
+            let pos = (y * SIDE + x) * 3;
+            rgb[pos..pos + 3].fill((70 + 7 * cell as i16 + offset) as u8);
+        }
+    }
+    rgb
+}
+
+fn clip(path: &str, frames: impl Iterator<Item = Frame>) -> Clip {
+    let samples: Vec<_> = frames
+        .enumerate()
+        .map(|(i, frame)| Sample {
+            frame,
+            time: i as f64 / 8.0,
+        })
+        .collect();
+    Clip {
+        path: path.into(),
+        duration: samples.len() as f64 / 8.0,
+        region: VisualRegion::FULL,
+        is_crop: false,
+        samples,
+    }
+}
+
+#[test]
+fn short_first_recovers_saturated_excerpts_without_another_decode() {
+    let mut seed = 73;
+    let frames: Vec<_> = (0..2080).map(|_| texture(&mut seed)).collect();
+    for (start, transform) in [
+        (0, VisualTransform::Identity),
+        (931, VisualTransform::Rotate90Clockwise),
+        (2038, VisualTransform::ReflectHorizontal),
+    ] {
+        let source = clip("a", frames.iter().copied());
+        let query = clip(
+            "b",
+            frames[start..start + 42].iter().map(|f| transform.apply(f)),
+        );
+        let negative = clip("c", (0..42).map(|_| texture(&mut seed)));
+        let clips = vec![source, query, negative];
+        let first = search(&clips);
+        assert!(first.matches.is_empty());
+        assert_eq!(first.suppressed_lookups, 504);
+        assert!(
+            first
+                .metrics
+                .matching
+                .iter()
+                .all(|pass| pass.fully_suppressed_samples == 0)
+        );
+
+        let started = Instant::now();
+        let recovered = replay(clips).unwrap();
+        assert_eq!(recovered.suppressed_lookups, 0);
+        assert_eq!(recovered.metrics.decoder_processes, 0);
+        assert_eq!(recovered.matches.len(), 1);
+        let hit = &recovered.matches[0];
+        assert_eq!(hit.left, Path::new("b"));
+        assert_eq!(hit.right, Path::new("a"));
+        assert_eq!(hit.transform, transform.inverse());
+        assert_eq!(hit.temporal.offset_seconds, start as f64 / 8.0);
+        assert_eq!(hit.left_interval.start_seconds, 0.0);
+        assert_eq!(hit.left_interval.end_seconds, 5.25);
+        eprintln!(
+            "{transform:?}, {start}, {:?}, visits {:?}",
+            started.elapsed(),
+            recovered
+                .metrics
+                .matching
+                .iter()
+                .map(|m| m.posting_candidates)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn exhausted_replay_is_unresolved_instead_of_an_empty_search() {
+    let make = |n| clip("x", std::iter::repeat_n([0; BYTES], n));
+    assert!(replay(vec![make(65), make(2000)]).is_none());
+    assert!(replay(vec![make(42), make(4097)]).is_none());
+    assert!(replay(vec![make(42), make(42), make(42), make(2600)]).is_none());
+}
+
+#[test]
+fn replay_preserves_both_occurrences_and_excludes_a_same_key_negative() {
+    let mut seed = 91;
+    let mut frames: Vec<_> = (0..2080).map(|_| texture(&mut seed)).collect();
+    frames.copy_within(32..74, 1600);
+    let clips = vec![
+        clip("a", frames.iter().copied()),
+        clip("b", frames[32..74].iter().copied()),
+        clip("c", (0..42).map(|_| texture(&mut seed))),
+    ];
+    let recovered = replay(clips).unwrap();
+    assert_eq!(recovered.suppressed_lookups, 0);
+    let mut offsets: Vec<_> = recovered
+        .matches
+        .iter()
+        .map(|m| {
+            assert_eq!(m.left, Path::new("b"));
+            assert_eq!(m.right, Path::new("a"));
+            m.temporal.offset_seconds
+        })
+        .collect();
+    offsets.sort_by(f64::total_cmp);
+    assert_eq!(offsets, [4.0, 200.0]);
+}
+
+// Compare the bounded multi-query replay to an independent per-pair
+// short-first search. A single short query has fewer than MAX_POSTINGS
+// total samples, so this oracle never suppresses a target lookup.
+#[test]
+fn batched_replay_agrees_with_unsuppressed_pair_oracle() {
+    let mut seed = 193;
+    let frames: Vec<_> = (0..2080).map(|_| texture(&mut seed)).collect();
+    let cases = [
+        (31, VisualTransform::Rotate270Clockwise),
+        (1501, VisualTransform::ReflectMainDiagonal),
+    ];
+    let make_query = |index: usize| {
+        let (start, transform) = cases[index];
+        clip(
+            if index == 0 { "b" } else { "c" },
+            frames[start..start + 42].iter().map(|f| transform.apply(f)),
+        )
+    };
+    let recovered = replay(vec![
+        clip("a", frames.iter().copied()),
+        make_query(0),
+        make_query(1),
+    ])
+    .unwrap();
+    assert_eq!(recovered.suppressed_lookups, 0);
+    let mut oracle_matches = Vec::new();
+    for index in 0..cases.len() {
+        let oracle = search(&[make_query(index), clip("a", frames.iter().copied())]);
+        assert_eq!(oracle.suppressed_lookups, 0);
+        assert_eq!(oracle.matches.len(), 1);
+        oracle_matches.extend(oracle.matches);
+    }
+    assert_eq!(recovered.matches, coalesce(oracle_matches));
+    assert_eq!(recovered.metrics.decoder_processes, 0);
+}
+
+/// Research only: process a bounded number of target/short-query batches.
+/// Charge all sample pairs and eight orientations at both cadences, even
+/// when pruning would avoid most of that retrieval work. This limits the
+/// posting visits, not the verifier's runtime or total process memory.
+fn replay_targets(
+    queries: &[&Clip],
+    targets: &[&Clip],
+    mut budget: usize,
+) -> (Vec<IntervalMatch>, usize, usize) {
+    let mut matches = Vec::new();
+    let mut completed = 0;
+    let mut skipped = 0;
+    for target in targets {
+        for batch in queries.chunks(2) {
+            let samples: usize = batch.iter().map(|q| q.samples.len()).sum();
+            let pairs = target
+                .samples
+                .len()
+                .saturating_mul(samples)
+                .saturating_add(samples.saturating_mul(samples));
+            let charge = pairs.saturating_mul(16);
+            if target.samples.len() > 4096
+                || batch.iter().any(|q| q.samples.len() > 64)
+                || samples > MAX_POSTINGS
+                || charge > budget
+            {
+                skipped += 1;
+                continue;
+            }
+            budget -= charge;
+            let mut report = ExcerptReport::default();
+            for hz in [STANDARD_HZ, DENSE_HZ] {
+                let stage = Stage::new("Replay targets", batch.len() + 1, None);
+                super::search_refs(
+                    batch.iter().copied().chain(std::iter::once(*target)),
+                    hz,
+                    DENSE_HZ,
+                    1,
+                    false,
+                    &mut report,
+                    &stage,
+                );
+            }
+            assert_eq!(report.suppressed_lookups, 0);
+            matches.extend(
+                report
+                    .matches
+                    .into_iter()
+                    .filter(|m| m.left == target.path || m.right == target.path),
+            );
+            completed += 1;
+        }
+    }
+    (coalesce(matches), completed, skipped)
+}
+
+#[test]
+fn multiple_targets_reuse_borrowed_fingerprints_and_report_exhaustion() {
+    let mut seed = 391;
+    let frames: Vec<_> = (0..2080).map(|_| texture(&mut seed)).collect();
+    let source = clip("a", frames.iter().copied());
+    let negative = clip("d", (0..2080).map(|_| texture(&mut seed)));
+    let first = clip("b", frames[31..73].iter().copied());
+    let second = clip(
+        "c",
+        frames[1501..1543]
+            .iter()
+            .map(|f| VisualTransform::ReflectMainDiagonal.apply(f)),
+    );
+    let queries = [&first, &second];
+    let targets = [&source, &negative];
+    let charge = 16 * (2080 * 84 + 84 * 84);
+    let (hits, completed, skipped) = replay_targets(&queries, &targets, 2 * charge);
+    assert_eq!((completed, skipped), (2, 0));
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().all(|m| m.right == source.path));
+    let (bounded, completed, skipped) = replay_targets(&queries, &targets, charge);
+    assert_eq!((completed, skipped), (1, 1));
+    assert_eq!(bounded, hits);
+    let (none, completed, skipped) = replay_targets(&queries, &targets, charge - 1);
+    assert_eq!((completed, skipped), (0, 2));
+    assert!(none.is_empty());
+}

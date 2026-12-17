@@ -135,6 +135,33 @@ pub(super) fn drain(
     }
 }
 
+/// Compact a validated raw spool in place, before any border decisions.
+/// Kept indices must be strictly increasing and cannot move data forward.
+pub(super) fn compact(file: &mut File, count: usize, keep: &[usize]) -> io::Result<u64> {
+    let invalid = || io::Error::other("invalid raw-grid compaction plan");
+    if keep.is_empty()
+        || keep.last().is_some_and(|&index| index >= count)
+        || keep.windows(2).any(|pair| pair[0] >= pair[1])
+        || file.metadata()?.len() != count as u64 * GRID_BYTES as u64
+    {
+        return Err(invalid());
+    }
+    let mut grid = [0; GRID_BYTES];
+    let mut moved = 0;
+    for (destination, &source) in keep.iter().enumerate() {
+        if source != destination {
+            file.seek(SeekFrom::Start(source as u64 * GRID_BYTES as u64))?;
+            file.read_exact(&mut grid)?;
+            file.seek(SeekFrom::Start(destination as u64 * GRID_BYTES as u64))?;
+            file.write_all(&grid)?;
+            moved += GRID_BYTES as u64;
+        }
+    }
+    file.set_len(keep.len() as u64 * GRID_BYTES as u64)?;
+    file.rewind()?;
+    Ok(moved)
+}
+
 fn full(grid: &GridFrame) -> Sample {
     // The owner assigns timestamps only after validating the exact count.
     Sample {
@@ -146,6 +173,25 @@ fn full(grid: &GridFrame) -> Sample {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compaction_preserves_order_and_raw_pairing() {
+        let mut file = tempfile::tempfile().unwrap();
+        for value in 0..5 {
+            file.write_all(&[value; GRID_BYTES]).unwrap();
+        }
+        assert!(compact(&mut file, 5, &[0, 3, 2]).is_err());
+        assert_eq!(
+            compact(&mut file, 5, &[0, 1, 3, 4]).unwrap(),
+            2 * GRID_BYTES as u64
+        );
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        assert_eq!(data.len(), 4 * GRID_BYTES);
+        for (grid, expected) in data.as_chunks::<GRID_BYTES>().0.iter().zip([0, 1, 3, 4]) {
+            assert!(grid.iter().all(|&value| value == expected));
+        }
+    }
 
     #[test]
     fn record_chunks_skip_spool_only_after_border_exclusion() {

@@ -276,6 +276,8 @@ pub(super) fn validate_report_paths(report: &ExcerptReport) -> io::Result<()> {
         .chain(report.partial_videos.keys().map(|p| p.as_path()))
         .chain(report.timeline_recovered.iter().map(|p| p.as_path()))
         .chain(report.software_fallbacks.iter().map(|p| p.as_path()))
+        .chain(report.decoder_assignments.keys().map(|p| p.as_path()))
+        .chain(report.decoder_software_only.keys().map(|p| p.as_path()))
         .chain(
             report
                 .cache
@@ -417,7 +419,11 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
     write!(
         out,
         "\"decoder\":{{\"hardware_requested\":{},\"scale_first\":{},\"decoder_threads\":{},\"stream_grids\":{},\"software_fallbacks\":[",
-        quoted(report.metrics.decoder.hardware.profile()),
+        quoted(if report.metrics.decode_lanes.len() > 1 {
+            "mixed"
+        } else {
+            report.metrics.decoder.hardware.profile()
+        }),
         report.metrics.decoder.scale_first,
         report.metrics.decoder.effective_decoder_threads(),
         report.metrics.decoder.stream_grids
@@ -433,6 +439,80 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
         )?;
     }
     write!(out, "]")?;
+    if report.metrics.decode_lanes.len() > 1 {
+        write!(out, ",\"lanes\":[")?;
+        for (i, lane) in report.metrics.decode_lanes.iter().enumerate() {
+            if i > 0 {
+                write!(out, ",")?;
+            }
+            write!(
+                out,
+                "{{\"hardware_requested\":{},\"workers\":{},\"decoder_threads\":{}}}",
+                quoted(lane.options.hardware.profile()),
+                lane.jobs,
+                lane.options.effective_decoder_threads()
+            )?;
+        }
+        write!(out, "],\"assignments\":[")?;
+        for (i, (path, options)) in report.decoder_assignments.iter().enumerate() {
+            if i > 0 {
+                write!(out, ",")?;
+            }
+            write!(
+                out,
+                "{{\"path\":{},\"hardware_requested\":{},\"decoder_threads\":{}}}",
+                json_path(path),
+                quoted(options.hardware.profile()),
+                options.effective_decoder_threads()
+            )?;
+        }
+        write!(
+            out,
+            "],\"admission_probes\":{},\"software_only\":[",
+            report.metrics.decoder_admission_probes
+        )?;
+        for (i, (path, reason)) in report.decoder_software_only.iter().enumerate() {
+            if i > 0 {
+                write!(out, ",")?;
+            }
+            write!(
+                out,
+                "{{\"path\":{},\"reason\":{}}}",
+                json_path(path),
+                quoted(reason)
+            )?;
+        }
+        write!(out, "],\"lane_work\":[")?;
+        for (i, (lane, work)) in report
+            .metrics
+            .decode_lanes
+            .iter()
+            .zip(&report.metrics.decode_lane_work)
+            .enumerate()
+        {
+            if i > 0 {
+                write!(out, ",")?;
+            }
+            write!(
+                out,
+                concat!(
+                    "{{\"hardware_requested\":{},\"fresh_attempts\":{},",
+                    "\"completed_sources\":{},\"cache_hits\":{},",
+                    "\"completed_source_seconds\":{:.9},\"completed_worker_seconds\":{:.9}}}"
+                ),
+                quoted(lane.options.hardware.profile()),
+                work.fresh_attempts,
+                work.completed_sources,
+                work.cache_hits,
+                work.completed_source_seconds,
+                work.completed_worker_seconds
+            )?;
+        }
+        write!(out, "]")?;
+    }
+    if let Some([cuda, software, qsv]) = report.metrics.decode_lane_weights {
+        write!(out, ",\"lane_weights\":[{cuda},{software},{qsv}]")?;
+    }
     if let Some(seconds) = report.metrics.decoder.checkpoint_seconds {
         write!(
             out,
