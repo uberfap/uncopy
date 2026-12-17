@@ -7,11 +7,13 @@ on branches and PRs without publishing each research checkpoint.
 
 ## Stable release scope freeze — 2026-12-17
 
-The project owner has requested an actual stable release without further
-routine beta publications. The last published GitHub beta is v0.6.0-beta.4.
-Target 0.6.0 directly on the integration branch. Do not publish beta.5 or
-another research prerelease merely to record progress. A release candidate
-tag is not required if the exact stable candidate satisfies the gates.
+The project owner has ended the beta series at v0.6.0-beta.4. No further
+betas or research prereleases for 0.6.0. Target the stable release directly
+if the exact candidate satisfies the gates. If a downloadable prerelease is
+needed for final validation, publish 0.6.0-rc.1 and, only if a defect requires
+another candidate, 0.6.0-rc.2. Two published RCs is the maximum. If more
+fixes are needed, validate them on development commits without creating
+another prerelease. This limit never authorizes bypassing correctness gates.
 
 Freeze production defaults and evidence acceptance. Keep hardware lanes,
 weighted scheduling and other research options experimental. Do not promote
@@ -37,13 +39,16 @@ Before merging the stable candidate:
 After acceptance, date the changelog and use the existing production
 release workflow. Verify the installer and manifest, publish core then CLI,
 verify clean registry installation, then update public installation pins.
+If an RC is needed, synchronize its version and locks, publish the verified
+GitHub prerelease/installer, and use it for the remaining hands-on checks.
+An RC registry publication is optional; the stable registry release is not.
 Do not declare publication based only on a candidate version or CI status.
 
 ## Planned release sequence
 
-Target three meaningful betas and one or two release candidates, with
-additional validation releases only if unresolved defects require them.
-These are scope and quality milestones, not a calendar or hard cap.
+The original alpha and beta milestones below are historical. The stable
+scope freeze above supersedes the earlier flexible prerelease plan.
+RC.1 and RC.2 are optional, not mandatory milestones; no RC.3.
 
 | Version | Milestone | Exit condition |
 | --- | --- | --- |
@@ -51,7 +56,7 @@ These are scope and quality milestones, not a calendar or hard cap.
 | 0.6.0-beta.1 | Integrated analysis engine | A coherent supported CLI/core pipeline for relationship, interval, transformation and track-loss evidence; explicit unknowns and opt-in experimental paths |
 | 0.6.0-beta.2 | Desktop product maturity | Windows review workflow, synchronized comparison, persistence, usable previews and actionable loss explanations |
 | 0.6.0-beta.3 | Reliability and performance | Representative library tests, corruption/recovery tests, measured resource bounds, false-positive review and documented support matrix |
-| 0.6.0-rc.1 | Feature freeze | Beta gates met; freeze release API, CLI and evidence contracts; only defect, security, documentation and packaging fixes |
+| 0.6.0-rc.1 (if needed) | Downloadable release candidate | Feature freeze; automated release gates met; only defect, security, documentation and packaging fixes |
 | 0.6.0-rc.2 (if needed) | Final validation | Revalidate fixes on the exact candidate; no new feature scope |
 | 0.6.0 | Stable release | All release gates pass, packages and installation verified; known unsupported cases explicitly documented |
 
@@ -63,6 +68,27 @@ over silently promoting a research result. Preserve the final alpha's
 ordinary evidence as an immutable regression reference; document and
 test intentional correctness changes rather than enforcing mistaken
 behavior forever.
+
+## Remaining physical checks for the frozen candidate
+
+Reuse the existing eight-source benchmark and its seven CUDA-compatible
+sources. The `tools/stable_decoder_validation.py` helper checks the input
+hashes and sizes against the earlier local summary before running both
+matrices. It keeps independent fresh caches and collects both summaries.
+Review exact payload parity, recovery diagnostics and zero warm probes;
+a speedup is desirable but not a correctness gate. A weighted scheduling
+sweep, a full-library rescan and a new research benchmark are not required
+for the release if the existing representative results and limitations
+are recorded.
+
+On Windows, install the exact candidate (verified installer manifest),
+open an existing real JSON or gzip report and inspect a representative
+pair. Check synchronized playback/zoom, decision persistence across
+restart, scan history/source linking and both themes at normal and small
+window sizes. Use an existing report or a small scan; no full-library
+rescan is necessary. A reproducible crash, lost review decision or
+incorrect source access is a blocker. Unmeasured native timing and
+remaining usability polish should be recorded without claiming validation.
 
 ## Scope and acceptance gates
 

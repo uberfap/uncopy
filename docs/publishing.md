@@ -226,9 +226,13 @@ pending. Keep the software defaults unchanged. macOS remains unverified.
 
 ## 0.6.0 stable release candidate
 
-The owner has frozen the prerelease sequence after the beta.4 GitHub
-release. Target 0.6.0 directly; development commits and integration CI do
-not create published versions. See [the stable scope freeze](beta-readiness.md)
+The owner has frozen the beta sequence after the beta.4 GitHub release.
+Target 0.6.0 directly where possible; at most 0.6.0-rc.1 and 0.6.0-rc.2
+may be published if final validation needs downloadable candidates.
+No further beta or RC.3. Development commits and integration CI do not
+create published versions. See [the stable scope freeze](beta-readiness.md)
 for remaining acceptance gates. Keep the candidate changelog Unreleased
-until acceptance. Do not advance public installation pins until both
-registry packages and clean installation are independently verified.
+until acceptance. A downloadable RC can use the existing GitHub release
+workflow and installer verification without requiring RC crate publication.
+Do not advance public installation pins until both stable registry packages
+and clean installation are independently verified.
