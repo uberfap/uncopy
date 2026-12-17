@@ -40,6 +40,23 @@ jobs:
             tar -tzf "$archive" | grep -qE '^[^/]+/LICENSE$'
             tar -tzf "$archive" | grep -qE '^[^/]+/README.md$'
           done
+      - name: Verify packaged README installation instructions
+        run: |
+          python3 - <<'PY'
+          import re, tarfile
+          from pathlib import Path
+          archives = list(Path("target/package").glob("*.crate"))
+          assert len(archives) == 2, archives
+          for archive in archives:
+              with tarfile.open(archive, "r:gz") as package:
+                  readme = next(m for m in package.getmembers() if re.fullmatch(r"[^/]+/README.md", m.name))
+                  text = package.extractfile(readme).read().decode("utf-8")
+              assert "https://docs.rs/uncopy-core/latest/uncopy_core/" in text, archive
+              assert not re.search(r"\b\d+\.\d+\.\d+-(?:alpha|beta|rc)\.\d+", text), archive
+              assert "This is a beta release" not in text, archive
+              command = "cargo add uncopy-core" if archive.name.startswith("uncopy-core-") else "cargo install --locked uncopy"
+              assert command in text, archive
+          PY
       - name: Build public API documentation
         env:
           RUSTDOCFLAGS: "-D warnings"
