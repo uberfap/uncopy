@@ -1,5 +1,6 @@
 """Check static Pages assets and navigation without third-party dependencies."""
 from html.parser import HTMLParser
+import hashlib
 from pathlib import Path
 from urllib.parse import urlsplit
 import unittest
@@ -12,6 +13,8 @@ class Page(HTMLParser):
         self.references = []
         self.copy_targets = []
         self.duplicates = []
+        self.images = []
+        self.motion_fallbacks = []
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
@@ -20,6 +23,11 @@ class Page(HTMLParser):
             if ident in self.ids:
                 self.duplicates.append(ident)
             self.ids.add(ident)
+        if tag == "img" and "src" in values:
+            self.images.append(values["src"])
+        if tag == "source" and values.get("media") == "(prefers-reduced-motion: reduce)":
+            self.motion_fallbacks.append(values["srcset"])
+            self.references.append(values["srcset"])
         for key in ("href", "src"):
             if key in values:
                 self.references.append(values[key])
@@ -48,6 +56,22 @@ class WebsiteTests(unittest.TestCase):
             self.assertIn(target, page.ids)
         self.assertTrue((root / ".nojekyll").is_file())
 
+
+    def test_inline_demos_and_fresh_capture_urls(self):
+        root = Path(__file__).resolve().parents[1] / "docs"
+        page = Page()
+        page.feed((root / "index.html").read_text(encoding="utf-8"))
+        self.assertEqual(
+            {urlsplit(src).path for src in page.images if urlsplit(src).path.endswith(".gif")},
+            {"assets/screenshots/desktop-wipe.gif", "assets/screenshots/desktop-overlay.gif"},
+        )
+        self.assertEqual(len(page.motion_fallbacks), 2)
+        for ref in page.references:
+            link = urlsplit(ref)
+            if link.path.startswith("assets/screenshots/"):
+                data = (root / link.path).read_bytes()
+                blob = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()[:12]
+                self.assertEqual(link.query, f"v={blob}", ref)
 
     def test_shared_theme_contrast_and_neutral_palette(self):
         import re

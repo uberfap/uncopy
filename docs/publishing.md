@@ -236,3 +236,15 @@ until acceptance. A downloadable RC can use the existing GitHub release
 workflow and installer verification without requiring RC crate publication.
 Do not advance public installation pins until both stable registry packages
 and clean installation are independently verified.
+
+## 0.6.0 stable publication complete
+
+The [stable GitHub release](https://github.com/uberfap/uncopy/releases/tag/v0.6.0)
+was published at `3c2aa54954639f3450a23e0a28396b4d0ea1d840` on 2026-12-17.
+All seven pre-merge workflows and the [production release workflow](https://github.com/uberfap/uncopy/actions/runs/50132003970) passed.
+Trusted Publishing passed for [core](https://github.com/uberfap/uncopy/actions/runs/50136702446)
+and [CLI](https://github.com/uberfap/uncopy/actions/runs/50137015040), in order.
+[Fresh registry installations](https://github.com/uberfap/uncopy/actions/runs/50137179437)
+passed on Linux and Windows, including the version, help and exact-duplicate checks.
+Public installation pins now use 0.6.0. Experimental hardware and matching paths
+remain opt-in; macOS compatibility remains unverified.

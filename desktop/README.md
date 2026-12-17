@@ -82,7 +82,7 @@ single-alignment verdicts.
 Run npm run build to check the frontend and npm run tauri build -- --no-bundle
 to compile the native executable.
 
-### Experimental decoder settings in beta.3
+### Experimental decoder settings
 
 In **Scan library → Decoder settings**, the input decoder thread count applies
 to each decode worker. Decode workers may independently be set from 1 to 32;
