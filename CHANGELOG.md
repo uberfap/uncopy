@@ -4,11 +4,19 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
-## 0.6.0 — Unreleased
+## 0.6.0 — 2026-12-17
 
-- Prepare the first stable 0.6-series release. Existing software decoding,
-  matching thresholds, source read-only behavior and desktop defaults remain
-  unchanged. Experimental searches and acceleration remain opt-in.
+- First stable 0.6-series release. Existing software decoding, matching
+  thresholds and source read-only behavior remain unchanged. Experimental
+  searches and acceleration remain opt-in.
+- Introduce the monochrome light and dark desktop and website appearance,
+  refine scan progress, and document the trusted development scan worker.
+- Validate the candidate on the owner's Windows machine: 32 cold/warm runs
+  over eight mixed and seven CUDA-compatible source files, exact fingerprint
+  payload parity, no failed or partial decodes, and zero decoder processes
+  on warm runs. Standalone CUDA timeline recovery remains explicitly reported.
+  These inputs contained no match intervals; this is not a recall claim.
+  The owner also accepted the Windows installed-app review.
 - Add experimental, explicitly configured heterogeneous CUDA planar, software
   and QSV visual decode lanes. Keep independent worker ceilings and fingerprint
   profile identities; reserve unsupported source groups for software.
