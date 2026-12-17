@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths: ['desktop/src/**', 'desktop/tools/capture.mjs', 'desktop/tools/screenshot-entry.ts', 'desktop/screenshot.html', 'docs/assets/theme.css', 'docs/assets/social-preview-*.svg', '.github/workflows/documentation-captures.yml']
   pull_request:
-    paths: ['desktop/tools/capture.mjs', 'desktop/tools/screenshot-entry.ts', 'desktop/screenshot.html', '.github/workflows/documentation-captures.yml']
+    paths: ['desktop/src/**', 'desktop/tools/capture.mjs', 'desktop/tools/screenshot-entry.ts', 'desktop/screenshot.html', 'docs/index.html', 'docs/assets/theme.css', 'docs/assets/portfolio-theme-*.css', 'docs/assets/social-preview-*.svg', '.github/workflows/documentation-captures.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -70,7 +70,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: desktop-documentation-captures
-          path: ${{ runner.temp }}/uncopy-capture/images/desktop-*.png
+          path: |
+            ${{ runner.temp }}/uncopy-capture/images/desktop-*.png
+            ${{ runner.temp }}/uncopy-capture/images/desktop-*.gif
           if-no-files-found: error
       - name: Upload website theme captures
         if: always()

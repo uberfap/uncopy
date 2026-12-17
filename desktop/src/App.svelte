@@ -507,7 +507,7 @@
   {:else}
   {#if showQueue && report}
     <aside>
-      <h2><svg aria-hidden="true" width="34" height="34" viewBox="0 0 128 128"><rect x="3" y="3" width="122" height="122" rx="26" fill="#181f2a"/><rect x="51" y="23" width="54" height="54" rx="9" fill="none" stroke="#6eb0ff" stroke-width="8.4"/><rect x="23" y="51" width="54" height="54" rx="9" fill="#181f2a" stroke="#f1f6fc" stroke-width="8.4"/></svg>Uncopy</h2>
+      <h2><svg aria-hidden="true" width="34" height="34" viewBox="0 0 128 128"><rect x="3" y="3" width="122" height="122" rx="26" fill="#171717"/><rect x="51" y="23" width="54" height="54" rx="9" fill="none" stroke="#b0b0b0" stroke-width="8.4"/><rect x="23" y="51" width="54" height="54" rx="9" fill="#171717" stroke="#f1f1f1" stroke-width="8.4"/></svg>Uncopy</h2>
       <div class="row"><b>Review queue</b><span>{pairs.length}</span></div>
       <label>
         <Search size={16} /><input
