@@ -148,7 +148,7 @@
     {#if error || openError || historyError}<p role="alert">{error || openError || historyError}</p>{/if}
     {#if status?.fault}<p role="alert">{status.fault}. Restart Uncopy before starting another scan.</p>{/if}
     {#if status && !status.worker_available}
-      <section class="notice"><strong>Scan worker unavailable</strong><small>Windows scanning requires the trusted matching uncopy.exe beside the desktop executable. Existing reports remain available.</small></section>
+      <section class="notice"><strong>Scan worker unavailable</strong><small>Windows scanning requires the trusted matching uncopy.exe beside the desktop executable. Existing reports remain available. If running a development build, follow the scan-worker build instructions in desktop/README.md.</small></section>
     {/if}
     <section class="panel new-scan" class:solo={!active} aria-label="New scan">
       <div class="heading"><h2>New scan</h2><small>Strict cache validation · visual evidence only</small></div>
