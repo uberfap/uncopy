@@ -4,6 +4,16 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.1 — 2026-12-17
+
+- Correct the crates.io CLI and core README installation instructions and
+  remove obsolete beta references. Link to the current public API documentation.
+- Add a packaging regression gate against stale prerelease instructions.
+- Refresh the website's monochrome screenshots and embed comparison GIFs
+  with content-versioned asset URLs and reduced-motion still alternatives.
+- Documentation and version metadata only. No decoder, matching, report,
+  cache or application behavior changes relative to 0.6.0.
+
 ## 0.6.0 — 2026-12-17
 
 - First stable 0.6-series release. Existing software decoding, matching
