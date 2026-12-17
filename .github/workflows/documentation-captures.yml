@@ -70,7 +70,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: desktop-documentation-captures
-          path: ${{ runner.temp }}/uncopy-capture/images/desktop-*.png
+          path: |
+            ${{ runner.temp }}/uncopy-capture/images/desktop-*.png
+            ${{ runner.temp }}/uncopy-capture/images/desktop-*.gif
           if-no-files-found: error
       - name: Upload website theme captures
         if: always()

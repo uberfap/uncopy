@@ -8,6 +8,11 @@ for name in ("desktop-dark.png", "desktop-light.png", "desktop-wipe.png"):
     if not path.is_file() or path.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
         raise RuntimeError(f"missing PNG capture {name}")
 
+for name in ("desktop-wipe.gif", "desktop-overlay.gif"):
+    path = assets / name
+    if not path.is_file() or path.read_bytes()[:6] not in (b"GIF87a", b"GIF89a"):
+        raise RuntimeError(f"missing GIF capture {name}")
+
 def insert(path, marker, content, identity):
     full = root / path
     original = full.read_text(encoding="utf-8")
@@ -34,3 +39,22 @@ insert("docs/index.html", '<p class="notice"><strong>Alpha software.</strong>',
        '<figure class="desktop-capture"><img src="assets/screenshots/desktop-dark.png" alt="Uncopy desktop reviewer displaying synthetic matched video footage" width="1440" height="1000" loading="lazy"><figcaption>'
        + caption + ' <a href="assets/screenshots/desktop-light.png">Light appearance</a> · <a href="assets/screenshots/desktop-wipe.png">Wipe comparison</a></figcaption></figure>',
        'assets/screenshots/desktop-dark.png')
+
+# Link animations only after successful capture; leave playback opt-in.
+for path, prefix in (("README.md", "docs/"), ("desktop/README.md", "../docs/")):
+    full = root / path
+    original = full.read_text(encoding="utf-8")
+    identity = prefix + "assets/screenshots/desktop-wipe.gif"
+    if identity not in original:
+        original += ("\n## Animated comparison demos\n\n"
+                     f"[Interactive wipe (GIF)]({identity}) · "
+                     f"[Opacity overlay (GIF)]({prefix}assets/screenshots/desktop-overlay.gif)\n\n"
+                     "Recorded from the actual Svelte reviewer using synthetic comparison footage.\n")
+        full.write_text(original, encoding="utf-8")
+full = root / "docs/index.html"
+original = full.read_text(encoding="utf-8")
+if 'href="assets/screenshots/desktop-wipe.gif"' not in original:
+    marker = "</figcaption></figure>"
+    if original.count(marker) != 1:
+        raise RuntimeError("unexpected screenshot caption")
+    full.write_text(original.replace(marker, ' · <a href="assets/screenshots/desktop-wipe.gif">Animated wipe (GIF)</a> · <a href="assets/screenshots/desktop-overlay.gif">Animated overlay (GIF)</a>' + marker), encoding="utf-8")
