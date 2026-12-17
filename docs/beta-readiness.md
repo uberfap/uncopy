@@ -5,6 +5,40 @@ prospective version is 0.6.0-beta.1. No alpha.10. Beta is a quality gate,
 not a promise to publish immediately after alpha.9. Continue engineering
 on branches and PRs without publishing each research checkpoint.
 
+## Stable release scope freeze — 2026-12-17
+
+The project owner has requested an actual stable release without further
+routine beta publications. The last published GitHub beta is v0.6.0-beta.4.
+Target 0.6.0 directly on the integration branch. Do not publish beta.5 or
+another research prerelease merely to record progress. A release candidate
+tag is not required if the exact stable candidate satisfies the gates.
+
+Freeze production defaults and evidence acceptance. Keep hardware lanes,
+weighted scheduling and other research options experimental. Do not promote
+an unvalidated decoder, change matching thresholds, or add features during
+the freeze. Defer additional research to post-release development.
+
+Integration includes the already CI-validated #122–#126 branches; the
+combined stable tree requires its own CI and physical validation. If an
+experimental path fails its targeted validation, fix it or remove it from
+the release candidate rather than prolonging the beta series.
+
+Before merging the stable candidate:
+- Verify exact payload and evidence parity, zero warm decodes and zero
+  mixed warm admission probes on the owner's existing eight-video workload.
+- Verify standalone CUDA planar parity on the seven compatible sources,
+  including the corrected timeline case, or exclude the unvalidated path.
+- Record outstanding hands-on Windows review findings and representative
+  library behavior (#49, #55); explicitly document remaining limitations.
+- Review version and schema compatibility, source safety and release notes.
+- Require green Linux/Windows, packaging, desktop and installer checks on
+  the combined candidate. macOS remains unverified.
+
+After acceptance, date the changelog and use the existing production
+release workflow. Verify the installer and manifest, publish core then CLI,
+verify clean registry installation, then update public installation pins.
+Do not declare publication based only on a candidate version or CI status.
+
 ## Planned release sequence
 
 Target three meaningful betas and one or two release candidates, with

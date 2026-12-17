@@ -223,3 +223,12 @@ documentation capture and stabilized the watchdog fixture. The
 [1080p control results](https://github.com/uberfap/uncopy/issues/51#issuecomment-7711958441)
 cover generated media. The owner's separate focused library matrix remains
 pending. Keep the software defaults unchanged. macOS remains unverified.
+
+## 0.6.0 stable release candidate
+
+The owner has frozen the prerelease sequence after the beta.4 GitHub
+release. Target 0.6.0 directly; development commits and integration CI do
+not create published versions. See [the stable scope freeze](beta-readiness.md)
+for remaining acceptance gates. Keep the candidate changelog Unreleased
+until acceptance. Do not advance public installation pins until both
+registry packages and clean installation are independently verified.
