@@ -20,7 +20,7 @@
 [![uncopy-core on crates.io](https://img.shields.io/crates/v/uncopy-core?style=flat-square&logo=rust&label=uncopy-core)](https://crates.io/crates/uncopy-core)
 [![CLI downloads](https://img.shields.io/crates/d/uncopy?style=flat-square&label=CLI%20downloads)](https://crates.io/crates/uncopy)
 [![Core downloads](https://img.shields.io/crates/d/uncopy-core?style=flat-square&label=Core%20downloads)](https://crates.io/crates/uncopy-core)
-[![Rust API](https://img.shields.io/docsrs/uncopy-core/0.6.0?style=flat-square&label=Rust%20API)](https://docs.rs/uncopy-core/0.6.0/uncopy_core/)
+[![Rust API](https://img.shields.io/docsrs/uncopy-core/0.6.2?style=flat-square&label=Rust%20API)](https://docs.rs/uncopy-core/0.6.2/uncopy_core/)
 
 **[Website](https://uberfap.github.io/uncopy/) · [Quick start](#quick-start) · [Features](#features) · [Desktop](#desktop-reviewer) · [Rust API](#rust-api) · [Documentation](#documentation)**
 
@@ -100,7 +100,7 @@ Install current stable [Rust](https://rustup.rs/). Install
 `ffprobe` are on PATH for media analysis. Exact file scanning does not require FFmpeg.
 
 ```sh
-cargo install --locked uncopy --version 0.6.0
+cargo install --locked uncopy --version 0.6.2
 uncopy --help
 ```
 
@@ -166,7 +166,7 @@ issues before interpreting any gaps. Existing scan formats are unchanged.
 
 ### Experimental discovery
 
-The following commands are available in the 0.6.0 registry release shown
+The following commands are available in the 0.6.2 registry release shown
 above. All experimental matching passes are opt-in.
 
 ```sh
@@ -217,7 +217,7 @@ Add the [core crate](https://crates.io/crates/uncopy-core) from crates.io:
 
 ```toml
 [dependencies]
-uncopy-core = "=0.6.0"
+uncopy-core = "=0.6.2"
 ```
 
 ```rust
@@ -239,7 +239,7 @@ fn main() {
 
 The core also exposes visual interval matching, timeline reconstruction,
 cache configuration, progress observers, audio comparison, quality analysis
-and optional detail verification. See the [API documentation](https://docs.rs/uncopy-core/0.6.0/uncopy_core/),
+and optional detail verification. See the [API documentation](https://docs.rs/uncopy-core/0.6.2/uncopy_core/),
 or generate it locally:
 
 ```sh
