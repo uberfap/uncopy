@@ -64,7 +64,8 @@ across the 1.x series.
 2. Synchronize the workspace version, the exact version in `workspace.dependencies.uncopy-core`,
    the desktop and legacy GUI manifests, and their lockfiles. Run `cargo check --workspace`
    to refresh Cargo.lock and commit manifest and lockfile changes together. Update CHANGELOG.md
-   and versioned installation examples when cutting a release.
+   when cutting a release. Update public registry installation examples only after verifying fresh
+   installs of the published version.
 3. Run the workspace checks above and confirm `cargo run --locked --bin uncopy
    -- --version` prints the intended version.
 4. Include any migration steps in the merged PR description so they appear
