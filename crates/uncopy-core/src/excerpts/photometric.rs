@@ -149,12 +149,15 @@ fn search_with_budget(
         );
         matching::search(
             &normalized,
-            cadence,
-            result.sampling_hz,
-            jobs,
-            false,
+            matching::SearchPass {
+                hz: cadence,
+                decoded_hz: result.sampling_hz,
+                jobs,
+                micro: false,
+            },
             &mut candidates,
             &stage,
+            None,
         );
         metrics.stages.push(stage.finish());
     }

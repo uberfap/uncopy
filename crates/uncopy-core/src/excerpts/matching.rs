@@ -69,11 +69,15 @@ impl MatchingStats {
 type Index = HashMap<u16, Vec<Posting>>;
 
 fn insert(index: &mut Index, current: usize, clip: &ClipView<'_>) {
+    insert_limited(index, current, clip, MAX_POSTINGS);
+}
+
+fn insert_limited(index: &mut Index, current: usize, clip: &ClipView<'_>, limit: usize) {
     for (pos, blocks) in clip.blocks.iter().enumerate() {
         if clip.informative[pos] {
             for key in blocks.keys() {
                 let bucket = index.entry(key).or_default();
-                if bucket.len() <= MAX_POSTINGS {
+                if bucket.len() <= limit {
                     bucket.push((current, pos));
                 }
             }
@@ -93,6 +97,7 @@ fn prefix(bucket: &[Posting], current: usize) -> &[Posting] {
 struct QueryIndex<'a> {
     buckets: Vec<&'a [Posting]>,
     eligible: Vec<bool>,
+    limit: usize,
 }
 
 impl<'a> QueryIndex<'a> {
@@ -105,12 +110,16 @@ impl<'a> QueryIndex<'a> {
             .iter()
             .map(|clip| clip.path != clips[current].path)
             .collect();
-        Self { buckets, eligible }
+        Self {
+            buckets,
+            eligible,
+            limit: MAX_POSTINGS,
+        }
     }
 
     fn lookup(&self, key: u16, stats: &mut MatchingStats) -> &'a [Posting] {
         let bucket = self.buckets[usize::from(key)];
-        if bucket.len() > MAX_POSTINGS {
+        if bucket.len() > self.limit {
             stats.suppressed_lookups += 1;
             &[]
         } else {
@@ -174,29 +183,38 @@ fn votes_for_sample(
     voted
 }
 
-pub(super) fn search(
-    clips: &[Clip],
-    hz: u32,
-    decoded_hz: u32,
-    jobs: usize,
-    micro: bool,
-    report: &mut ExcerptReport,
-    stage: &Stage<'_>,
-) {
-    search_refs(clips.iter(), hz, decoded_hz, jobs, micro, report, stage);
+pub(super) struct SearchPass {
+    pub hz: u32,
+    pub decoded_hz: u32,
+    pub jobs: usize,
+    pub micro: bool,
 }
 
-// The replay lab can borrow existing clips in a different order without
-// cloning any thumbnail buffers. Ordinary scans retain their original order.
-fn search_refs<'a>(
-    clips: impl IntoIterator<Item = &'a Clip>,
-    hz: u32,
-    decoded_hz: u32,
-    jobs: usize,
-    micro: bool,
+pub(super) fn search(
+    clips: &[Clip],
+    pass: SearchPass,
     report: &mut ExcerptReport,
     stage: &Stage<'_>,
+    replay_triggers: Option<&mut [bool]>,
 ) {
+    search_refs(clips.iter(), pass, report, stage, replay_triggers);
+}
+
+// The offline replay lab can borrow existing clips in a different order
+// without cloning thumbnails. Ordinary scans retain their original order.
+fn search_refs<'a>(
+    clips: impl IntoIterator<Item = &'a Clip>,
+    pass: SearchPass,
+    report: &mut ExcerptReport,
+    stage: &Stage<'_>,
+    mut replay_triggers: Option<&mut [bool]>,
+) {
+    let SearchPass {
+        hz,
+        decoded_hz,
+        jobs,
+        micro,
+    } = pass;
     let step = 1.0 / f64::from(hz);
     let began = Instant::now();
     let views: Vec<_> = clips
@@ -286,7 +304,12 @@ fn search_refs<'a>(
         stage.complete(clip.path);
         (matches, stats)
     });
-    for (matches, local) in results {
+    for (current, (matches, local)) in results.into_iter().enumerate() {
+        if let Some(triggers) = replay_triggers.as_deref_mut()
+            && local.suppressed_band_histogram[4] != 0
+        {
+            triggers[current] = true;
+        }
         report.matches.extend(matches);
         stats.merge(local);
     }
@@ -481,7 +504,18 @@ mod tests {
         for jobs in [1, 4] {
             let mut report = ExcerptReport::default();
             let stage = Stage::new("Match", clips.len(), None);
-            search(&clips, 4, 4, jobs, false, &mut report, &stage);
+            search(
+                &clips,
+                SearchPass {
+                    hz: 4,
+                    decoded_hz: 4,
+                    jobs,
+                    micro: false,
+                },
+                &mut report,
+                &stage,
+                None,
+            );
             assert_eq!(report.suppressed_lookups, reference.suppressed_lookups);
             assert_eq!(
                 format!("{:?}", report.matches),
@@ -559,6 +593,10 @@ mod tests {
         assert_eq!(stats.rgb_comparisons, 0);
     }
 }
+
+mod replay;
+pub use replay::SaturationReplayReport;
+pub(super) use replay::recover_saturation;
 
 #[cfg(test)]
 mod saturation;

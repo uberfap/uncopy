@@ -51,12 +51,12 @@ pub use excerpts::{
     ExcerptReport, ExcerptSampling, FingerprintCacheStats, HardwareAcceleration, IntervalMatch,
     LocalReport, MatchingStats, MotionEvidence, MotionScaleEvidence, OverlayEvidence,
     PartialDecode, PhotometricMatch, PhotometricReport, ProgressObserver, ReverseReport,
-    RotationMatch, RotationReport, ScanExecution, ScanMetrics, ScanProgress, SpatialMatch,
-    StageTiming, TemporalAlignment, VisualExperiments, VisualInterval, VisualRelationship,
-    VisualTransform, scan_excerpts, scan_excerpts_cached, scan_excerpts_cached_with_validation,
-    scan_excerpts_with_decoder, scan_excerpts_with_execution, scan_excerpts_with_experiments,
-    scan_excerpts_with_options, scan_excerpts_with_photometric, scan_excerpts_with_plan,
-    scan_excerpts_with_sampling,
+    RotationMatch, RotationReport, SaturationReplayReport, ScanExecution, ScanMetrics,
+    ScanProgress, SpatialMatch, StageTiming, TemporalAlignment, VisualExperiments, VisualInterval,
+    VisualRelationship, VisualTransform, scan_excerpts, scan_excerpts_cached,
+    scan_excerpts_cached_with_validation, scan_excerpts_with_decoder, scan_excerpts_with_execution,
+    scan_excerpts_with_experiments, scan_excerpts_with_options, scan_excerpts_with_photometric,
+    scan_excerpts_with_plan, scan_excerpts_with_sampling, scan_excerpts_with_saturation_replay,
 };
 
 mod timelines;

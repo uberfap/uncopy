@@ -39,7 +39,7 @@ pub use execution::{
 };
 use execution::{Stage, parallel_map};
 pub use local::LocalReport;
-pub use matching::MatchingStats;
+pub use matching::{MatchingStats, SaturationReplayReport};
 pub use overlays::OverlayEvidence;
 pub use photometric::{PhotometricMatch, PhotometricReport};
 pub use reverse::ReverseReport;
@@ -962,6 +962,52 @@ pub fn scan_excerpts_with_plan(
     plan: DecodePlan,
     experiments: VisualExperiments,
 ) -> ExcerptReport {
+    scan_excerpts_with_optional_replay(
+        roots,
+        options,
+        cache_dir,
+        validation,
+        execution,
+        plan,
+        (experiments, None),
+    )
+}
+
+/// Opt in to bounded saturation replay using already decoded fingerprints.
+/// Adds ordinary RGB evidence only for pairs not matched by the baseline.
+/// Baseline match records and matching counters are preserved; replay work is
+/// reported separately.
+pub fn scan_excerpts_with_saturation_replay(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    options: ExcerptOptions,
+    cache_dir: Option<&Path>,
+    validation: CacheValidation,
+    execution: ScanExecution<'_>,
+    plan: DecodePlan,
+    experiments: VisualExperiments,
+) -> (ExcerptReport, SaturationReplayReport) {
+    let mut replay = SaturationReplayReport::default();
+    let report = scan_excerpts_with_optional_replay(
+        roots,
+        options,
+        cache_dir,
+        validation,
+        execution,
+        plan,
+        (experiments, Some(&mut replay)),
+    );
+    (report, replay)
+}
+
+fn scan_excerpts_with_optional_replay(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    options: ExcerptOptions,
+    cache_dir: Option<&Path>,
+    validation: CacheValidation,
+    execution: ScanExecution<'_>,
+    plan: DecodePlan,
+    (experiments, replay): (VisualExperiments, Option<&mut SaturationReplayReport>),
+) -> ExcerptReport {
     let started = std::time::Instant::now();
     let jobs = execution.jobs.clamp(1, 32);
     let decoder = plan.primary;
@@ -1332,6 +1378,7 @@ pub fn scan_excerpts_with_plan(
     // 4 Hz buckets are a subset of 8 Hz buckets, so both passes can reuse
     // the same decoded PTS and thumbnails without synthesizing frames.
     let decoded_hz = report.sampling_hz;
+    let mut replay_triggers = replay.is_some().then(|| vec![false; clips.len()]);
     for hz in [STANDARD_HZ, DENSE_HZ] {
         if hz > decoded_hz {
             continue;
@@ -1347,12 +1394,15 @@ pub fn scan_excerpts_with_plan(
         );
         matching::search(
             &clips,
-            hz,
-            decoded_hz,
-            jobs,
-            options.sampling == ExcerptSampling::Micro && hz == DENSE_HZ,
+            matching::SearchPass {
+                hz,
+                decoded_hz,
+                jobs,
+                micro: options.sampling == ExcerptSampling::Micro && hz == DENSE_HZ,
+            },
             &mut report,
             &stage,
+            replay_triggers.as_deref_mut(),
         );
         report.metrics.stages.push(stage.finish());
     }
@@ -1464,6 +1514,11 @@ pub fn scan_excerpts_with_plan(
     let stage = Stage::new("Consolidate matches", 0, execution.progress);
     report.matches = coalesce(std::mem::take(&mut report.matches));
     report.metrics.stages.push(stage.finish());
+    if let (Some(triggers), Some(replay)) = (replay_triggers, replay) {
+        let stage = Stage::new("Replay saturated excerpts", 0, execution.progress);
+        *replay = matching::recover_saturation(&clips, &triggers, &mut report);
+        report.metrics.stages.push(stage.finish());
+    }
     let stage = Stage::new("Rank alignment evidence", 0, execution.progress);
     review::rank(&mut report.matches);
     report.metrics.stages.push(stage.finish());
