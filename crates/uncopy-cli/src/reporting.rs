@@ -1060,7 +1060,7 @@ mod tests {
         report.video_durations.insert("b.mp4".into(), 1.0);
         let hash = blake3::hash(b"source bytes").to_hex().to_string();
         report.source_blake3.insert("a.mp4".into(), hash.clone());
-        export(&path, &report).unwrap();
+        export(&path, &report, None).unwrap();
         let data: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(data["videos"][0]["source_blake3"], hash);
@@ -1071,7 +1071,7 @@ mod tests {
     fn report_digest_matches_exported_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("evidence.json");
-        let digest = export(&path, &ExcerptReport::default()).unwrap();
+        let digest = export(&path, &ExcerptReport::default(), None).unwrap();
         assert_eq!(
             digest,
             blake3::hash(&std::fs::read(path).unwrap())
@@ -1088,7 +1088,7 @@ mod tests {
         report
             .video_durations
             .insert("literal-\u{fffd}.mp4".into(), 1.0);
-        export(&path, &report).unwrap();
+        export(&path, &report, None).unwrap();
         let json = std::fs::read_to_string(path).unwrap();
         assert!(json.contains("literal-\u{fffd}.mp4"));
         assert!(json.contains("\"paths_may_be_lossy\":false"));
@@ -1115,7 +1115,7 @@ mod tests {
             .video_durations
             .insert(invalid.to_string_lossy().into_owned().into(), 1.0);
         assert_eq!(
-            export(&path, &report).unwrap_err().kind(),
+            export(&path, &report, None).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
         assert!(!path.exists());
@@ -1125,7 +1125,7 @@ mod tests {
             error: io::Error::other("fixture"),
         });
         assert_eq!(
-            export(&path, &report).unwrap_err().kind(),
+            export(&path, &report, None).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
         assert!(!path.exists());
@@ -1137,7 +1137,9 @@ mod tests {
         let path = dir.path().join("existing.json");
         std::fs::write(&path, "unchanged").unwrap();
         assert_eq!(
-            export(&path, &ExcerptReport::default()).unwrap_err().kind(),
+            export(&path, &ExcerptReport::default(), None)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(std::fs::read_to_string(path).unwrap(), "unchanged");
