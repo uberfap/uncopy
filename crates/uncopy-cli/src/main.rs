@@ -52,6 +52,9 @@ enum Command {
         /// Control the target visual sampling rate across the scan.
         #[arg(long, value_enum, default_value = "adaptive")]
         sampling: SamplingArg,
+        /// Recover some short visual excerpts hidden by saturated bands (experimental).
+        #[arg(long)]
+        saturation_replay: bool,
         /// Independently search normalized luminance (experimental).
         #[arg(long)]
         photometric_search: bool,
@@ -452,6 +455,7 @@ fn main() -> ExitCode {
             desktop_worker,
             paths,
             sampling,
+            saturation_replay,
             photometric_search,
             reverse_search,
             rotation_search,
@@ -480,13 +484,16 @@ fn main() -> ExitCode {
                 fast_cache,
                 execution,
                 output,
-                uncopy_core::VisualExperiments {
-                    photometric: photometric_search,
-                    reverse: reverse_search,
-                    rotation: rotation_search,
-                    local: local_search,
-                    local_shard_files,
-                },
+                (
+                    uncopy_core::VisualExperiments {
+                        photometric: photometric_search,
+                        reverse: reverse_search,
+                        rotation: rotation_search,
+                        local: local_search,
+                        local_shard_files,
+                    },
+                    saturation_replay,
+                ),
             )
         }
         Command::CompareTimelines {
@@ -838,7 +845,7 @@ fn find_excerpts(
     fast_cache: bool,
     execution: ExecutionArgs,
     output: OutputArgs,
-    experiments: uncopy_core::VisualExperiments,
+    (experiments, saturation_replay): (uncopy_core::VisualExperiments, bool),
 ) -> ExitCode {
     if !execution.validate_checkpoint(cache_dir.is_some(), fast_cache, options.crop_search) {
         return ExitCode::FAILURE;
@@ -860,16 +867,32 @@ fn find_excerpts(
         CacheValidation::Strict
     };
     let plan = execution.plan();
-    let report = execution.run(|execution| {
-        uncopy_core::scan_excerpts_with_plan(
-            paths,
-            options,
-            cache_dir.as_deref(),
-            validation,
-            execution,
-            plan,
-            experiments,
-        )
+    let (report, replay) = execution.run(|execution| {
+        if saturation_replay {
+            let (report, replay) = uncopy_core::scan_excerpts_with_saturation_replay(
+                paths,
+                options,
+                cache_dir.as_deref(),
+                validation,
+                execution,
+                plan,
+                experiments,
+            );
+            (report, Some(replay))
+        } else {
+            (
+                uncopy_core::scan_excerpts_with_plan(
+                    paths,
+                    options,
+                    cache_dir.as_deref(),
+                    validation,
+                    execution,
+                    plan,
+                    experiments,
+                ),
+                None,
+            )
+        }
     });
     println!("Target visual sampling: {} Hz", report.sampling_hz);
     if output.summary {
@@ -994,9 +1017,9 @@ fn find_excerpts(
             );
         }
     }
-    let status = report_excerpt_diagnostics(&report);
+    let status = report_excerpt_diagnostics(&report, replay.as_ref());
     let report_digest = if let Some(path) = output.json_report {
-        match reporting::export(&path, &report) {
+        match reporting::export(&path, &report, replay.as_ref()) {
             Ok(digest) => {
                 println!("JSON evidence written to {}", progress::display_path(&path));
                 Some(digest)
@@ -1135,7 +1158,10 @@ fn print_intervals(report: &uncopy_core::ExcerptReport) {
     }
 }
 
-fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
+fn report_excerpt_diagnostics(
+    report: &uncopy_core::ExcerptReport,
+    replay: Option<&uncopy_core::SaturationReplayReport>,
+) -> ExitCode {
     print_metrics(
         &report.metrics,
         report.video_durations.len() - report.partial_videos.len(),
@@ -1202,6 +1228,21 @@ fn report_excerpt_diagnostics(report: &uncopy_core::ExcerptReport) -> ExitCode {
         }
         for issue in &cache.warnings {
             eprintln!("uncopy: cache warning: {:?}: {}", issue.path, issue.error);
+        }
+    }
+    if let Some(replay) = replay {
+        println!(
+            "Saturation replay: {} extra matches from {} attempted pairs",
+            replay.added_matches, replay.attempted_pairs
+        );
+        if replay.unresolved {
+            eprintln!(
+                "uncopy: saturation replay is not exhaustive ({} target-limited, {} already matched, {} budget-skipped, {} truncated pairs); remaining matches are unknown",
+                replay.skipped_target_pairs,
+                replay.skipped_existing_pairs,
+                replay.skipped_budget_pairs,
+                replay.truncated_pairs
+            );
         }
     }
     if report.suppressed_lookups > 0 {
@@ -1346,7 +1387,7 @@ fn compare_timelines(
     println!(
         "Unmatched means no match detected, not proven unique. No edit history or deletion safety is inferred."
     );
-    report_excerpt_diagnostics(&report.evidence)
+    report_excerpt_diagnostics(&report.evidence, None)
 }
 
 fn write_timeline_side(label: &str, side: &TimelineSide) {

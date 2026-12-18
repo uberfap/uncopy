@@ -302,7 +302,11 @@ pub(super) fn validate_report_paths(report: &ExcerptReport) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn export(path: &Path, report: &ExcerptReport) -> io::Result<String> {
+pub(super) fn export(
+    path: &Path,
+    report: &ExcerptReport,
+    replay: Option<&uncopy_core::SaturationReplayReport>,
+) -> io::Result<String> {
     validate_report_paths(report)?;
     // Hash the exact emitted bytes, never reopen a possibly changed report.
     let file = OpenOptions::new().write(true).create_new(true).open(path)?;
@@ -310,7 +314,7 @@ pub(super) fn export(path: &Path, report: &ExcerptReport) -> io::Result<String> 
         inner: BufWriter::new(file),
         hash: blake3::Hasher::new(),
     };
-    write_report(&mut out, report)?;
+    write_replay_report(&mut out, report, replay)?;
     out.flush()?;
     Ok(out.hash.finalize().to_hex().to_string())
 }
@@ -410,6 +414,14 @@ pub(super) fn show_fallbacks(report: &ExcerptReport) {
 }
 
 pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::Result<()> {
+    write_replay_report(out, report, None)
+}
+
+fn write_replay_report(
+    out: &mut impl Write,
+    report: &ExcerptReport,
+    replay: Option<&uncopy_core::SaturationReplayReport>,
+) -> io::Result<()> {
     writeln!(
         out,
         "{{\"schema_version\":1,\"uncopy_version\":{},\"sampling_hz\":{},\"visual_evidence_only\":true,\"paths_may_be_lossy\":false,",
@@ -876,11 +888,32 @@ pub(super) fn write_report(out: &mut impl Write, report: &ExcerptReport) -> io::
             pass.fully_suppressed_samples
         )?;
     }
-    writeln!(
+    write!(
         out,
-        "]}},\"suppressed_lookups\":{},\"suppressed_rate_groups\":{}}}",
+        "]}},\"suppressed_lookups\":{},\"suppressed_rate_groups\":{}",
         report.suppressed_lookups, report.suppressed_rate_groups
-    )
+    )?;
+    if let Some(replay) = replay {
+        write!(
+            out,
+            concat!(
+                ",\"saturation_replay\":{{\"triggered_short_clips\":{},\"attempted_pairs\":{},",
+                "\"skipped_target_pairs\":{},\"skipped_existing_pairs\":{},\"skipped_budget_pairs\":{},",
+                "\"truncated_pairs\":{},\"posting_visits\":{},\"verification_work\":{},\"added_matches\":{},\"unresolved\":{}}}"
+            ),
+            replay.triggered_short_clips,
+            replay.attempted_pairs,
+            replay.skipped_target_pairs,
+            replay.skipped_existing_pairs,
+            replay.skipped_budget_pairs,
+            replay.truncated_pairs,
+            replay.posting_visits,
+            replay.verification_work,
+            replay.added_matches,
+            replay.unresolved,
+        )?;
+    }
+    writeln!(out, "}}")
 }
 
 fn validate_audio_paths(report: &uncopy_core::AudioSearchReport) -> io::Result<()> {

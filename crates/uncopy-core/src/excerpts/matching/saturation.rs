@@ -6,7 +6,18 @@ fn search(clips: &[Clip]) -> ExcerptReport {
     let mut report = ExcerptReport::default();
     for hz in [STANDARD_HZ, DENSE_HZ] {
         let stage = Stage::new("Replay", clips.len(), None);
-        super::search(clips, hz, DENSE_HZ, 1, false, &mut report, &stage);
+        super::search(
+            clips,
+            SearchPass {
+                hz,
+                decoded_hz: DENSE_HZ,
+                jobs: 1,
+                micro: false,
+            },
+            &mut report,
+            &stage,
+            None,
+        );
     }
     report.matches = coalesce(report.matches);
     report
@@ -225,12 +236,15 @@ fn replay_targets(
                 let stage = Stage::new("Replay targets", batch.len() + 1, None);
                 super::search_refs(
                     batch.iter().copied().chain(std::iter::once(*target)),
-                    hz,
-                    DENSE_HZ,
-                    1,
-                    false,
+                    SearchPass {
+                        hz,
+                        decoded_hz: DENSE_HZ,
+                        jobs: 1,
+                        micro: false,
+                    },
                     &mut report,
                     &stage,
+                    None,
                 );
             }
             assert_eq!(report.suppressed_lookups, 0);
@@ -272,4 +286,123 @@ fn multiple_targets_reuse_borrowed_fingerprints_and_report_exhaustion() {
     let (none, completed, skipped) = replay_targets(&queries, &targets, charge - 1);
     assert_eq!((completed, skipped), (0, 2));
     assert!(none.is_empty());
+}
+
+fn tracked_search(clips: &[Clip]) -> (ExcerptReport, Vec<bool>) {
+    let mut report = ExcerptReport {
+        sampling_hz: DENSE_HZ,
+        ..Default::default()
+    };
+    let mut triggers = vec![false; clips.len()];
+    for hz in [STANDARD_HZ, DENSE_HZ] {
+        let stage = Stage::new("Baseline", clips.len(), None);
+        super::search(
+            clips,
+            SearchPass {
+                hz,
+                decoded_hz: DENSE_HZ,
+                jobs: 2,
+                micro: false,
+            },
+            &mut report,
+            &stage,
+            Some(&mut triggers),
+        );
+    }
+    report.matches = coalesce(report.matches);
+    (report, triggers)
+}
+
+#[test]
+fn production_replay_uses_severe_orientation_loss_and_keeps_canonical_sides() {
+    let mut seed = 429;
+    let frames: Vec<_> = (0..2080).map(|_| texture(&mut seed)).collect();
+    for (start, transform) in [
+        (0, VisualTransform::Identity),
+        (931, VisualTransform::Rotate90Clockwise),
+        (2038, VisualTransform::ReflectMainDiagonal),
+    ] {
+        let make_target = |name| clip(name, frames.iter().copied());
+        let make_query = |name| {
+            clip(
+                name,
+                frames[start..start + 42].iter().map(|x| transform.apply(x)),
+            )
+        };
+        let clips = [
+            make_target("a"),
+            make_query("b"),
+            clip("c", (0..42).map(|_| texture(&mut seed))),
+        ];
+        let (mut baseline, triggers) = tracked_search(&clips);
+        assert!(baseline.matches.is_empty());
+        assert!(triggers[1]);
+        assert_eq!(baseline.suppressed_lookups, 504);
+        assert!(
+            baseline
+                .metrics
+                .matching
+                .iter()
+                .all(|m| m.fully_suppressed_samples == 0)
+        );
+        let stats = recover_saturation(&clips, &triggers, &mut baseline);
+        assert_eq!(stats.added_matches, 1);
+        assert!(stats.unresolved);
+        assert!(stats.posting_visits > 0);
+        assert!(stats.verification_work > 0);
+        assert_eq!(baseline.suppressed_lookups, 504);
+        let m = &baseline.matches[0];
+        assert_eq!(m.left, Path::new("b"));
+        assert_eq!(m.right, Path::new("a"));
+        assert_eq!(m.transform, transform.inverse());
+        assert_eq!(m.temporal.offset_seconds, start as f64 / 8.0);
+        assert_eq!(m.left_interval.end_seconds, 5.25);
+        assert_eq!(m.aligned_positions.len(), 42);
+        let swapped = [make_query("b"), make_target("z")];
+        let (mut unsuppressed, triggers) = tracked_search(&swapped);
+        assert_eq!(unsuppressed.matches.len(), 1);
+        assert_eq!(
+            recover_saturation(&swapped, &triggers, &mut unsuppressed).attempted_pairs,
+            0
+        );
+        let m = &unsuppressed.matches[0];
+        assert_eq!(m.left, Path::new("z"));
+        assert_eq!(m.right, Path::new("b"));
+        assert_eq!(m.transform, transform);
+        assert_eq!(m.temporal.offset_seconds, -(start as f64 / 8.0));
+    }
+}
+
+#[test]
+fn production_replay_reports_skipped_work_and_does_not_replace_baseline_pairs() {
+    let mut seed = 473;
+    let frames: Vec<_> = (0..2080).map(|_| texture(&mut seed)).collect();
+    let clips = [
+        clip("a", frames.iter().copied()),
+        clip("b", frames[32..74].iter().copied()),
+    ];
+    let (mut report, triggers) = tracked_search(&clips);
+    let stats = replay::recover(&clips, &triggers, &mut report, 0, usize::MAX);
+    assert_eq!(stats.skipped_budget_pairs, 1);
+    assert!(report.matches.is_empty() && stats.unresolved);
+    let stats = replay::recover(&clips, &triggers, &mut report, usize::MAX, 1);
+    assert_eq!(stats.attempted_pairs, 1);
+    assert_eq!(stats.truncated_pairs, 1);
+    assert!(report.matches.is_empty() && stats.unresolved);
+    let stats = recover_saturation(&clips, &triggers, &mut report);
+    assert_eq!(stats.added_matches, 1);
+    let baseline = std::mem::take(&mut report.matches);
+    report.matches = coalesce(verify(
+        &ClipView::new(&clips[1], DENSE_HZ, DENSE_HZ),
+        &ClipView::new(&clips[0], DENSE_HZ, DENSE_HZ),
+        VisualTransform::Identity,
+        4.0,
+        DENSE_HZ,
+    ));
+    assert_eq!(report.matches, baseline);
+    let stats = recover_saturation(&clips, &triggers, &mut report);
+    assert_eq!(stats.skipped_existing_pairs, 1);
+    assert_eq!(stats.attempted_pairs, 0);
+    assert_eq!(stats.added_matches, 0);
+    assert_eq!(report.matches, baseline);
 }
