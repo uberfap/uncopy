@@ -4,6 +4,21 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.2 — 2026-12-18
+
+- Add opt-in `find-excerpts --saturation-replay` for short full-frame excerpts
+  hidden by saturated posting bands. It reuses decoded thumbnails, runs the
+  ordinary verifier, and only adds previously unmatched pairs. Replay is
+  bounded and does not make a suppressed result exhaustive. Ordinary matching,
+  verification thresholds, cache identity, and suppression counters are unchanged.
+- Add `--resume RUN_DIR` to the checkpoint benchmark. Restore only complete and
+  verified cold/warm pairs; restart incomplete pairs with fresh caches. Benchmark
+  journals stay local and may contain source paths. Production resume is unchanged.
+- Correct the requested input-thread total reported by mixed-lane calibration.
+  This diagnostic fix does not make hardware eligible for automatic selection.
+- Clarify the stable publication runbook and document the scope of the generated
+  selective-decoding and saturation controls.
+
 ## 0.6.1 — 2026-12-17
 
 - Correct the crates.io CLI and core README installation instructions and
