@@ -193,6 +193,12 @@ jobs:
           cargo +stable build --release --locked -p uncopy --manifest-path release-reference/Cargo.toml --target-dir release-reference/target
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/visual_profiles.py --uncopy target/release/uncopy.exe --release-reference release-reference/target/release/uncopy.exe --output visual-profile-matrix.json
+      - name: Generated checkpoint benchmark-suite resume
+        if: runner.os == 'Linux'
+        run: python3 tools/checkpoint_resume_smoke.py --uncopy target/release/uncopy
+      - name: Windows checkpoint benchmark-suite resume
+        if: runner.os == 'Windows'
+        run: python tools/checkpoint_resume_smoke.py --uncopy target/release/uncopy.exe
       - name: Generated short crop localization and false-offset controls
         if: runner.os == 'Linux'
         run: python3 tools/short_crop_controls.py --uncopy target/release/uncopy

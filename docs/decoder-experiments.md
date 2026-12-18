@@ -363,6 +363,27 @@ is not representative of a real library. For private measurements,
 omit `--generated` and provide an explicit small supported file list
 after `--`. Reports and logs remain local and may contain private paths.
 
+### Resume a checkpoint benchmark suite
+
+After interruption, repeat the same benchmark command with
+`--resume /path/to/bench/checkpoint-…` (the run directory printed with
+`--progress`). Keep the original run directory and all original inputs.
+The tool verifies the same ordered benchmark plan, platform, executable,
+FFmpeg tools and source bytes, then copies and revalidates the contiguous
+prefix of successful cold/warm profile pairs into a new run directory. It
+preserves the original timings for reused pairs and reports their count
+as `resumed_passes`. The two passes of an incomplete profile restart
+with a new cache. Changed or missing saved artifacts fail closed; to
+retry without them, start a new suite without `--resume`.
+
+This resumes the measurement suite, not a scan of a partially decoded
+video. Saved timings can span separate sessions, so changes in system load
+or thermal state still matter. Resume only from run directories you
+created and trust; the manifest is a local recovery record, not a signed
+attestation. Keep the same output directory for generated runs. Do not
+share `resume.json` or the run directory: they can contain private paths
+and fingerprints.
+
 ### Selective checkpoint admission for mixed libraries (#82)
 
 The strict experimental software profile remains the default when only

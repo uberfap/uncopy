@@ -1,9 +1,16 @@
 """Checkpoint measurement contract without running media subprocesses."""
 import copy
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from types import SimpleNamespace
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
+import checkpoint_benchmark as benchmark
+from test_evidence import candidate, report
 from checkpoint_benchmark import (candidate_profiles, eligible_metadata, estimate_remaining, main,
                                   payloads, validate_checkpoint)
 
@@ -122,3 +129,183 @@ class CheckpointBenchmarkTests(unittest.TestCase):
             path.write_bytes(b"UNCPFP01")
             with self.assertRaises(ValueError):
                 payloads(root)
+
+
+class ResumeBenchmarkTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.exe = self.root / "uncopy"
+        self.exe.write_bytes(b"test executable")
+        self.sources = [self.root / name for name in ("source.mp4", "clip.mp4")]
+        for item in self.sources:
+            item.write_bytes(item.name.encode())
+        self.base = ["--uncopy", str(self.exe), "--output-dir", str(self.root),
+                     "--preset", "quick", "--seconds", "5"]
+        self.scans = []
+        self.interrupt = None
+
+    def fake_cli(self, command, **kwargs):
+        def arg(option):
+            return command[command.index(option) + 1]
+        destination = Path(arg("--json-report"))
+        cache = Path(arg("--cache-dir"))
+        cache.mkdir(exist_ok=True)
+        warm = destination.stem == "warm"
+        checkpoint = "--checkpoint-seconds" in command
+        self.scans.append((checkpoint, warm, destination))
+        if self.interrupt == len(self.scans):
+            destination.write_text("{", encoding="utf-8")
+            raise KeyboardInterrupt
+        data = report([candidate()])
+        data["videos"] = [{"path": str(p)} for p in self.sources]
+        data["decoder"] = {"hardware_requested": "software"}
+        data["metrics"].update(discovered_files=len(self.sources), decoder_processes=0 if warm else 2,
+                               decoded_samples=0 if warm else 80, grid_spool_bytes=0,
+                               stages=[{"stage": "Load/decode fingerprints", "seconds": 1.0}])
+        if checkpoint:
+            data["decoder"].update(checkpoint_seconds=int(arg("--checkpoint-seconds")),
+                                   checkpoint_batch_windows=int(arg("--checkpoint-batch-windows")),
+                                   checkpoint_continuous=True)
+            data["checkpoint"] = {"hits": 0, "decodes": 0 if warm else 4, "writes": 0 if warm else 4,
+                                  "bytes_written": 0 if warm else 10, "unpacked_bytes": 0 if warm else 20,
+                                  "verification_batches": 0 if warm else 1, "source_hashes": 2,
+                                  "source_bytes_hashed": 10}
+        if not warm:
+            (cache / "scan.ucfp").write_bytes(b"UNCPFP01" + bytes(32) + b"payload" + bytes(32))
+        destination.write_text(json.dumps(data), encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    def invoke(self, before=None, *options):
+        old = set(self.root.glob("checkpoint-*"))
+        extra = ["--resume", str(before)] if before is not None else []
+        with (redirect_stdout(StringIO()), redirect_stderr(StringIO()),
+              patch.object(benchmark, "tool_version", return_value="fixed version"),
+              patch.object(benchmark.platform, "platform", return_value="fixed platform"),
+              patch.object(benchmark, "media_tool_hashes", return_value={"ffmpeg": "fixed sha"}),
+              patch.object(benchmark.subprocess, "run", self.fake_cli)):
+            self.assertEqual(main([*self.base, *extra, *options, *map(str, self.sources)]), 0)
+        return next(iter(set(self.root.glob("checkpoint-*")) - old))
+
+    def test_interrupted_pair_is_rerun_in_a_fresh_cache_and_complete_pair_reused(self):
+        self.interrupt = 4
+        with self.assertRaises(KeyboardInterrupt):
+            self.invoke()
+        original, = self.root.glob("checkpoint-*")
+        original_state = (original / "resume.json").read_bytes()
+        self.scans.clear()
+        self.interrupt = None
+        resumed = self.invoke(original)
+        self.assertEqual([(c, w) for c, w, _ in self.scans], [(True, False), (True, True)])
+        self.assertTrue(all(path.is_relative_to(resumed) for _, _, path in self.scans))
+        data = benchmark.read_json(resumed / "summary.json")
+        self.assertEqual(data["resumed_passes"], 2)
+        self.assertTrue(data["valid"])
+        self.assertEqual(len(data["rows"]), 4)
+        self.assertTrue(all(row["payload_equal"] and row["evidence_equal"] for row in data["rows"][1:]))
+        self.assertEqual((original / "resume.json").read_bytes(), original_state)
+
+        self.scans.clear()
+        resumed_again = self.invoke(resumed)
+        self.assertFalse(self.scans)
+        data = benchmark.read_json(resumed_again / "summary.json")
+        self.assertEqual(data["resumed_passes"], 4)
+        self.assertEqual(len(data["aggregates"]), 2)
+
+    def test_resume_rejects_mutated_or_missing_reports_cache_and_changed_identity(self):
+        original = self.invoke()
+        profile = original / "trial-1-batch-None-continuous-0"
+        for path in (profile / "cold.json", profile / "warm.json",
+                     profile / "cache" / "scan.ucfp", self.exe, self.sources[0]):
+            with self.subTest(path=path.name):
+                saved = path.read_bytes()
+                path.write_bytes(saved + b" ")
+                self.scans.clear()
+                with self.assertRaises(SystemExit) as error:
+                    self.invoke(original)
+                self.assertEqual(error.exception.code, 2)
+                self.assertFalse(self.scans)
+                path.write_bytes(saved)
+
+        warm = profile / "warm.json"
+        copied = self.root / "externally-saved-report"
+        copied.write_bytes(warm.read_bytes())
+        warm.unlink()
+        with self.assertRaises(SystemExit):
+            self.invoke(original)
+        self.assertFalse(self.scans)
+        try:
+            warm.symlink_to(copied)
+        except OSError:
+            self.skipTest("cannot create symlinks on this host")
+        with self.assertRaises(SystemExit):
+            self.invoke(original)
+        self.assertFalse(self.scans)
+
+    def test_resume_rejects_changed_plan_and_saved_row_validation(self):
+        original = self.invoke()
+        self.scans.clear()
+        with self.assertRaises(SystemExit) as error:
+            self.invoke(original, "--jobs", "4")
+        self.assertEqual(error.exception.code, 2)
+        self.assertFalse(self.scans)
+
+        manifest = original / "resume.json"
+        entry = benchmark.read_json(manifest)
+        entry["completed_profiles"][0]["rows"][1]["decoder_processes"] = 20
+        manifest.write_text(json.dumps(entry), encoding="utf-8")
+        with self.assertRaises(SystemExit) as error:
+            self.invoke(original)
+        self.assertEqual(error.exception.code, 2)
+        self.assertFalse(self.scans)
+
+
+    def test_resume_rejects_nonfinite_negative_or_implausible_times(self):
+        original = self.invoke()
+        self.scans.clear()
+        manifest = original / "resume.json"
+        saved = benchmark.read_json(manifest)
+        for key, value in (("wall_seconds", True), ("wall_seconds", -1.0), ("wall_seconds", float("nan")),
+                           ("pass_seconds", float("inf")), ("pass_seconds", 0.0)):
+            with self.subTest(key=key, value=value):
+                changed = copy.deepcopy(saved)
+                row = changed["completed_profiles"][0]["rows"][0]
+                row[key] = value
+                manifest.write_text(json.dumps(changed), encoding="utf-8")
+                with self.assertRaises(SystemExit) as error:
+                    self.invoke(original)
+                self.assertEqual(error.exception.code, 2)
+                self.assertFalse(self.scans)
+
+    def test_saved_generated_and_library_paths_cannot_escape_roots(self):
+        origin = self.root / "checkpoint-original"
+        generated = origin / "generated"
+        generated.mkdir(parents=True)
+        for name in ("source.mp4", "padded.mp4"):
+            (generated / name).write_bytes(b"fixture")
+        resumed = self.root / "checkpoint-resumed"
+        resumed.mkdir()
+        normal = [generated / name for name in ("source.mp4", "padded.mp4")]
+        entry = {"files": list(map(str, normal)), "generated_from": origin.name}
+        self.assertEqual(benchmark.resume_inputs(resumed, entry, ["generated"], self.root), normal)
+        with self.assertRaises(ValueError):
+            benchmark.resume_inputs(resumed, {**entry, "files": [str(self.sources[0]), str(normal[1])]},
+                                    ["generated"], self.root)
+        with self.assertRaises(ValueError):
+            benchmark.resume_inputs(resumed, {**entry, "generated_from": "../" + origin.name},
+                                    ["generated"], self.root)
+        library = generated
+        plan = ["library", str(library), 2, 20, 200]
+        self.assertEqual(benchmark.resume_inputs(resumed, entry, plan, self.root), normal)
+        with self.assertRaises(ValueError):
+            benchmark.resume_inputs(resumed, {**entry, "files": list(map(str, self.sources))}, plan, self.root)
+
+        normal[0].unlink()
+        try:
+            normal[0].symlink_to(self.sources[0])
+        except OSError:
+            self.skipTest("cannot create symlinks on this host")
+        for selector in (["generated"], plan):
+            with self.subTest(selector=selector), self.assertRaises(ValueError):
+                benchmark.resume_inputs(resumed, entry, selector, self.root)

@@ -6,8 +6,10 @@ No throughput recommendation is made if a pass is incomplete or changes evidence
 """
 import argparse
 import json
+import math
 import os
 from pathlib import Path
+import shutil
 import platform
 import random
 from statistics import median
@@ -110,7 +112,7 @@ def select_inputs(root, count, minimum, maximum, seconds, progress=False):
         if not path.is_file() or path.is_symlink():
             continue
         resolved = path.resolve()
-        if resolved in seen:
+        if not resolved.is_relative_to(root) or resolved in seen:
             continue
         seen.add(resolved)
         attempted += 1
@@ -198,14 +200,20 @@ def measured(exe, files, directory, seconds, batch, jobs, phase, continuous=Fals
         row["problems"].append("scan failed or report missing")
         return row, None
     report = report_schema(read_json(destination))
+    validate_pass(row, report, cache, len(files), seconds, decoder_threads)
+    return row, report
+
+
+def validate_pass(row, report, cache, file_count, seconds, decoder_threads):
+    batch, continuous, phase = row["batch"], row["continuous"], row["phase"]
     metrics = report["metrics"]
     decoder = report["decoder"]
     row.update(summarize(report))
     row.update(checkpoint=report.get("checkpoint"), matches=len(report["matches"]),
                decoder_processes=metrics["decoder_processes"],
                decoded_samples=metrics["decoded_samples"])
-    if (report["issues"] or report["partial_videos"] or len(report["videos"]) != len(files)
-            or metrics["discovered_files"] != len(files)
+    if (report["issues"] or report["partial_videos"] or len(report["videos"]) != file_count
+            or metrics["discovered_files"] != file_count
             or decoder.get("hardware_requested") != "software"
             or decoder.get("software_fallbacks")
             or row.get("requested_decoder_threads") != decoder_threads):
@@ -217,7 +225,7 @@ def measured(exe, files, directory, seconds, batch, jobs, phase, continuous=Fals
             row["problems"].append("unexpected checkpoint settings")
         row["problems"].extend(validate_checkpoint(row["checkpoint"], batch, phase))
         if continuous and phase == "cold" and not row["problems"]:
-            if not 0 < metrics["decoder_processes"] <= len(files):
+            if not 0 < metrics["decoder_processes"] <= file_count:
                 row["problems"].append("continuous profile launched extra decoder sessions")
     elif "checkpoint" in report or "checkpoint_seconds" in decoder:
         row["problems"].append("reference used checkpoint mode")
@@ -228,7 +236,6 @@ def measured(exe, files, directory, seconds, batch, jobs, phase, continuous=Fals
         row["fingerprint_payload_sha256"] = payloads(cache)
     except (OSError, ValueError) as error:
         row["problems"].append(str(error))
-    return row, report
 
 
 def compare_pass(row, report, baseline_row, baseline):
@@ -299,10 +306,119 @@ def estimate_remaining(rows, candidates, repeats):
     return remaining
 
 
+def save_json(path, value):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n",
+                         encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def completed_profile_artifacts(directory):
+    # In addition to rechecking payload parity, pin the complete cache files
+    # (including the header, key and checksum omitted from payload comparison).
+    paths = [directory / name for name in ("cold.json", "warm.json")]
+    paths.extend(sorted((directory / "cache").glob("*.ucfp")))
+    if any(not path.is_file() or path.resolve(strict=True) != path for path in paths):
+        raise ValueError("benchmark reports and cache files must be regular files inside the profile")
+    return {path.relative_to(directory).as_posix(): fingerprint(path) for path in paths}
+
+
+def copy_verified_profile(source, destination, entry, trial, batch, continuous,
+                          file_count, seconds, decoder_threads):
+    if (entry["trial"], entry["batch"], entry["continuous"]) != (trial, batch, continuous):
+        raise ValueError("resume manifest does not match the ordered profile plan")
+    rows = entry["rows"]
+    if len(rows) != 2 or any(
+        row["problems"] or row["exit_code"] or
+        (row["trial"], row["batch"], row["continuous"], row["phase"])
+        != (trial, batch, continuous, phase)
+        for row, phase in zip(rows, ("cold", "warm"))
+    ):
+        raise ValueError("resume manifest contains an incomplete or failed profile")
+    if completed_profile_artifacts(source) != entry["artifacts"]:
+        raise ValueError("saved reports or cache files changed since profile completion")
+    (destination / "cache").mkdir()
+    # Enumerate independently of the manifest so its keys are never paths
+    # used by this process. Verify the copied snapshots before using them.
+    for path in [source / "cold.json", source / "warm.json",
+                 *sorted((source / "cache").glob("*.ucfp"))]:
+        shutil.copyfile(path, destination / path.relative_to(source))
+    if completed_profile_artifacts(destination) != entry["artifacts"]:
+        raise ValueError("saved reports or cache files changed during resume")
+    evidence = []
+    for row, phase in zip(rows, ("cold", "warm")):
+        report = report_schema(read_json(destination / (phase + ".json")))
+        wall_seconds, pass_seconds = row["wall_seconds"], row["pass_seconds"]
+        if not all(nonnegative_seconds(value) for value in (wall_seconds, pass_seconds)) or pass_seconds < wall_seconds:
+            raise ValueError("saved profile has invalid timings")
+        scan_seconds = report["metrics"].get("elapsed_seconds")
+        if scan_seconds is not None and (not nonnegative_seconds(scan_seconds)
+                                         or scan_seconds > wall_seconds + 0.001):
+            raise ValueError("saved wall time is less than the scanner's elapsed time")
+        restored = dict(batch=batch, continuous=continuous, phase=phase, trial=trial,
+                        wall_seconds=row["wall_seconds"], pass_seconds=row["pass_seconds"],
+                        exit_code=0, problems=[])
+        validate_pass(restored, report, destination / "cache", file_count, seconds, decoder_threads)
+        if restored["problems"] or any(row.get(k) != v for k, v in restored.items()):
+            raise ValueError("saved report or fingerprint payloads no longer satisfy benchmark validation")
+        evidence.append((restored, report))
+    return evidence
+
+
+def benchmark_plan(args, candidates):
+    if args.generated:
+        source = ["generated"]
+    elif args.library is not None:
+        source = ["library", str(args.library.resolve(strict=True)), args.count,
+                  args.min_duration, args.max_duration]
+    else:
+        source = ["explicit", *[str(p.resolve(strict=True)) for p in args.files]]
+    return dict(source=source, profiles=[dict(batch=b, continuous=c) for b, c in [(None, False), *candidates]],
+                repeats=args.repeat, jobs=args.jobs, seconds=args.seconds, decoder_threads=args.decoder_threads)
+
+
+def nonnegative_seconds(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def resume_inputs(prior_root, previous, source, output_dir):
+    files = [Path(p).resolve(strict=True) for p in previous["files"]]
+    if source[0] == "explicit":
+        if list(map(str, files)) != source[1:]:
+            raise ValueError("saved inputs do not match the explicit input list")
+    elif source[0] == "library":
+        if len(files) != source[2] or any(not p.is_relative_to(Path(source[1])) for p in files):
+            raise ValueError("saved inputs are outside the selected library or have the wrong count")
+    else:
+        origin = previous["generated_from"]
+        if (not isinstance(origin, str) or not origin.startswith("checkpoint-")
+                or Path(origin).name != origin or prior_root.parent != output_dir):
+            raise ValueError("generated inputs must remain under the original benchmark output directory")
+        expected = prior_root.parent / origin / "generated"
+        if files != [expected / name for name in ("source.mp4", "padded.mp4")]:
+            raise ValueError("saved inputs are outside the original generated directory")
+    return files
+
+
+def media_tool_hashes():
+    hashes = {}
+    for name in ("ffmpeg", "ffprobe"):
+        path = shutil.which(name)
+        hashes[name] = fingerprint(Path(path)) if path is not None else None
+    return hashes
+
+
+def require_run_identity(exe, files, identity, when):
+    if identity != [fingerprint(p) for p in (exe, *files)]:
+        raise ValueError(f"executable or input changed {when} benchmark pass")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uncopy", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--resume", type=Path, metavar="RUN_DIR",
+                        help="reuse verified cold/warm profile pairs from a prior run with the same options")
     parser.add_argument("--generated", action="store_true")
     parser.add_argument("--library", type=Path, help="automatically select eligible H264 MP4 files")
     parser.add_argument("--count", type=int, default=2, choices=range(2, 9))
@@ -334,47 +450,82 @@ def main(argv=None):
     if not 0 < args.min_duration <= args.max_duration:
         parser.error("invalid duration bounds")
     exe = args.uncopy.resolve(strict=True)
-    files = [p.resolve(strict=True) for p in args.files]
-    if args.library is not None:
-        library = args.library.resolve(strict=True)
-        if not library.is_dir():
-            parser.error("library must be a directory")
-        if args.progress:
-            print("Selecting eligible inputs...", file=sys.stderr, flush=True)
+    plan = benchmark_plan(args, candidates)
+    tools = dict(platform=platform.platform(), ffmpeg=tool_version("ffmpeg"),
+                 ffprobe=tool_version("ffprobe"))
+    tool_hashes = media_tool_hashes()
+    prior_root = None
+    prior_profiles = []
+    if args.resume is not None:
         try:
-            files = select_inputs(library, args.count, args.min_duration,
-                                  args.max_duration, args.seconds, args.progress)
-        except ValueError as error:
-            parser.error(str(error))
-        if args.progress:
-            print(f"Selected {len(files)} inputs", file=sys.stderr, flush=True)
-    if not args.generated and (len(files) < 2 or len(set(files)) != len(files)
-                               or not all(p.is_file() for p in files)):
+            prior_root = args.resume.resolve(strict=True)
+            prior = read_json(prior_root / "resume.json")
+            if (prior["schema_version"] != 1 or prior["plan"] != plan or prior["tools"] != tools
+                    or prior["tool_sha256"] != tool_hashes):
+                raise ValueError("resume requires the same benchmark plan, platform and FFmpeg tools")
+            files = resume_inputs(prior_root, prior, plan["source"], args.output_dir.resolve())
+            identity = [fingerprint(p) for p in (exe, *files)]
+            if identity != prior["identity"]:
+                raise ValueError("saved executable or input content changed")
+            prior_profiles = prior["completed_profiles"]
+            if not isinstance(prior_profiles, list) or len(prior_profiles) > args.repeat * (1 + len(candidates)):
+                raise ValueError("invalid number of completed profiles")
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            parser.error(f"cannot resume benchmark: {error}")
+    else:
+        files = [Path(p) for p in plan["source"][1:]] if args.files else []
+        if args.library is not None:
+            library = args.library.resolve(strict=True)
+            if not library.is_dir():
+                parser.error("library must be a directory")
+            if args.progress:
+                print("Selecting eligible inputs...", file=sys.stderr, flush=True)
+            try:
+                files = select_inputs(library, args.count, args.min_duration,
+                                      args.max_duration, args.seconds, args.progress)
+            except ValueError as error:
+                parser.error(str(error))
+            if args.progress:
+                print(f"Selected {len(files)} inputs", file=sys.stderr, flush=True)
+    if (not args.generated or prior_root is not None) and (
+            len(files) < 2 or len(set(files)) != len(files) or not all(p.is_file() for p in files)):
         parser.error("provide at least two distinct regular files")
     args.output_dir.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="checkpoint-", dir=args.output_dir.resolve()))
     if args.generated:
-        files = generated(root / "generated")
-    identity = [fingerprint(p) for p in (exe, *files)]
+        if prior_root is None:
+            files = generated(root / "generated")
+        elif args.progress:
+            # Raw evidence identifies sources by their original paths.
+            print("Reusing original generated inputs", file=sys.stderr, flush=True)
+    if prior_root is None:
+        identity = [fingerprint(p) for p in (exe, *files)]
     result = dict(schema_version=1, executable_sha256=identity[0],
                   inputs=[dict(sha256=digest, bytes=p.stat().st_size)
                           for digest, p in zip(identity[1:], files)],
-                  platform=platform.platform(), ffmpeg=tool_version("ffmpeg"),
-                  ffprobe=tool_version("ffprobe"), seconds=args.seconds, jobs=args.jobs,
+                  **tools, seconds=args.seconds, jobs=args.jobs,
                   repeats=args.repeat, generated=args.generated, decoder_threads=args.decoder_threads,
                   rows=[], valid=False)
+    journal = dict(schema_version=1, plan=plan, tools=tools, files=list(map(str, files)),
+                   identity=identity, tool_sha256=tool_hashes, completed_profiles=[])
+    if args.generated:
+        journal["generated_from"] = root.name if prior_root is None else prior["generated_from"]
+
     def save():
-        temporary = root / "summary.tmp"
-        temporary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n",
-                             encoding="utf-8")
-        os.replace(temporary, root / "summary.json")
+        save_json(root / "summary.json", result)
 
     total = args.repeat * (1 + len(candidates)) * 2
     suite_start = time.monotonic()
     result["planned_passes"] = total
-    result["planned_profiles"] = [dict(batch=b, continuous=c) for b, c in [(None, False), *candidates]]
+    result["planned_profiles"] = plan["profiles"]
     result["status"] = "running"
+    if prior_root is not None:
+        result["resumed_passes"] = 0
+    save_json(root / "resume.json", journal)
     save()
+    if args.progress:
+        print(f"Benchmark run directory: {root}", file=sys.stderr, flush=True)
+    profile_i = 0
     for trial in range(1, args.repeat + 1):
         # Independent caches for every profile and trial. Reverse candidate
         # order every other trial; each trial establishes its own reference.
@@ -384,20 +535,32 @@ def main(argv=None):
             directory = root / f"trial-{trial}-batch-{batch}-continuous-{int(continuous)}"
             directory.mkdir()
             cold_row, cold = None, None
-            for phase in ("cold", "warm"):
+            reuse = profile_i < len(prior_profiles)
+            restored = None
+            if reuse:
+                try:
+                    restored = copy_verified_profile(prior_root / directory.name, directory,
+                                                     prior_profiles[profile_i], trial, batch, continuous,
+                                                     len(files), args.seconds, args.decoder_threads)
+                except (OSError, ValueError, TypeError, KeyError) as error:
+                    parser.error(f"cannot resume benchmark: {error}")
+            pair_rows = []
+            for index, phase in enumerate(("cold", "warm")):
                 pass_start = time.monotonic()
                 if args.progress:
                     mode = "ordinary" if batch is None else f"{'continuous' if continuous else 'segmented'}:{batch}"
-                    print(f"[{len(result['rows']) + 1}/{total}] Trial {trial} {mode} {phase}",
+                    action = "Reusing" if reuse else "Running"
+                    print(f"[{len(result['rows']) + 1}/{total}] {action} trial {trial} {mode} {phase}",
                           file=sys.stderr, flush=True)
-                if identity != [fingerprint(p) for p in (exe, *files)]:
-                    raise ValueError("executable or input changed before benchmark pass")
-                row, report = measured(exe, files, directory, args.seconds,
-                                       batch, args.jobs, phase, continuous, args.progress,
-                                       args.decoder_threads)
-                row["trial"] = trial
-                if identity != [fingerprint(p) for p in (exe, *files)]:
-                    raise ValueError("executable or input changed during benchmark pass")
+                require_run_identity(exe, files, identity, "before")
+                if reuse:
+                    row, report = restored[index]
+                else:
+                    row, report = measured(exe, files, directory, args.seconds,
+                                           batch, args.jobs, phase, continuous, args.progress,
+                                           args.decoder_threads)
+                    row["trial"] = trial
+                require_run_identity(exe, files, identity, "during")
                 if batch is None and phase == "cold":
                     baseline_row, baseline = row, report
                     if args.generated and not row.get("matches"):
@@ -408,7 +571,13 @@ def main(argv=None):
                     cold_row, cold = row, report
                 else:
                     compare_pass(row, report, cold_row, cold)
-                row["pass_seconds"] = time.monotonic() - pass_start
+                if reuse:
+                    if row["problems"]:
+                        parser.error("cannot resume benchmark: saved profile no longer passes parity gates")
+                    result["resumed_passes"] += 1
+                else:
+                    row["pass_seconds"] = time.monotonic() - pass_start
+                pair_rows.append(row)
                 result["rows"].append(row)
                 result["estimated_remaining_seconds"] = estimate_remaining(result["rows"], candidates, args.repeat)
                 save()
@@ -420,6 +589,16 @@ def main(argv=None):
                     if eta is not None and len(result["rows"]) < total:
                         print(f"  Rough remaining time: {eta / 60:.1f} min (observed pass costs)",
                               file=sys.stderr, flush=True)
+            # Only a contiguous prefix of valid cold/warm pairs may be reused.
+            # If interrupted mid-pair, the next run uses a completely new cache.
+            if profile_i == len(journal["completed_profiles"]) and all(not row["problems"] for row in pair_rows):
+                if tool_hashes != media_tool_hashes():
+                    raise ValueError("FFmpeg or ffprobe binary changed during benchmark")
+                journal["completed_profiles"].append(
+                    dict(trial=trial, batch=batch, continuous=continuous, rows=pair_rows,
+                         artifacts=completed_profile_artifacts(directory)))
+                save_json(root / "resume.json", journal)
+            profile_i += 1
     result["valid"] = len(result["rows"]) == total and all(not row["problems"] for row in result["rows"])
     result["status"] = "complete"
     if result["valid"]:
