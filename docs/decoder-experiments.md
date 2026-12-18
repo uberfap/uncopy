@@ -701,8 +701,13 @@ claim from CPU-only tests or mocked subprocesses.
 
 ### Bounded stream identity screening (research, #68)
 
-The earlier whole-stream identity lab (#69) capped materialized packet JSON
-at 4096 packets. The separate `tools/decoder_stream_screen.py` tool uses a
+The [original whole-stream identity lab](https://github.com/uberfap/uncopy/blob/f0c2a62e83ffe1f79f32b1468b79ba64e2971c52/tools/decoder_stream_identity.py#L144-L211)
+compared packet-only and strict signatures on remux, alternate soundtrack,
+rotation, timeline shift, truncation and re-encoding. Its [generated CI](https://github.com/uberfap/uncopy/actions/runs/49302370203)
+decoded every input: rotation shared packet payloads but changed displayed
+RGB grids. Only the alternate soundtrack matched the strict signature.
+That lab capped materialized packet JSON at 4096 packets. The separate
+`tools/decoder_stream_screen.py` tool uses a
 same-demuxer H.264 header shortlist, then reads ffprobe compact packet
 records incrementally. Its digest binds ordered compressed payload hashes,
 integer PTS/DTS/duration, size, flags and canonical exposed stream/container
@@ -721,7 +726,13 @@ python tools/decoder_stream_screen.py --generated --output stream-screen.json
 The generated controls include an added-audio positive, rotation and
 time-shift negatives, a different demuxer and unrelated content. Every
 control is exhaustively decoded for independent grid/time comparison.
-The 180-second variant exceeds the earlier 4096-packet bound.
+The 180-second variant exceeds the earlier 4096-packet bound. In the
+[merged Linux CI run](https://github.com/uberfap/uncopy/actions/runs/49430854488)
+and a local Linux rerun on v0.6.1 source with FFmpeg 7.1.6, both the
+12- and 180-second controls admitted four of six headers and proposed
+only the source and its alternate soundtrack. The proposed pair had
+identical exhaustive grids and timestamps in both suites. This checks
+the screen, not reuse or effective library speed.
 
 An optional **read-only research screen** can quantify candidate groups on
 a local library without running video decoding:
@@ -780,6 +791,21 @@ Sparse misses and crop misses are measured, not suppressed or treated
 as gate failures. This intentionally cannot authorize replacement of
 exhaustive analysis. Even identical output sample counts do not measure
 all underlying codec work; seek dependencies and startup cost remain.
+
+A local Linux rerun on v0.6.1 source with FFmpeg 7.1.6 reproduced
+[the merged CI results](https://github.com/uberfap/uncopy/actions/runs/49430652386):
+
+| GOP (frames) | Dense localized | Nonreference discard localized | Nonreference discard exact grids and timestamps | Keyframes localized |
+| ---: | ---: | ---: | ---: | ---: |
+| 24 | 4/4 | 4/4 | 252/288 | 4/4 |
+| 192 | 4/4 | 4/4 | 283/288 | 1/4 |
+| 384 | 4/4 | 4/4 | 285/288 | 1/4 |
+
+All attempted bounded seek windows reproduced the reference; no wrong
+offset verified. Nonreference discard was slower than dense in all three
+local runs despite the same 288 outputs. Faster keyframe runs had less
+coverage: the 192- and 384-frame GOPs returned five and three source
+samples respectively, missing three of the four planted excerpts each.
 
 
 ### Audio-assisted sparse visual discovery (#110)
@@ -887,6 +913,30 @@ against 8.153 s exhaustive. These timings include competing work and
 fixed ordering. They establish neither a universal speedup nor display
 equivalence for arbitrary inputs. Keep reuse test-only. Never extend a
 visual match to audio, track retention or deletion safety.
+
+
+### Short-excerpt replay when posting bands saturate (#62)
+
+```sh
+cargo test --locked --release -p uncopy-core --lib matching::saturation -- --nocapture
+```
+
+[The merged tests](https://github.com/uberfap/uncopy/pull/122) use existing
+16×16 fingerprints, not more media decodes. They reproduce 504 suppressed
+lookups and no hits despite zero fully suppressed samples. Short-first
+replay recovers the start, rotated interior, reflected tail, and repeated
+occurrences, and rejects an independent same-key negative. Two-query batch
+evidence agrees with separate unsuppressed pair searches. The multi-target
+control borrows fingerprints, charges a conservative posting-visit bound
+at both cadences, and distinguishes completed from skipped batches. That
+charge does not bound verifier runtime or total process memory.
+
+This replay is not in the production scanner. A production proposal needs
+an orientation-aware trigger (whole-sample suppression is insufficient),
+deterministic work and memory limits, an explicit unresolved state when
+work is skipped, normalized evidence union, and a broader oracle comparison
+including the cost of the original search. The existing cap, thresholds,
+cache and decoder behavior are unchanged.
 
 
 ### Explicit CUDA planar, software and QSV lanes (#74)
