@@ -1,0 +1,41 @@
+# Bounded recovery of saturated short excerpts
+
+```sh
+uncopy find-excerpts --sampling dense --saturation-replay --summary --json-report saturation.json ./Videos
+```
+
+This opt-in CLI experiment starts with the normal scan. When a complete,
+full-frame clip of at most eight seconds and 64 fingerprints loses all
+four posting bands for at least one sample orientation, replay considers
+up to 16 earlier complete full-frame targets with 65–4,096 fingerprints.
+Unlike whole-sample suppression, the trigger notices a lost orientation
+even if other orientations retain their lookups. Losing only one to three
+bands does not trigger replay. The target order is deterministic, most
+recent earlier path first; older, larger, incomplete, border-normalized
+and unsupported inputs can remain unresolved.
+
+Replay builds a temporary index for one target, keeps all its postings,
+and applies the ordinary short-query RGB and timestamp verifier to
+existing fingerprints. It uses only cadences already decoded, and never
+launches another media decoder or changes the global cap, cache key,
+thresholds, or ordinary suppression counters. Sub-second, crop, reverse,
+and rate-change recovery are outside this experiment. A pair that already
+has a baseline match is not revisited, even if it might have additional
+occurrences. New pairs are coalesced and ranked separately; baseline
+records keep their order and ranks.
+
+The extra work is limited to 32 short queries, 12 million charged posting
+visits, and 750,000 short-sample/target-window verification positions per
+scan, plus per-pair limits on vote bins, hypotheses and retained matches.
+Verification charges use actual timestamp windows, including dense or
+irregular clusters. These are work limits, not guaranteed runtime or RSS.
+The optional JSON `saturation_replay` object reports attempted, skipped
+and truncated work and added matches. `unresolved` remains true after any
+ordinary RGB suppression, even if replay recovered a real excerpt. Missing
+matches never establish absence or retention safety.
+
+The offline short-first reference tests use the same seeded, repetitive
+fingerprints: 504 lookups suppress a 5.25-second excerpt despite zero
+fully suppressed samples, and a short-first oracle recovers the interval.
+The experimental scanner instead keeps the original query direction, so
+sparse or nonuniform timestamps still use the original verifier semantics.

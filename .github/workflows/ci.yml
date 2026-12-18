@@ -205,6 +205,12 @@ jobs:
       - name: Windows mixed CPU budget and resumable admission gate
         if: runner.os == 'Windows'
         run: python tools/beta4_decoder_gate.py --uncopy target/release/uncopy.exe --output-dir beta4-gate-measurements --generated --cpu-budget 8
+      - name: Generated saturated-band replay controls
+        if: runner.os == 'Linux'
+        run: python3 tools/saturation_replay_controls.py --uncopy target/release/uncopy --replay-flag=--saturation-replay --check-default
+      - name: Windows saturated-band replay controls
+        if: runner.os == 'Windows'
+        run: python tools/saturation_replay_controls.py --uncopy target/release/uncopy.exe --replay-flag=--saturation-replay --check-default
       - name: Upload mixed beta.4 decoder gate
         if: always()
         uses: actions/upload-artifact@v4
