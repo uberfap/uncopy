@@ -26,7 +26,7 @@ anything. Review the exact candidate's Linux/Windows checks, crate
 packaging, desktop compatibility, benchmark results, and known limitations
 before merging. On main, use the existing `Release vX.Y.Z` commit or tag
 mechanism only for the accepted version. Never reuse a published version.
-Verify the GitHub prerelease, then publish the registry packages in
+Verify the GitHub release or prerelease, then publish the registry packages in
 dependency order and confirm installation before changing install examples.
 
 ## Initial publication (completed)
@@ -76,16 +76,19 @@ Create the matching GitHub Actions environment and restrict its deployment
 branches to main. Enable required reviewer protection where available.
 Do not add a long-lived registry token to the repository.
 
-The manually dispatched **Publish crates.io** workflow is intentionally separate
-from the GitHub tag/release workflow. Select main, the already published release
-tag and `uncopy-core`. After it succeeds and the version is indexed, run the
-workflow again for `uncopy`. This preserves dependency order and permits
-retrying only the failed crate. The workflow validates release ancestry,
-version and package verification before requesting a short-lived credential.
+For stable releases, use the [explicit repository request](#explicit-repository-publication-requests)
+to publish both crates and check fresh installs without manual workflow dispatch.
+The **Release** workflow does not start crates.io publication by itself.
 
-After both packages are published, run **Registry installation** on main with
-its `version` input set to the newly published version. Update the root README
-registry installation example and docs.rs link only after publication is verified.
+For prereleases or a per-crate retry, the manual **Publish crates.io** route
+remains available. Select main, the already published GitHub tag and
+`uncopy-core`. Wait for that version to be indexed before dispatching `uncopy`.
+If the core version is already indexed and not yanked, retry only the failed
+CLI publication. The workflow verifies each package before requesting a
+short-lived credential to publish it. After a manual publication,
+run **Registry installation** on main with its `version` input set to the
+published version. Only then update the root README installation example and
+docs.rs link.
 
 See the [Cargo publishing guide](https://doc.rust-lang.org/cargo/reference/publishing.html)
 and [Trusted Publishing announcement](https://blog.rust-lang.org/2025/07/11/crates-io-development-update-2025-07/).
@@ -251,11 +254,27 @@ remain opt-in; macOS compatibility remains unverified.
 
 ## Explicit repository publication requests
 
-When manual dispatch is unavailable, an intentional commit to
-`.github/crates-publish-request` containing a published stable tag requests
-publication through the same trusted workflow and `crates-io` environment.
-Only pushes to main changing that specific file trigger this route. The job
-validates the released tag and version, publishes core before CLI, skips
-already indexed non-yanked versions on retry, and verifies fresh installations
-on Linux and Windows. All existing environment protections still apply.
-Ordinary development pushes do not request registry publication.
+1. Confirm the production **Release** run succeeded, the stable GitHub release
+   is published (not draft or prerelease), and its tag resolves to the run's
+   tested commit. Stop if those checks disagree.
+2. Push an intentional commit to main changing `.github/crates-publish-request`
+   to the released stable tag (`vX.Y.Z` only). An ordinary development push or
+   successful release run does not trigger this route. Do not edit the tag.
+3. Check **Publish crates.io** for the request commit. The job uses the existing
+   `crates-io` environment and a short-lived credential. It verifies the tag
+   and version, publishes core and waits for index availability before the CLI,
+   skips already indexed non-yanked versions, and refuses yanked versions.
+   Existing environment approval gates still apply.
+4. Require the fresh registry installation and CLI smoke jobs to pass on
+   Linux and Windows. If a job fails, inspect the registry and rerun the
+   failed job on the original request rather than creating a different tag;
+   use the manual per-crate route only if needed. Do not update public install
+   instructions until both platforms pass.
+
+[v0.6.1](https://github.com/uberfap/uncopy/releases/tag/v0.6.1) used this path:
+[production Release](https://github.com/uberfap/uncopy/actions/runs/50140181361)
+tested `2537cab9031c132f34dfa77f3e55c6491f72efc9`, then a separate request at
+`d95262659c50e53e2ca3b53fab6446bb814df45a` drove
+[ordered registry publication and both fresh-install jobs](https://github.com/uberfap/uncopy/actions/runs/50148130067).
+The automatic handoff from a successful Release run is still tracked in
+[#121](https://github.com/uberfap/uncopy/issues/121).
