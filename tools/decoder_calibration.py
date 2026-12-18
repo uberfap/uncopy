@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 from statistics import median
 
-from decoder_benchmark import PROFILES, profile_settings
+from decoder_benchmark import PROFILES, mixed_settings, profile_settings
 
 MAX_SUMMARY_BYTES = 64 * 1024 * 1024
 
@@ -164,8 +164,12 @@ def recommend(data, cpu_budget, baseline_jobs=4, minimum_gain=0.1):
     for profile in p["profiles"]:
         for jobs in p["workers"]:
             hardware, scale_first, threads = profile_settings(profile)
+            lanes = mixed_settings(profile, jobs)
+            # Mixed profiles have distinct per-lane FFmpeg input thread settings.
+            requested_threads = sum(lane["workers"] * lane["decoder_threads"]
+                                    for lane in lanes) if lanes else jobs * threads
             item = {"profile": profile, "jobs": jobs,
-                    "requested_input_threads": jobs * threads, "eligible": False}
+                    "requested_input_threads": requested_threads, "eligible": False}
             comparisons.append(item)
             rows = []
             valid = True
@@ -190,7 +194,7 @@ def recommend(data, cpu_budget, baseline_jobs=4, minimum_gain=0.1):
                 item["reason"] = "hardware execution unverified; diagnostic only"
             elif scale_first:
                 item["reason"] = "alternative pixel conversion; diagnostic only"
-            elif jobs * threads > cpu_budget:
+            elif requested_threads > cpu_budget:
                 item["reason"] = "requested input decoder threads exceed budget"
             else:
                 item["eligible"] = True
@@ -210,7 +214,7 @@ def recommend(data, cpu_budget, baseline_jobs=4, minimum_gain=0.1):
         "recommendation": None,
         "limitations": [
             "Evidence equality is relative to the tested software reference, not ground truth.",
-            "Input thread budget excludes filter, output, hashing and other threads.",
+            "Requested FFmpeg input threads exclude filter, output, hashing and other threads.",
             "No hardware backend attribution or automatic settings change.",
             "Timing ranges are not confidence intervals and do not control thermal or OS-cache effects.",
         ],

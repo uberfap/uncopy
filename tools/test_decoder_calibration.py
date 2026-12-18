@@ -101,6 +101,23 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(result["status"], "retain_baseline")
         self.assertEqual(sum(r["eligible"] for r in result["comparisons"]), 1)
 
+    def test_mixed_profiles_report_requested_input_threads_without_recommending(self):
+        cuda_cpu = "cuda-planar-mixed-stream"
+        cuda_cpu_qsv = "cuda-planar-mixed-qsv-stream"
+        data = fixture(("software", cuda_cpu, cuda_cpu_qsv), workers=(3, 4))
+        result = self.run_fixture(data, budget=16, jobs=3)
+        self.assertEqual(result["status"], "retain_baseline")
+        self.assertEqual(result["recommendation"]["profile"], "software")
+        comparisons = {(row["profile"], row["jobs"]): row for row in result["comparisons"]}
+        self.assertEqual(comparisons["software", 3]["requested_input_threads"], 3)
+        for profile, jobs, threads in ((cuda_cpu, 3, 9), (cuda_cpu, 4, 13),
+                                        (cuda_cpu_qsv, 3, 6), (cuda_cpu_qsv, 4, 10)):
+            with self.subTest(profile=profile, jobs=jobs):
+                row = comparisons[profile, jobs]
+                self.assertEqual(row["requested_input_threads"], threads)
+                self.assertFalse(row["eligible"])
+                self.assertEqual(row["reason"], "hardware execution unverified; diagnostic only")
+
     def test_warm_failure_and_evidence_drift_reject_candidate(self):
         for phase, key in (("warm", "cold_comparison"), ("cold", "software_comparison")):
             data = fixture()
