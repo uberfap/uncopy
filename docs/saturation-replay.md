@@ -65,3 +65,22 @@ No short clip triggered replay; 0 pairs were attempted, 0 matches were
 added, and the report marked the search unresolved. The pilot had no
 planted ground truth. These counts establish ordinary suppression on a
 real library, not that replay missed or recovered any known match.
+
+
+### Separate six-second miss without saturation
+
+A second source and its planted 30–36 s cut gave the following results.
+The first two rows count candidates for the planted pair, not for the
+whole 25-input scan. Suppressed lookups are scan-wide.
+
+| Cut and scan | Inputs | Pair candidates | Best cut overlap | Suppressed lookups |
+| --- | ---: | ---: | ---: | ---: |
+| H.264/MP4, baseline | 25 | 0 | — | 50,612 |
+| H.264/MP4, replay enabled | 25 | 0 | — | 50,612 |
+| H.264/MP4, pair only | 2 | 0 | — | 0 |
+| FFV1/Matroska, pair only | 2 | 4 | 6.000 s | 0 |
+
+The isolated H.264 miss required no posting suppression. The two cuts
+also differed in timestamp handling and pixel-format settings, so this
+comparison does not isolate compression. It neither validates nor rules out
+saturation replay on an eligible real-media pair.
