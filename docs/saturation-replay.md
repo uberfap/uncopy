@@ -39,3 +39,20 @@ fingerprints: 504 lookups suppress a 5.25-second excerpt despite zero
 fully suppressed samples, and a short-first oracle recovers the interval.
 The experimental scanner instead keeps the original query direction, so
 sparse or nonuniform timestamps still use the original verifier semantics.
+
+## Windows real-video smoke check (0.6.2)
+
+A local Windows run compared a source video with a six-second re-encoded
+excerpt cut at 30 seconds. Only the aggregate counters are recorded here.
+
+| Pass | Candidate intervals | Suppressed lookups | Replay pairs tried | Replay matches added |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 5 | 0 | — | — |
+| Saturation replay enabled | 5 | 0 | 0 | 0 |
+
+Both passes reported candidates for the only file pair. The interval
+positions were not audited in this check. There was no saturation, so these
+results are a basic Windows smoke check, not evidence that replay recovers
+misses on representative media. The next check for [#62](https://github.com/uberfap/uncopy/issues/62)
+needs an eligible known pair that loses all four posting bands in at least
+one orientation, plus an independent negative control. Keep replay opt-in.
