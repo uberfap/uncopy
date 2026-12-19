@@ -50,9 +50,18 @@ excerpt cut at 30 seconds. Only the aggregate counters are recorded here.
 | Baseline | 5 | 0 | — | — |
 | Saturation replay enabled | 5 | 0 | 0 | 0 |
 
-Both passes reported candidates for the only file pair. The interval
-positions were not audited in this check. There was no saturation, so these
+Both passes reported candidates for the only file pair. In both passes the top-ranked candidate mapped the full 0.00–6.00 s
+excerpt to 29.88–36.01 s in the source, near the planted 30–36 s cut. There was no saturation, so these
 results are a basic Windows smoke check, not evidence that replay recovers
 misses on representative media. The next check for [#62](https://github.com/uberfap/uncopy/issues/62)
 needs an eligible known pair that loses all four posting bands in at least
 one orientation, plus an independent negative control. Keep replay opt-in.
+
+### Larger Windows pilot
+
+All 24 real-media inputs decoded, with no partial or failed decodes. The
+opt-in scan reported 1 candidate interval and 50,427 suppressed lookups.
+No short clip triggered replay; 0 pairs were attempted, 0 matches were
+added, and the report marked the search unresolved. The pilot had no
+planted ground truth. These counts establish ordinary suppression on a
+real library, not that replay missed or recovered any known match.
