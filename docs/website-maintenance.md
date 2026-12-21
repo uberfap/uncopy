@@ -1,14 +1,15 @@
 # Project website
 
-The Uncopy website is a dependency-free static site in `docs/index.html`,
-with branding and styles under `docs/assets/`. The technical Markdown
-documentation remains in the same directory and is linked on GitHub.
+The [portfolio repository](https://github.com/uberfap/uberfap.github.io/tree/main/uncopy)
+publishes the live site from `uncopy/` on its main branch. Make website changes
+there. The shared header and theme use the portfolio's root `assets/` directory.
+Keep Pages disabled on the application repository so the portfolio owns
+the /uncopy/ route.
 
-## Enable GitHub Pages
-
-In the repository's Settings → Pages, choose **Deploy from a branch**,
-select **main** and **/docs**, then save. The site uses `.nojekyll`; no
-custom build, npm installation or external theme is needed.
+This repository keeps the technical documentation, README assets and
+the original site snapshot used by capture and test workflows. Updating
+that snapshot does not publish changes. Copy refreshed screenshots and
+their matching image references into the portfolio when needed.
 
 Site URL: https://uberfap.github.io/uncopy/
 
@@ -27,8 +28,7 @@ Suggested topics:
 `perceptual-hashing` `audio-fingerprinting` `ffmpeg` `cli`
 `tauri` `svelte` `desktop-app` `open-source`
 
-Use the About settings to save these values. The website and README star
-links open the real GitHub repository; they do not star it automatically.
+Use the About settings to save these values. The source links open the application repository on GitHub.
 
 ## Maintenance
 
@@ -37,8 +37,8 @@ crates are published, not when a prospective development version changes.
 The badges query Shields.io and may lag registry updates. The illustrations
 are original conceptual diagrams, not desktop screenshots or scan results.
 
-Preview locally with `python3 -m http.server 8000 --directory docs`.
-Open http://localhost:8000/. The website works without JavaScript; copy controls and direct installer
+From the portfolio repository root, run `python3 -m http.server 8000`
+and open http://localhost:8000/uncopy/. The website works without JavaScript; copy controls and direct installer
 discovery require it. The installer button queries GitHub's public Releases
 API (without credentials), chooses the newest published release with the
 canonical uploaded x64 installer asset, and includes prereleases. If the
@@ -47,6 +47,6 @@ Keep the canonical installer filename stable across releases; do not use
 GitHub's latest-stable redirect for beta releases. No analytics, backend or user accounts
 are required. The package badges load from Shields.io.
 
-The website check verifies local references, fragment anchors and copy
+The application repository’s website check covers the original snapshot only. It verifies local references, fragment anchors and copy
 targets, and checks JavaScript syntax on GitHub Actions. Visual browser
 review is still recommended after layout changes.
