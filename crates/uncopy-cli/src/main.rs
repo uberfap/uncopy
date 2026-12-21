@@ -170,6 +170,14 @@ enum Command {
         #[arg(long, allow_hyphen_values = true)]
         offset: f64,
     },
+    /// Recheck a known same-time mono PCM edge in bounded decoded samples (experimental).
+    ProbePcmEdge {
+        left: PathBuf,
+        right: PathBuf,
+        /// Estimated boundary in decoded PCM seconds, from 0.25 to 29.75.
+        #[arg(long)]
+        at: f64,
+    },
     /// Compare normalized audio in the first audio track of two files (requires ffmpeg).
     CompareAudio { left: PathBuf, right: PathBuf },
     /// Find exact matches in local folders or among explicitly named files.
@@ -709,6 +717,49 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
+            }
+        }
+        Command::ProbePcmEdge { left, right, at } => {
+            use uncopy_core::pcm_edge::{PcmEdgeOutcome, probe_aligned_pcm_edge};
+            match probe_aligned_pcm_edge(&left, &right, at) {
+                Ok(probe) => {
+                    let result = match probe.outcome {
+                        PcmEdgeOutcome::Difference {
+                            first_different_sample,
+                        } => serde_json::json!({
+                            "status": "sample_difference_observed",
+                            "first_different_sample": first_different_sample,
+                        }),
+                        PcmEdgeOutcome::NoDifference {
+                            end_sample_exclusive,
+                        } => serde_json::json!({
+                            "status": "no_difference_in_window",
+                            "end_sample_exclusive": end_sample_exclusive,
+                        }),
+                        PcmEdgeOutcome::Inconclusive(reason) => serde_json::json!({
+                            "status": "inconclusive",
+                            "reason": reason,
+                        }),
+                    };
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "format": "uncopy.pcm-edge",
+                            "schema_version": 1,
+                            "timeline": "zero_based_decoded_sample_ordinal",
+                            "left_stream_index": probe.left_stream,
+                            "right_stream_index": probe.right_stream,
+                            "sample_rate": probe.sample_rate,
+                            "start_sample": probe.start_sample,
+                            "result": result,
+                        })
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("uncopy: PCM edge probe failed: {error}");
+                    ExitCode::FAILURE
+                }
             }
         }
         Command::ProbeAudio {
