@@ -1,27 +1,26 @@
 # Uncopy design system
 
 The current Tauri/Svelte desktop application defines the product palette.
-The canonical CSS tokens in [theme.css](assets/theme.css) are imported by
-both the desktop and the Pages website. Preserve the existing light and
-dark colors rather than introducing a separate marketing accent.
+See [theme.css](assets/theme.css) for the application tokens. The live
+[portfolio site](https://github.com/uberfap/uberfap.github.io/tree/main/uncopy)
+uses the same neutral palette.
 
 | Token | Light | Dark |
 | --- | --- | --- |
-| Background | #ffffff | #18191c |
-| Secondary surface | #f4f5f8 | #212226 |
-| Border | #dedfe6 | #37383f |
-| Text | #17171b | #f7f7fa |
-| Muted text | #656674 | #b3b5be |
-| Accent | #0066ee | #65a6ff |
-| Selection tint | #deebff | #19345a |
+| Background | #ffffff | #111111 |
+| Secondary surface | #f6f6f6 | #1b1b1b |
+| Border | #dedede | #373737 |
+| Text | #171717 | #f1f1f1 |
+| Muted text | #626262 | #b0b0b0 |
+| Accent | #171717 | #eeeeee |
+| Selection tint | #eeeeee | #252525 |
 
-Primary filled controls use #0066ee with white text in both themes for
-contrast. Warnings and danger text have theme-specific semantic colors.
+Warnings and danger text have theme-specific semantic colors.
 Media itself is never recolored: black letterboxing, high-contrast
 overlays and difference-mode pixels are independent of chrome appearance.
 
 The desktop and website follow system appearance initially. Both permit
-persistent manual choices and returning to system appearance. Their
+persistent manual choices. Their
 local-storage preferences are independent because they have different origins.
 
 The README uses a picture element with dark/light banners. Social preview
@@ -33,8 +32,11 @@ Synthetic screenshot captures use the real desktop frontend with an
 explicitly identified test bridge, rather than a native-window screenshot.
 The legacy egui reviewer mirrors the desktop's selected light/dark palette
 in its native Rust theme, with independent layout and controls. The desktop
-is still the canonical product UI. The native play icon retains its blue
-and white colors.
+is still the canonical product UI. Use the same overlapping squares as the app header
+for the favicon, native window, installer, README and social cards.
+The source is [brand.svg](../desktop/src-tauri/icons/brand.svg).
+Run `node desktop/tools/generate-icon.mjs` to rebuild the native PNG
+and ICO from the matching geometry and grayscale values.
 
 The two 1280×640 social-preview SVG sources use the desktop colors.
 The Documentation captures workflow renders PNG versions and refreshes the

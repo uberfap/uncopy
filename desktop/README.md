@@ -15,7 +15,7 @@ are needed for the installer.
 
 ### Windows taskbar icon troubleshooting
 
-If upgrading from a preview shows the former blue play icon, close Uncopy,
+If upgrading from a preview shows an older blue icon, close Uncopy,
 unpin the old taskbar shortcut, and launch the installed Uncopy from the
 Start menu before pinning it again. The old preview and installed executable
 can occupy different paths. Unpinning does not change scans or review data.
