@@ -107,6 +107,7 @@ jobs:
         run: |
           python3 tools/test_adversarial_segments.py
           python3 tools/adversarial_media.py --smoke --uncopy target/debug/uncopy --output adversarial-smoke
+          python3 tools/boundary_probe_controls.py --uncopy target/debug/uncopy --media adversarial-smoke/media
       - name: Check reordered audio tracks and cold/warm decoder comparisons
         if: runner.os == 'Linux'
         shell: bash

@@ -4,6 +4,19 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.4 — 2026-12-21
+
+- Pair analysis distinguishes sampled visual timestamps from estimated
+  boundaries. Opt in with `--probe-visual-edges` for a bounded check
+  on eligible identity matches. A detected difference can shorten the
+  separate probe-capped coverage view without changing legacy evidence.
+- Add experimental `probe-pcm-edge` for same-rate mono signed-16-bit PCM.
+  It reports the first unequal decoded sample in a bounded window, or
+  an inconclusive result for unsupported inputs.
+- Add a reproducible 16-video, 120-pair adversarial benchmark and timestamp
+  controls for overlapping excerpts, reordered scenes and unique edits.
+- Matching defaults, source files, caches and deletion policy are unchanged.
+
 ## 0.6.3 — 2026-12-21
 
 - Use the desktop reviewer’s monochrome overlapping squares for the Windows
