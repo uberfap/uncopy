@@ -17,6 +17,7 @@ from pathlib import Path
 import subprocess
 import time
 
+from adversarial_segments import SEGMENTS, compare_segments
 from validate_pair_report import load, validate
 
 IDS = "ABCDFHJLMNPQRSTW"
@@ -157,6 +158,8 @@ def score(report, pair, root):
             row[mode]["limits"] = limits
             if not found:
                 row[mode]["classification"] = "unresolved"
+        if pair in SEGMENTS:
+            row[mode]["segment_truth"] = compare_segments(pair, mode, section)
         if pair == "AN":
             # Never assume a missing span on an unknown timeline means a gap.
             for side in ("left", "right"):
@@ -172,7 +175,9 @@ def score(report, pair, root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--smoke", action="store_true")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--smoke", action="store_true")
+    selection.add_argument("--segment-controls", action="store_true")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--generate-only", action="store_true")
     group.add_argument("--uncopy", type=Path)
@@ -180,7 +185,12 @@ def main():
     root = args.output.resolve()
     root.mkdir(parents=True)
     (root / "media").mkdir()
-    pairs = SMOKE if args.smoke else ["".join(p) for p in combinations(IDS, 2)]
+    if args.smoke:
+        pairs = SMOKE
+    elif args.segment_controls:
+        pairs = tuple(SEGMENTS)
+    else:
+        pairs = ["".join(p) for p in combinations(IDS, 2)]
     expected = {p: {m: truth(p, m) for m in MODES} for p in pairs}
     save(root / "expected.json", expected)
     save(root / "plan.json", {
@@ -218,7 +228,7 @@ def main():
     print(totals)
     if any(t["FP"] for t in totals.values()):
         raise SystemExit("Unexpected cross-source evidence. Inspect pairs.json.")
-    if any(truth(p, m) and rows[p][m]["classification"] != "TP" for p in SMOKE for m in MODES):
+    if any(truth(p, m) and rows[p][m]["classification"] != "TP" for p in SMOKE if p in rows for m in MODES):
         raise SystemExit("Missing direct control match. Inspect pairs.json.")
 
 

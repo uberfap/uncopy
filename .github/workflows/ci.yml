@@ -104,7 +104,9 @@ jobs:
         run: python3 tools/audiovisual_controls.py --uncopy target/debug/uncopy
       - name: Adversarial media smoke test
         if: runner.os == 'Linux'
-        run: python3 tools/adversarial_media.py --smoke --uncopy target/debug/uncopy --output adversarial-smoke
+        run: |
+          python3 tools/test_adversarial_segments.py
+          python3 tools/adversarial_media.py --smoke --uncopy target/debug/uncopy --output adversarial-smoke
       - name: Check reordered audio tracks and cold/warm decoder comparisons
         if: runner.os == 'Linux'
         shell: bash

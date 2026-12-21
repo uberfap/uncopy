@@ -919,3 +919,21 @@ counts without publishing paths. This is a new benchmark population,
 not a successful retry of the original workload. Do not ignore decoder
 errors or use this option to claim full-library correctness.
 
+
+### Adversarial media segment controls
+
+Run the three source-timestamp controls against a local CLI build:
+
+```sh
+python3 tools/test_adversarial_segments.py
+python3 tools/adversarial_media.py --segment-controls --uncopy target/release/uncopy --output adversarial-segments
+```
+
+The output directory must be new. The controls compare overlapping excerpts
+(`HL`), reordered scenes (`AJ`) and a unique two-second replacement (`AN`).
+For each modality, `pairs.json` reports overlap with each planted segment and
+flags wrong offsets, out-of-support records and overextended matches separately
+from pair-level detection. The offset tolerance is a diagnostic matching
+criterion, not a deletion margin. Missing or partial evidence never certifies
+that material is unique or safe to remove. The nested segment results are
+diagnostic; the four existing smoke controls remain the benchmark gate.
