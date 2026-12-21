@@ -222,6 +222,13 @@ This joint pass uses coarse or measured rectangles, without subsequent
 fine crop refinement. It does not jointly search overlays, reverse playback,
 variable speed ramps or cuts. Results remain visual evidence only.
 
+With `--crop-search`, an additional bounded pass can recover a horizontal
+mirror with an off-grid crop. It considers 16 half-step geometries for
+up to 32 sources per cadence, limited to near-equal-duration clips of at
+most 32 seconds. It only adds previously missed pairs, after direct
+verification and stricter agreement, motion and residual checks. It is
+not an exhaustive search, and the added pass does not search rate changes.
+
 ### Compare edited timelines (experimental)
 
 ```sh
