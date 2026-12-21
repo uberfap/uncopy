@@ -15,6 +15,8 @@ macro_rules! eprintln {
     ($($arg:tt)*) => { crate::logging::line(true, format_args!($($arg)*)) };
 }
 mod logging;
+mod pair_boundaries;
+mod pair_native_edge;
 mod pair_preview;
 mod pair_report;
 mod progress;

@@ -270,6 +270,18 @@ fn document(report: &Analysis) -> io::Result<Value> {
                         "warnings": cache.warnings.len(),
                     })),
                 },
+                "boundary_support": {
+                    "profile": "sample_timestamps_v1",
+                    "continuous_coverage_verified": false,
+                    "records": pair.visual_evidence.iter().map(|m| {
+                        let [left, right] = crate::pair_boundaries::extents(m.record, m.swapped);
+                        json!({
+                            "index": m.index,
+                            "left": crate::pair_boundaries::extent_json(left),
+                            "right": crate::pair_boundaries::extent_json(right),
+                        })
+                    }).collect::<Vec<_>>(),
+                },
                 "direct_records": pair.visual_evidence.iter().map(|m| json!({
                     "index": m.index, "swapped": m.swapped
                 })).collect::<Vec<_>>(),
@@ -325,9 +337,25 @@ fn document(report: &Analysis) -> io::Result<Value> {
 
 /// Serialize only after validating the snapshot, then revalidate before
 /// no-clobber publication in the destination directory.
-pub(super) fn export(path: &Path, report: &Analysis) -> io::Result<()> {
+pub(super) fn export(
+    path: &Path,
+    report: &Analysis,
+    native_edges: Option<&crate::pair_native_edge::Check>,
+) -> io::Result<()> {
     reporting::preflight_outputs([Some(path)])?;
-    let value = document(report)?;
+    let mut value = document(report)?;
+    if let Some(native_edges) = native_edges {
+        value["visual"]["native_edge_probes"] = native_edges.evidence.clone();
+        if let Some([left, right]) = &native_edges.capped_coverage {
+            let pair = report.pair()?;
+            value["visual"]["probe_capped_coverage"] = json!({
+                "profile": "shorten_only_on_observed_native_raster_difference_v1",
+                "continuous_coverage_verified": false,
+                "left": coverage(left, pair.left.visual_scope),
+                "right": coverage(right, pair.right.visual_scope),
+            });
+        }
+    }
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -362,7 +390,7 @@ mod tests {
         fs::copy(&a, &b).unwrap();
         let analysis = analyze(&a, &b, Options::default()).unwrap();
         fs::write(&a, b"new bytes").unwrap();
-        assert!(export(&destination, &analysis).is_err());
+        assert!(export(&destination, &analysis, None).is_err());
         assert!(!destination.exists());
     }
 }
