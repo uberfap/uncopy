@@ -136,6 +136,7 @@ fn mirrored_midpoints() -> Vec<VisualRegion> {
 enum CropSearch {
     Ordinary { rates: bool },
     MirroredMidpoints,
+    RateMidpoints,
 }
 
 const MAX_MIDPOINT_SOURCES: usize = 32;
@@ -291,7 +292,68 @@ pub(super) fn search(
             }),
         }
     }
+    if search_rates {
+        // Restrict the compound fallback to short, nearly full-length identity
+        // matches. Search a separate bounded index so new votes cannot displace
+        // ordinary crop-rate evidence.
+        for source in sources
+            .iter()
+            .filter(|s| s.duration <= MAX_MIDPOINT_SECONDS)
+            .take(MAX_MIDPOINT_SOURCES)
+        {
+            let targets: Vec<_> = clips
+                .iter()
+                .filter(|clip| {
+                    clip.region.is_full_frame()
+                        && clip.path != source.path
+                        && rate_midpoint_target(source.duration, clip.duration)
+                })
+                .take(MAX_MIDPOINT_SOURCES)
+                .map(|clip| ClipView::new(clip, hz, decoded_hz))
+                .collect();
+            if targets.is_empty() {
+                continue;
+            }
+            let mut probe = ExcerptReport::default();
+            let result = search_source(
+                source,
+                &targets,
+                &build_index(&targets),
+                hz,
+                &midpoints,
+                CropSearch::RateMidpoints,
+                &mut probe,
+            );
+            report.suppressed_lookups += probe.suppressed_lookups;
+            report.suppressed_rate_groups += probe.suppressed_rate_groups;
+            match result {
+                Ok(_) => {
+                    additional.extend(probe.matches.into_iter().filter(rate_midpoint_supported))
+                }
+                Err(error) => report.issues.push(ScanIssue {
+                    path: source.path.clone(),
+                    error,
+                }),
+            }
+        }
+    }
     additional
+}
+
+fn rate_midpoint_target(a: f64, b: f64) -> bool {
+    a.max(b) <= MAX_MIDPOINT_SECONDS
+        && a.min(b) >= 4.0
+        && (1.15..=2.08).contains(&(a.max(b) / a.min(b)))
+}
+
+fn rate_midpoint_supported(m: &IntervalMatch) -> bool {
+    m.transform == VisualTransform::Identity
+        && m.left_interval.coverage >= 0.9
+        && m.right_interval.coverage >= 0.9
+        && m.mean_rgb_error <= 4.0
+        && m.motion.mean_change >= 4.0
+        && m.motion.relative_error.is_some_and(|e| e <= 0.10)
+        && m.max_time_residual_seconds() <= 0.125
 }
 
 fn midpoint_target(source: &CropSource, target: &ClipView<'_>) -> bool {
@@ -451,7 +513,8 @@ fn search_source(
     report: &mut ExcerptReport,
 ) -> io::Result<Vec<IntervalMatch>> {
     let midpoint = matches!(mode, CropSearch::MirroredMidpoints);
-    let search_rates = matches!(mode, CropSearch::Ordinary { rates: true });
+    let rate_midpoint = matches!(mode, CropSearch::RateMidpoints);
+    let search_rates = rate_midpoint || matches!(mode, CropSearch::Ordinary { rates: true });
     let mut reader = BufReader::new(File::open(&source.raw)?);
     let indices = selected_indices(&source.times, hz);
     if indices.len() < 8 {
@@ -484,6 +547,9 @@ fn search_source(
                 {
                     continue;
                 }
+                if rate_midpoint && vote.1 != VisualTransform::Identity {
+                    continue;
+                }
                 let support = votes.entry(vote).or_default();
                 support.fixed += 1;
                 // Combined search has many more possible models. Restrict
@@ -499,13 +565,20 @@ fn search_source(
         Vec::new()
     };
     for (i, (region, votes)) in regions.iter().copied().zip(votes).enumerate() {
-        if !candidates.contains(&i) && !votes.values().any(|s| s.fixed >= 6) {
+        if !candidates.contains(&i) && (rate_midpoint || !votes.values().any(|s| s.fixed >= 6)) {
             continue;
         }
         let clip = region_clip(source, &mut reader, &indices, region)?;
         let view = ClipView::new(&clip, hz, hz);
         if candidates.contains(&i) {
-            rates::search_query(&view, views, index, hz, report);
+            if rate_midpoint {
+                rates::search_identity_query(&view, views, index, hz, report);
+            } else {
+                rates::search_query(&view, views, index, hz, report);
+            }
+        }
+        if rate_midpoint {
+            continue;
         }
         for ((other, transform, bin), _) in votes.into_iter().filter(|(_, s)| s.fixed >= 6) {
             let right = &views[other];
