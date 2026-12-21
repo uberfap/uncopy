@@ -64,13 +64,34 @@ pub(super) fn search_query(
     hz: u32,
     report: &mut ExcerptReport,
 ) {
+    search_with_transforms(clip, views, index, hz, report, &VisualTransform::ALL);
+}
+
+pub(super) fn search_identity_query(
+    clip: &ClipView<'_>,
+    views: &[ClipView<'_>],
+    index: &HashMap<u16, Vec<Posting>>,
+    hz: u32,
+    report: &mut ExcerptReport,
+) {
+    search_with_transforms(clip, views, index, hz, report, &[VisualTransform::Identity]);
+}
+
+fn search_with_transforms(
+    clip: &ClipView<'_>,
+    views: &[ClipView<'_>],
+    index: &HashMap<u16, Vec<Posting>>,
+    hz: u32,
+    report: &mut ExcerptReport,
+    transforms: &[VisualTransform],
+) {
     let mut groups: BTreeMap<Group, Anchors> = BTreeMap::new();
     for (i, sample) in clip.samples.iter().enumerate() {
         if !informative(&sample.frame) {
             continue;
         }
         let window = (sample.time / STRIDE).floor() as i64;
-        for transform in VisualTransform::ALL {
+        for &transform in transforms {
             let frame = transform.apply(&sample.frame);
             let mut postings = BTreeSet::new();
             for key in keys(&frame) {
