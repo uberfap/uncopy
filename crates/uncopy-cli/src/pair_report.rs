@@ -337,9 +337,16 @@ fn document(report: &Analysis) -> io::Result<Value> {
 
 /// Serialize only after validating the snapshot, then revalidate before
 /// no-clobber publication in the destination directory.
-pub(super) fn export(path: &Path, report: &Analysis) -> io::Result<()> {
+pub(super) fn export(
+    path: &Path,
+    report: &Analysis,
+    native_edges: Option<Value>,
+) -> io::Result<()> {
     reporting::preflight_outputs([Some(path)])?;
-    let value = document(report)?;
+    let mut value = document(report)?;
+    if let Some(native_edges) = native_edges {
+        value["visual"]["native_edge_probes"] = native_edges;
+    }
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -374,7 +381,7 @@ mod tests {
         fs::copy(&a, &b).unwrap();
         let analysis = analyze(&a, &b, Options::default()).unwrap();
         fs::write(&a, b"new bytes").unwrap();
-        assert!(export(&destination, &analysis).is_err());
+        assert!(export(&destination, &analysis, None).is_err());
         assert!(!destination.exists());
     }
 }

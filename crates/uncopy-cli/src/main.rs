@@ -16,6 +16,7 @@ macro_rules! eprintln {
 }
 mod logging;
 mod pair_boundaries;
+mod pair_native_edge;
 mod pair_preview;
 mod pair_report;
 mod progress;

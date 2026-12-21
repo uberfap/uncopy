@@ -25,6 +25,9 @@ pub(super) struct PairArgs {
     /// Also search ordinary visual intervals.
     #[arg(long)]
     visual: bool,
+    /// Probe trailing native frames for up to two eligible ordinary visual matches.
+    #[arg(long, requires_all = ["visual", "json_report"])]
+    probe_visual_edges: bool,
     /// Reuse ordinary visual fingerprints (strict validation).
     #[arg(long, requires = "visual", value_name = "DIR")]
     visual_cache: Option<PathBuf>,
@@ -407,7 +410,13 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
                 "uncopy: [{:.1}s] Export unified JSON",
                 started.elapsed().as_secs_f64()
             );
-            crate::pair_report::export(path, &report)?;
+            let native_edges = if args.probe_visual_edges {
+                eprintln!("uncopy: probe bounded native visual edges");
+                Some(crate::pair_native_edge::check(&report)?)
+            } else {
+                None
+            };
+            crate::pair_report::export(path, &report, native_edges)?;
         }
         eprintln!(
             "uncopy: [{:.1}s] Summarize evidence",

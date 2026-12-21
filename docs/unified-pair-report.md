@@ -220,3 +220,13 @@ estimated intervals, evidence indices and coverage fields are unchanged.
 `unavailable` means the aligned timestamps could not support the diagnostic.
 The first and last samples do not establish continuous coverage between
 them or verify any extrapolated edge. This field is not a deletion margin.
+
+Opt in with `analyze-pair --visual --probe-visual-edges --json-report FILE`.
+`visual.native_edge_probes` checks up to two nonambiguous, full-frame,
+zero-offset, normal-rate identity matches. Each probe reads at most 16
+consecutive native frames per file and compares paired normalized timestamps
+and 128-pixel grayscale rasters. It reports the first observed difference
+following an equal anchor, only the checked horizon if no difference was
+observed, or an explicit inconclusive status. It does not modify match
+intervals or certify full-resolution color, continuous duration, or safe
+removal. Transforms, nonzero offsets and unpaired timestamps are excluded.
