@@ -111,10 +111,10 @@ def generate(root, ids):
             options = ["-filter_complex", "color=navy:s=320x180:r=20:d=16[bg];"
                        "[0:v]scale=160:90[fg];[bg][fg]overlay=120:60:shortest=1[out]",
                        "-map", "[out]", "-map", "1:a"]
-        path = root / "media" / (key + ".mkv")
+        path = root / "media" / (key + ".mov")
         ffmpeg("-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "320x180", "-r", 20,
                "-i", raw, "-f", "s16le", "-ar", 48000, "-ac", 1, "-i", pcm,
-               *options, "-pix_fmt", "yuv420p", "-c:v", "ffv1", "-c:a", "pcm_s16le", path)
+               *options, "-pix_fmt", "yuv420p", "-c:v", "libx264", "-qp", "0", "-preset", "ultrafast", "-c:a", "pcm_s16le", path)
         raw.unlink()
         pcm.unlink()
         frames = ffmpeg("-i", path, "-map", "0:v", "-f", "rawvideo", "-")
@@ -134,7 +134,7 @@ def generate(root, ids):
 def score(report, pair, root):
     validate(report)
     for side, key in zip(("left", "right"), pair):
-        if Path(report[side]["path"]).resolve() != root / "media" / (key + ".mkv"):
+        if Path(report[side]["path"]).resolve() != root / "media" / (key + ".mov"):
             raise ValueError(f"{pair}: wrong input")
     row = {}
     for mode in MODES:
@@ -186,9 +186,9 @@ def main():
         path = root / (pair + ".json")
         start = time.monotonic()
         subprocess.run([str(args.uncopy.resolve()), "analyze-pair",
-                        *(str(root / "media" / (key + ".mkv")) for key in pair),
-                        "--visual", "--audio", "--json-report", str(path)],
-                       check=True, timeout=300, stdout=subprocess.DEVNULL)
+                        *(str(root / "media" / (key + ".mov")) for key in pair),
+                        "--visual", "--audio", "--audio-tracks", "1", "--json-report", str(path)],
+                       check=True, timeout=300)
         elapsed = time.monotonic() - start
         rows[pair] = score(load(path), pair, root)
         rows[pair]["seconds"] = elapsed
