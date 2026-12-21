@@ -117,6 +117,30 @@ fn hypotheses() -> Vec<VisualRegion> {
     regions
 }
 
+// The ordinary 8-cell lattice misses offsets near 4 and 12 cells.
+fn mirrored_midpoints() -> Vec<VisualRegion> {
+    let mut regions = Vec::new();
+    for left in [4, 12] {
+        for top in [4, 12] {
+            for right in [4, 12] {
+                for bottom in [4, 12] {
+                    regions.extend(region_from_edges([left, top, right, bottom]));
+                }
+            }
+        }
+    }
+    regions
+}
+
+#[derive(Clone, Copy)]
+enum CropSearch {
+    Ordinary { rates: bool },
+    MirroredMidpoints,
+}
+
+const MAX_MIDPOINT_SOURCES: usize = 32;
+const MAX_MIDPOINT_SECONDS: f64 = 32.0;
+
 fn selected_indices(times: &[f64], hz: u32) -> Vec<usize> {
     let mut last_bucket = -1.0;
     times
@@ -217,7 +241,9 @@ pub(super) fn search(
                 postings,
                 hz,
                 candidates,
-                search_rates,
+                CropSearch::Ordinary {
+                    rates: search_rates,
+                },
                 report,
             ) {
                 Ok(matches) => report.matches.extend(matches),
@@ -238,7 +264,40 @@ pub(super) fn search(
         }
         stage.complete(&source.path);
     }
+    // Keep bounded new proposals out of the ordinary and rate-search
+    // budgets. The combined result is appended only for previously missed pairs.
+    let midpoints = mirrored_midpoints();
+    for source in sources
+        .iter()
+        .filter(|s| s.duration <= MAX_MIDPOINT_SECONDS)
+        .take(MAX_MIDPOINT_SOURCES)
+    {
+        if !views.iter().any(|target| midpoint_target(source, target)) {
+            continue;
+        }
+        match search_source(
+            source,
+            &views,
+            &index,
+            hz,
+            &midpoints,
+            CropSearch::MirroredMidpoints,
+            report,
+        ) {
+            Ok(matches) => additional.extend(matches),
+            Err(error) => report.issues.push(ScanIssue {
+                path: source.path.clone(),
+                error,
+            }),
+        }
+    }
     additional
+}
+
+fn midpoint_target(source: &CropSource, target: &ClipView<'_>) -> bool {
+    source.path != target.path
+        && target.duration <= MAX_MIDPOINT_SECONDS
+        && source.duration.min(target.duration) >= 0.9 * source.duration.max(target.duration)
 }
 
 // Wait for both ordinary crop passes, including rate hypotheses. A new
@@ -388,9 +447,11 @@ fn search_source(
     index: &HashMap<u16, Vec<Posting>>,
     hz: u32,
     regions: &[VisualRegion],
-    search_rates: bool,
+    mode: CropSearch,
     report: &mut ExcerptReport,
 ) -> io::Result<Vec<IntervalMatch>> {
+    let midpoint = matches!(mode, CropSearch::MirroredMidpoints);
+    let search_rates = matches!(mode, CropSearch::Ordinary { rates: true });
     let mut reader = BufReader::new(File::open(&source.raw)?);
     let indices = selected_indices(&source.times, hz);
     if indices.len() < 8 {
@@ -417,6 +478,12 @@ fn search_source(
                 step,
                 &mut report.suppressed_lookups,
             ) {
+                if midpoint
+                    && (vote.1 != VisualTransform::ReflectHorizontal
+                        || !midpoint_target(source, &views[vote.0]))
+                {
+                    continue;
+                }
                 let support = votes.entry(vote).or_default();
                 support.fixed += 1;
                 // Combined search has many more possible models. Restrict
@@ -444,7 +511,29 @@ fn search_source(
             let right = &views[other];
             let coarse = verify(&view, right, transform, bin as f64 * step, hz);
             for m in coarse {
-                matches.push(refine_match(source, &mut reader, &indices, right, m)?);
+                if midpoint && (m.left_interval.coverage < 0.5 || m.right_interval.coverage < 0.5) {
+                    continue;
+                }
+                let refined = refine_match(source, &mut reader, &indices, right, m)?;
+                if midpoint {
+                    let Some(full) = views.iter().find(|full| full.path == source.path) else {
+                        continue;
+                    };
+                    let clip = region_clip(source, &mut reader, &indices, refined.left_region)?;
+                    let refined_view = ClipView::new(&clip, hz, hz);
+                    if refined.left_interval.coverage < 0.9
+                        || refined.mean_rgb_error > 3.0
+                        || refined
+                            .motion
+                            .half_second
+                            .relative_error
+                            .is_none_or(|e| e > 0.08)
+                        || !small::corroborated_midpoint(&refined, &refined_view, full, right)
+                    {
+                        continue;
+                    }
+                }
+                matches.push(refined);
             }
         }
     }
@@ -576,6 +665,19 @@ fn refine_match(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn midpoint_regions_are_bounded_and_do_not_repeat_the_coarse_lattice() {
+        let coarse = hypotheses();
+        let midpoints = mirrored_midpoints();
+        assert_eq!(midpoints.len(), 16);
+        assert!(midpoints.iter().all(|region| !coarse.contains(region)));
+        assert!(
+            midpoints
+                .iter()
+                .all(|region| region.width >= 32 && region.height >= 32)
+        );
+    }
 
     #[test]
     fn inset_only_extends_established_bars_across_sparse_dark_noise() {

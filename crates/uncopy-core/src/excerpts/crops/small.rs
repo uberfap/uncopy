@@ -67,6 +67,27 @@ fn corroborated(
     full: &ClipView<'_>,
     right: &ClipView<'_>,
 ) -> bool {
+    corroborated_with_budget(m, left, full, right, 0)
+}
+
+pub(super) fn corroborated_midpoint(
+    m: &IntervalMatch,
+    left: &ClipView<'_>,
+    full: &ClipView<'_>,
+    right: &ClipView<'_>,
+) -> bool {
+    // At most a small fraction of edge channels may exceed the strict
+    // residual-variance bound caused by one-cell crop quantization.
+    corroborated_with_budget(m, left, full, right, BYTES / 80)
+}
+
+fn corroborated_with_budget(
+    m: &IntervalMatch,
+    left: &ClipView<'_>,
+    full: &ClipView<'_>,
+    right: &ClipView<'_>,
+    exceptions: usize,
+) -> bool {
     let n = m.aligned_positions.len();
     if m.right_interval.coverage < 0.9
         || n * 10 < right.samples.len() * 9
@@ -96,7 +117,7 @@ fn corroborated(
         residuals.add(&m.transform.apply(&left.samples[i].frame), target);
     }
     // Require a material improvement over the same full-frame alignment.
-    full_error > 2 * residuals.absolute && residuals.consistent()
+    full_error > 2 * residuals.absolute && residuals.consistent(exceptions)
 }
 
 struct Residuals {
@@ -128,13 +149,15 @@ impl Residuals {
         self.count += 1;
     }
 
-    fn consistent(&self) -> bool {
+    fn consistent(&self, exceptions: usize) -> bool {
         let n = self.count;
+        let threshold = (n * MAX_CHANNEL_DEVIATION).pow(2);
         n > 0
-            && (0..BYTES).all(|i| {
-                n * self.squares[i] - self.sum[i] * self.sum[i]
-                    <= (n * MAX_CHANNEL_DEVIATION).pow(2)
-            })
+            && (0..BYTES)
+                .filter(|&i| n * self.squares[i] - self.sum[i] * self.sum[i] > threshold)
+                .take(exceptions + 1)
+                .count()
+                <= exceptions
     }
 }
 
@@ -145,18 +168,18 @@ mod tests {
     #[test]
     fn small_mean_does_not_hide_a_changing_local_disagreement() {
         let mut errors = Residuals::default();
-        assert!(!errors.consistent());
+        assert!(!errors.consistent(0));
         let target = [128; BYTES];
         let mut frame = target;
         frame[0] = 96;
         for _ in 0..20 {
             errors.add(&frame, &target);
         }
-        assert!(errors.consistent());
+        assert!(errors.consistent(0));
         frame[BYTES - 1] = 150;
         for _ in 0..20 {
             errors.add(&frame, &target);
         }
-        assert!(!errors.consistent());
+        assert!(!errors.consistent(0));
     }
 }
