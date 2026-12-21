@@ -69,7 +69,8 @@ def generate(root, ids):
     for key, pattern, seed in zip("AXY", ("testsrc2", "testsrc", "smptebars"),
                                   (210, 510, 990)):
         video = ffmpeg("-f", "lavfi", "-i", f"{pattern}=s=320x180:r=20:d=16",
-                       "-pix_fmt", "yuv420p", "-threads", 1, "-f", "rawvideo", "-")
+                       "-vf", "hue=H=0.31*t", "-pix_fmt", "yuv420p", "-threads", 1,
+                       "-f", "rawvideo", "-")
         audio = soundtrack(seed)
         if len(video) != 320 * FRAME or len(audio) != 320 * SAMPLES * 2:
             raise ValueError("unexpected generator length")
@@ -133,17 +134,29 @@ def generate(root, ids):
 
 def score(report, pair, root):
     validate(report)
+    if any(report[k]["status"] != "reported_profile" for k in ("exact", "decoded_audio_tracks")):
+        raise ValueError(f"{pair}: incomplete byte or audio track check")
     for side, key in zip(("left", "right"), pair):
         if Path(report[side]["path"]).resolve() != root / "media" / (key + ".mov"):
             raise ValueError(f"{pair}: wrong input")
     row = {}
     for mode in MODES:
         section = report[mode]
-        if section["status"] in ("not_requested", "incomplete"):
+        if section["status"] == "not_requested":
             raise ValueError(f"{pair}: missing or incomplete {mode}")
         found = bool(section["direct_records"])
         label = ("T" if found == truth(pair, mode) else "F") + ("P" if found else "N")
         row[mode] = {"classification": label, "scope": section["status"]}
+        if section["status"] == "incomplete":
+            evidence = section["evidence"]
+            limits = {k: v for k, v in evidence.items()
+                      if k.startswith("suppressed_") and isinstance(v, int) and v > 0}
+            if (mode != "acoustic" or evidence.get("issues") != []
+                    or evidence.get("decoded_files") != 2 or not limits):
+                raise ValueError(f"{pair}: unexplained incomplete {mode} scan")
+            row[mode]["limits"] = limits
+            if not found:
+                row[mode]["classification"] = "unresolved"
         if pair == "AN":
             # Never assume a missing span on an unknown timeline means a gap.
             for side in ("left", "right"):
@@ -185,12 +198,19 @@ def main():
     for pair in pairs:
         path = root / (pair + ".json")
         start = time.monotonic()
-        subprocess.run([str(args.uncopy.resolve()), "analyze-pair",
+        result = subprocess.run([str(args.uncopy.resolve()), "analyze-pair",
                         *(str(root / "media" / (key + ".mov")) for key in pair),
                         "--visual", "--audio", "--audio-tracks", "1", "--json-report", str(path)],
-                       check=True, timeout=300)
+                       check=False, timeout=300)
         elapsed = time.monotonic() - start
         rows[pair] = score(load(path), pair, root)
+        # A capped search still yields valid positive evidence. Accept exit 1
+        # only for verified acoustic suppression, never as evidence of absence.
+        if result.returncode and not (
+                result.returncode == 1 and "limits" in rows[pair]["acoustic"]):
+            result.check_returncode()
+        rows[pair]["exit_code"] = result.returncode
+        print(pair, rows[pair], flush=True)
         rows[pair]["seconds"] = elapsed
         save(root / "pairs.json", rows)
     totals = {m: Counter(row[m]["classification"] for row in rows.values()) for m in MODES}
@@ -198,7 +218,7 @@ def main():
     print(totals)
     if any(t["FP"] for t in totals.values()):
         raise SystemExit("Unexpected cross-source evidence. Inspect pairs.json.")
-    if any(rows[p][m]["classification"] == "FN" for p in SMOKE for m in MODES):
+    if any(truth(p, m) and rows[p][m]["classification"] != "TP" for p in SMOKE for m in MODES):
         raise SystemExit("Missing direct control match. Inspect pairs.json.")
 
 
