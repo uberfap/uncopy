@@ -270,6 +270,18 @@ fn document(report: &Analysis) -> io::Result<Value> {
                         "warnings": cache.warnings.len(),
                     })),
                 },
+                "boundary_support": {
+                    "profile": "sample_timestamps_v1",
+                    "continuous_coverage_verified": false,
+                    "records": pair.visual_evidence.iter().map(|m| {
+                        let [left, right] = crate::pair_boundaries::extents(m.record, m.swapped);
+                        json!({
+                            "index": m.index,
+                            "left": crate::pair_boundaries::extent_json(left),
+                            "right": crate::pair_boundaries::extent_json(right),
+                        })
+                    }).collect::<Vec<_>>(),
+                },
                 "direct_records": pair.visual_evidence.iter().map(|m| json!({
                     "index": m.index, "swapped": m.swapped
                 })).collect::<Vec<_>>(),

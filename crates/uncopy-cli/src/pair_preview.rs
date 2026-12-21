@@ -183,6 +183,21 @@ fn preview(report: &Analysis, all_alignments: bool) -> io::Result<bool> {
             m.spatial_match,
             m.temporal.rate
         );
+        let [left, right] = crate::pair_boundaries::extents(m, hit.swapped);
+        if let (Some(left), Some(right)) = (left, right) {
+            println!(
+                "    Sampled timestamps: left {:.3}–{:.3}s, right {:.3}–{:.3}s; trailing estimate without samples: {:.3}s / {:.3}s.",
+                left.first,
+                left.last,
+                right.first,
+                right.last,
+                left.unsampled_trailing,
+                right.unsampled_trailing,
+            );
+        }
+    }
+    if !pair.visual_evidence.is_empty() {
+        println!("  Visual intervals are estimates, not verified continuous coverage.");
     }
     if pair.visual_evidence.len() > limit {
         println!(

@@ -209,3 +209,14 @@ lookup total. `fully_suppressed_samples` counts positions losing every
 band under every orientation. Neither quantity measures missed matches.
 A surviving band may still retrieve a vote. The posting limit and
 verification thresholds are unchanged.
+
+### Visual boundary support
+
+`visual.boundary_support` is an additive diagnostic in schema version 1.
+For each direct record index, it gives the first and last aligned visual
+sample timestamps on the requested left and right sides, and the estimated
+leading/trailing extents beyond those sample timestamps. The original
+estimated intervals, evidence indices and coverage fields are unchanged.
+`unavailable` means the aligned timestamps could not support the diagnostic.
+The first and last samples do not establish continuous coverage between
+them or verify any extrapolated edge. This field is not a deletion margin.
