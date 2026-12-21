@@ -10,6 +10,9 @@ from collections import Counter
 import hashlib
 from itertools import combinations
 import json
+import math
+import random
+import struct
 from pathlib import Path
 import subprocess
 import time
@@ -46,16 +49,28 @@ def truth(pair, mode):
     return not set(pair).intersection(unrelated)
 
 
+def soundtrack(seed):
+    rng = random.Random(seed)
+    pcm = bytearray()
+    for _ in range(64):
+        low, mid, high = (rng.randrange(a, b) for a, b in
+                          ((180, 550), (700, 1250), (1500, 2800)))
+        for i in range(12000):
+            t = math.tau * i / 48000
+            value = (7000 * math.sin(low*t) + 4600 * math.sin(mid*t)
+                     + 2600 * math.sin(high*t))
+            pcm.extend(struct.pack("<h", int(value)))
+    return bytes(pcm)
+
+
 def generate(root, ids):
     # Independent sources. Each frame has exactly 2,400 mono samples.
     sources = {}
-    for key, pattern, freq in zip("AXY", ("testsrc2", "testsrc", "smptebars"),
+    for key, pattern, seed in zip("AXY", ("testsrc2", "testsrc", "smptebars"),
                                   (210, 510, 990)):
         video = ffmpeg("-f", "lavfi", "-i", f"{pattern}=s=320x180:r=20:d=16",
                        "-pix_fmt", "yuv420p", "-threads", 1, "-f", "rawvideo", "-")
-        audio = ffmpeg("-f", "lavfi", "-i",
-                       f"aevalsrc=0.6*sin(2*PI*({freq}*t+45*t*t)):s=48000:d=16",
-                       "-f", "s16le", "-")
+        audio = soundtrack(seed)
         if len(video) != 320 * FRAME or len(audio) != 320 * SAMPLES * 2:
             raise ValueError("unexpected generator length")
         sources[key] = (video, audio)
@@ -99,7 +114,7 @@ def generate(root, ids):
         path = root / "media" / (key + ".mkv")
         ffmpeg("-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "320x180", "-r", 20,
                "-i", raw, "-f", "s16le", "-ar", 48000, "-ac", 1, "-i", pcm,
-                *options, "-pix_fmt", "yuv420p", "-c:v", "ffv1", "-c:a", "pcm_s16le", path)
+               *options, "-pix_fmt", "yuv420p", "-c:v", "ffv1", "-c:a", "pcm_s16le", path)
         raw.unlink()
         pcm.unlink()
         frames = ffmpeg("-i", path, "-map", "0:v", "-f", "rawvideo", "-")
@@ -155,6 +170,13 @@ def main():
     pairs = SMOKE if args.smoke else ["".join(p) for p in combinations(IDS, 2)]
     expected = {p: {m: truth(p, m) for m in MODES} for p in pairs}
     save(root / "expected.json", expected)
+    save(root / "plan.json", {
+        "A": "original", "D": "alternate audio", "T": "alternate picture",
+        "Q": "independent control", "N": "replace both streams over [7,9)",
+        "J": "four-second blocks 2,0,3,1", "F": "2x with pitch change",
+        "R": "reverse both streams", "H": "[6,14)", "L": "[1,9)",
+        "P": "half-size inset at (120,60) on navy", **FILTERS,
+    })
     generate(root, sorted(set("".join(pairs))))
     if args.generate_only:
         return
