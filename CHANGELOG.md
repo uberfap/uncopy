@@ -4,6 +4,14 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.3 — 2026-12-21
+
+- Use the desktop reviewer’s monochrome overlapping squares for the Windows
+  app, installer and uninstaller. If a pinned shortcut still shows the
+  older icon, unpin it and pin the newly installed application.
+- Align the web and documentation artwork with the desktop icon.
+- Media matching, scan caches and saved reviews are unchanged.
+
 ## 0.6.2 — 2026-12-18
 
 - Add opt-in `find-excerpts --saturation-replay` for short full-frame excerpts
