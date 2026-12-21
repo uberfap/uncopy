@@ -135,7 +135,11 @@ fn probe_result(label: &str, result: Option<&io::Result<uncopy_core::tracks::Inv
     }
 }
 
-fn preview(report: &Analysis, all_alignments: bool) -> io::Result<bool> {
+fn preview(
+    report: &Analysis,
+    all_alignments: bool,
+    native_edges: Option<&crate::pair_native_edge::Check>,
+) -> io::Result<bool> {
     let pair = report.pair()?;
     println!(
         "Pair: {} and {}",
@@ -150,6 +154,11 @@ fn preview(report: &Analysis, all_alignments: bool) -> io::Result<bool> {
         coverage("Acoustic", side.audio_scope, &side.audio);
         complete &= side.visual_scope != Scope::Incomplete;
         complete &= side.audio_scope != Scope::Incomplete;
+    }
+    if let Some([left, right]) = native_edges.and_then(|edge| edge.capped_coverage.as_ref()) {
+        println!("Probe-capped visual coverage (estimates, not verified continuous coverage):");
+        coverage("Left visual", pair.left.visual_scope, left);
+        coverage("Right visual", pair.right.visual_scope, right);
     }
     let review = pair.visual_review();
     println!(
@@ -405,24 +414,24 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
         &observer,
     )
     .and_then(|report| {
+        let native_edges = if args.probe_visual_edges {
+            eprintln!("uncopy: probe bounded native visual edges");
+            Some(crate::pair_native_edge::check(&report)?)
+        } else {
+            None
+        };
         if let Some(path) = &args.json_report {
             eprintln!(
                 "uncopy: [{:.1}s] Export unified JSON",
                 started.elapsed().as_secs_f64()
             );
-            let native_edges = if args.probe_visual_edges {
-                eprintln!("uncopy: probe bounded native visual edges");
-                Some(crate::pair_native_edge::check(&report)?)
-            } else {
-                None
-            };
-            crate::pair_report::export(path, &report, native_edges)?;
+            crate::pair_report::export(path, &report, native_edges.as_ref())?;
         }
         eprintln!(
             "uncopy: [{:.1}s] Summarize evidence",
             started.elapsed().as_secs_f64()
         );
-        preview(&report, args.all_alignments)
+        preview(&report, args.all_alignments, native_edges.as_ref())
     });
     match result {
         Ok(true) => ExitCode::SUCCESS,

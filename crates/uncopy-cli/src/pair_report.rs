@@ -340,12 +340,21 @@ fn document(report: &Analysis) -> io::Result<Value> {
 pub(super) fn export(
     path: &Path,
     report: &Analysis,
-    native_edges: Option<Value>,
+    native_edges: Option<&crate::pair_native_edge::Check>,
 ) -> io::Result<()> {
     reporting::preflight_outputs([Some(path)])?;
     let mut value = document(report)?;
     if let Some(native_edges) = native_edges {
-        value["visual"]["native_edge_probes"] = native_edges;
+        value["visual"]["native_edge_probes"] = native_edges.evidence.clone();
+        if let Some([left, right]) = &native_edges.capped_coverage {
+            let pair = report.pair()?;
+            value["visual"]["probe_capped_coverage"] = json!({
+                "profile": "shorten_only_on_observed_native_raster_difference_v1",
+                "continuous_coverage_verified": false,
+                "left": coverage(left, pair.left.visual_scope),
+                "right": coverage(right, pair.right.visual_scope),
+            });
+        }
     }
     let parent = path
         .parent()
