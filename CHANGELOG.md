@@ -4,6 +4,18 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.5 — 2026-12-22
+
+- Opt-in crop search recovers more off-grid crops combined with horizontal
+  mirroring, with direct verification before adding a match.
+- With both `--crop-search` and `--rate-search`, recover some short,
+  nearly full-length cropped clips played at a different speed. Dense
+  sampling reuses decoded frames at different cadences for fractional
+  speeds, such as 1.5×, rather than decoding again.
+- Added timestamp regressions for 1.5× and 2× and a control with a
+  three-second replacement scene. Default matching, audio matching and
+  deletion guidance are unchanged.
+
 ## 0.6.4 — 2026-12-21
 
 - Pair analysis distinguishes sampled visual timestamps from estimated
