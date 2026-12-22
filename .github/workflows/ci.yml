@@ -110,6 +110,7 @@ jobs:
           python3 tools/boundary_probe_controls.py --uncopy target/debug/uncopy --media adversarial-smoke/media
           python3 tools/crop_mirror_controls.py --uncopy target/debug/uncopy --output crop-mirror-smoke
           python3 tools/crop_rate_controls.py --uncopy target/debug/uncopy --output crop-rate-smoke
+          python3 tools/crop_fractional_controls.py --uncopy target/debug/uncopy --output crop-fractional-smoke
       - name: Check reordered audio tracks and cold/warm decoder comparisons
         if: runner.os == 'Linux'
         shell: bash
