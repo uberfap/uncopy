@@ -64,7 +64,7 @@ pub(super) fn search_query(
     hz: u32,
     report: &mut ExcerptReport,
 ) {
-    search_with_transforms(clip, views, index, hz, report, &VisualTransform::ALL);
+    search_with_transforms(clip, views, index, hz, report, &VisualTransform::ALL, None);
 }
 
 pub(super) fn search_identity_query(
@@ -74,7 +74,43 @@ pub(super) fn search_identity_query(
     hz: u32,
     report: &mut ExcerptReport,
 ) {
-    search_with_transforms(clip, views, index, hz, report, &[VisualTransform::Identity]);
+    search_with_transforms(
+        clip,
+        views,
+        index,
+        hz,
+        report,
+        &[VisualTransform::Identity],
+        None,
+    );
+}
+
+pub(super) fn search_mixed_query(
+    clip: &ClipView<'_>,
+    views: &[ClipView<'_>],
+    index: &HashMap<u16, Vec<Posting>>,
+    query_fast: bool,
+    report: &mut ExcerptReport,
+) {
+    search_with_transforms(
+        clip,
+        views,
+        index,
+        STANDARD_HZ,
+        report,
+        &[VisualTransform::Identity],
+        Some(query_fast),
+    );
+}
+
+// The mixed arm always walks the 4 Hz fast side. Do not let a fitted
+// reverse-direction model silently put the 8 Hz view on that side.
+fn mixed_rate_allowed(rate: f64, query_fast: Option<bool>) -> bool {
+    match query_fast {
+        None => true,
+        Some(true) => (1.3..=1.8).contains(&rate),
+        Some(false) => (1.3..=1.8).contains(&rate.recip()),
+    }
 }
 
 fn search_with_transforms(
@@ -84,6 +120,7 @@ fn search_with_transforms(
     hz: u32,
     report: &mut ExcerptReport,
     transforms: &[VisualTransform],
+    query_fast: Option<bool>,
 ) {
     let mut groups: BTreeMap<Group, Anchors> = BTreeMap::new();
     for (i, sample) in clip.samples.iter().enumerate() {
@@ -132,6 +169,9 @@ fn search_with_transforms(
         let (seeds, truncated) = seeds(clip, right, &anchors.pairs, start, step);
         report.suppressed_rate_groups += usize::from(truncated);
         for seed in seeds {
+            if !mixed_rate_allowed(seed.rate, query_fast) {
+                continue;
+            }
             let (left, right, transform, seed, local) = if seed.rate >= 1.0 {
                 (clip, right, transform, seed, (start, start + WINDOW))
             } else {
@@ -155,6 +195,9 @@ fn search_with_transforms(
                 } else {
                     fitted.inverse()
                 };
+                if !mixed_rate_allowed(model.rate, query_fast) {
+                    continue;
+                }
                 let bucket = models
                     .entry((
                         other,
@@ -184,9 +227,14 @@ fn search_with_transforms(
             } else {
                 (right, clip, transform.inverse(), model.inverse())
             };
-            report
-                .matches
-                .extend(verify_rate(left, right, transform, model, hz));
+            report.matches.extend(verify_rate(
+                left,
+                right,
+                transform,
+                model,
+                hz,
+                query_fast.is_some(),
+            ));
         }
     }
 }
@@ -362,6 +410,7 @@ fn verify_rate(
     transform: VisualTransform,
     model: TemporalAlignment,
     hz: u32,
+    refit_checked_run: bool,
 ) -> Vec<IntervalMatch> {
     let step = 1.0 / f64::from(hz);
     let bounds = (0.0, left.duration);
@@ -378,6 +427,18 @@ fn verify_rate(
             if refined.len() < 8 {
                 continue;
             }
+            let fitted = if refit_checked_run {
+                // Report the fit of the timestamp pairs actually retained.
+                let Some(final_fit) = fit(left, right, &refined) else {
+                    continue;
+                };
+                if !mixed_rate_allowed(final_fit.rate, Some(true)) {
+                    continue;
+                }
+                final_fit
+            } else {
+                fitted
+            };
             let (a, b) = refined[0];
             let (c, d) = refined[refined.len() - 1];
             let span = left.samples[c].time - left.samples[a].time;
