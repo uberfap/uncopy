@@ -100,7 +100,7 @@ Install current stable [Rust](https://rustup.rs/). Install
 `ffprobe` are on PATH for media analysis. Exact file scanning does not require FFmpeg.
 
 ```sh
-cargo install --locked uncopy --version 0.6.4
+cargo install --locked uncopy --version 0.6.5
 uncopy --help
 ```
 
@@ -166,7 +166,7 @@ issues before interpreting any gaps. Existing scan formats are unchanged.
 
 ### Experimental discovery
 
-The following commands are available in the 0.6.4 registry release shown
+The following commands are available in the 0.6.5 registry release shown
 above. All experimental matching passes are opt-in.
 
 ```sh
@@ -217,7 +217,7 @@ Add the [core crate](https://crates.io/crates/uncopy-core) from crates.io:
 
 ```toml
 [dependencies]
-uncopy-core = "=0.6.4"
+uncopy-core = "=0.6.5"
 ```
 
 ```rust
