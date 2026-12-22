@@ -15,13 +15,30 @@ CODEC = ("-c:v", "ffv1", "-threads", 1)
 
 
 def generate(path, *, fast, crop):
-    filters = [COLOR]
-    if crop:
-        filters.append(CROP)
-    if fast:
-        filters.append("setpts=PTS*2/3")
-    ffmpeg("-f", "lavfi", "-i", PATTERN, "-vf", ",".join(filters),
-           "-r", 36 if fast else 24, *CODEC, path)
+    # Generate the same native pictures in both variants, then assign a
+    # fresh input clock. Retiming PTS in the source's 1/24 timebase can
+    # create duplicate PTS and leave output vsync to drop or repeat pictures.
+    width, height = (240, 136) if crop else (320, 180)
+    filters = f"{COLOR},{CROP}" if crop else COLOR
+    raw = ffmpeg("-f", "lavfi", "-i", PATTERN, "-vf", filters,
+                 "-pix_fmt", "yuv420p", "-threads", 1, "-f", "rawvideo", "pipe:1")
+    assert len(raw) == 288 * width * height * 3 // 2, "unexpected generator frame count"
+    fps = 36 if fast else 24
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-n", "-f", "rawvideo",
+         "-pixel_format", "yuv420p", "-video_size", f"{width}x{height}",
+         "-framerate", str(fps), "-i", "pipe:0", "-fps_mode", "passthrough",
+         *map(str, CODEC), str(path)],
+        input=raw, check=True, timeout=120,
+    )
+    probe = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_frames",
+         "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", str(path)],
+        timeout=120,
+    )
+    times = [float(f["best_effort_timestamp_time"]) for f in json.loads(probe)["frames"]]
+    assert len(times) == 288, (path, len(times))
+    assert all(abs(t - i / fps) <= 0.001 for i, t in enumerate(times)), (path, times)
 
 
 def scan(binary, media, report, *flags, sampling="dense"):
