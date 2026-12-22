@@ -1476,6 +1476,11 @@ fn scan_excerpts_with_optional_replay(
         }
         crops::append_missing(&mut report.matches, additional);
         crops::append_missing(&mut report.matches, half_steps);
+        if options.rate_search && decoded_hz == DENSE_HZ {
+            let stage = Stage::new("Crop mixed cadence", 0, execution.progress);
+            crops::search_fractional(&crop_sources, &clips, &mut report);
+            report.metrics.stages.push(stage.finish());
+        }
     }
     if experiments.photometric {
         report.photometric = Some(photometric::search(

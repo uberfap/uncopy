@@ -137,6 +137,7 @@ enum CropSearch {
     Ordinary { rates: bool },
     MirroredMidpoints,
     RateMidpoints,
+    MixedRateMidpoints { query_fast: bool },
 }
 
 const MAX_MIDPOINT_SOURCES: usize = 32;
@@ -340,6 +341,82 @@ pub(super) fn search(
     additional
 }
 
+// This is an independent pass, after both legacy crop cadences have had
+// the chance to find the pair. It only uses the grid files already decoded.
+pub(super) fn search_fractional(
+    sources: &[CropSource],
+    clips: &[Clip],
+    report: &mut ExcerptReport,
+) {
+    let existing: HashSet<_> = report
+        .matches
+        .iter()
+        .map(|m| {
+            let (a, b) = (m.left.as_path(), m.right.as_path());
+            (a.min(b), a.max(b))
+        })
+        .collect();
+    let regions = mirrored_midpoints();
+    let mut additional = Vec::new();
+    for source in sources
+        .iter()
+        .filter(|s| (4.0..=MAX_MIDPOINT_SECONDS).contains(&s.duration))
+        .take(MAX_MIDPOINT_SOURCES)
+    {
+        for query_fast in [true, false] {
+            let targets: Vec<_> = clips
+                .iter()
+                .filter(|clip| {
+                    let (a, b) = (source.path.as_path(), clip.path.as_path());
+                    let ratio = if query_fast {
+                        clip.duration / source.duration
+                    } else {
+                        source.duration / clip.duration
+                    };
+                    a != b
+                        && !existing.contains(&(a.min(b), a.max(b)))
+                        && clip.region.is_full_frame()
+                        && (4.0..=MAX_MIDPOINT_SECONDS).contains(&clip.duration)
+                        && (1.3..=1.8).contains(&ratio)
+                })
+                .take(MAX_MIDPOINT_SOURCES)
+                .map(|clip| {
+                    ClipView::new(
+                        clip,
+                        if query_fast { DENSE_HZ } else { STANDARD_HZ },
+                        DENSE_HZ,
+                    )
+                })
+                .collect();
+            if targets.is_empty() {
+                continue;
+            }
+            let mut probe = ExcerptReport::default();
+            let result = search_source(
+                source,
+                &targets,
+                &build_index(&targets),
+                DENSE_HZ,
+                &regions,
+                CropSearch::MixedRateMidpoints { query_fast },
+                &mut probe,
+            );
+            report.suppressed_lookups += probe.suppressed_lookups;
+            report.suppressed_rate_groups += probe.suppressed_rate_groups;
+            match result {
+                Ok(_) => {
+                    additional.extend(probe.matches.into_iter().filter(rate_midpoint_supported))
+                }
+                Err(error) => report.issues.push(ScanIssue {
+                    path: source.path.clone(),
+                    error,
+                }),
+            }
+        }
+    }
+    append_missing(&mut report.matches, additional);
+}
+
 fn rate_midpoint_target(a: f64, b: f64) -> bool {
     a.max(b) <= MAX_MIDPOINT_SECONDS
         && a.min(b) >= 4.0
@@ -513,7 +590,11 @@ fn search_source(
     report: &mut ExcerptReport,
 ) -> io::Result<Vec<IntervalMatch>> {
     let midpoint = matches!(mode, CropSearch::MirroredMidpoints);
-    let rate_midpoint = matches!(mode, CropSearch::RateMidpoints);
+    let query_fast = match mode {
+        CropSearch::MixedRateMidpoints { query_fast } => Some(query_fast),
+        _ => None,
+    };
+    let rate_midpoint = query_fast.is_some() || matches!(mode, CropSearch::RateMidpoints);
     let search_rates = rate_midpoint || matches!(mode, CropSearch::Ordinary { rates: true });
     let mut reader = BufReader::new(File::open(&source.raw)?);
     let indices = selected_indices(&source.times, hz);
@@ -571,7 +652,14 @@ fn search_source(
         let clip = region_clip(source, &mut reader, &indices, region)?;
         let view = ClipView::new(&clip, hz, hz);
         if candidates.contains(&i) {
-            if rate_midpoint {
+            if let Some(query_fast) = query_fast {
+                let mixed = ClipView::new(
+                    &clip,
+                    if query_fast { STANDARD_HZ } else { DENSE_HZ },
+                    DENSE_HZ,
+                );
+                rates::search_mixed_query(&mixed, views, index, query_fast, report);
+            } else if rate_midpoint {
                 rates::search_identity_query(&view, views, index, hz, report);
             } else {
                 rates::search_query(&view, views, index, hz, report);
