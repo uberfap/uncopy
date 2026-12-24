@@ -39,3 +39,67 @@ fingerprints: 504 lookups suppress a 5.25-second excerpt despite zero
 fully suppressed samples, and a short-first oracle recovers the interval.
 The experimental scanner instead keeps the original query direction, so
 sparse or nonuniform timestamps still use the original verifier semantics.
+
+## Windows real-video smoke check (0.6.2)
+
+A local Windows run compared a source video with a six-second re-encoded
+excerpt cut at 30 seconds. Only the aggregate counters are recorded here.
+
+| Pass | Candidate intervals | Suppressed lookups | Replay pairs tried | Replay matches added |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 5 | 0 | — | — |
+| Saturation replay enabled | 5 | 0 | 0 | 0 |
+
+Both passes reported candidates for the only file pair. In both passes the top-ranked candidate mapped the full 0.00–6.00 s
+excerpt to 29.88–36.01 s in the source, near the planted 30–36 s cut. There was no saturation, so these
+results are a basic Windows smoke check, not evidence that replay recovers
+misses on representative media. The next check for [#62](https://github.com/uberfap/uncopy/issues/62)
+needs an eligible known pair that loses all four posting bands in at least
+one orientation, plus an independent negative control. Keep replay opt-in.
+
+### Larger Windows pilot
+
+All 24 real-media inputs decoded, with no partial or failed decodes. The
+opt-in scan reported 1 candidate interval and 50,427 suppressed lookups.
+No short clip triggered replay; 0 pairs were attempted, 0 matches were
+added, and the report marked the search unresolved. The pilot had no
+planted ground truth. These counts establish ordinary suppression on a
+real library, not that replay missed or recovered any known match.
+
+
+### Separate six-second miss without saturation
+
+A second source and its planted 30–36 s cut gave the following results.
+The first two rows count candidates for the planted pair, not for the
+whole 25-input scan. Suppressed lookups are scan-wide.
+
+| Cut and scan | Inputs | Pair candidates | Best cut overlap | Suppressed lookups |
+| --- | ---: | ---: | ---: | ---: |
+| H.264/MP4, baseline | 25 | 0 | — | 50,612 |
+| H.264/MP4, replay enabled | 25 | 0 | — | 50,612 |
+| H.264/MP4, pair only | 2 | 0 | — | 0 |
+| FFV1/Matroska, pair only | 2 | 4 | 6.000 s | 0 |
+
+The isolated H.264 miss required no posting suppression. The two cuts
+also differed in timestamp handling and pixel-format settings, so this
+comparison does not isolate compression. It neither validates nor rules out
+saturation replay on an eligible real-media pair.
+
+
+### Generated sampling-phase control (Linux, 0.6.2)
+
+Using the seeded varying-texture generator in `tools/saturation_replay_controls.py`,
+a 40-second source at 32 fps (seed 73) was compared with 192-frame cuts
+starting at native frames 960 and 961. Cuts used the same Matroska mux,
+yuv420p and passthrough timestamps, with either FFV1 or H.264 CRF 18.
+Both frame-960 cuts matched source time 30–36 s exactly. Both frame-961
+cuts and the independent seed-91 negative returned no match. There were
+zero suppressed lookups in all five isolated scans.
+
+The normal decoder selected the same 24/24 source frames at 4 Hz and
+48/48 at 8 Hz for frame 960, but shared none at either cadence for frame
+961. The shifted cuts had zero admitted offset candidates at both
+cadences, before alignment verification. This demonstrates that a
+one-frame shift can cause a six-second miss even losslessly on this
+fixture. It does not diagnose the private Windows clip or validate
+saturation replay.
