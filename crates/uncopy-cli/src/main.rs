@@ -19,6 +19,7 @@ mod pair_boundaries;
 mod pair_native_edge;
 mod pair_preview;
 mod pair_report;
+mod phase_library;
 mod progress;
 mod reporting;
 use uncopy_core::{
@@ -162,6 +163,8 @@ enum Command {
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
+    /// Search a small explicit file list for short clips; bounded opt-in native phase survey.
+    FindPhaseExcerpts(phase_library::Options),
     /// Search a bounded target window for a short clip at native frame phases (experimental).
     ProbePhase {
         /// Short query file (2 to 8 seconds of native video, at most 255 frames).
@@ -728,6 +731,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
+        Command::FindPhaseExcerpts(args) => phase_library::run(args),
         Command::ProbePhase {
             query,
             target,
@@ -736,13 +740,7 @@ fn main() -> ExitCode {
             use uncopy_core::spatial_features::phase_probe::probe;
             match probe(&query, &target, target_start) {
                 Ok(result) => {
-                    let hits: Vec<_> = result.hits.iter().map(|h| serde_json::json!({
-                        "offset_seconds": h.offset_seconds, "held_out_pairs": h.aligned_pts.len(),
-                        "aligned_pts": h.aligned_pts, "query_time_base": h.query_time_base,
-                        "target_time_base": h.target_time_base,
-                        "sampled_span_seconds": h.sampled_span_seconds, "agreeing_transitions": h.agreeing_transitions,
-                        "max_pts_error_seconds": h.max_pts_error_seconds
-                    })).collect();
+                    let hits: Vec<_> = result.hits.iter().map(phase_library::hit).collect();
                     println!(
                         "{}",
                         serde_json::json!({"format": "uncopy.phase-probe", "schema_version": 1,

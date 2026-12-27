@@ -338,7 +338,7 @@ impl<'a> ClipView<'a> {
     }
 }
 
-fn probe_duration(path: &Path) -> io::Result<f64> {
+pub(crate) fn probe_duration(path: &Path) -> io::Result<f64> {
     let duration_output = crate::media_process::capture(
         Command::new("ffprobe")
             .args([

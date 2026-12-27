@@ -49,3 +49,44 @@ python tools/sampling_phase_controls.py target/release/uncopy
 The generated control tests the issue reported in [the earlier smoke
 check](saturation-replay.md#generated-sampling-phase-control-linux-062).
 It does not diagnose the private Windows clip or assert natural-video recall.
+
+## Small-library survey (experimental, explicitly opt in)
+
+`uncopy find-phase-excerpts --max-pairs 8 clip.mkv another.mp4 source.mkv longer.mp4`
+writes a JSON survey to stdout. No offsets or input roles are required.
+Supply 2–32 distinct local files; directories and duplicate canonical paths
+are rejected rather than expanded silently. The default scanner is unchanged.
+
+Step one probes each container duration. 2–8.25 seconds is a candidate short
+query; above 8.25 seconds is a candidate long target. Metadata is only an
+admission hint. Short-short, long-long, unknown-duration, and shorter-than-2s
+files/pairs are not tested. Media with imprecise durations or secondary video
+streams can fall outside this profile. For every admitted target the **first
+64 seconds only** are searched. A cut outside that window can go undetected.
+
+Eligible pairs are scheduled in rounds: canonical paths in
+sorted order within each role; each round assigns each query a different
+target in cyclic order. This deterministic rotation is not a similarity
+ranking. All eligible pairs, including those skipped for budget, appear in
+the report. Default budget 8, hard limit 64; set `--max-pairs 0` to see the
+plan without any hashes or FFmpeg decodes. Only files in selected pairs need
+native decoding, once each in their role. Input frames (≤256 per file,
+64-pixel long edge; at most 32 MiB raw pixel payload) live in memory for
+this invocation. The work counters include metadata calls, full hash
+attempts/bytes, video decode attempts, pair and hypothesis comparisons.
+**Full-file hash I/O is not byte-capped.** There is no persistent cache.
+This extra native decode is unrelated to the no-extra-decode posting
+fallback in issue #62.
+
+Every reported sample match uses the unchanged pair verifier. Both source
+versions are fully rehashed before output; failed preparation or
+revalidation never emits evidence for affected pairs. A source error sets
+the process exit status to failure while preserving independent valid rows.
+For budget-skipped/unavailable pairs `sampled_hits` is null, not an empty
+negative result. Multiple supported occurrences on one pair remain
+ambiguous; a single sampled hit is not a claim that the occurrence is unique.
+No file equivalence, continuous coverage or safety-to-delete conclusion.
+
+Run `python tools/phase_library_controls.py target/release/uncopy` for the
+generated source/shifted-cut, repeated occurrence, negatives, scheduler,
+decode reuse and pair-oracle parity controls.
