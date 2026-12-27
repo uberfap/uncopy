@@ -124,6 +124,49 @@ fn opposing_edges(is_black: impl Fn(usize) -> bool) -> (usize, usize) {
 /// Area-average a region to the matcher's 16 by 16 RGB fingerprint. Integer
 /// overlap weights keep arbitrary grid-aligned crop sizes deterministic.
 pub(crate) fn thumbnail(frame: &GridFrame, region: VisualRegion) -> Thumbnail {
+    if region.is_full_frame() {
+        full_thumbnail(frame)
+    } else {
+        weighted_thumbnail(frame, region)
+    }
+}
+
+// For the full 64x64 region every integer overlap weight is 16 in each
+// dimension. Cancel the common factor 256: the old weighted average is
+// exactly (sum + 8) / 16 in each channel. No interpolation or new rounding.
+fn full_thumbnail(frame: &GridFrame) -> Thumbnail {
+    const BLOCK: usize = GRID / THUMB_SIDE;
+    const ROW: usize = GRID * 3;
+    const _: () = assert!(BLOCK == 4 && GRID == BLOCK * THUMB_SIDE);
+    let mut out = [0; THUMB_SIDE * THUMB_SIDE * 3];
+    for (dy, strip) in frame.as_chunks::<{ 4 * ROW }>().0.iter().enumerate() {
+        // Four source rows contribute to each output row. Widen before
+        // addition; the largest possible channel sum is 16 * 255 = 4080.
+        let mut row = [[0u16; 3]; THUMB_SIDE];
+        for source in strip.as_chunks::<ROW>().0 {
+            for (dst, block) in row.iter_mut().zip(source.as_chunks::<12>().0) {
+                for (channel, sum) in dst.iter_mut().enumerate() {
+                    *sum += u16::from(block[channel])
+                        + u16::from(block[channel + 3])
+                        + u16::from(block[channel + 6])
+                        + u16::from(block[channel + 9]);
+                }
+            }
+        }
+        let offset = dy * THUMB_SIDE * 3;
+        for (dst, sums) in out[offset..offset + THUMB_SIDE * 3]
+            .chunks_exact_mut(3)
+            .zip(row)
+        {
+            for (v, sum) in dst.iter_mut().zip(sums) {
+                *v = ((sum + 8) / 16) as u8;
+            }
+        }
+    }
+    out
+}
+
+fn weighted_thumbnail(frame: &GridFrame, region: VisualRegion) -> Thumbnail {
     let mut result = [0; THUMB_SIDE * THUMB_SIDE * 3];
     let w = usize::from(region.width);
     let h = usize::from(region.height);
@@ -225,6 +268,99 @@ mod tests {
         assert_eq!(black_border_region(&[frame(asymmetric, 128); 8]), None);
         assert_eq!(black_border_region(&[[0; GRID_BYTES]; 8]), None);
         assert_eq!(black_border_region(&samples[..7]), None);
+    }
+
+    #[test]
+    fn full_thumbnail_matches_weighted_reference() {
+        // Every possible 4x4 sum, including +8 rounding ties, maximum
+        // intensity and channel independence, packed into 256 cells/frame.
+        for first in (0..=4080).step_by(256) {
+            let frame = std::array::from_fn(|i| {
+                let x = i / 3 % GRID;
+                let y = i / 3 / GRID;
+                let cell = y / 4 * 16 + x / 4;
+                let sum = (first + cell + i % 3).min(4080usize);
+                let pos = y % 4 * 4 + x % 4;
+                sum.saturating_sub(pos * 255).min(255) as u8
+            });
+            assert_eq!(
+                thumbnail(&frame, VisualRegion::FULL),
+                weighted_thumbnail(&frame, VisualRegion::FULL)
+            );
+        }
+        let mut seed = 43_u32;
+        for _ in 0..64 {
+            let frame = std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 24) as u8
+            });
+            assert_eq!(
+                thumbnail(&frame, VisualRegion::FULL),
+                weighted_thumbnail(&frame, VisualRegion::FULL)
+            );
+            for region in [
+                VisualRegion {
+                    x: 7,
+                    y: 9,
+                    width: 50,
+                    height: 46,
+                },
+                VisualRegion {
+                    x: 1,
+                    y: 0,
+                    width: 63,
+                    height: 64,
+                },
+            ] {
+                assert_eq!(
+                    thumbnail(&frame, region),
+                    weighted_thumbnail(&frame, region)
+                );
+            }
+        }
+    }
+
+    /// Generated microbenchmark, not a decoding or library throughput claim.
+    #[test]
+    #[ignore = "opt-in release-mode microbenchmark"]
+    fn benchmark_full_thumbnail() {
+        use std::{hint::black_box, time::Instant};
+        let mut seed = 73_u32;
+        let frames: Vec<GridFrame> = (0..64)
+            .map(|_| {
+                std::array::from_fn(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (seed >> 24) as u8
+                })
+            })
+            .collect();
+        let run = |fast| {
+            let now = Instant::now();
+            let mut checksum = 0u64;
+            for frame in frames.iter().cycle().take(8192) {
+                let region = black_box(VisualRegion::FULL);
+                let result = if fast {
+                    thumbnail(black_box(frame), region)
+                } else {
+                    weighted_thumbnail(black_box(frame), region)
+                };
+                checksum += u64::from(black_box(result)[0]);
+            }
+            (now.elapsed(), checksum)
+        };
+        for trial in 0..6 {
+            let (reference, fast) = if trial % 2 == 0 {
+                (run(false), run(true))
+            } else {
+                let f = run(true);
+                (run(false), f)
+            };
+            assert_eq!(reference.1, fast.1);
+            println!(
+                "trial={trial} grids=8192 reference={:?} specialized={:?} checksum={}",
+                reference.0, fast.0, fast.1
+            );
+        }
     }
 
     #[test]
