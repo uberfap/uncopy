@@ -259,6 +259,7 @@ cargo doc --locked -p uncopy-core --no-deps --open
 
 ## Documentation
 
+- [Directional detail map for aligned video regions](docs/directional-detail-map.md)
 - [Complete usage and technical reference](docs/README.md)
 - [Desktop reviewer](desktop/README.md)
 - [Legacy native GUI](docs/desktop-gui.md)

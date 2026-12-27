@@ -20,6 +20,7 @@ mod pair_native_edge;
 mod pair_preview;
 mod pair_report;
 mod progress;
+mod quality_map;
 mod reporting;
 use uncopy_core::{
     CacheValidation, DecodeOptions, DecodePlan, ExcerptOptions, ExcerptSampling, FileSelection,
@@ -46,6 +47,8 @@ enum Command {
         #[arg(long)]
         end: f64,
     },
+    /// Map local edge definition over manually aligned video spans; no deletion verdict.
+    QualityMap(quality_map::Args),
     /// Find overlapping video intervals, including short rotated excerpts.
     FindExcerpts {
         /// Internal desktop worker: wait for process-tree containment before scanning.
@@ -431,6 +434,7 @@ impl From<SamplingArg> for ExcerptSampling {
 fn main() -> ExitCode {
     let status = match Cli::parse().command {
         Command::AnalyzePair(args) => pair_preview::run(args),
+        Command::QualityMap(args) => quality_map::run(args),
         Command::Quality { path, start, end } => {
             match uncopy_core::inspect_quality(&path, start, end) {
                 Ok(q) => {

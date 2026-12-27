@@ -68,8 +68,8 @@ pub use timelines::{
 
 mod quality;
 pub use quality::{
-    DetailComparison, DetailCorrection, DetailSample, DetailSource, DetailVerdict, QualityReport,
-    compare_detail, inspect_quality,
+    DetailComparison, DetailCorrection, DetailMap, DetailPatch, DetailSample, DetailSource,
+    DetailVerdict, QualityReport, compare_detail, compare_detail_map, inspect_quality,
 };
 
 mod detail;
