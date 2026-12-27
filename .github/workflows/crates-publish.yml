@@ -1,5 +1,8 @@
 name: Publish crates.io
 on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
   push:
     branches: [main]
     paths: ['.github/crates-publish-request']
@@ -18,136 +21,140 @@ on:
           - uncopy
 permissions:
   contents: read
-concurrency:
-  group: crates-io-publish
-  cancel-in-progress: false
+  actions: read
 jobs:
-  publish:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+  plan:
+    # Main receives ordinary all-skipped Release runs as well. Filter before
+    # consuming a runner; the planner independently checks the actual run.
+    if: >-
+      github.repository == 'uberfap/uncopy' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        (startsWith(github.event.workflow_run.head_commit.message, 'Release v') ||
+         startsWith(github.event.workflow_run.head_branch, 'v'))))
     runs-on: ubuntu-latest
-    environment: crates-io
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag }}
-          fetch-depth: 0
-      - run: rustup toolchain install stable --profile minimal
-      - name: Validate published release and package version
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-          PACKAGE: ${{ inputs.package }}
-        run: |
-          set -eu
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$TAG^{commit}")"
-          git merge-base --is-ancestor HEAD origin/main
-          test "$(gh release view "$TAG" --json isDraft --jq '.isDraft')" = false
-          version=$(cargo +stable metadata --locked --no-deps --format-version 1 | jq -er --arg p "$PACKAGE" '.packages[] | select(.name == $p) | .version')
-          test "$TAG" = "v$version"
-          cargo +stable publish --locked -p "$PACKAGE" --dry-run
-      - uses: rust-lang/crates-io-auth-action@v1
-        id: auth
-      - name: Publish package
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-          PACKAGE: ${{ inputs.package }}
-        run: cargo +stable publish --locked -p "$PACKAGE"
-
-  publish-request:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    environment: crates-io
-    permissions:
-      contents: read
-      id-token: write
     outputs:
-      version: ${{ steps.request.outputs.version }}
+      publish: ${{ steps.gate.outputs.publish }}
+      tag: ${{ steps.gate.outputs.tag }}
+      sha: ${{ steps.gate.outputs.sha }}
+      version: ${{ steps.gate.outputs.version }}
+      run_id: ${{ steps.gate.outputs.run_id }}
+      run_attempt: ${{ steps.gate.outputs.run_attempt }}
+      core: ${{ steps.gate.outputs.core }}
+      cli: ${{ steps.gate.outputs.cli }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
-      - run: rustup toolchain install stable --profile minimal
-      - name: Validate explicit stable publication request
-        id: request
+          persist-credentials: false
+      - name: Validate release, source, and workflow provenance
+        id: gate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu
-          TAG=$(cat .github/crates-publish-request)
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          gh release view "$TAG" --json isDraft,isPrerelease | jq -e '.isDraft == false and .isPrerelease == false'
-          git checkout --detach "refs/tags/$TAG"
-          git merge-base --is-ancestor HEAD origin/main
-          python3 tools/check_release_version.py --release
+          set -euo pipefail
+          python3 tools/plan_crates_publication.py plan >> "$GITHUB_OUTPUT"
+
+  publish-packages:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment: crates-io
+    concurrency:
+      group: crates-io-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      # First check out the trusted workflow source, not a workflow_run artifact
+      # or the release source. Recheck after environment approval to avoid stale plans.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Revalidate the exact release after environment approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_PUBLISH: ${{ needs.plan.outputs.publish }}
+          EXPECTED_TAG: ${{ needs.plan.outputs.tag }}
+          EXPECTED_SHA: ${{ needs.plan.outputs.sha }}
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+          EXPECTED_RUN_ID: ${{ needs.plan.outputs.run_id }}
+          EXPECTED_RUN_ATTEMPT: ${{ needs.plan.outputs.run_attempt }}
+          EXPECTED_CORE: ${{ needs.plan.outputs.core }}
+          EXPECTED_CLI: ${{ needs.plan.outputs.cli }}
+        run: python3 tools/plan_crates_publication.py plan --recheck
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          path: release-source
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Validate released source and package versions
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(git -C release-source rev-parse HEAD)" = "$SHA"
+          python3 tools/check_release_version.py --root release-source --release
+          cd release-source
           version=$(cargo +stable metadata --locked --no-deps --format-version 1 | jq -er '[.packages[].version] | unique | select(length == 1) | first')
-          test "$TAG" = "v$version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          for package in uncopy-core uncopy; do
-            index=$(curl -fsS --retry 4 "https://index.crates.io/un/co/$package")
-            if jq -se --arg v "$version" 'any(.[]; .vers == $v and .yanked == true)' <<< "$index"; then
-              echo "::error::$package $version is yanked; refusing publication"
-              exit 1
-            fi
-            if jq -se --arg v "$version" 'any(.[]; .vers == $v and .yanked == false)' <<< "$index"; then
-              echo "$package=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "$package=false" >> "$GITHUB_OUTPUT"
-            fi
-          done
+          test "$version" = "$VERSION"
+      - name: Check idempotent registry publication plan
+        id: registry
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          CORE: ${{ needs.plan.outputs.core }}
+          CLI: ${{ needs.plan.outputs.cli }}
+        run: |
+          set -euo pipefail
+          python3 tools/plan_crates_publication.py registry-plan "$VERSION" --core "$CORE" --cli "$CLI" >> "$GITHUB_OUTPUT"
       - name: Verify core package
-        if: steps.request.outputs['uncopy-core'] == 'false'
+        if: steps.registry.outputs.core == 'true'
+        working-directory: release-source
         run: cargo +stable publish --locked -p uncopy-core --dry-run
       - uses: rust-lang/crates-io-auth-action@v1
-        if: steps.request.outputs['uncopy-core'] == 'false'
+        if: steps.registry.outputs.core == 'true'
         id: core-auth
       - name: Publish core package
-        if: steps.request.outputs['uncopy-core'] == 'false'
+        if: steps.registry.outputs.core == 'true'
+        working-directory: release-source
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.core-auth.outputs.token }}
         run: cargo +stable publish --locked -p uncopy-core
-      - name: Confirm core version indexed before CLI publication
+      - name: Confirm exact core version indexed and not yanked
         env:
-          VERSION: ${{ steps.request.outputs.version }}
-        run: |
-          set -eu
-          for i in $(seq 1 30); do
-            if curl -fsS --retry 2 -H 'Cache-Control: no-cache' https://index.crates.io/un/co/uncopy-core | jq -se --arg v "$VERSION" 'any(.[]; .vers == $v and .yanked == false)'; then
-              exit 0
-            fi
-            sleep 10
-          done
-          echo "::error::Core version not yet indexed"
-          exit 1
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: python3 tools/plan_crates_publication.py registry uncopy-core "$VERSION" --wait
       - name: Verify CLI package
-        if: steps.request.outputs.uncopy == 'false'
+        if: steps.registry.outputs.cli == 'true'
+        working-directory: release-source
         run: cargo +stable publish --locked -p uncopy --dry-run
       - uses: rust-lang/crates-io-auth-action@v1
-        if: steps.request.outputs.uncopy == 'false'
+        if: steps.registry.outputs.cli == 'true'
         id: cli-auth
       - name: Publish CLI package
-        if: steps.request.outputs.uncopy == 'false'
+        if: steps.registry.outputs.cli == 'true'
+        working-directory: release-source
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.cli-auth.outputs.token }}
         run: cargo +stable publish --locked -p uncopy
-      - name: Confirm CLI version indexed
+      - name: Confirm exact CLI version indexed and not yanked
+        if: needs.plan.outputs.cli == 'true'
         env:
-          VERSION: ${{ steps.request.outputs.version }}
-        run: |
-          set -eu
-          for i in $(seq 1 30); do
-            if curl -fsS --retry 2 -H 'Cache-Control: no-cache' https://index.crates.io/un/co/uncopy | jq -se --arg v "$VERSION" 'any(.[]; .vers == $v and .yanked == false)'; then
-              exit 0
-            fi
-            sleep 10
-          done
-          echo "::error::CLI version not yet indexed"
-          exit 1
-  verify-request:
-    needs: publish-request
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: python3 tools/plan_crates_publication.py registry uncopy "$VERSION" --wait
+
+  verify:
+    needs: [plan, publish-packages]
+    if: needs.plan.outputs.cli == 'true'
+    permissions:
+      contents: read
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -157,10 +164,10 @@ jobs:
       - name: Fresh registry installation and smoke test
         shell: bash
         env:
-          VERSION: ${{ needs.publish-request.outputs.version }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          set -eu
-          cargo +stable install --locked uncopy --version "$VERSION"
+          set -euo pipefail
+          cargo +stable install --locked uncopy --version "=$VERSION"
           test "$(uncopy --version | tr -d '\r')" = "uncopy $VERSION"
           uncopy --help
           mkdir -p registry-smoke
