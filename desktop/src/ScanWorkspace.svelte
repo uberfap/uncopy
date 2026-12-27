@@ -142,7 +142,7 @@
   <article class="scan-content">
     <div class="intro">
       <small>VISUAL ANALYSIS</small>
-      <h1>Scan library</h1>
+      <h1 tabindex="-1">Scan library</h1>
       <p>Choose media, run a visual scan and review the resulting relationships. Your source files are read-only.</p>
     </div>
     {#if error || openError || historyError}<p role="alert">{error || openError || historyError}</p>{/if}
