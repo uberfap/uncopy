@@ -55,3 +55,6 @@ A transformation experiment is not a deletion decision. Matching visible
 content does not establish equal audio, subtitles, metadata or fidelity.
 Semantic similarity (same subject/location/action) is not evidence that
 two files share the same recorded footage.
+
+See the [bounded short compound crop/orientation/rate fallback](oriented-crop-rate.md)
+for a tested subset of the composite-edit roadmap.

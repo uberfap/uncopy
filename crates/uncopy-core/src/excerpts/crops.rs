@@ -3,6 +3,7 @@ use super::*;
 use crate::spatial::{GRID, GridFrame};
 use std::fs::File;
 
+mod oriented_rate;
 mod small;
 
 pub(super) struct CropSource {
@@ -415,6 +416,7 @@ pub(super) fn search_fractional(
         }
     }
     append_missing(&mut report.matches, additional);
+    oriented_rate::search(sources, clips, report);
 }
 
 fn rate_midpoint_target(a: f64, b: f64) -> bool {
@@ -424,8 +426,11 @@ fn rate_midpoint_target(a: f64, b: f64) -> bool {
 }
 
 fn rate_midpoint_supported(m: &IntervalMatch) -> bool {
-    m.transform == VisualTransform::Identity
-        && m.left_interval.coverage >= 0.9
+    m.transform == VisualTransform::Identity && clean_rate_coverage(m)
+}
+
+fn clean_rate_coverage(m: &IntervalMatch) -> bool {
+    m.left_interval.coverage >= 0.9
         && m.right_interval.coverage >= 0.9
         && m.mean_rgb_error <= 4.0
         && m.motion.mean_change >= 4.0
