@@ -50,7 +50,7 @@ fn parse_region(s: &str) -> Result<VisualRegion, String> {
 fn rows(cells: &[DetailPatch]) -> Vec<String> {
     use DetailPatch::*;
     cells
-        .chunks_exact(32)
+        .chunks(32)
         .map(|row| {
             row.iter()
                 .map(|p| match p {
