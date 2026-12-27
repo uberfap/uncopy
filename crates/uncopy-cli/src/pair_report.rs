@@ -341,6 +341,7 @@ pub(super) fn export(
     path: &Path,
     report: &Analysis,
     native_edges: Option<&crate::pair_native_edge::Check>,
+    pcm_edges: Option<&crate::pair_pcm_edge::Check>,
 ) -> io::Result<()> {
     reporting::preflight_outputs([Some(path)])?;
     let mut value = document(report)?;
@@ -353,6 +354,18 @@ pub(super) fn export(
                 "continuous_coverage_verified": false,
                 "left": coverage(left, pair.left.visual_scope),
                 "right": coverage(right, pair.right.visual_scope),
+            });
+        }
+    }
+    if let Some(pcm_edges) = pcm_edges {
+        value["acoustic"]["pcm_edge_probes"] = pcm_edges.evidence.clone();
+        if let Some([left, right]) = &pcm_edges.capped_coverage {
+            let pair = report.pair()?;
+            value["acoustic"]["probe_capped_coverage"] = json!({
+                "profile": "shorten_only_on_observed_native_pcm_difference_v1",
+                "continuous_coverage_verified": false,
+                "left": coverage(left, pair.left.audio_scope),
+                "right": coverage(right, pair.right.audio_scope),
             });
         }
     }
@@ -390,7 +403,7 @@ mod tests {
         fs::copy(&a, &b).unwrap();
         let analysis = analyze(&a, &b, Options::default()).unwrap();
         fs::write(&a, b"new bytes").unwrap();
-        assert!(export(&destination, &analysis, None).is_err());
+        assert!(export(&destination, &analysis, None, None).is_err());
         assert!(!destination.exists());
     }
 }

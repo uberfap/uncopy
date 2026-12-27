@@ -243,6 +243,44 @@ established. It reduces a systematic ordering bias, but does not eliminate
 thermal effects or control OS cache state. Paired reference builds still
 run before their candidates. Order is recorded in benchmark provenance.
 
+### Worker/thread sweep, one command (#66)
+
+Use the previously verified eight-source Windows cohort from the stable
+mixed decoder validation (the earlier `mixed/decoder-*/summary.json`), or
+provide a new small, representative set of explicitly selected files.
+On Windows PowerShell, from the checkout:
+
+```powershell
+py -3 tools/decoder_worker_sweep.py --uncopy (Get-Command uncopy.exe).Source --previous-summary 'C:\path\to\mixed\decoder-run\summary.json' --output-dir .\decoder-sweeps --cpu-budget 12 --baseline-jobs 3 --jobs 2 3 4 6 --repeat 3
+```
+
+Replace `--previous-summary ...` with `--generated` for synthetic controls,
+or place `-- 'C:\path\one.mp4' 'C:\path\two.mp4' ...` at the end instead.
+The prior-summary path reuses and rehashes the complete known eight-file
+cohort, not only GPU-eligible inputs. Run while other scans are stopped;
+reports and original paths remain local. `--resources` adds optional resource
+monitoring; keep it consistent across comparisons.
+
+The command measures ordinary software, two-input-thread and four-input-thread
+profiles by default, both cold and warm, using a fresh fingerprint cache for
+every trial. Alternatives are pruned *before execution* if their requested
+input threads exceed `--cpu-budget` (e.g. 4 workers × 4 input threads is skipped
+at budget 12). The explicit baseline runs first; subsequent repetitions
+alternate the matrix order. Optional `--profiles` can include software streaming
+and eight-input-thread profiles. This budget does not cap filters, hashing,
+output or operating-system threads; fresh caches do not mean cold OS caches.
+
+The runner pins the SHA-256 of the scanner, all input bytes and PATH-resolved
+FFmpeg/ffprobe executables and checks them outside the timed interval at each
+pass boundary. It insists on exact software and warm payload multiset parity,
+report evidence, diagnostics and invariant counters, and complete repetitions.
+It writes a local `recommendation.json` next to the retained benchmark run.
+A failed/interrupted/mismatched sweep does not yield a new configuration;
+`retain_baseline` means there is no robust measured gain, while `invalid_sweep`
+or `invalid_baseline` means the evidence gate could not authorize a recommendation.
+Timing is still subject to thermal/load variation and dynamic libraries are not
+independently fingerprinted. No scanner defaults or machine settings are changed.
+
 ## Reconstructible raw-grid checkpoints (#76)
 
 This independent, experimental Rust scan profile is not the earlier

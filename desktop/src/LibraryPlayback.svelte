@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { FolderOpen, Play } from "@lucide/svelte";
+  import { tick } from "svelte";
   import Frames from "./Frames.svelte";
   import { nameOf, displayPath, type Match } from "./report";
   import type { Bindings } from "./gallery";
@@ -17,6 +18,13 @@
     disabled: boolean;
   } = $props();
   let active = $state.raw<Match>();
+  let compareButton = $state<HTMLButtonElement>();
+  let changeFilesButton = $state<HTMLButtonElement>();
+  async function closeComparison() {
+    active = undefined;
+    await tick();
+    compareButton?.focus();
+  }
   let historical = $state(false);
   let error = $state(""),
     checking = $state(false);
@@ -24,6 +32,7 @@
     const a = bindings.get(match.left),
       b = bindings.get(match.right);
     if (!a || !b || checking || disabled) return;
+    const trigger = document.activeElement;
     checking = true;
     error = "";
     try {
@@ -32,6 +41,11 @@
       });
       historical = !!a.historical_identity && !!b.historical_identity;
       active = { ...match, left, right };
+      // The old comparison button is removed. Preserve focus unless the
+      // user deliberately moved to another control while revalidation ran.
+      await tick();
+      if (document.activeElement === trigger || document.activeElement === document.body)
+        changeFilesButton?.focus();
     } catch (e) {
       error = String(e);
     } finally {
@@ -41,9 +55,10 @@
 </script>
 
 {#if active}
-  <div class="row">
+  <div class="row playback-source-status">
     <small>{historical ? "Playing scan sources · historical bytes checked" : "Playing selected local files · original bytes unverified"}</small><button
-      onclick={() => (active = undefined)}
+      bind:this={changeFilesButton}
+      onclick={closeComparison}
     >
       Change files
     </button>
@@ -65,7 +80,7 @@
             {linked ? displayPath(linked.path) : "No local file selected"}
           </small>
         </div>
-        <button disabled={disabled || checking} onclick={() => onlink(path)}>
+        <button disabled={disabled || checking} aria-label={(linked ? "Change" : "Choose") + (i ? " B file" : " A file")} onclick={() => onlink(path)}>
           <FolderOpen size={16} />{linked ? "Change" : "Choose file"}
         </button>
       </div>
@@ -77,6 +92,7 @@
         checking ||
         !bindings.has(match.left) ||
         !bindings.has(match.right)}
+      bind:this={compareButton}
       onclick={compare}
     >
       <Play size={16} />{checking
@@ -102,6 +118,8 @@
     font-size: 24px;
     letter-spacing: -0.4px;
   }
+  .playback-source-status {flex-wrap:wrap;}
+  .playback-source-status small {white-space:normal;flex:1;min-width:180px;}
   .source-row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;

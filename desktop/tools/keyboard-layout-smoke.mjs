@@ -1,0 +1,282 @@
+// Exercise the real Svelte entrypoint with deterministic synthetic IPC responses.
+// This is browser coverage, not a physical Windows/WebView2 acceptance test.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chromium } from "playwright";
+
+const port = Number(process.env.UNCOPY_TEST_PORT || 4176);
+const url = `http://127.0.0.1:${port}/screenshot.html`;
+const server = spawn(process.execPath, ["node_modules/vite/bin/vite.js", "--host",
+  "127.0.0.1", "--port", String(port), "--strictPort"], { stdio: "inherit" });
+let browser;
+
+async function ready() {
+  for (let i = 0; i < 100; i++) {
+    if (server.exitCode !== null) throw Error("Vite exited before smoke test");
+    try { if ((await fetch(url)).ok) return; } catch { /* Wait for Vite. */ }
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  throw Error("Vite did not start");
+}
+
+// An 81-file gallery exercises the full first page and pagination. The first
+// two paths are intentionally long; their identities remain distinct.
+const paths = Array.from({ length: 81 }, (_, i) =>
+  `fixture/${String(i).padStart(3, "0")}-${"recording".repeat(12)}.mp4`);
+const span = start => ({ start_seconds: start, end_seconds: start + 8, coverage: .4 });
+const match = {
+  left: paths[0], right: paths[1], left_interval: span(1), right_interval: span(2),
+  rate: 1, offset_seconds: 1, relationship: "SharedMaterial", transform: "Identity",
+  spatial_match: "FullFrame", ambiguous: false, mean_rgb_error: 1, sampling_hz: 8,
+  review: { score: 1, pair_rank: 1, higher_scored_overlap: false }
+};
+const report = {
+  version: "keyboard-fixture", matches: [match], videos: Object.fromEntries(paths.map(p => [p, 20])),
+  incomplete: [], suppressed_lookups: 1, suppressed_rate_groups: 0,
+  pairs: [{ left: paths[0], right: paths[1], search: paths.slice(0, 2).join(" "),
+    groups: [{ members: [0], representative: 0 }] }]
+};
+const blank = { scope: "not_requested", duration_seconds: null, observed_seconds: 0,
+  ambiguous_seconds: 0, unconfirmed_seconds: null, spans: [] };
+const coverage = start => ({ scope: "incomplete", duration_seconds: null,
+  observed_seconds: 8, ambiguous_seconds: 0, unconfirmed_seconds: null,
+  spans: [{ start_seconds: start, end_seconds: start + 8, status: "observed", evidence_indices: [0] }] });
+const pair = {
+  format: "uncopy.pair-analysis", schema_version: 1, paths_may_be_lossy: false,
+  left: { path: paths[0], blake3: "1".repeat(64), size_bytes: 12 },
+  right: { path: paths[1], blake3: "2".repeat(64), size_bytes: 15 },
+  visual: { status: "incomplete", direct_records: [{ index: 0, swapped: false }],
+    evidence: { matches: [match] }, review: { profile: "original_rank_partition_v1",
+      coverage_uses_all_records: true, priority_indices: [0], competing_indices: [], unranked_indices: [] } },
+  acoustic: { status: "not_requested" }, exact: { status: "reported_profile" },
+  spatial: { status: "not_requested" }, track_inventory: {
+    left: { status: "not_requested" }, right: { status: "not_requested" } },
+  track_findings: { status: "not_requested" }, decoded_audio_tracks: { status: "not_requested" },
+  coverage: { left: { visual: coverage(1), acoustic: blank }, right: { visual: coverage(2), acoustic: blank } }
+};
+// Generated 32x18 solid steelblue frames (FFmpeg JPEG/PNG), not user media.
+const jpeg = Buffer.from("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYxLjE5LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABAEBAQAAAAAAAAAAAAAAAAAAAAYQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAASACADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCUBRp0AAAAAB//2Q==", "base64");
+const png = "iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAH0lEQVR4nGNwbdhMU8QwasGoBaMWjFowasGoBfSwAAC2Tk4uDOQsWwAAAABJRU5ErkJggg==";
+let continuousRequests = 0, saves = [];
+function invoke(command, args) {
+  switch (command) {
+    case "open_report": return { value: { report, path: "generated-report.json",
+      key: "synthetic-layout-report", evidence_hash: "synthetic",
+      media: paths.slice(0, 2).map((path, i) => ({ path, id: i + 1 })),
+      saved: null, nearby_review: null, warning: null } };
+    case "open_pair_report": return { value: { report: pair, key: "0".repeat(64), saved: null } };
+    case "library_playback": assert.deepEqual(args.ids, [1, 2]); return { value: paths.slice(0, 2) };
+    case "library_thumbnail": case "thumbnail": return { binary: jpeg.toString("base64") };
+    case "preview": {
+      const n = args.request.count;
+      if (n > 1) continuousRequests++;
+      const head = Buffer.alloc(4);
+      head.writeUInt32LE(jpeg.length);
+      return { binary: Buffer.concat(Array.from({ length: n }, () => Buffer.concat([head, jpeg]))).toString("base64") };
+    }
+    case "still": return { binary: png };
+    case "audio_clip": return { binary: Buffer.alloc(24000 * 4).toString("base64") };
+    case "save_review_session": saves.push(args.data); return { value: args.revision + 1 };
+    case "scan_status": return { value: { worker_available: true, active: null, fault: null } };
+    case "scan_history": return { value: [] };
+    case "stop_preview": case "cancel_library_thumbnail": case "forget_library_media":
+    case "plugin:event|unlisten": return { value: null };
+    case "plugin:event|listen": return { value: 1 };
+    default: throw Error("Unexpected synthetic IPC: " + command);
+  }
+}
+async function focused(locator) {
+  await locator.waitFor();
+  assert.ok(await locator.evaluate(el => document.activeElement === el),
+    "Expected focus on " + await locator.evaluate(el => el.outerHTML.slice(0, 180)));
+  const state = await locator.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    let left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+    let top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      const style = getComputedStyle(p), bounds = p.getBoundingClientRect();
+      if (/(hidden|auto|scroll|clip)/.test(style.overflowX)) {
+        left = Math.max(left, bounds.left + p.clientLeft);
+        right = Math.min(right, bounds.left + p.clientLeft + p.clientWidth);
+      }
+      if (/(hidden|auto|scroll|clip)/.test(style.overflowY)) {
+        top = Math.max(top, bounds.top + p.clientTop);
+        bottom = Math.min(bottom, bounds.top + p.clientTop + p.clientHeight);
+      }
+      // A fixed comparison overlay escapes its article's clipping box.
+      if (style.position === "fixed") break;
+    }
+    const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+    return { visible: right - left > 3 && bottom - top > 3 && el.contains(hit),
+      outline: getComputedStyle(el).outlineStyle, focusVisible: el.matches(":focus-visible") };
+  });
+  assert.ok(state.visible, "Focused element is clipped or covered: " + await locator.textContent());
+  assert.ok(state.focusVisible, "Keyboard focus is not indicated");
+  assert.notEqual(state.outline, "none", "No visible outline");
+}
+async function activate(page, locator) {
+  await locator.focus();
+  await page.keyboard.press("Enter");
+}
+async function layout(page, context) {
+  const clipped = await page.evaluate(() => [...document.querySelectorAll(
+    ".window main, .window header, .window footer, .window article, .tools, .scrub, .toolbar, .session-status"
+  )].filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 2)
+    .map(el => [el.className || el.tagName, el.clientWidth, el.scrollWidth]));
+  assert.deepEqual(clipped, [], context + ": horizontal overflow");
+  const article = page.locator("main > article");
+  if (await article.count()) assert.ok(await article.evaluate(el => el.clientHeight > 70),
+    context + ": content squeezed out by chrome");
+}
+async function exercise(theme, viewport) {
+  const page = await browser.newPage({ viewport, colorScheme: theme, deviceScaleFactor: 1 });
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on("pageerror", e => errors.push(String(e)));
+  const button = name => page.getByRole("button", { name, exact: true });
+  const keyboard = page.keyboard;
+  try {
+    await page.exposeBinding("captureIPC", (_source, command, args) => invoke(command, args));
+    await page.goto(url, { waitUntil: "networkidle" });
+    assert.equal(await page.locator(".window").evaluate(el => getComputedStyle(el).getPropertyValue("--bg").trim()),
+      theme === "dark" ? "#111111" : "#ffffff");
+    await keyboard.press("Tab");
+    await focused(button("Open report"));
+    await keyboard.press("Enter");
+    await focused(page.getByRole("heading", { name: "Media library", exact: true }));
+    await keyboard.press("Tab");
+    await focused(button("Unlink all"));
+    await activate(page, button("Dismiss report warning"));
+    await focused(button("Show report warning"));
+    await keyboard.press("Enter");
+    await focused(button("Dismiss report warning"));
+    assert.equal(await page.locator("button.asset").count(), 80);
+    await layout(page, "Gallery");
+    await activate(page, button("Toggle review queue"));
+    await page.locator("aside").waitFor();
+    await layout(page, "Gallery with queue");
+
+    // Selection must not force a keyboard user through the remaining 79 cards.
+    const asset = page.locator("button.asset").first();
+    await activate(page, asset);
+    await focused(button("Close details"));
+    await keyboard.press("Tab");
+    await focused(button("Replace selected media"));
+    await keyboard.press("Shift+Tab");
+    await focused(button("Close details"));
+    await keyboard.press("Enter");
+    await focused(asset);
+    await activate(page, button("List view"));
+    await layout(page, "List gallery");
+    await activate(page, asset);
+    await focused(button("Close details"));
+    await keyboard.press("Tab");
+    await keyboard.press("Tab");
+    const related = page.locator("button.relationship").first();
+    await focused(related);
+    await keyboard.press("Enter");
+    await focused(page.getByRole("heading", { name: "Shared Material", exact: true }));
+    await layout(page, "Alignment review");
+
+    await activate(page, button("Open comparison"));
+    await page.locator(".viewer .stage canvas").first().waitFor();
+    await focused(button("Change files"));
+    await page.waitForFunction(() => document.querySelectorAll(".stage canvas:not([hidden])").length === 2);
+    await layout(page, "Comparison");
+    // Focused review controls and details summaries must keep native keys.
+    const summary = page.locator("details.advanced-actions > summary");
+    await summary.focus();
+    await keyboard.press("Space");
+    assert.ok(await page.locator("details.advanced-actions").evaluate(el => el.open));
+    assert.equal(continuousRequests, 0, "Opening More accidentally started playback");
+    await keyboard.press("Tab");
+    await focused(button("Open pair report"));
+    await keyboard.press("Shift+Tab");
+    await focused(summary);
+    await keyboard.press("Escape");
+    assert.ok(!await page.locator("details.advanced-actions").evaluate(el => el.open));
+    await focused(summary);
+    await button("Inspect alignment").focus();
+    await keyboard.press("4");
+    assert.equal(await page.locator(".modes button[aria-pressed=true]").textContent(), "Side by side");
+
+    await activate(page, button("Wipe"));
+    const divider = page.getByRole("slider", { name: "Wipe divider" });
+    await divider.focus();
+    await keyboard.press("ArrowRight");
+    assert.equal(await divider.getAttribute("aria-valuenow"), "52");
+    await keyboard.press("Home");
+    assert.equal(await divider.getAttribute("aria-valuenow"), "2");
+    await keyboard.press("End");
+    assert.equal(await divider.getAttribute("aria-valuenow"), "98");
+    await focused(divider);
+    await activate(page, button("Overlay"));
+    await activate(page, button("Fine tune"));
+    await activate(page, button("Timeline"));
+    await activate(page, button("Audio"));
+    await layout(page, "Expanded comparison controls");
+
+    // Simulate the documented WebView fullscreen rejection without a native
+    // window. The fallback must keep Tab/Shift+Tab inside the expanded viewer.
+    await page.evaluate(() => { HTMLElement.prototype.requestFullscreen =
+      () => Promise.reject(new Error("synthetic WebView fallback")); });
+    const full = page.getByRole("button", { name: "Fullscreen (F)", exact: true });
+    await activate(page, full);
+    await page.locator(".viewer.expanded").waitFor();
+    const first = button("Side by side"), last = button("Zoom in");
+    await first.focus();
+    await keyboard.press("Shift+Tab");
+    await focused(last);
+    await keyboard.press("Tab");
+    await focused(first);
+    await keyboard.press("Escape");
+    await page.locator(".viewer:not(.expanded)").waitFor();
+    await focused(full);
+    await activate(page, button("Change files"));
+    await focused(button("Open comparison"));
+
+    await activate(page, button("Add note"));
+    const note = page.getByRole("textbox", { name: "Alignment review note" });
+    await focused(note);
+    await keyboard.type("Keyboard review");
+    await page.waitForFunction(() => document.querySelector(".session-status")?.textContent.includes("Reviews saved locally"));
+    await activate(page, button("Confirm match"));
+    await page.waitForFunction(() => document.querySelector('footer button[aria-pressed="true"]'));
+    assert.equal(saves.at(-1).decisions[0].note, "Keyboard review");
+    assert.equal(saves.at(-1).decisions[0].verdict, "confirmed");
+    await layout(page, "Review decisions");
+
+    await activate(page, button("Scan library"));
+    await focused(page.getByRole("heading", { name: "Scan library", exact: true }));
+    await page.getByRole("button", { name: "Choose folder and scan" }).waitFor();
+    await layout(page, "Scan");
+    await activate(page, button("Back to reviews"));
+    await focused(button("Scan library"));
+
+    // Pair evidence also keeps both source actions distinct.
+    await activate(page, summary);
+    await activate(page, button("Open pair report"));
+    await focused(page.getByRole("heading", { name: "Shared content", exact: true }));
+    await layout(page, "Pair review");
+    assert.equal(await button("Locate left source").count(), 1);
+    assert.equal(await button("Locate right source").count(), 1);
+    assert.deepEqual(errors, [], "Frontend exceptions");
+    console.log(`PASS ${theme} ${viewport.width}x${viewport.height}: gallery, queue, comparison, fallback fullscreen, review, scan and pair evidence`);
+  } finally { await page.close(); }
+}
+
+try {
+  await ready();
+  browser = await chromium.launch({ headless: true,
+    ...(process.env.UNCOPY_TEST_CHROMIUM ? { executablePath: process.env.UNCOPY_TEST_CHROMIUM } : {}) });
+  for (const theme of ["light", "dark"]) {
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 840, height: 540 }]) {
+      continuousRequests = 0;
+      saves = [];
+      await exercise(theme, viewport);
+    }
+  }
+} finally {
+  await browser?.close();
+  server.kill();
+}

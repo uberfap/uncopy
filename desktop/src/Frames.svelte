@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import {
     Play,
     Pause,
@@ -310,6 +310,8 @@
   let showB = $state(false);
   let aligned = $state(true);
   let viewer: HTMLDivElement;
+  let expandButton: HTMLButtonElement;
+  let restoreFocus: HTMLElement | undefined;
   let expanded = $state(false);
 
   let crops = $derived([crop(match.left_region), crop(match.right_region)]);
@@ -368,28 +370,75 @@
     return () => clearInterval(interval);
   });
 
+  async function enterExpanded() {
+    expanded = true;
+    await tick();
+    expandButton?.focus();
+  }
+
+  async function leaveExpanded() {
+    expanded = false;
+    const target = restoreFocus;
+    restoreFocus = undefined;
+    await tick();
+    if (target?.isConnected && viewer.contains(target)) target.focus();
+    else expandButton?.focus();
+  }
+
+  function fullscreenChanged() {
+    if (document.fullscreenElement === viewer) {
+      if (!expanded) void enterExpanded();
+    } else if (expanded) void leaveExpanded();
+  }
+
   async function fullscreen() {
     if (document.fullscreenElement === viewer) {
       await document.exitFullscreen();
     } else if (expanded) {
-      expanded = false;
+      await leaveExpanded();
     } else {
+      restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
       try {
         await viewer.requestFullscreen();
+        if (!expanded) await enterExpanded();
       } catch {
         // Some embedded webviews only allow filling the app window.
-        expanded = true;
+        await enterExpanded();
       }
     }
   }
 
+  // The CSS fullscreen fallback is a modal surface: do not let keyboard
+  // navigation wander behind it into hidden review or library controls.
+  function expandedTab(e: KeyboardEvent) {
+    const controls = [...viewer.querySelectorAll<HTMLElement>(
+      "button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]"
+    )].filter(el => el.tabIndex >= 0 && el.getClientRects().length &&
+      getComputedStyle(el).visibility !== "hidden");
+    const first = controls[0], last = controls.at(-1), active = document.activeElement;
+    if (!first || !last) return;
+    if (!viewer.contains(active) || (e.shiftKey ? active === first : active === last)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    }
+  }
+
   function shortcut(e: KeyboardEvent) {
+    if (e.defaultPrevented) return;
     if (e.key === "Escape" && expanded) {
+      e.preventDefault();
       void fullscreen();
       return;
     }
-    if (!start || e.repeat || e.altKey || e.ctrlKey || e.metaKey ||
-        (e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable]"))) return;
+    if (e.key === "Tab" && expanded) {
+      expandedTab(e);
+      return;
+    }
+    if (!start || e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.target instanceof Element) {
+      if (e.target.closest('input,textarea,select,summary,[role="slider"],[contenteditable]')) return;
+      if (!viewer.contains(e.target) && e.target !== document.body && e.target !== document.documentElement) return;
+    }
     if (e.code === "Space" && !(e.target instanceof HTMLButtonElement)) toggle();
     else if (e.code === "KeyF") void fullscreen();
     else if (/^[1-5]$/.test(e.key)) mode = modes[Number(e.key) - 1];
@@ -397,6 +446,20 @@
       void step(e.key === "ArrowLeft" ? -1 : 1);
     else return;
     e.preventDefault();
+  }
+
+  function dividerKey(e: KeyboardEvent) {
+    let next: number;
+    switch (e.key) {
+      case "ArrowLeft": case "ArrowDown": next = divider - 2; break;
+      case "ArrowRight": case "ArrowUp": next = divider + 2; break;
+      case "Home": next = 2; break;
+      case "End": next = 98; break;
+      default: return;
+    }
+    e.stopPropagation();
+    e.preventDefault();
+    divider = Math.max(2, Math.min(98, next));
   }
 
   function moveDivider(e: PointerEvent) {
@@ -492,8 +555,9 @@
 </script>
 
 <svelte:window onkeydown={shortcut} />
-<svelte:document onfullscreenchange={() => expanded = document.fullscreenElement === viewer} />
-<div class="viewer" bind:this={viewer} class:expanded class:strips>
+<svelte:document onfullscreenchange={fullscreenChanged} />
+<div class="viewer" bind:this={viewer} class:expanded class:strips
+  role={expanded ? "dialog" : "region"} aria-label="Synchronized comparison" aria-modal={expanded || undefined}>
   <div class="tools">
     <div class="modes" role="group" aria-label="Comparison mode">
       {#each modes as item, i}
@@ -510,7 +574,7 @@
     <button class="fine" aria-pressed={audio} disabled={!start} onclick={() => audio = !audio}>Audio</button>
     <button class="stripToggle" title="Dual filmstrip" disabled={!start}
       aria-pressed={strips} onclick={() => strips = !strips}><Film size={16} />Timeline</button>
-    <button class="expand" title={expanded ? "Exit fullscreen" : "Fullscreen (F)"} onclick={fullscreen}>
+    <button class="expand" bind:this={expandButton} title={expanded ? "Exit fullscreen" : "Fullscreen (F)"} onclick={fullscreen}>
       {#if expanded}<Minimize size={17} />{:else}<Maximize size={17} />{/if}
     </button>
   </div>
@@ -561,14 +625,14 @@
         <Film size={18} /> {busy ? "Loading…" : "Load frames"}
       </button>
     {:else if mode === "Wipe"}
-      <button class="divider" title="Drag to reveal A or B" style:left={divider + "%"}
-        onpointerdown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
-        onpointermove={moveDivider}
-        onkeydown={(e) => {
-          if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-          e.stopPropagation();
-          divider = Math.max(2, Math.min(98, divider + (e.key === "ArrowLeft" ? -2 : 2)));
-        }}><span>‹ ›</span></button>
+      <div class="divider" title="Drag to reveal A or B" style:left={divider + "%"}
+        role="slider" tabindex="0" aria-label="Wipe divider" aria-valuemin={2}
+        aria-valuemax={98} aria-valuenow={Math.round(divider)}
+        onpointerdown={(e) => {
+          e.currentTarget.focus({ preventScroll: true });
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onpointermove={moveDivider} onkeydown={dividerKey}><span aria-hidden="true">‹ ›</span></div>
     {:else if mode === "Blink"}
       <b class="badge">{showB ? "B" : "A"}</b>
     {/if}
@@ -641,9 +705,9 @@
       <Repeat size={17} />
     </button>
     <div class="zoom" role="group" aria-label="Linked zoom">
-      <button title="Zoom out" disabled={zoom === 1} onclick={() => magnify(zoom / 1.5)}>−</button>
-      <button title="Reset zoom and pan" onclick={() => magnify(1)}>{Math.round(zoom * 100)}%</button>
-      <button title="Zoom in" disabled={zoom === 8} onclick={() => magnify(zoom * 1.5)}>+</button>
+      <button title="Zoom out" aria-label="Zoom out" disabled={zoom === 1} onclick={() => magnify(zoom / 1.5)}>−</button>
+      <button title="Reset zoom and pan" aria-label={"Reset zoom and pan · " + Math.round(zoom * 100) + "%"} onclick={() => magnify(1)}>{Math.round(zoom * 100)}%</button>
+      <button title="Zoom in" aria-label="Zoom in" disabled={zoom === 8} onclick={() => magnify(zoom * 1.5)}>+</button>
     </div>
   </div>
 {/if}
@@ -688,13 +752,16 @@
   .loadPair, .badge { position: absolute; background: var(--media-panel); color: var(--media-text); }
   .loadPair { top: 50%; left: 50%; transform: translate(-50%,-50%); }
   .loadPair:hover { background: var(--media-hover); }
+  .loadPair:focus-visible { outline: 2px solid var(--media-text); outline-offset: 2px; }
   .badge { left: 12px; top: 12px; pointer-events: none; }
   .divider, .divider:hover {
     position: absolute; top: 0; bottom: 0; transform: translateX(-50%);
+    display: grid; place-items: center;
     cursor: ew-resize; touch-action: none; padding: 0; width: 32px;
     background: linear-gradient(90deg, transparent 47%, var(--media-text) 47% 53%, transparent 53%);
   }
-  .divider span { background: var(--media-text); color: var(--media-line); border-radius: 50%; width: 32px; line-height: 32px; box-shadow: 0 1px 8px #0005; }
+  .divider:focus-visible { outline: 3px solid var(--media-text); outline-offset: -3px; }
+  .divider span { text-align: center; background: var(--media-text); color: var(--media-line); border-radius: 50%; width: 32px; line-height: 32px; box-shadow: 0 1px 8px #0005; }
   .scrub { background: var(--side); padding: 6px; border-radius: 14px; }
 
   .zoom {

@@ -429,3 +429,30 @@ class DecoderBenchmark(unittest.TestCase):
         forward = [("software", 1), ("software", 2), ("cuda", 1), ("cuda", 2)]
         self.assertEqual(order, forward + list(reversed(forward)) + forward)
         self.assertTrue(all(r["software_comparison"]["evidence_equal"] for r in rows))
+
+
+    def test_budget_prunes_before_decoding_and_preserves_counterbalance(self):
+        args = ["--uncopy", __file__, "--output-dir", str(self.root),
+                "--profiles", "software-threads4", "software", "software-threads2",
+                "--jobs", "2", "4", "--repeat", "2", "--counterbalance",
+                "--cpu-thread-budget", "8", "--", *map(str, self.files)]
+        with patch.object(benchmark, "run", side_effect=self.fake) as run:
+            self.assertEqual(benchmark.main(args), 0)
+        rows = self.rows()
+        forward = [("software", 2), ("software", 4), ("software-threads4", 2),
+                   ("software-threads2", 2), ("software-threads2", 4)]
+        self.assertEqual([(r["profile"], r["jobs"]) for r in rows], forward + list(reversed(forward)))
+        self.assertEqual(run.call_count, 10)
+        data = json.loads(next(self.root.glob("decoder-*/summary.json")).read_text())
+        self.assertEqual(data["provenance"]["cpu_thread_budget"], 8)
+        with self.assertRaises(SystemExit):
+            benchmark.main([*args[:2], "--output-dir", str(self.root), "--profiles", "software",
+                            "--jobs", "4", "--cpu-thread-budget", "2", "--", *map(str, self.files)])
+
+    def test_pinned_media_tool_change_invalidates_pass(self):
+        before = {"ffmpeg": {"sha256": "a" * 64}, "ffprobe": {"sha256": "b" * 64}}
+        after = {"ffmpeg": {"sha256": "c" * 64}, "ffprobe": {"sha256": "b" * 64}}
+        with patch.object(benchmark, "media_tool_identities", side_effect=[before, before, after]):
+            with patch.object(benchmark, "run", self.fake), self.assertRaises(SystemExit):
+                benchmark.main(["--pin-media-tools", *self.args])
+        self.assertFalse(list(self.root.glob("decoder-*/summary.json")))

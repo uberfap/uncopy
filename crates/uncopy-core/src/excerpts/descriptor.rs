@@ -153,8 +153,11 @@ impl ChangeStats {
             } else {
                 self.activity as f64 / (self.transitions as f64 * 2.0 * BYTES as f64)
             },
-            relative_error: (self.activity != 0)
-                .then(|| self.residual as f64 / self.activity as f64),
+            relative_error: if self.activity == 0 {
+                None
+            } else {
+                Some(self.residual as f64 / self.activity as f64)
+            },
         }
     }
 }

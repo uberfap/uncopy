@@ -17,6 +17,7 @@ macro_rules! eprintln {
 mod logging;
 mod pair_boundaries;
 mod pair_native_edge;
+mod pair_pcm_edge;
 mod pair_preview;
 mod pair_report;
 mod progress;
@@ -1285,12 +1286,16 @@ fn report_excerpt_diagnostics(
     }
     if let Some(replay) = replay {
         println!(
-            "Saturation replay: {} extra matches from {} attempted pairs",
-            replay.added_matches, replay.attempted_pairs
+            "Saturation replay: {} extra matches from {} attempted pairs ({} already matched, {} redundant alignments ignored; {} partial-band-loss short clips)",
+            replay.added_matches,
+            replay.attempted_pairs,
+            replay.replayed_existing_pairs,
+            replay.redundant_matches,
+            replay.partial_band_short_clips
         );
         if replay.unresolved {
             eprintln!(
-                "uncopy: saturation replay is not exhaustive ({} target-limited, {} already matched, {} budget-skipped, {} truncated pairs); remaining matches are unknown",
+                "uncopy: saturation replay is not exhaustive ({} target-limited, {} baseline-record-limited, {} budget-skipped, {} truncated pairs); remaining matches are unknown",
                 replay.skipped_target_pairs,
                 replay.skipped_existing_pairs,
                 replay.skipped_budget_pairs,

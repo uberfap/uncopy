@@ -10,6 +10,7 @@
     Link2,
   } from "@lucide/svelte";
   import GalleryThumbnail from "./GalleryThumbnail.svelte";
+  import { tick } from "svelte";
   import type { Bindings } from "./gallery";
   import {
     buildLibrary,
@@ -49,6 +50,27 @@
     group = $state("all");
   let page = $state(0),
     selected = $state<string | null>(null);
+  let detailClose = $state<HTMLButtonElement>();
+  let detailTrigger: HTMLButtonElement | undefined;
+  async function selectAsset(path: string, event: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    if (selected === path) {
+      selected = null;
+      return;
+    }
+    selected = path;
+    detailTrigger = event.currentTarget;
+    // Keyboard activation enters the newly opened details directly, rather
+    // than requiring up to 79 more Tab presses to reach its actions.
+    if (event.detail === 0) {
+      await tick();
+      detailClose?.focus();
+    }
+  }
+  async function closeDetails() {
+    selected = null;
+    await tick();
+    if (detailTrigger?.isConnected) detailTrigger.focus();
+  }
   const pageSize = 80;
   let filtered = $derived.by(() => {
     const q = search.trim().toLowerCase();
@@ -111,7 +133,7 @@
 <article class="library-workspace" bind:this={container}>
   <div class="top">
     <div>
-      <h1>Media library</h1>
+      <h1 tabindex="-1">Media library</h1>
       <div class="summary">
         {countLabel(library.assets.length,"file")} · {countLabel(library.components.length,"connected group")}
         · {countLabel(report.pairs.length,"direct pair")} · {countLabel(report.matches.length,"alignment")}
@@ -210,8 +232,9 @@
             class="asset"
             class:active={selected === a.path}
             aria-pressed={selected === a.path}
+            aria-controls={selected === a.path ? "recording-details" : undefined}
             title={displayPath(a.path)}
-            onclick={() => (selected = selected === a.path ? null : a.path)}
+            onclick={event => selectAsset(a.path, event)}
           >
             <span class="asset-name">
               <span class="poster">
@@ -265,11 +288,12 @@
     </section>
     {#if asset}
       {@const linked = bindings.get(asset.path)}
-      <section class="detail">
+      <section class="detail" id="recording-details" aria-label="Recording details">
         <div class="row">
           <small>Recording details</small><button
             aria-label="Close details"
-            onclick={() => (selected = null)}
+            bind:this={detailClose}
+            onclick={closeDetails}
           >
             <X size={16} />
           </button>

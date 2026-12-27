@@ -82,6 +82,34 @@ single-alignment verdicts.
 Run npm run build to check the frontend and npm run tauri build -- --no-bundle
 to compile the native executable.
 
+### Keyboard and minimum-window checks
+
+In the media library, Tab to a recording and press Enter or Space to open and
+focus its details. Close details to return to the same recording. Opening
+a comparison focuses its first action; changing files returns to the
+comparison button. The expanded comparison keeps Tab and Shift+Tab within
+the viewer until Escape or the fullscreen button closes it.
+
+The synthetic browser regression mounts the same frontend through
+`screenshot.html`, with a mock local IPC bridge, 81 generated file records
+and generated still frames. It exercises keyboard focus/visibility,
+navigation, comparison controls and review saving in light and dark at
+1280×800 and the configured 840×540 minimum:
+
+```sh
+npm ci
+npm install --no-save --package-lock=false playwright@1.51.1
+npx playwright install chromium
+node tools/keyboard-layout-smoke.mjs
+```
+
+This does not validate native Windows/WebView2 focus and title-bar behavior,
+system scaling, or a physical installed-app window. For issue #129, repeat
+the keyboard navigation, focus and clipping checks on a current Windows
+installer at normal and minimum sizes and in both themes. Record the installer
+and Windows versions, display scaling and any reproducible defects; no private
+media is needed.
+
 ### Experimental decoder settings
 
 In **Scan library → Decoder settings**, the input decoder thread count applies
@@ -116,7 +144,8 @@ There is no automatic restart or reuse of an unfinished report.
 
 ### Review playback
 
-Click Play or press Space outside an input or button to play both sources
+Click Play, or press Space while focus is in the comparison viewer (but
+not on a button, input, or other native interactive control) to play both sources
 together. The preview starts muted, at 1920×1080 and 24 samples per second.
 Pausing or stepping loads both source frames as lossless PNGs, capped at
 3840 pixels on the longest edge. If either fails, both previews stay at 1080p.
@@ -136,14 +165,14 @@ decoded preview and resets when you switch alignments.
 ### Comparison viewer
 
 Choose **Load frames** to inspect the first aligned pair without starting playback.
-Press **F** for fullscreen (or an expanded window where fullscreen is unavailable)
-and **Escape** to exit. Left and right arrows step by one preview sample outside
-form fields. Switching modes retains the current time, zoom and pan.
+With focus in the comparison viewer, press **F** for fullscreen (or an expanded
+window where fullscreen is unavailable) and **Escape** to exit. Left and right
+arrows step by one preview sample outside form fields. Switching modes retains the current time, zoom and pan.
 
 | Key | Mode | Control |
 | --- | --- | --- |
 | 1 | Side by side | Compare A and B in separate panes |
-| 2 | Wipe | Drag the divider or focus it and use the arrow keys |
+| 2 | Wipe | Drag the divider, or focus it and use arrows, Home and End |
 | 3 | Overlay | Adjust the opacity of B over A |
 | 4 | Blink | Alternate A and B every 650 ms |
 | 5 | Difference | Inspect absolute differences between displayed colors |

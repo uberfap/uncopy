@@ -5,13 +5,14 @@ uncopy find-excerpts --sampling dense --saturation-replay --summary --json-repor
 ```
 
 This opt-in CLI experiment starts with the normal scan. When a complete,
-full-frame clip of at most eight seconds and 64 fingerprints loses all
-four posting bands for at least one sample orientation, replay considers
-up to 16 earlier complete full-frame targets with 65–4,096 fingerprints.
-Unlike whole-sample suppression, the trigger notices a lost orientation
-even if other orientations retain their lookups. Losing only one to three
-bands does not trigger replay. The target order is deterministic, most
-recent earlier path first; older, larger, incomplete, border-normalized
+full-frame clip of at most eight seconds and 8–64 fingerprints loses
+at least one band for a sample orientation, replay considers up to 16
+earlier, complete full-frame targets longer than eight seconds or containing
+more than 64 fingerprints, capped at 16,384 fingerprints per target.
+Even partial loss can hide every useful posting: a surviving band may not
+occur in the true target. Clips losing all four bands in an orientation
+get priority over partially suppressed clips. Each phase uses the most
+recent earlier targets first; older, larger, incomplete, border-normalized
 and unsupported inputs can remain unresolved.
 
 Replay builds a temporary index for one target, keeps all its postings,
@@ -19,10 +20,12 @@ and applies the ordinary short-query RGB and timestamp verifier to
 existing fingerprints. It uses only cadences already decoded, and never
 launches another media decoder or changes the global cap, cache key,
 thresholds, or ordinary suppression counters. Sub-second, crop, reverse,
-and rate-change recovery are outside this experiment. A pair that already
-has a baseline match is not revisited, even if it might have additional
-occurrences. New pairs are coalesced and ranked separately; baseline
-records keep their order and ranks.
+and rate-change recovery are outside this experiment. Pairs with existing
+baseline matches are revisited unless more than 256 baseline records
+would need comparison. Coalesced new alignments that duplicate ordinary
+baseline evidence are dropped without replacing that evidence. Distinct
+occurrences can be appended. Baseline records keep their order and measured
+evidence; derived ambiguity and review ranks reflect the retained set.
 
 The extra work is limited to 32 short queries, 12 million charged posting
 visits, and 750,000 short-sample/target-window verification positions per
@@ -30,15 +33,27 @@ scan, plus per-pair limits on vote bins, hypotheses and retained matches.
 Verification charges use actual timestamp windows, including dense or
 irregular clusters. These are work limits, not guaranteed runtime or RSS.
 The optional JSON `saturation_replay` object reports attempted, skipped
-and truncated work and added matches. `unresolved` remains true after any
-ordinary RGB suppression, even if replay recovered a real excerpt. Missing
-matches never establish absence or retention safety.
+and truncated work, including queries with partial loss, existing pairs
+replayed, redundant alignments dropped and added matches. It also reports
+actual and charged posting visits and conservative peak posting/view-buffer
+estimates (not total RSS; hash tables, votes and existing fingerprints are
+excluded). The retained result cap is 128 added alignments per scan.
+`unresolved` remains true after any ordinary RGB suppression, even if replay
+recovered a real excerpt. Missing matches never establish absence or retention
+safety.
 
 The offline short-first reference tests use the same seeded, repetitive
 fingerprints: 504 lookups suppress a 5.25-second excerpt despite zero
 fully suppressed samples, and a short-first oracle recovers the interval.
 The experimental scanner instead keeps the original query direction, so
 sparse or nonuniform timestamps still use the original verifier semantics.
+
+An expanded control plants two occurrences in a 4,200-fingerprint target.
+A small luminance change preserves three saturated bands while the fourth
+admits only the modified occurrence. Replay should recover the other
+occurrence without modifying the original measurement and match the
+unsuppressed short-first oracle on all aligned timestamps. Run it with
+`python tools/saturation_replay_controls.py --uncopy target/release/uncopy --replay-flag=--saturation-replay --check-default --expanded`.
 
 ## Windows real-video smoke check (0.6.2)
 

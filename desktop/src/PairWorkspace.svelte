@@ -132,7 +132,7 @@
   {/if}
   <article class="pair-content">
     <div class="eyebrow">UNCOPY / COMPARISON</div>
-    <h1>Shared content</h1>
+    <h1 tabindex="-1">Shared content</h1>
     <div class="subheading">Read-only evidence overview · locate files to verify their reported byte identities.</div>
     {#if locateError}<p role="alert">{locateError}</p>{/if}
     <div class="sources">
@@ -146,7 +146,7 @@
             <small title={displayPath(located[side] ?? source.path)}>{displayPath(located[side] ?? source.path)}</small>
             {#if located[side]}<span class="verified"><CheckCircle size={13}/> Verified at selection</span>{/if}
           </div>
-          <div class="source-action"><span class="size">{bytes(source.size_bytes)}</span><button disabled={locating!==null || loading || checking} onclick={() => locate(side)}>{locating===side ? "Verifying…" : located[side] ? "Relocate" : "Locate"}</button></div>
+          <div class="source-action"><span class="size">{bytes(source.size_bytes)}</span><button disabled={locating!==null || loading || checking} aria-label={(located[side] ? "Relocate " : "Locate ")+side+" source"} onclick={() => locate(side)}>{locating===side ? "Verifying…" : located[side] ? "Relocate" : "Locate"}</button></div>
         </section>
       {/each}
     </div>

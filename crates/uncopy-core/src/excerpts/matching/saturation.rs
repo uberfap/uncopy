@@ -288,12 +288,12 @@ fn multiple_targets_reuse_borrowed_fingerprints_and_report_exhaustion() {
     assert!(none.is_empty());
 }
 
-fn tracked_search(clips: &[Clip]) -> (ExcerptReport, Vec<bool>) {
+fn tracked_search(clips: &[Clip]) -> (ExcerptReport, Vec<u8>) {
     let mut report = ExcerptReport {
         sampling_hz: DENSE_HZ,
         ..Default::default()
     };
-    let mut triggers = vec![false; clips.len()];
+    let mut triggers = vec![0_u8; clips.len()];
     for hz in [STANDARD_HZ, DENSE_HZ] {
         let stage = Stage::new("Baseline", clips.len(), None);
         super::search(
@@ -336,7 +336,7 @@ fn production_replay_uses_severe_orientation_loss_and_keeps_canonical_sides() {
         ];
         let (mut baseline, triggers) = tracked_search(&clips);
         assert!(baseline.matches.is_empty());
-        assert!(triggers[1]);
+        assert_eq!(triggers[1], 4);
         assert_eq!(baseline.suppressed_lookups, 504);
         assert!(
             baseline
@@ -374,7 +374,7 @@ fn production_replay_uses_severe_orientation_loss_and_keeps_canonical_sides() {
 }
 
 #[test]
-fn production_replay_reports_skipped_work_and_does_not_replace_baseline_pairs() {
+fn production_replay_reports_skipped_work_and_does_not_replace_baseline_alignments() {
     let mut seed = 473;
     let frames: Vec<_> = (0..2080).map(|_| texture(&mut seed)).collect();
     let clips = [
@@ -401,8 +401,159 @@ fn production_replay_reports_skipped_work_and_does_not_replace_baseline_pairs() 
     ));
     assert_eq!(report.matches, baseline);
     let stats = recover_saturation(&clips, &triggers, &mut report);
-    assert_eq!(stats.skipped_existing_pairs, 1);
-    assert_eq!(stats.attempted_pairs, 0);
+    assert_eq!(stats.skipped_existing_pairs, 0);
+    assert_eq!(stats.attempted_pairs, 1);
+    assert_eq!(stats.replayed_existing_pairs, 1);
+    assert_eq!(stats.redundant_matches, 1);
     assert_eq!(stats.added_matches, 0);
     assert_eq!(report.matches, baseline);
+}
+
+// Change one cell's luminance order with only 0.5 mean absolute RGB error.
+// Three identity bands still match the saturated target; the fourth does
+// not occur in it. A lookup can lose all *useful* votes despite never losing
+// all four bands of an orientation.
+fn partial_loss(mut frame: Frame) -> Frame {
+    for y in 0..4 {
+        for x in 0..4 {
+            let at = (y * SIDE + x) * 3;
+            for channel in &mut frame[at..at + 3] {
+                *channel += 8;
+            }
+        }
+    }
+    frame
+}
+
+#[test]
+fn partial_band_loss_recovers_missing_occurrence_without_replacing_baseline() {
+    let mut seed = 1261;
+    let mut frames: Vec<_> = (0..2080).map(|_| texture(&mut seed)).collect();
+    let shifted: Vec<_> = frames[32..74].iter().copied().map(partial_loss).collect();
+    // The modified fourth band admits this occurrence but not the original.
+    frames[1600..1642].copy_from_slice(&shifted);
+    let clips = [
+        clip("a", frames.iter().copied()),
+        clip("b", shifted.iter().copied()),
+        clip("c", (0..42).map(|_| partial_loss(texture(&mut seed)))),
+    ];
+    let (mut baseline, triggers) = tracked_search(&clips);
+    assert_eq!(triggers[1], 3);
+    assert_eq!(triggers[2], 3);
+    assert_eq!(baseline.matches.len(), 1);
+    assert_eq!(baseline.matches[0].temporal.offset_seconds, 200.0);
+    assert!(!baseline.matches[0].ambiguous);
+    let original = format!("{:?}", baseline.matches[0]);
+    let suppressed = baseline.suppressed_lookups;
+    let stats = recover_saturation(&clips, &triggers, &mut baseline);
+    assert_eq!(stats.partial_band_short_clips, 2);
+    assert_eq!(stats.attempted_pairs, 2);
+    assert_eq!(stats.replayed_existing_pairs, 1);
+    assert_eq!(stats.redundant_matches, 1);
+    assert_eq!(stats.added_matches, 1);
+    assert!(stats.unresolved);
+    assert_eq!(baseline.suppressed_lookups, suppressed);
+    assert_eq!(baseline.matches.len(), 2);
+    assert!(baseline.matches.iter().all(|m| m.ambiguous));
+    // The previously retained record must be unchanged except derived ambiguity.
+    baseline.matches[0].ambiguous = false;
+    assert_eq!(format!("{:?}", baseline.matches[0]), original);
+    baseline.matches[0].ambiguous = true;
+    assert_eq!(baseline.matches[1].temporal.offset_seconds, 4.0);
+    assert_eq!(baseline.matches[1].mean_rgb_error, 0.5);
+    assert_eq!(baseline.matches[1].aligned_positions.len(), 42);
+
+    let mut oracle = search(&[
+        clip("b", shifted.iter().copied()),
+        clip("a", frames.iter().copied()),
+    ]);
+    assert_eq!(oracle.suppressed_lookups, 0);
+    assert_eq!(oracle.matches.len(), 2);
+    let order = |a: &IntervalMatch, b: &IntervalMatch| {
+        a.temporal
+            .offset_seconds
+            .total_cmp(&b.temporal.offset_seconds)
+    };
+    oracle.matches.sort_by(order);
+    baseline.matches.sort_by(order);
+    assert_eq!(baseline.matches, oracle.matches);
+}
+
+#[test]
+fn larger_target_replay_stays_bounded_and_prioritizes_full_band_loss() {
+    let mut seed = 9081;
+    let frames: Vec<_> = (0..4200).map(|_| texture(&mut seed)).collect();
+    let clips = [
+        clip("a", frames.iter().copied()),
+        clip("b", frames[32..74].iter().copied().map(partial_loss)),
+        clip("c", frames[4158..].iter().copied()),
+    ];
+    let (mut baseline, triggers) = tracked_search(&clips);
+    // The earlier short query has partial loss; the later query has full
+    // loss. Only the latter should get the single-pair posting budget.
+    assert_eq!(triggers[1], 3);
+    assert_eq!(triggers[2], 4);
+    assert!(baseline.matches.is_empty());
+    let charge = 42 * 4200 * VisualTransform::ALL.len() * 2;
+    let stats = replay::recover(&clips, &triggers, &mut baseline, charge, 750_000);
+    assert_eq!(stats.triggered_short_clips, 2);
+    assert_eq!(stats.partial_band_short_clips, 1);
+    assert_eq!(stats.attempted_pairs, 1);
+    assert_eq!(stats.skipped_budget_pairs, 1);
+    assert_eq!(stats.skipped_target_pairs, 0);
+    assert_eq!(stats.added_matches, 1);
+    assert!(stats.unresolved);
+    assert_eq!(stats.charged_posting_visits, charge);
+    assert!(stats.posting_visits <= charge as u64);
+    assert_eq!(baseline.matches[0].left, Path::new("c"));
+    assert_eq!(baseline.matches[0].temporal.offset_seconds, 4158.0 / 8.0);
+    assert_eq!(baseline.matches[0].aligned_positions.len(), 42);
+}
+
+#[test]
+fn replay_skips_oversized_targets_and_baseline_record_sets_without_work() {
+    let mut seed = 375;
+    let frames: Vec<_> = (0..100).map(|_| texture(&mut seed)).collect();
+    let clips = [
+        clip("a", frames.iter().copied()),
+        clip("b", frames[5..47].iter().copied()),
+        clip("c", std::iter::repeat_n(frames[0], 16_385)),
+        clip("d", frames[5..47].iter().copied()),
+    ];
+    // Synthetic baseline and trigger metadata isolate the production
+    // admission limits without doing a huge baseline search.
+    let mut report = ExcerptReport {
+        sampling_hz: DENSE_HZ,
+        metrics: ScanMetrics {
+            matching: vec![MatchingStats {
+                suppressed_lookups: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let a = ClipView::new(&clips[0], DENSE_HZ, DENSE_HZ);
+    let b = ClipView::new(&clips[1], DENSE_HZ, DENSE_HZ);
+    for _ in 0..257 {
+        report.matches.extend(verify(
+            &b,
+            &a,
+            VisualTransform::Identity,
+            5.0 / 8.0,
+            DENSE_HZ,
+        ));
+    }
+    assert_eq!(report.matches.len(), 257);
+    let stats = replay::recover(&clips, &[0, 4, 0, 4], &mut report, 0, 750_000);
+    assert_eq!(stats.skipped_existing_pairs, 1);
+    assert_eq!(stats.skipped_target_pairs, 1);
+    assert_eq!(stats.skipped_budget_pairs, 1);
+    assert_eq!(stats.attempted_pairs, 0);
+    assert_eq!(stats.charged_posting_visits, 0);
+    assert_eq!(stats.peak_index_bytes, 0);
+    assert_eq!(stats.peak_view_bytes, 0);
+    assert_eq!(stats.added_matches, 0);
+    assert_eq!(report.matches.len(), 257);
+    assert!(stats.unresolved);
 }

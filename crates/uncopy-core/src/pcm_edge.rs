@@ -6,7 +6,9 @@ use crate::{
 };
 use std::{io, path::Path, process::Command};
 
-const MAX_DECODE_SECONDS: u32 = 30;
+/// Exclusive upper bound on the decoded ordinal horizon.
+pub const MAX_DECODE_SECONDS: u32 = 30;
+const OFFSET_SAMPLE_TOLERANCE: f64 = 0.000_001;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PcmEdgeOutcome {
@@ -22,6 +24,56 @@ pub struct PcmEdgeProbe {
     pub right_stream: Option<u32>,
     pub start_sample: Option<u64>,
     pub outcome: PcmEdgeOutcome,
+}
+
+/// A paired native PCM comparison with explicitly supplied decoded-ordinal
+/// alignment. Outcome sample ordinals belong to the requested left side.
+/// The right-side ordinal is obtained by adding the same relative index
+/// to the right window start. No relationship to container PTS is implied.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PcmPairEdgeProbe {
+    pub sample_rate: Option<u32>,
+    pub left_stream: Option<u32>,
+    pub right_stream: Option<u32>,
+    pub left_start_sample: Option<u64>,
+    pub right_start_sample: Option<u64>,
+    pub outcome: PcmEdgeOutcome,
+}
+
+fn valid_time(seconds: f64) -> bool {
+    seconds.is_finite() && (0.25..=f64::from(MAX_DECODE_SECONDS) - 0.25).contains(&seconds)
+}
+
+fn paired_windows(left_seconds: f64, right_seconds: f64, rate: u32) -> Option<[(u64, u64); 2]> {
+    if !valid_time(left_seconds) || !valid_time(right_seconds) {
+        return None;
+    }
+    let left = left_seconds * f64::from(rate);
+    let right = right_seconds * f64::from(rate);
+    let offset = right - left;
+    // Do not infer a native sample correspondence by rounding a
+    // fractional-sample offset from the approximate acoustic matcher.
+    if (offset - offset.round()).abs() > OFFSET_SAMPLE_TOLERANCE {
+        return None;
+    }
+    // Canonicalize rounding by choosing the earlier center first. Even
+    // values close to a half-sample tie produce the same windows when
+    // the caller reverses the files.
+    let low = left.min(right).round() as u64;
+    let high = low.checked_add(offset.round().abs() as u64)?;
+    let (left_center, right_center) = if offset < 0.0 {
+        (high, low)
+    } else {
+        (low, high)
+    };
+    let half = u64::from(rate / 4);
+    let max = u64::from(rate) * u64::from(MAX_DECODE_SECONDS);
+    let window = |center: u64| {
+        let start = center.checked_sub(half)?;
+        let end = center.checked_add(half)?;
+        (end <= max).then_some((start, end))
+    };
+    Some([window(left_center)?, window(right_center)?])
 }
 
 fn single_pcm(streams: &[Stream]) -> Option<(&Stream, u32)> {
@@ -131,21 +183,47 @@ pub fn probe_aligned_pcm_edge(
     right: &Path,
     at_seconds: f64,
 ) -> io::Result<PcmEdgeProbe> {
-    if !at_seconds.is_finite()
-        || !(0.25..=f64::from(MAX_DECODE_SECONDS) - 0.25).contains(&at_seconds)
-    {
+    if !valid_time(at_seconds) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "PCM probe time must be in [0.25, 29.75] seconds",
         ));
     }
+    let paired = probe_paired_pcm_edge(left, right, at_seconds, at_seconds)?;
+    Ok(PcmEdgeProbe {
+        sample_rate: paired.sample_rate,
+        left_stream: paired.left_stream,
+        right_stream: paired.right_stream,
+        start_sample: paired.left_start_sample,
+        outcome: paired.outcome,
+    })
+}
+
+/// Compare two half-second windows near caller-supplied decoded ordinal
+/// boundary estimates. Both native streams must be uncompressed s16le,
+/// single-channel and same-rate, with a known integer native-sample
+/// offset. Neither seeking, resampling, mixing nor alignment search is
+/// performed. A fractional native-sample offset is inconclusive.
+pub fn probe_paired_pcm_edge(
+    left: &Path,
+    right: &Path,
+    left_seconds: f64,
+    right_seconds: f64,
+) -> io::Result<PcmPairEdgeProbe> {
+    if !valid_time(left_seconds) || !valid_time(right_seconds) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "PCM probe times must be in [0.25, 29.75] seconds",
+        ));
+    }
     let a = tracks::inspect(left)?;
     let b = tracks::inspect(right)?;
-    let mut probe = PcmEdgeProbe {
+    let mut probe = PcmPairEdgeProbe {
         sample_rate: None,
         left_stream: None,
         right_stream: None,
-        start_sample: None,
+        left_start_sample: None,
+        right_start_sample: None,
         outcome: PcmEdgeOutcome::Inconclusive(
             "requires_one_same_rate_mono_pcm_s16le_stream_per_file",
         ),
@@ -158,19 +236,23 @@ pub fn probe_aligned_pcm_edge(
     if rate != b_rate {
         return Ok(probe);
     }
-    let center = (at_seconds * f64::from(rate)).round() as u64;
-    let half = u64::from(rate / 4);
-    let (start, end) = (center - half, center + half);
     probe.sample_rate = Some(rate);
     probe.left_stream = Some(a_stream.index);
     probe.right_stream = Some(b_stream.index);
-    probe.start_sample = Some(start);
-    let left = decode(a.path(), a_stream.index, start, end);
-    let right = decode(b.path(), b_stream.index, start, end);
+    let Some([(a_start, a_end), (b_start, b_end)]) =
+        paired_windows(left_seconds, right_seconds, rate)
+    else {
+        probe.outcome = PcmEdgeOutcome::Inconclusive("offset_not_exact_native_samples");
+        return Ok(probe);
+    };
+    probe.left_start_sample = Some(a_start);
+    probe.right_start_sample = Some(b_start);
+    let left = decode(a.path(), a_stream.index, a_start, a_end);
+    let right = decode(b.path(), b_stream.index, b_start, b_end);
     a.revalidate()?;
     b.revalidate()?;
     probe.outcome = match (left, right) {
-        (Ok(a), Ok(b)) => compare(start, rate, &a, &b),
+        (Ok(a), Ok(b)) => compare(a_start, rate, &a, &b),
         _ => PcmEdgeOutcome::Inconclusive("bounded_pcm_decode_incomplete"),
     };
     Ok(probe)
@@ -181,6 +263,27 @@ mod tests {
     use super::*;
     fn signal(n: usize) -> Vec<u8> {
         (0..n).flat_map(|i| (i as i16 * 3).to_le_bytes()).collect()
+    }
+    #[test]
+    fn shifted_windows_require_exact_native_sample_offsets_and_stay_bounded() {
+        assert_eq!(
+            paired_windows(7.04, 8.064, 48_000),
+            Some([(325_920, 349_920), (375_072, 399_072)])
+        );
+        assert_eq!(
+            paired_windows(8.064, 7.04, 48_000),
+            Some([(375_072, 399_072), (325_920, 349_920)])
+        );
+        // A 64 ms acoustic hop is not an integer sample offset at 44.1 kHz.
+        assert_eq!(paired_windows(7.04, 7.104, 44_100), None);
+        assert!(paired_windows(0.25, 29.75, 48_000).is_some());
+        assert_eq!(paired_windows(0.25, 29.751, 48_000), None);
+        assert_eq!(paired_windows(f64::NAN, 1.0, 48_000), None);
+        let a = 1.5;
+        let b = a + 1.0 / 8001.0;
+        let forward = paired_windows(a, b, 8001).unwrap();
+        let backward = paired_windows(b, a, 8001).unwrap();
+        assert_eq!(forward, [backward[1], backward[0]]);
     }
     #[test]
     fn first_difference_is_an_exact_sample_ordinal() {
