@@ -265,3 +265,21 @@ job history keeps its original schema.
 [Interactive wipe (GIF)](../docs/assets/screenshots/desktop-wipe.gif) · [Opacity overlay (GIF)](../docs/assets/screenshots/desktop-overlay.gif)
 
 Recorded from the actual Svelte reviewer using synthetic comparison footage.
+
+
+### Compare keeping either file
+
+Open a unified `analyze-pair` JSON report in **Open pair report** and use
+**What if I keep only one?** near the top. Choose **Keep left** or **Keep
+right** to inspect the *other* snapshot. The choices change only the display.
+Expand the footage or sound ranges to see the first four unconfirmed or
+ambiguous spans of each kind. An unrequested analysis or an unknown duration
+does not count as zero unconfirmed time. These are the original estimated
+timelines; the view does not apply optional native edge caps.
+
+The track summary distinguishes a shortfall in separate same-role stream
+slots from a lack of unique content. Sample-equal audio tracks are counted
+one-to-one: two tracks pointing to the same counterpart count once. Unread
+tracks stay uncertain. Consult **Track inspection** below for individual
+stream indices and findings. The report does not verify playback timing,
+metadata, subtitles or quality, and never authorizes deleting a file.

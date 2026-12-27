@@ -54,6 +54,24 @@ const pair = {
   track_findings: { status: "not_requested" }, decoded_audio_tracks: { status: "not_requested" },
   coverage: { left: { visual: coverage(1), acoustic: blank }, right: { visual: coverage(2), acoustic: blank } }
 };
+// A known left timeline with gaps, versus an unknown right duration. Both
+// share an ambiguous visual record; acoustic analysis was never requested.
+pair.visual.evidence.matches=[{...match,ambiguous:true}];
+for (const side of ["left","right"]) {
+  const c=pair.coverage[side].visual;
+  c.spans[0].status="ambiguous"; c.ambiguous_seconds=8;
+}
+Object.assign(pair.coverage.left.visual,{duration_seconds:12,unconfirmed_seconds:4});
+pair.coverage.left.visual.spans.unshift({start_seconds:0,end_seconds:1,status:"unconfirmed",evidence_indices:[]});
+pair.coverage.left.visual.spans.push({start_seconds:9,end_seconds:12,status:"unconfirmed",evidence_indices:[]});
+const stream=(index,kind)=>({index,kind,codec:kind==="audio"?"pcm_s16le":"subrip",duration_seconds:null,attached_picture:false,sample_rate:kind==="audio"?48000:null,channels:kind==="audio"?1:null,channel_layout:kind==="audio"?"mono":null});
+pair.track_inventory={left:{status:"reported_profile",streams:[stream(1,"audio"),stream(5,"audio"),stream(3,"subtitle")]},right:{status:"reported_profile",streams:[stream(2,"audio")]}};
+const meta=(index,indices)=>({index,finding:indices.length?{status:"counterparts_unverified",indices}:{status:"no_same_kind_stream_reported"}});
+pair.track_findings={status:"reported_profile",same_file_content:false,left:[meta(1,[2]),meta(5,[2]),meta(3,[])],right:[meta(2,[1,5])]};
+const equal="samples_and_reported_layout";
+const track=(index,others)=>({index,decode:{status:"decoded",sha256:"a".repeat(64),channels:1,sample_rate:48000,channel_layout:"mono"},finding:{status:"equal_samples",counterparts:others.map(i=>({index:i,equality:equal}))}});
+pair.decoded_audio_tracks={status:"reported_profile",profile:"native_rate_channels_f64le_sha256",limit_per_side:2,
+  left:[track(1,[2]),track(5,[2])],right:[track(2,[1,5])],matches:[1,5].map(i=>({left_index:i,right_index:2,equality:equal}))};
 // Generated 32x18 solid steelblue frames (FFmpeg JPEG/PNG), not user media.
 const jpeg = Buffer.from("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYxLjE5LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABAEBAQAAAAAAAAAAAAAAAAAAAAYQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAASACADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCUBRp0AAAAAB//2Q==", "base64");
 const png = "iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAH0lEQVR4nGNwbdhMU8QwasGoBaMWjFowasGoBfSwAAC2Tk4uDOQsWwAAAABJRU5ErkJggg==";
@@ -260,6 +278,27 @@ async function exercise(theme, viewport) {
     await layout(page, "Pair review");
     assert.equal(await button("Locate left source").count(), 1);
     assert.equal(await button("Locate right source").count(), 1);
+    const retention = page.getByRole("region", {name:"What if I keep only one?"});
+    const retentionText = async () => (await retention.innerText()).replace(/\s+/g," ");
+    const keepLeft=button("Keep left"), keepRight=button("Keep right");
+    assert.equal(await keepLeft.getAttribute("aria-pressed"),"true");
+    assert.match(await retentionText(),/Unconfirmed total unknown/);
+    await keepLeft.focus(); await keyboard.press("Tab"); await focused(keepRight);
+    await keyboard.press("Enter");
+    assert.equal(await keepRight.getAttribute("aria-pressed"),"true");
+    assert.match(await retentionText(),/4 s unconfirmed/);
+    assert.match(await retentionText(),/8 s observed, including 8 s ambiguous/);
+    assert.match(await retentionText(),/Coverage unknown; this analysis was not requested/);
+    assert.match(await retentionText(),/subtitle: 1 here, 0 in the kept file/);
+    assert.match(await retentionText(),/1 distinct sample-equal pair for 2 left tracks/);
+    assert.match(await retentionText(),/At least 1 cannot be paired one-to-one/);
+    const ranges=retention.getByText("Inspect footage ranges",{exact:true});
+    await ranges.focus(); await keyboard.press("Space");
+    assert.match(await retentionText(),/Unconfirmed: 0 s to 1 s; 9 s to 12 s/);
+    assert.match(await retentionText(),/Ambiguous: 1 s to 9 s/);
+    await activate(page,keepLeft);
+    assert.doesNotMatch(await retentionText(),/without a separate reported subtitle slot/);
+    await layout(page,"Directional keep-one review");
     assert.deepEqual(errors, [], "Frontend exceptions");
     console.log(`PASS ${theme} ${viewport.width}x${viewport.height}: gallery, queue, comparison, fallback fullscreen, review, scan and pair evidence`);
   } finally { await page.close(); }
