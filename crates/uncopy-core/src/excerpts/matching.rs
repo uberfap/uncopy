@@ -195,7 +195,7 @@ pub(super) fn search(
     pass: SearchPass,
     report: &mut ExcerptReport,
     stage: &Stage<'_>,
-    replay_triggers: Option<&mut [bool]>,
+    replay_triggers: Option<&mut [u8]>,
 ) {
     search_refs(clips.iter(), pass, report, stage, replay_triggers);
 }
@@ -207,7 +207,7 @@ fn search_refs<'a>(
     pass: SearchPass,
     report: &mut ExcerptReport,
     stage: &Stage<'_>,
-    mut replay_triggers: Option<&mut [bool]>,
+    mut replay_triggers: Option<&mut [u8]>,
 ) {
     let SearchPass {
         hz,
@@ -305,10 +305,15 @@ fn search_refs<'a>(
         (matches, stats)
     });
     for (current, (matches, local)) in results.into_iter().enumerate() {
-        if let Some(triggers) = replay_triggers.as_deref_mut()
-            && local.suppressed_band_histogram[4] != 0
-        {
-            triggers[current] = true;
+        if let Some(triggers) = replay_triggers.as_deref_mut() {
+            // Retain the worst oriented band loss across both cadences.
+            // A partially suppressed orientation can lose every useful vote
+            // when its unsuppressed keys do not occur in the true target.
+            let lost = (1..=4)
+                .rev()
+                .find(|&n| local.suppressed_band_histogram[n] != 0)
+                .unwrap_or(0) as u8;
+            triggers[current] = triggers[current].max(lost);
         }
         report.matches.extend(matches);
         stats.merge(local);

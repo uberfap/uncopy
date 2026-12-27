@@ -897,17 +897,24 @@ fn write_replay_report(
         write!(
             out,
             concat!(
-                ",\"saturation_replay\":{{\"triggered_short_clips\":{},\"attempted_pairs\":{},",
-                "\"skipped_target_pairs\":{},\"skipped_existing_pairs\":{},\"skipped_budget_pairs\":{},",
-                "\"truncated_pairs\":{},\"posting_visits\":{},\"verification_work\":{},\"added_matches\":{},\"unresolved\":{}}}"
+                ",\"saturation_replay\":{{\"triggered_short_clips\":{},\"partial_band_short_clips\":{},\"attempted_pairs\":{},",
+                "\"skipped_target_pairs\":{},\"skipped_existing_pairs\":{},\"replayed_existing_pairs\":{},\"redundant_matches\":{},\"skipped_budget_pairs\":{},",
+                "\"truncated_pairs\":{},\"posting_visits\":{},\"charged_posting_visits\":{},",
+                "\"peak_index_bytes\":{},\"peak_view_bytes\":{},\"verification_work\":{},\"added_matches\":{},\"unresolved\":{}}}"
             ),
             replay.triggered_short_clips,
+            replay.partial_band_short_clips,
             replay.attempted_pairs,
             replay.skipped_target_pairs,
             replay.skipped_existing_pairs,
+            replay.replayed_existing_pairs,
+            replay.redundant_matches,
             replay.skipped_budget_pairs,
             replay.truncated_pairs,
             replay.posting_visits,
+            replay.charged_posting_visits,
+            replay.peak_index_bytes,
+            replay.peak_view_bytes,
             replay.verification_work,
             replay.added_matches,
             replay.unresolved,

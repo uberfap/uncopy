@@ -67,7 +67,7 @@ def fixture(root, rotated):
             "short_first": [query, negative, target_last]}
 
 
-def scan(exe, files, root, phase, replay=()):
+def scan(exe, files, root, phase, replay=(), source_frames=SOURCE_FRAMES):
     root.mkdir(parents=True, exist_ok=True)
     output = root / (phase + ".json")
     command = [exe, "find-excerpts", "--sampling", "dense", "--jobs", "2",
@@ -81,11 +81,11 @@ def scan(exe, files, root, phase, replay=()):
             "fixture must have full 8 Hz ordinary software evidence")
     require([Path(v["path"]).name for v in report["videos"]] == [p.name for p in files],
             "CLI did not analyze all three inputs in the intended pathname order")
-    require(metrics["discovered_files"] == 3 and metrics["fingerprint_samples"] == SOURCE_FRAMES + 2 * QUERY_FRAMES,
+    require(metrics["discovered_files"] == 3 and metrics["fingerprint_samples"] == source_frames + 2 * QUERY_FRAMES,
             "fixture sample counts changed")
     fresh = phase == "cold"
     require(metrics["decoder_processes"] == (3 if fresh else 0)
-            and metrics["decoded_samples"] == (SOURCE_FRAMES + 2 * QUERY_FRAMES if fresh else 0),
+            and metrics["decoded_samples"] == (source_frames + 2 * QUERY_FRAMES if fresh else 0),
             "expected one decode per cold input and no warm decode")
     return report
 
@@ -160,9 +160,12 @@ def check_replay_provenance(report, target_first):
     require(isinstance(stats, dict), "opt-in scan is missing its saturation replay report")
     expected = dict(
         triggered_short_clips=2 if target_first else 0,
+        partial_band_short_clips=0,
         attempted_pairs=2 if target_first else 0,
         skipped_target_pairs=0,
         skipped_existing_pairs=0,
+        replayed_existing_pairs=0,
+        redundant_matches=0,
         skipped_budget_pairs=0,
         truncated_pairs=0,
         added_matches=1 if target_first else 0,
@@ -174,6 +177,10 @@ def check_replay_provenance(report, target_first):
     require(type(visits) is int and (0 < visits <= 2 * QUERY_FRAMES * SOURCE_FRAMES * 8 * 2
                                      if target_first else visits == 0),
             "replay work missing, unnecessary or outside this fixture's budget")
+    charge = 2 * QUERY_FRAMES * SOURCE_FRAMES * 8 * 2 if target_first else 0
+    require(stats["charged_posting_visits"] == charge
+            and all((stats[key] > 0) == target_first for key in ("peak_index_bytes", "peak_view_bytes")),
+            "replay charged-work/buffer estimates inconsistent with attempted work")
     verification = stats.get("verification_work")
     require(type(verification) is int and (0 < verification <= 750_000 if target_first else verification == 0),
             "verification work missing, unnecessary or outside the documented scan budget")
@@ -214,6 +221,129 @@ def candidate(exe, cases, root, replay, rotated, oracle=None):
     print("Candidate: both sort orders recovered the exact excerpt, no negative or duplicate, zero warm decodes")
 
 
+
+EXPANDED_SOURCE_FRAMES = 4200
+EXPANDED_ORIGINAL = 32
+EXPANDED_COPY = EXPANDED_SOURCE_FRAMES - QUERY_FRAMES
+
+
+def shift_first_cell(rgb):
+    """Shift the first thumbnail cell enough to change one of four band keys."""
+    shifted = bytearray(rgb)
+    stride = 64 * 64 * 3
+    for base in range(0, len(rgb), stride):
+        for y in range(16):
+            start = base + y * 64 * 3
+            shifted[start:start + 16 * 3] = bytes(x + 8 for x in shifted[start:start + 16 * 3])
+    return bytes(shifted)
+
+
+def expanded_fixture(root):
+    root.mkdir(parents=True)
+    source = bytearray(b"".join(frames(1261, EXPANDED_SOURCE_FRAMES)))
+    size = 64 * 64 * 3
+    query = shift_first_cell(source[size * EXPANDED_ORIGINAL:
+                                    size * (EXPANDED_ORIGINAL + QUERY_FRAMES)])
+    source[size * EXPANDED_COPY:] = query
+    target_first = root / "a-target.mkv"
+    target_last = root / "z-target.mkv"
+    query_path = root / "b-query.mkv"
+    negative = root / "c-negative.mkv"
+    encode(target_first, source)
+    shutil.copyfile(target_first, target_last)
+    encode(query_path, query)
+    encode(negative, shift_first_cell(b"".join(frames(91, QUERY_FRAMES))))
+    return {"target_first": [target_first, query_path, negative],
+            "short_first": [query_path, negative, target_last]}
+
+
+def expanded_alignments(report, files, expected_offsets):
+    """Normalize direction, without treating candidate counts as ground truth."""
+    target, = (p.name for p in files if p.name.endswith("-target.mkv"))
+    canonical = {}
+    for match in report["matches"]:
+        left, right = (Path(match[side]).name for side in ("left", "right"))
+        require({left, right} == {target, "b-query.mkv"}, "unexpected expanded fixture match")
+        target_on_left = left == target
+        target_interval = match["left_interval"] if target_on_left else match["right_interval"]
+        query_interval = match["right_interval"] if target_on_left else match["left_interval"]
+        start = target_interval["start_seconds"]
+        require(start in expected_offsets and start not in canonical, "unknown or repeated occurrence")
+        require(target_interval["end_seconds"] == start + QUERY_FRAMES / HZ
+                and query_interval["start_seconds"] == 0
+                and query_interval["end_seconds"] == QUERY_FRAMES / HZ,
+                "changed expanded fixture bounds")
+        positions = [[start + i / HZ, i / HZ] for i in range(QUERY_FRAMES)]
+        require(match["aligned_positions"] == (positions if target_on_left else [p[::-1] for p in positions])
+                and match["offset_seconds"] == (-start if target_on_left else start)
+                and match["rate"] == 1 and match["transform"] == "Identity"
+                and match["sampling_hz"] == HZ and match["spatial_match"] == "FullFrame"
+                and match["mean_rgb_error"] == (0.5 if start == EXPANDED_ORIGINAL / HZ else 0),
+                "changed expanded fixture evidence")
+        require(match["relationship"] == ("RightExcerpt" if target_on_left else "LeftExcerpt"),
+                "changed expanded fixture relationship")
+        normalized = dict(match, left="target", right="query")
+        if not target_on_left:
+            normalized.update(offset_seconds=-start, relationship="RightExcerpt",
+                              left_interval=target_interval, right_interval=query_interval,
+                              left_region=match["right_region"], right_region=match["left_region"],
+                              aligned_positions=positions)
+        canonical[start] = verified_content(normalized)
+    require(set(canonical) == set(expected_offsets), "missing expanded fixture occurrence")
+    return canonical
+
+
+def expanded_candidate(exe, root, replay):
+    cases = expanded_fixture(root / "media")
+    offsets = {EXPANDED_ORIGINAL / HZ, EXPANDED_COPY / HZ}
+    original, copied = EXPANDED_ORIGINAL / HZ, EXPANDED_COPY / HZ
+    first = scan(exe, cases["target_first"], root / "default", "cold",
+                 source_frames=EXPANDED_SOURCE_FRAMES)
+    baseline = expanded_alignments(first, cases["target_first"], {copied})
+    require(first["suppressed_lookups"] > 0
+            and all(m["suppressed_band_histogram"][-1] == 0 for m in first["metrics"]["matching"]),
+            "expanded fixture must have only partial oriented band losses")
+    oracle = scan(exe, cases["short_first"], root / "oracle", "cold",
+                  source_frames=EXPANDED_SOURCE_FRAMES)
+    require(oracle["suppressed_lookups"] == 0, "expanded oracle must be unsuppressed")
+    expected = expanded_alignments(oracle, cases["short_first"], offsets)
+    cold = scan(exe, cases["target_first"], root / "replay", "cold", replay,
+                source_frames=EXPANDED_SOURCE_FRAMES)
+    recovered = expanded_alignments(cold, cases["target_first"], offsets)
+    require(expected == recovered, "expanded replay does not equal unsuppressed oracle")
+    # Ambiguity is derived from all alternatives; the retained measurement
+    # itself must be unchanged. Compare all other baseline fields.
+    require(dict(baseline[copied], ambiguous=True) == recovered[copied],
+            "replay replaced a baseline measurement")
+    require(recovered[original]["ambiguous"] and recovered[copied]["ambiguous"],
+            "new competing alignment did not mark both occurrences ambiguous")
+    stats = cold["saturation_replay"]
+    expected_stats = dict(triggered_short_clips=2, partial_band_short_clips=2,
+                          attempted_pairs=2, skipped_target_pairs=0, skipped_existing_pairs=0,
+                          replayed_existing_pairs=1, redundant_matches=1,
+                          skipped_budget_pairs=0, truncated_pairs=0, added_matches=1, unresolved=True)
+    require(all(stats.get(key) == value for key, value in expected_stats.items()),
+            "unexpected expanded replay provenance")
+    require(first["suppressed_lookups"] == cold["suppressed_lookups"]
+            and stats["charged_posting_visits"] == 2 * QUERY_FRAMES * EXPANDED_SOURCE_FRAMES * 8 * 2
+            and 0 < stats["posting_visits"] <= stats["charged_posting_visits"]
+            and stats["peak_index_bytes"] > 0 and stats["peak_view_bytes"] > 0
+            and 0 < stats["verification_work"] <= 750_000,
+            "expanded replay changed baseline counters or exceeded work bounds")
+    exact = payloads(root / "replay" / "cache")
+    require(exact == payloads(root / "oracle" / "cache") == payloads(root / "default" / "cache"),
+            "expanded replay changed fingerprint payloads")
+    warm = scan(exe, cases["target_first"], root / "replay", "warm", replay,
+                source_frames=EXPANDED_SOURCE_FRAMES)
+    require(cold["matches"] == warm["matches"] and cold["saturation_replay"] == warm["saturation_replay"]
+            and payloads(root / "replay" / "cache") == exact,
+            "expanded warm replay did not preserve evidence")
+    print("Expanded candidate: recovered both occurrences from a 4,200-fingerprint target with partial "
+          "band loss, preserved the baseline match, no negative or duplicate, zero warm decodes")
+    print("Expanded replay stats:", json.dumps(stats, sort_keys=True))
+    print("Expanded media scan wall seconds (default/oracle/cold replay/warm replay):",
+          [r["metrics"]["elapsed_seconds"] for r in (first, oracle, cold, warm)])
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, help="known pre-fix CLI that reproduces the miss")
@@ -222,9 +352,13 @@ def main():
                         help="additional candidate argument, e.g. --replay-flag=--saturation-replay")
     parser.add_argument("--orientation", choices=("identity", "clockwise", "both"), default="both",
                         help="include the lossless 90 degree rotation control (default: both)")
+    parser.add_argument("--expanded", action="store_true",
+                        help="also check partial-band loss, larger targets and previously matched pairs")
     parser.add_argument("--check-default", action="store_true",
                         help="also check that the opt-in candidate without replay flags matches the reference behavior")
     args = parser.parse_args()
+    if args.expanded and (args.uncopy is None or not args.replay_flag):
+        parser.error("--expanded requires a candidate CLI and replay flags")
     if args.check_default and (args.uncopy is None or not args.replay_flag):
         parser.error("--check-default requires a candidate CLI and replay flags")
     if args.reference is None and args.uncopy is None:
@@ -247,6 +381,8 @@ def main():
                     require(oracle is None or default == oracle, "candidate default differs from reference oracle")
                     oracle = default
                 candidate(exe, cases, group / "candidate-replay", args.replay_flag, rotated, oracle)
+        if args.expanded:
+            expanded_candidate(args.uncopy.resolve(strict=True), root / "expanded", args.replay_flag)
 
 
 if __name__ == "__main__":

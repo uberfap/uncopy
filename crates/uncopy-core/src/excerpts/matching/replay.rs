@@ -1,11 +1,14 @@
-//! Narrow opt-in recovery for saturated ordinary RGB postings.
+//! Bounded opt-in recovery for saturated ordinary RGB postings.
 use super::*;
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 
 const MAX_SHORT_SAMPLES: usize = 64;
 const MAX_SHORT_SECONDS: f64 = 8.0;
-const MAX_TARGET_SAMPLES: usize = 4096;
+// The isolated target is still indexed in full (no replay-only crop of its
+// timestamps). The scan-wide conservative posting charge remains unchanged.
+const MAX_TARGET_SAMPLES: usize = 16_384;
+const MAX_BASELINE_MATCHES_PER_PAIR: usize = 256;
 const MAX_TARGETS: usize = 16;
 const MAX_TRIGGERED_QUERIES: usize = 32;
 const MAX_POSTING_VISITS: usize = 12_000_000;
@@ -13,25 +16,37 @@ const MAX_VERIFICATION_WORK: usize = 750_000;
 const MAX_VOTE_BINS: usize = 32_768;
 const MAX_VERIFICATIONS_PER_PASS: usize = 64;
 const MAX_RAW_MATCHES_PER_PAIR: usize = 64;
-const MAX_RAW_MATCHES: usize = 128;
+const MAX_RETAINED_MATCHES: usize = 128;
 
 /// The replay is a bounded addition, not a completeness guarantee. Ordinary
 /// suppression and matching counters remain unchanged.
 #[derive(Debug, Default)]
 pub struct SaturationReplayReport {
-    /// Complete full-frame short clips that lost all four bands in at least one orientation.
+    /// Complete full-frame short clips that lost at least one band in an orientation.
     pub triggered_short_clips: usize,
+    /// Triggered short clips with only partial (one to three) band losses.
+    pub partial_band_short_clips: usize,
     pub attempted_pairs: usize,
     /// Earlier long-target pairs outside the retained target window or size limit.
     pub skipped_target_pairs: usize,
-    /// Pairs left unchanged because the baseline already found visual evidence.
+    /// Pairs with too many baseline records for bounded comparison.
     pub skipped_existing_pairs: usize,
+    /// Attempted pairs already containing baseline evidence.
+    pub replayed_existing_pairs: usize,
+    /// Coalesced replay alignments shadowed by existing baseline evidence.
+    pub redundant_matches: usize,
     /// Pairs skipped by the short-clip or scan-wide work limits.
     pub skipped_budget_pairs: usize,
     /// Attempts with unfinished retrieval, verification or result collection.
     pub truncated_pairs: usize,
     /// Unique eligible postings reached by replay (separate from ordinary search).
     pub posting_visits: u64,
+    /// Conservative pairwise work charged against the scan-wide posting limit.
+    pub charged_posting_visits: usize,
+    /// Largest estimated isolated posting and sample-view buffers, respectively.
+    /// These exclude hash table overhead, query votes and existing fingerprints.
+    pub peak_index_bytes: usize,
+    pub peak_view_bytes: usize,
     /// Total admitted short-sample and target-window work before verification.
     pub verification_work: usize,
     pub added_matches: usize,
@@ -41,7 +56,7 @@ pub struct SaturationReplayReport {
 
 pub(in crate::excerpts) fn recover_saturation(
     clips: &[Clip],
-    triggers: &[bool],
+    triggers: &[u8],
     report: &mut ExcerptReport,
 ) -> SaturationReplayReport {
     recover(
@@ -55,7 +70,7 @@ pub(in crate::excerpts) fn recover_saturation(
 
 pub(super) fn recover(
     clips: &[Clip],
-    triggers: &[bool],
+    triggers: &[u8],
     report: &mut ExcerptReport,
     mut budget: usize,
     mut verification_budget: usize,
@@ -68,105 +83,162 @@ pub(super) fn recover(
             .any(|m| m.suppressed_lookups != 0),
         ..Default::default()
     };
-    if !triggers.contains(&true) {
+    if !triggers.iter().any(|&lost| lost != 0) {
         return stats;
     }
 
-    let mut eligible_targets = VecDeque::with_capacity(MAX_TARGETS);
-    let mut earlier_targets: usize = 0;
     let mut recovered = Vec::new();
     let initial_verification_budget = verification_budget;
     let cadences = usize::from(report.sampling_hz >= DENSE_HZ) + 1;
-    for (short, triggered) in clips.iter().zip(triggers.iter().copied()) {
-        if !short.region.is_full_frame() || report.partial_videos.contains_key(&short.path) {
-            continue;
-        }
-        let count = short.samples.len();
-        if short.duration > MAX_SHORT_SECONDS || count > MAX_SHORT_SAMPLES {
-            earlier_targets += 1;
-            if count > MAX_SHORT_SAMPLES && count <= MAX_TARGET_SAMPLES {
-                if eligible_targets.len() == MAX_TARGETS {
-                    eligible_targets.pop_front();
+    // Fully suppressed orientations are stronger evidence of a retrieval
+    // blind spot. Do not spend their budget on partial-loss queries first.
+    // The target window remains scoped to earlier inputs for either phase.
+    for severe in [true, false] {
+        let mut eligible_targets = VecDeque::with_capacity(MAX_TARGETS);
+        let mut earlier_targets: usize = 0;
+        for (short, lost) in clips.iter().zip(triggers.iter().copied()) {
+            if !short.region.is_full_frame() || report.partial_videos.contains_key(&short.path) {
+                continue;
+            }
+            let count = short.samples.len();
+            if short.duration > MAX_SHORT_SECONDS || count > MAX_SHORT_SAMPLES {
+                earlier_targets += 1;
+                if (8..=MAX_TARGET_SAMPLES).contains(&count) {
+                    if eligible_targets.len() == MAX_TARGETS {
+                        eligible_targets.pop_front();
+                    }
+                    eligible_targets.push_back(short);
                 }
-                eligible_targets.push_back(short);
-            }
-            continue;
-        }
-        if !triggered || count < 8 {
-            continue;
-        }
-        stats.triggered_short_clips += 1;
-        stats.skipped_target_pairs = stats
-            .skipped_target_pairs
-            .saturating_add(earlier_targets - eligible_targets.len());
-        if stats.triggered_short_clips > MAX_TRIGGERED_QUERIES {
-            stats.skipped_budget_pairs = stats
-                .skipped_budget_pairs
-                .saturating_add(eligible_targets.len());
-            continue;
-        }
-        for target in eligible_targets.iter().rev() {
-            let short_path = short.path.as_path();
-            let target_path = target.path.as_path();
-            if short_path == target_path {
                 continue;
             }
-            let pair = (short_path.max(target_path), short_path.min(target_path));
-            // Baseline `coalesce` sorted by canonical path pair. Protect all
-            // of its evidence, including its selected cadence and rank.
-            if report
-                .matches
-                .binary_search_by(|m| (m.left.as_path(), m.right.as_path()).cmp(&pair))
-                .is_ok()
-            {
-                stats.skipped_existing_pairs += 1;
+            if lost == 0 || (lost == 4) != severe || count < 8 {
                 continue;
             }
-            // Each informative short sample can visit each long-target sample
-            // at most once per orientation at each cadence, regardless of ties.
-            let charge = count * target.samples.len() * VisualTransform::ALL.len() * cadences;
-            if charge > budget || verification_budget == 0 || recovered.len() == MAX_RAW_MATCHES {
-                stats.skipped_budget_pairs += 1;
+            stats.triggered_short_clips += 1;
+            stats.partial_band_short_clips += usize::from(!severe);
+            stats.skipped_target_pairs = stats
+                .skipped_target_pairs
+                .saturating_add(earlier_targets - eligible_targets.len());
+            if stats.triggered_short_clips > MAX_TRIGGERED_QUERIES {
+                stats.skipped_budget_pairs = stats
+                    .skipped_budget_pairs
+                    .saturating_add(eligible_targets.len());
                 continue;
             }
-            budget -= charge;
-            stats.attempted_pairs += 1;
-            let mut trimmed = false;
-            let mut pair_matches = Vec::new();
-            // Dense first so a pathological result budget cannot discard it in
-            // favor of 4 Hz evidence. Coalescing below still uses normal rules.
-            for hz in [DENSE_HZ, STANDARD_HZ]
-                .into_iter()
-                .filter(|&hz| hz <= report.sampling_hz)
-            {
-                trimmed |= replay_pair(
-                    short,
-                    target,
-                    hz,
-                    report.sampling_hz,
-                    &mut pair_matches,
-                    &mut stats.posting_visits,
-                    &mut verification_budget,
-                );
+            for target in eligible_targets.iter().rev() {
+                let short_path = short.path.as_path();
+                let target_path = target.path.as_path();
+                if short_path == target_path {
+                    continue;
+                }
+                let pair = (short_path.max(target_path), short_path.min(target_path));
+                // Baseline coalescing sorts by canonical pair. Keep the
+                // baseline slice in place; only bounded new, distinct evidence
+                // can be appended. This limits union work even in a pair with
+                // many baseline alternatives.
+                let lo = report
+                    .matches
+                    .partition_point(|m| (m.left.as_path(), m.right.as_path()) < pair);
+                let hi = report
+                    .matches
+                    .partition_point(|m| (m.left.as_path(), m.right.as_path()) <= pair);
+                if hi - lo > MAX_BASELINE_MATCHES_PER_PAIR {
+                    stats.skipped_existing_pairs += 1;
+                    continue;
+                }
+                // Each informative short sample can visit each long-target sample
+                // at most once per orientation at each cadence, regardless of ties.
+                let charge = count * target.samples.len() * VisualTransform::ALL.len() * cadences;
+                if charge > budget
+                    || verification_budget == 0
+                    || recovered.len() == MAX_RETAINED_MATCHES
+                {
+                    stats.skipped_budget_pairs += 1;
+                    continue;
+                }
+                budget -= charge;
+                stats.charged_posting_visits += charge;
+                stats.attempted_pairs += 1;
+                stats.replayed_existing_pairs += usize::from(lo != hi);
+                let mut trimmed = false;
+                let mut pair_matches = Vec::new();
+                // Dense first so a pathological result budget cannot discard it in
+                // favor of 4 Hz evidence. Coalescing below still uses normal rules.
+                for hz in [DENSE_HZ, STANDARD_HZ]
+                    .into_iter()
+                    .filter(|&hz| hz <= report.sampling_hz)
+                {
+                    trimmed |= replay_pair(
+                        short,
+                        target,
+                        hz,
+                        report.sampling_hz,
+                        &mut pair_matches,
+                        &mut stats,
+                        &mut verification_budget,
+                    );
+                }
+                // Coalesce the replay passes, but not the baseline. A replay
+                // record duplicating baseline evidence must not replace it.
+                let baseline = &mut report.matches[lo..hi];
+                let mut additions = coalesce(pair_matches);
+                let before = additions.len();
+                additions.retain(|m| {
+                    !baseline.iter().any(|r| {
+                        // Do not discard ordinary full-frame evidence on
+                        // account of a crop, overlay or rate-only candidate.
+                        r.spatial_match == m.spatial_match
+                            && r.left_region == m.left_region
+                            && r.right_region == m.right_region
+                            && r.overlay.is_none()
+                            && r.temporal.rate == 1.0
+                            && redundant_alignment(m, r)
+                    })
+                });
+                stats.redundant_matches += before - additions.len();
+                let room = MAX_RETAINED_MATCHES - recovered.len();
+                if additions.len() > room {
+                    additions.truncate(room);
+                    trimmed = true;
+                }
+                // Only retained competing records update derived ambiguity;
+                // original alignments and measured evidence stay unchanged.
+                mark_competitors(baseline, &mut additions);
+                if trimmed {
+                    stats.truncated_pairs += 1;
+                }
+                recovered.extend(additions);
             }
-            let room = MAX_RAW_MATCHES - recovered.len();
-            if pair_matches.len() > room {
-                pair_matches.truncate(room);
-                trimmed = true;
-            }
-            if trimmed {
-                stats.truncated_pairs += 1;
-            }
-            recovered.extend(pair_matches);
         }
     }
-    // Coalesce replay pairs on their own. Never replace or re-coalesce the
-    // baseline. Ranking runs per pair after this append.
-    let recovered = coalesce(recovered);
+    // Preserve baseline order. Sort only the new pairs for reproducibility.
+    recovered.sort_by(|a, b| (&a.left, &a.right).cmp(&(&b.left, &b.right)));
     stats.added_matches = recovered.len();
     stats.verification_work = initial_verification_budget - verification_budget;
     report.matches.extend(recovered);
     stats
+}
+
+fn mark_competitors(baseline: &mut [IntervalMatch], additions: &mut [IntervalMatch]) {
+    for addition in additions.iter_mut() {
+        // Coalescing could have marked ambiguity with an addition now
+        // discarded by the baseline comparison or result cap.
+        addition.ambiguous = false;
+        for existing in baseline.iter_mut() {
+            if competing_alignment(existing, addition) {
+                existing.ambiguous = true;
+                addition.ambiguous = true;
+            }
+        }
+    }
+    for i in 0..additions.len() {
+        for j in i + 1..additions.len() {
+            if competing_alignment(&additions[i], &additions[j]) {
+                additions[i].ambiguous = true;
+                additions[j].ambiguous = true;
+            }
+        }
+    }
 }
 
 fn replay_pair(
@@ -175,7 +247,7 @@ fn replay_pair(
     hz: u32,
     decoded_hz: u32,
     matches: &mut Vec<IntervalMatch>,
-    posting_visits: &mut u64,
+    stats: &mut SaturationReplayReport,
     verification_budget: &mut usize,
 ) -> bool {
     let views = [
@@ -186,6 +258,22 @@ fn replay_pair(
     // A one-target index bounded by MAX_TARGET_SAMPLES can keep every posting.
     // Reuse the original short-query verifier direction and voting semantics.
     insert_limited(&mut index, 0, &views[0], MAX_TARGET_SAMPLES);
+    stats.peak_index_bytes = stats.peak_index_bytes.max(
+        index
+            .values()
+            .map(|bucket| bucket.capacity() * std::mem::size_of::<Posting>())
+            .sum(),
+    );
+    stats.peak_view_bytes = stats.peak_view_bytes.max(
+        views
+            .iter()
+            .map(|v| {
+                v.samples.capacity() * std::mem::size_of::<&Sample>()
+                    + v.informative.capacity() * std::mem::size_of::<bool>()
+                    + v.blocks.capacity() * std::mem::size_of::<Blocks>()
+            })
+            .sum(),
+    );
     let mut query = QueryIndex::new(&index, &views, 1);
     query.limit = MAX_TARGET_SAMPLES;
     let step = 1.0 / f64::from(hz);
@@ -195,14 +283,14 @@ fn replay_pair(
         if views[1].informative[i] {
             for vote in votes_for_sample(i, 1, &views, &query, step, &mut pass_stats) {
                 if votes.len() == MAX_VOTE_BINS && !votes.contains_key(&vote) {
-                    *posting_visits += pass_stats.posting_candidates;
+                    stats.posting_visits += pass_stats.posting_candidates;
                     return true;
                 }
                 *votes.entry(vote).or_default() += 1;
             }
         }
     }
-    *posting_visits += pass_stats.posting_candidates;
+    stats.posting_visits += pass_stats.posting_candidates;
     let mut hypotheses: Vec<_> = votes.into_iter().filter(|(_, n)| *n >= 6).collect();
     hypotheses.sort_unstable_by_key(|&(vote, n)| (Reverse(n), vote));
     let truncated = hypotheses.len() > MAX_VERIFICATIONS_PER_PASS;
