@@ -29,6 +29,36 @@ counted candidates before group pruning. The tree-pruned fraction is based
 on visited/pruned band memberships, including future and duplicate entries,
 not the fraction of unique candidates eliminated.
 
+## SubRip packet review
+
+    python tools/subtitle_packet_review.py left.mkv right.mkv
+
+This standalone read-only check supplements the pair report's metadata-only subtitle
+inventory. It emits JSON to stdout. Each comparable pair of absolute subtitle stream
+indices has **two separate booleans**: ordered packet payload equality (actual bytes,
+not a text heuristic) and ordered PTS/duration equality (exact rational seconds).
+Equal payloads with unequal timing are not a playback match. Reordered and duplicate
+tracks retain all direct candidate indices; matches are not a one-to-one assignment.
+No subtitle text or packet bytes are emitted. Reports contain local paths and hashes.
+
+The profile covers nonempty Matroska SubRip streams without codec-private or packet
+side data. Other codecs, malformed or missing timing, probe warnings, caps, empty
+packet sequences and failed file revalidation stay inconclusive (no booleans).
+An inventoried absence of subtitle streams is distinct from a failed inventory.
+This does not compare language, default/forced flags, fonts, attachments, chapters,
+rendering or semantic equivalence, or certify intact media / permission to delete.
+It compares the packets ffprobe actually demuxes, not packets a truncated source
+might once have contained. There is no offset correction or text normalization.
+
+Install ffprobe on PATH. The tool hashes and copies two bounded local regular files
+into a private temporary directory and rehashes the original paths before offering
+comparisons. Budget for up to 256 MiB temporary disk and repeated sequential reads.
+Per file: at most 128 MiB input, eight subtitle streams, 4,096 packets / 256 KiB
+payload per stream, 2 MiB raw packet-probe output and 15 seconds per probe.
+Tighten budgets with `--max-source-bytes` or `--max-packets`; partial prefixes never
+qualify for equality. Exit 0 means a report was produced, not that every file or
+track was comparable. Original pair reports and scanner defaults are unchanged.
+
 ## Alignment review groups
 
     python tools/evidence.py groups memo-evidence.json
