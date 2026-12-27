@@ -866,6 +866,63 @@ Timing is observational; do not infer controlled acceleration from
 concurrent workloads or a single pair of short inputs.
 
 
+### Real checkpoint interruption and fragmented recovery gate (#90)
+
+The recovery gate runs the actual CLI, not a decoder shim. It uses a fresh
+private run directory for each case and never changes source media or an existing
+cache. Install FFmpeg/ffprobe and Python `psutil` (for process-tree sampling and
+Windows termination). From a release build, run:
+
+```powershell
+python tools/checkpoint_recovery_gate.py --uncopy target/release/uncopy.exe --output-dir bench --generated
+```
+
+This produces separate 65-second H.264 fractional-CFR controls with and without
+black borders, using short and long GOPs respectively. For a representative
+Windows check, replace `--generated` with two or more explicitly selected local
+CFR H.264 MP4 paths, preferably one with stable borders and one without. They
+are checked independently. The default window is 30 seconds for explicit files;
+use `--seconds 5` or another suitable size to ensure at least five windows.
+The header prefilter limits inputs to eligible CFR metadata and 30 minutes;
+actual decode timestamps and overlap checks remain authoritative. Files are not
+copied, moved or modified. A new run directory holds all caches and reports.
+
+Each input gets an ordinary reference and a continuous cold checkpoint pass.
+The gate blocks final fingerprint publication **only inside a separate disposable
+cache**, retaining all raw records, then truncates one interior record and removes
+another separated by verified records. Fragment repair must restore every other
+window and launch exactly two decoders for the two gaps. Independently, the tool
+terminates a newly started scanner when it observes a published checkpoint; a
+proper prefix and no completed fingerprint must remain. Resume must decode only
+the missing suffix plus one-second lookbehind. If the scanner finishes before
+interruption is observed, the gate fails; use a longer clip or smaller windows.
+Both recovery paths must complete a subsequent zero-decode warm scan.
+
+The gate requires exact ordinary/continuous payload and evidence parity, exact
+complete checkpoint file parity for the same profile, zero continuous raw-grid
+spool bytes, unchanged source/executable/FFmpeg identities, exact planned logical
+record writes and border replay reads (including restored records), and raw
+record cleanup after successful publication. An interrupted or failed suite
+never gets `valid: true`. Per-process-tree RSS and I/O counters are sampled;
+shared pages may be counted twice, short-lived peaks can be missed, and logical
+record bytes are not physical disk traffic. Report wall time, samples, bytes and
+memory as observations, not controlled hardware performance claims. The local
+summary and native logs contain diagnostics; keep them private. Generated Linux
+success is not evidence that the physical Windows acceptance gate has passed.
+
+Local Linux verification (uncopy 0.6.5 at `277e3be840abf6aedc7a07df4561c64114d2e3db`,
+FFmpeg 7.1.6): both generated cases passed at batch/thread settings 1/1 and 4/4.
+Each case had 14 windows, 523 selected grids, and zero continuous spool bytes
+versus 6,426,624 ordinary spool bytes. Each fragmented repair restored 12
+windows and decoded 96 grids in two gap sessions. The borderless case had
+zero border replay; the padded case reread 2,493,487 packed bytes and wrote
+381,532 bytes during fragmented repair. Actual interruptions left proper
+prefixes of 1, 1, 3 and 4 verified windows, respectively; every recovery and
+warm pass preserved the reference payload exactly. All warm passes had
+zero decoder launches. These are generated controls, not representative
+Windows or controlled throughput measurements.
+
+
 ### Beta.4 mixed-library performance gate
 
 `beta4_decoder_gate.py` compares the ordinary software profile, the
