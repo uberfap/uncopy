@@ -32,6 +32,20 @@ fn explicit_pair_preview_without_media_tools() {
         .unwrap();
     assert!(!invalid.status.success());
 
+    for flags in [
+        vec!["--probe-audio-edges", "--audio"],
+        vec!["--probe-audio-edges", "--json-report", "unused.json"],
+    ] {
+        let missing_requirement = Command::new(env!("CARGO_BIN_EXE_uncopy"))
+            .arg("analyze-pair")
+            .args([&a, &b])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(!missing_requirement.status.success());
+        assert!(String::from_utf8_lossy(&missing_requirement.stderr).contains("required"));
+    }
+
     let same = Command::new(env!("CARGO_BIN_EXE_uncopy"))
         .arg("analyze-pair")
         .args([&a, &a])

@@ -97,7 +97,7 @@ def direct_records(section, sides, where):
     return records
 
 
-def coverage(value, records, side, modality):
+def coverage(value, records, side, modality, caps=None):
     where = f"coverage.{side}.{modality}"
     require(value["scope"] in {"not_requested", "reported_profile", "scope_unknown", "incomplete"}, where)
     duration = value["duration_seconds"]
@@ -117,6 +117,10 @@ def coverage(value, records, side, modality):
         else:
             start = number(record[original + "_start_seconds"], where)
             end = number(start + number(record["duration_seconds"], where), where)
+        if caps is not None and index in caps:
+            cap = caps[index]
+            require(start < cap < end, where + ": invalid trailing edge cap")
+            end = cap
         require(0 <= start < end, where + ": invalid evidence interval")
         extents[index] = (start, end)
     reached = {}
@@ -160,6 +164,127 @@ def coverage(value, records, side, modality):
         require(close(number(value["observed_fraction"], where), observed / duration), where + ": fraction")
     if value["scope"] == "not_requested":
         require(not records and not value["spans"] and duration is None, where + ": unexpected evidence")
+
+
+def pcm_edges(report, records):
+    section = report["acoustic"]
+    if "pcm_edge_probes" not in section:
+        require("probe_capped_coverage" not in section, "acoustic: coverage without edge evidence")
+        return
+    where = "acoustic.pcm_edge_probes"
+    edge = section["pcm_edge_probes"]
+    require(section["status"] != "not_requested", where + ": acoustic stage missing")
+    require(edge["profile"] == "native_mono_pcm_s16le_decoded_ordinal_trailing_v1"
+            and edge["timeline"] == "zero_based_decoded_sample_ordinal", where + ": profile")
+    require(edge["continuous_coverage_verified"] is False, where + ": continuous coverage")
+    require(type(edge["max_probes"]) is int and edge["max_probes"] == 2
+            and type(edge["max_records_considered"]) is int and edge["max_records_considered"] == 16
+            and type(edge["max_decode_seconds"]) is int and edge["max_decode_seconds"] == 30, where + ": limits")
+    probes = edge["probes"]
+    considered = integer(edge["records_considered"], where)
+    require(isinstance(probes, list) and len(probes) <= min(2, considered)
+            and considered <= min(16, len(records)), where + ": budget")
+    require(integer(edge["unprobed_records"], where) == len(records) - len(probes),
+            where + ": unprobed count")
+    require(edge["scope"] == ("bounded_probe" if probes else "no_eligible_record"),
+            where + ": scope")
+    # Selection is deterministic and independent of probe outcome: take
+    # the first two eligible records among at most 16 direct records.
+    expected_indices = []
+    expected_considered = 0
+    for index, (record, _) in list(records.items())[:16]:
+        expected_considered += 1
+        length = number(record["duration_seconds"], where)
+        starts = [number(record[side + "_start_seconds"], where) for side in ("left", "right")]
+        ranges = [(start, start + length) for start in starts]
+        if all(end - start >= 0.5 and 0.25 <= end <= 29.75 for start, end in ranges):
+            expected_indices.append(index)
+            if len(expected_indices) == 2:
+                break
+    require(considered == expected_considered
+            and [probe["record_index"] for probe in probes] == expected_indices,
+            where + ": inconsistent record selection")
+    # Any cap must reproduce a pair of observed native sample differences
+    # at one interior position in each estimated record.
+    permitted = {}
+    seen = set()
+    for probe in probes:
+        index = integer(probe["record_index"], where)
+        require(index in list(records)[:considered] and index not in seen,
+                where + ": dangling/repeated record index")
+        seen.add(index)
+        record, swapped = records[index]
+        duration = number(record["duration_seconds"], where)
+        starts = [number(record[side + "_start_seconds"], where)
+                  for side in (("right", "left") if swapped else ("left", "right"))]
+        ends = [start + duration for start in starts]
+        require(duration >= 0.5 and all(end - start >= 0.5 and 0.25 <= end <= 29.75 for start, end in zip(starts, ends)),
+                where + ": ineligible check")
+        for side, end in zip(("left", "right"), ends):
+            require(abs(number(probe[side + "_estimated_end_seconds"], where) - end) <= 1e-9,
+                    where + ": estimated end")
+        result = probe["evidence"]
+        kind = status(result, {"sample_difference_observed", "no_difference_in_window", "inconclusive"}, where)
+        rate = probe["sample_rate"]
+        samples = [probe[side + "_start_sample"] for side in ("left", "right")]
+        if rate is None:
+            require(all(probe[side + "_stream_index"] is None for side in ("left", "right"))
+                    and samples == [None, None] and kind == "inconclusive",
+                    where + ": missing native provenance")
+        else:
+            require(8000 <= integer(rate, where) <= 192000, where + ": sample rate")
+            for side in ("left", "right"):
+                integer(probe[side + "_stream_index"], where)
+        if samples == [None, None]:
+            require(kind == "inconclusive", where + ": missing window")
+        else:
+            require(rate is not None, where + ": missing rate")
+            half = rate // 4
+            for sample, end in zip(samples, ends):
+                integer(sample, where)
+                require(sample + 2 * half <= rate * 30
+                        and abs(sample + half - end * rate) <= 0.500001, where + ": window")
+            require(abs(samples[1] - samples[0] - (ends[1] - ends[0]) * rate) <= 1e-6,
+                    where + ": nonintegral offset")
+        if kind == "inconclusive":
+            require(isinstance(result["reason"], str) and result["reason"],
+                    where + ": missing reason")
+            continue
+        if kind == "no_difference_in_window":
+            for side, sample in zip(("left", "right"), samples):
+                require(integer(result[side + "_end_sample_exclusive"], where)
+                        == sample + 2 * half, where + ": checked horizon")
+            continue
+        differences = [integer(result[side + "_first_different_sample"], where)
+                       for side in ("left", "right")]
+        relative = [different - sample for different, sample in zip(differences, samples)]
+        require(relative[0] == relative[1] and rate // 32 <= relative[0] < 2 * half,
+                where + ": unpaired or out-of-window difference")
+        times = tuple(v / rate for v in differences)
+        if all(start < time < end for start, time, end in zip(starts, times, ends)):
+            permitted[index] = times
+
+    caps = {}
+    for cap in edge["applied_end_caps"]:
+        index = integer(cap["record_index"], where)
+        require(index in permitted and index not in caps, where + ": unsupported cap")
+        times = tuple(number(cap[side + "_end_seconds"], where) for side in ("left", "right"))
+        require(all(abs(a - b) <= 1e-9 for a, b in zip(times, permitted[index])),
+                where + ": cap must equal the observed sample ordinal")
+        caps[index] = times
+    require(caps.keys() == permitted.keys(), where + ": omitted eligible cap")
+    capped = section.get("probe_capped_coverage")
+    require((capped is None) == (not caps), where + ": missing/unexpected capped view")
+    if capped is not None:
+        require(capped["profile"] == "shorten_only_on_observed_native_pcm_difference_v1"
+                and capped["continuous_coverage_verified"] is False, where + ": capped view profile")
+        for i, side in enumerate(("left", "right")):
+            original = report["coverage"][side]["acoustic"]
+            require(capped[side]["scope"] == original["scope"]
+                    and capped[side]["duration_seconds"] == original["duration_seconds"],
+                    where + ": changed scope/duration")
+            coverage(capped[side], records, side, "acoustic",
+                     {index: ends[i] for index, ends in caps.items()})
 
 
 def timestamps(values, where):
@@ -349,6 +474,8 @@ def validate(report):
         require("not_requested" not in scopes or len(scopes) == 1, modality + ": partial request")
         expected = next(k for k in ("incomplete", "scope_unknown", "reported_profile", "not_requested") if k in scopes)
         require(report[modality]["status"] == expected, modality + ": inconsistent scope")
+        if modality == "acoustic":
+            pcm_edges(report, records)
     spatial(report["spatial"])
     tracks(report)
 

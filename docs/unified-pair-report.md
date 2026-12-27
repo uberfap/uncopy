@@ -234,3 +234,23 @@ are preserved. No result or inconclusive evidence never extends or shortens
 a record. Other records remain estimates and can still cover the same region.
 This does not certify full-resolution color, continuous duration, or safe
 removal. Transforms, nonzero offsets and unpaired timestamps are excluded.
+
+### Acoustic boundary review
+
+Opt in with `analyze-pair --audio --probe-audio-edges --json-report FILE`.
+The additive `acoustic.pcm_edge_probes` object records bounded native
+sample comparisons near estimated trailing edges. It uses the decoded
+PCM ordinal timeline of the acoustic report, not container PTS, and
+requires one same-rate mono `pcm_s16le` stream per file, an exact native
+sample offset and an informative equal anchor. No resampling or offset
+search is performed. At most two records among the first 16 are probed;
+both half-second windows must fit in the first 30 seconds.
+
+An observed first unequal sample strictly inside both estimated
+extents can shorten only that record in the separate
+`acoustic.probe_capped_coverage` view; other records, raw acoustic
+evidence and original coverage are preserved. Inconclusive, no
+difference, over-budget and unprobed records are not capped. Native
+sample disagreement is not a classification of unrelated audio and
+this view does not certify continuous coverage, timing, metadata,
+or safe removal. See [the PCM probe contract](pcm-edge-probe.md).
