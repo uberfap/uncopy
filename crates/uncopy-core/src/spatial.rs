@@ -155,7 +155,9 @@ fn full_thumbnail(frame: &GridFrame) -> Thumbnail {
         }
         let offset = dy * THUMB_SIDE * 3;
         for (dst, sums) in out[offset..offset + THUMB_SIDE * 3]
-            .chunks_exact_mut(3)
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
             .zip(row)
         {
             for (v, sum) in dst.iter_mut().zip(sums) {
