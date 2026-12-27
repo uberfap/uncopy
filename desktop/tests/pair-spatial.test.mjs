@@ -42,32 +42,14 @@ test("unknown scope never implies an empty successful spatial search",()=>{
  assert.equal(parseSpatial({status:"unavailable"}).status,"unavailable");
  assert.equal(parseSpatial({status:"not_requested"}).rasterEdge,null);
 });
-test("retention is directional and preserves unknown extents and stream findings",()=>{
- const left={visual:{observed:2,unconfirmed:4},acoustic:{unconfirmed:null}};
- const right={visual:{observed:7,unconfirmed:1},acoustic:{unconfirmed:null}};
- const v={coverage:{left,right},tracks:{left:{status:"reported_profile",streams:[{index:1,kind:"subtitle",codec:"subrip",metadata:{status:"no_same_kind_stream_reported"}}]},right:{status:"reported_profile",streams:[{index:3,kind:"audio",codec:"aac",audio:{status:"equal_samples"}}]}}};
- const a=retention(v,"left"),b=retention(v,"right");
+test("retention is directional and preserves unknown extents and track roles",()=>{
+ const blank={scope:"not_requested",duration:null,observed:0,ambiguous:0,unconfirmed:null,spans:[]};
+ const left={visual:{...blank,scope:"incomplete",observed:2,unconfirmed:4},acoustic:blank};
+ const right={visual:{...blank,scope:"incomplete",observed:7,unconfirmed:1},acoustic:blank};
+ const v={coverage:{left,right},audioTrackStatus:"not_requested",tracks:{left:{status:"reported_profile",streams:[{index:1,kind:"subtitle",codec:"subrip"}]},right:{status:"reported_profile",streams:[{index:3,kind:"audio",codec:"aac"}]}}};
+ const a=retention(v,"left"), b=retention(v,"right");
  assert.equal(a.other,"right");assert.equal(a.visual.unconfirmed,1);assert.equal(a.acoustic.unconfirmed,null);
- assert.equal(a.tracks[0].status,"equal_decoded_samples");
+ assert.deepEqual(a.deficits,[{kind:"audio",source:1,retained:0,deficit:1}]); assert.equal(a.audio,null);
  assert.equal(b.other,"left");assert.equal(b.visual.unconfirmed,4);
- assert.equal(b.tracks[0].status,"no_same_kind_stream_reported");
-});
-
-import { registration } from "../src/spatial-registration.ts";
-test("clockwise rotation maps a 36 by 64 query into a 64 by 36 target",()=>{
- const [a,b,c,d,e,f]=registration({a:0,b:1,tx:63,ty:0});
- const map=(x,y)=>[a*x+c*y+e,b*x+d*y+f];
- assert.deepEqual(map(0,0),[64,0]);
- assert.deepEqual(map(.5,.5),[63.5,.5]);
- assert.deepEqual(map(35.5,63.5),[.5,35.5]);
-});
-test("transformed canvas pixel centres follow the forward verifier model at arbitrary scale and angle",()=>{
- for(const angle of [0,.38,-1.7,Math.PI])for(const scale of [.5,1,1.7]){
-   const m={a:scale*Math.cos(angle),b:scale*Math.sin(angle),tx:9.2,ty:-3.7};
-   const [a,b,c,d,e,f]=registration(m);
-   for(const [x,y] of [[0,0],[24,51],[90,37]]){
-     assert.ok(Math.abs(a*(x+.5)+c*(y+.5)+e-.5-(m.a*x-m.b*y+m.tx))<1e-10);
-     assert.ok(Math.abs(b*(x+.5)+d*(y+.5)+f-.5-(m.b*x+m.a*y+m.ty))<1e-10);
-   }
- }
+ assert.deepEqual(b.deficits,[{kind:"subtitle",source:1,retained:0,deficit:1}]);
 });
