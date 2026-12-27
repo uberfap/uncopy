@@ -165,3 +165,27 @@ class CalibrationTests(unittest.TestCase):
         r = self.run_fixture(data)
         self.assertEqual(r["recommendation"]["profile"], "software-stream-threads2")
         self.assertIn("--stream-grids", r["recommendation"]["flags"])
+
+
+    def test_planned_budget_excludes_unmeasured_pairs_not_failed_passes(self):
+        data = fixture(workers=(2, 4))
+        data["provenance"]["cpu_thread_budget"] = 8
+        omitted = [r for r in data["runs"] if r["profile"] == "software-threads4" and r["jobs"] == 4]
+        data["runs"] = [r for r in data["runs"] if r not in omitted]
+        result = self.run_fixture(data)
+        skipped = next(c for c in result["comparisons"]
+                       if c["profile"] == "software-threads4" and c["jobs"] == 4)
+        self.assertIn("not measured", skipped["reason"])
+        self.assertFalse(skipped["eligible"])
+        self.assertEqual(result["status"], "measured_improvement")
+        self.assertEqual(result["recommendation"]["jobs"], 2)
+        data["runs"].append(omitted[0])
+        with self.assertRaises(ValueError):
+            self.run_fixture(data)
+
+    def test_exact_tie_at_zero_minimum_gain_retains_baseline(self):
+        data = fixture()
+        for row in data["runs"]:
+            if row["phase"] == "cold":
+                row["wall_seconds"] = 10
+        self.assertEqual(recommend(data, 8, 2, 0)["status"], "retain_baseline")
