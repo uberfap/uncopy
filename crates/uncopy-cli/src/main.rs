@@ -156,6 +156,9 @@ enum Command {
         /// Experimental bounded recovery of frequent landmark postings.
         #[arg(long)]
         recover_frequent_keys: bool,
+        /// Also look up the second spectral peak in the existing index (bounded; experimental).
+        #[arg(long)]
+        secondary_anchors: bool,
         /// Disable acoustic stage progress on stderr.
         #[arg(long)]
         no_progress: bool,
@@ -566,6 +569,7 @@ fn main() -> ExitCode {
             consolidate,
             min_duration,
             recover_frequent_keys,
+            secondary_anchors,
             no_progress,
         } => {
             if let Err(error) = reporting::preflight_outputs([json_report.as_deref()]) {
@@ -583,7 +587,7 @@ fn main() -> ExitCode {
             }
             let mut last_stage = None;
             let mut last_update = std::time::Instant::now();
-            let report = uncopy_core::scan_audio_intervals_with_progress(
+            let report = uncopy_core::scan_audio_intervals_with_secondary_anchors(
                 paths,
                 uncopy_core::AudioSearchOptions {
                     cache_dir: cache_dir.as_deref(),
@@ -595,6 +599,7 @@ fn main() -> ExitCode {
                     min_duration_seconds: min_duration,
                     recover_frequent_keys,
                 },
+                secondary_anchors,
                 |event| {
                     if no_progress {
                         return;
@@ -623,6 +628,12 @@ fn main() -> ExitCode {
                     }
                 },
             );
+            if let Some(s) = &report.secondary_anchors {
+                println!(
+                    "Secondary acoustic anchors: {} postings visited, {} extra offsets verified, budget exhausted: {}",
+                    s.posting_visits, s.verified_hypotheses, s.budget_exhausted
+                );
+            }
             println!(
                 "Audio matching: signal-aware {}, recover frequent keys {}, consolidate {}, minimum duration {:.3}s; {} recovered lookups, {} short and {} redundant reports filtered",
                 report.signal_aware,
