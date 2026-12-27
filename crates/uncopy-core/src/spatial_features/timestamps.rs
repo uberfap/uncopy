@@ -127,8 +127,15 @@ pub(super) fn decode_target_window(
     decode_native(path, seek, limit, size, Sampling::Window)
 }
 
+/// Select first native frame per occupied 250 ms bucket, accepting a short
+/// final window. Reads at most 64 seconds of target media in one subprocess.
+pub(super) fn decode_phase_target(path: &Path, seek: f64) -> io::Result<Vec<TimestampedFrame>> {
+    decode_native(path, seek, MAX_NATIVE_FRAMES, 64, Sampling::SparseWindow)
+}
+
 enum Sampling {
     Sparse,
+    SparseWindow,
     Dense,
     Window,
 }
@@ -140,9 +147,9 @@ fn decode_native(
     long_edge: usize,
     sampling: Sampling,
 ) -> io::Result<Vec<TimestampedFrame>> {
-    let sparse = matches!(sampling, Sampling::Sparse);
-    let window = matches!(sampling, Sampling::Window);
-    let limit = if sparse {
+    let sparse = matches!(sampling, Sampling::Sparse | Sampling::SparseWindow);
+    let window = matches!(sampling, Sampling::Window | Sampling::SparseWindow);
+    let limit = if matches!(sampling, Sampling::Sparse) {
         MAX_SPATIAL_BATCH
     } else {
         MAX_NATIVE_FRAMES
@@ -177,6 +184,9 @@ fn decode_native(
     let filter = format!(
         "{selection}trim=end_frame={count},scale={long_edge}:{long_edge}:force_original_aspect_ratio=decrease:flags=area,format=gray,showinfo"
     );
+    if matches!(sampling, Sampling::SparseWindow) {
+        command.args(["-t", "64"]);
+    }
     command
         .args([
             "-hide_banner",

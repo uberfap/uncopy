@@ -1031,7 +1031,24 @@ pub(super) fn write_audio_report(
             quoted(&issue.error.to_string())
         )?;
     }
-    writeln!(out, "]}}")?;
+    if let Some(s) = &report.secondary_anchors {
+        write!(
+            out,
+            "],\"secondary_anchors\":{{\"query_frames\":{},\"posting_visits\":{},\"common_keys_skipped\":{},\"peak_offsets\":{},\"offsets_skipped\":{},\"hypotheses_skipped\":{},\"verified_hypotheses\":{},\"overlap_frames\":{},\"budget_exhausted\":{}",
+            s.query_frames,
+            s.posting_visits,
+            s.common_keys_skipped,
+            s.peak_offsets,
+            s.offsets_skipped,
+            s.hypotheses_skipped,
+            s.verified_hypotheses,
+            s.overlap_frames,
+            s.budget_exhausted
+        )?;
+        writeln!(out, "}}}}")?;
+    } else {
+        writeln!(out, "]}}")?;
+    }
     out.flush()
 }
 

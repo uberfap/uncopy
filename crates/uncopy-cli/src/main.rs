@@ -157,11 +157,23 @@ enum Command {
         /// Experimental bounded recovery of frequent landmark postings.
         #[arg(long)]
         recover_frequent_keys: bool,
+        /// Also look up the second spectral peak in the existing index (bounded; experimental).
+        #[arg(long)]
+        secondary_anchors: bool,
         /// Disable acoustic stage progress on stderr.
         #[arg(long)]
         no_progress: bool,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
+    },
+    /// Search a bounded target window for a short clip at native frame phases (experimental).
+    ProbePhase {
+        /// Short query file (2 to 8 seconds of native video, at most 255 frames).
+        query: PathBuf,
+        /// Search the first 64 seconds from the given target start.
+        target: PathBuf,
+        #[arg(long, default_value_t = 0.0)]
+        target_start: f64,
     },
     /// Diagnose a known acoustic offset in two short inputs (experimental).
     ProbeAudio {
@@ -567,6 +579,7 @@ fn main() -> ExitCode {
             consolidate,
             min_duration,
             recover_frequent_keys,
+            secondary_anchors,
             no_progress,
         } => {
             if let Err(error) = reporting::preflight_outputs([json_report.as_deref()]) {
@@ -584,7 +597,7 @@ fn main() -> ExitCode {
             }
             let mut last_stage = None;
             let mut last_update = std::time::Instant::now();
-            let report = uncopy_core::scan_audio_intervals_with_progress(
+            let report = uncopy_core::scan_audio_intervals_with_secondary_anchors(
                 paths,
                 uncopy_core::AudioSearchOptions {
                     cache_dir: cache_dir.as_deref(),
@@ -596,6 +609,7 @@ fn main() -> ExitCode {
                     min_duration_seconds: min_duration,
                     recover_frequent_keys,
                 },
+                secondary_anchors,
                 |event| {
                     if no_progress {
                         return;
@@ -624,6 +638,12 @@ fn main() -> ExitCode {
                     }
                 },
             );
+            if let Some(s) = &report.secondary_anchors {
+                println!(
+                    "Secondary acoustic anchors: {} postings visited, {} extra offsets verified, budget exhausted: {}",
+                    s.posting_visits, s.verified_hypotheses, s.budget_exhausted
+                );
+            }
             println!(
                 "Audio matching: signal-aware {}, recover frequent keys {}, consolidate {}, minimum duration {:.3}s; {} recovered lookups, {} short and {} redundant reports filtered",
                 report.signal_aware,
@@ -718,6 +738,37 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
+            }
+        }
+        Command::ProbePhase {
+            query,
+            target,
+            target_start,
+        } => {
+            use uncopy_core::spatial_features::phase_probe::probe;
+            match probe(&query, &target, target_start) {
+                Ok(result) => {
+                    let hits: Vec<_> = result.hits.iter().map(|h| serde_json::json!({
+                        "offset_seconds": h.offset_seconds, "held_out_pairs": h.aligned_pts.len(),
+                        "aligned_pts": h.aligned_pts, "query_time_base": h.query_time_base,
+                        "target_time_base": h.target_time_base,
+                        "sampled_span_seconds": h.sampled_span_seconds, "agreeing_transitions": h.agreeing_transitions,
+                        "max_pts_error_seconds": h.max_pts_error_seconds
+                    })).collect();
+                    println!(
+                        "{}",
+                        serde_json::json!({"format": "uncopy.phase-probe", "schema_version": 1,
+                        "status": result.status, "query_frames": result.query_frames,
+                        "target_samples": result.target_samples, "target_start_seconds": target_start,
+                        "checked_hypotheses": result.checked_hypotheses, "sampled_hits": hits,
+                        "scope": "identity grayscale samples only; no continuous coverage, audio or deletion verdict"})
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("uncopy: phase probe failed: {error}");
+                    ExitCode::FAILURE
+                }
             }
         }
         Command::ProbePcmEdge { left, right, at } => {

@@ -32,9 +32,10 @@ mod media_process;
 pub use audio::compare_audio;
 pub use audio_search::{
     AudioCacheStats, AudioIntervalMatch, AudioOffsetProbe, AudioProgress, AudioSearchOptions,
-    AudioSearchReport, AudioStage, probe_audio_alignment, scan_audio_intervals,
-    scan_audio_intervals_cached, scan_audio_intervals_with_progress,
-    scan_audio_intervals_with_validation, scan_audio_intervals_with_workers,
+    AudioSearchReport, AudioStage, SecondaryAnchorStats, probe_audio_alignment,
+    scan_audio_intervals, scan_audio_intervals_cached, scan_audio_intervals_with_progress,
+    scan_audio_intervals_with_secondary_anchors, scan_audio_intervals_with_validation,
+    scan_audio_intervals_with_workers,
 };
 
 pub use exact::{DuplicateGroup, FileSelection, ScanIssue, ScanReport, scan, scan_exact};

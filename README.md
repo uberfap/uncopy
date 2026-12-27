@@ -260,9 +260,11 @@ cargo doc --locked -p uncopy-core --no-deps --open
 ## Documentation
 
 - [Complete usage and technical reference](docs/README.md)
+- [Compare what each file alone can account for](docs/retention-review.md)
 - [Desktop reviewer](desktop/README.md)
 - [Legacy native GUI](docs/desktop-gui.md)
 - [Benchmarks and evidence evaluation](tools/README.md)
+- [Sampling-phase probe for short clips (experimental)](docs/sampling-phase-probe.md)
 - [Contribution and release workflow](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)
 - [Crate publication](docs/publishing.md)

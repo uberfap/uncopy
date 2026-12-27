@@ -92,13 +92,31 @@ pub(super) fn search_mixed_query(
     query_fast: bool,
     report: &mut ExcerptReport,
 ) {
+    search_mixed_transform(
+        clip,
+        views,
+        index,
+        query_fast,
+        VisualTransform::Identity,
+        report,
+    );
+}
+
+pub(super) fn search_mixed_transform(
+    clip: &ClipView<'_>,
+    views: &[ClipView<'_>],
+    index: &HashMap<u16, Vec<Posting>>,
+    query_fast: bool,
+    transform: VisualTransform,
+    report: &mut ExcerptReport,
+) {
     search_with_transforms(
         clip,
         views,
         index,
         STANDARD_HZ,
         report,
-        &[VisualTransform::Identity],
+        &[transform],
         Some(query_fast),
     );
 }
