@@ -13,6 +13,7 @@ from pathlib import Path
 import random
 import subprocess
 import sys
+import tempfile
 
 from adversarial_segments import extents, union_seconds
 from saturation_replay_controls import frames
@@ -134,6 +135,43 @@ def score(spans, truth, incomplete):
                 incomplete=incomplete)
 
 
+def endpoint_order(left, right, expected_left, expected_right):
+    """Return whether the two reported inputs are reversed; reject other files.
+
+    File identity is invariant under Windows 8.3 aliases and verbatim paths,
+    unlike comparisons between textual paths (even after resolve()).
+    """
+    left, right = Path(left), Path(right)
+    if left.samefile(expected_left) and right.samefile(expected_right):
+        return False
+    if left.samefile(expected_right) and right.samefile(expected_left):
+        return True
+    raise ValueError(f'unbound input in pair report: {left!s}, {right!s}')
+
+
+def check_endpoint_identity():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        a, b, wrong = (root / name for name in ('reference.mkv', 'excerpt.mkv', 'wrong.mkv'))
+        for p in (a, b, wrong):
+            p.touch()
+        nested = root / 'nested'
+        nested.mkdir()
+        aliases = [nested / '..' / a.name]
+        if sys.platform == 'win32':
+            aliases.append(Path('\\\\?\\' + str(a.absolute())))
+        for alias in aliases:
+            assert endpoint_order(alias, b, a, b) is False
+            assert endpoint_order(b, alias, a, b) is True
+        for left, right in ((a, wrong), (a, a), (wrong, b)):
+            try:
+                endpoint_order(left, right, a, b)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('unbound or repeated endpoint accepted')
+
+
 def ordinary(exe, root, pair, out):
     cmd = [exe,'analyze-pair',*(root/(k+'.mkv') for k in pair),'--visual','--audio',
            '--audio-tracks','2','--json-report',out]
@@ -142,9 +180,9 @@ def ordinary(exe, root, pair, out):
     rows, evidence = {}, {}
     canonical = pair if pair in PLAN else pair[::-1]
     swapped = pair != canonical
-    for key, side in zip(pair, ('left','right')):
-        if Path(report[side]['path']).resolve() != (root/(key+'.mkv')).resolve():
-            raise ValueError('unbound input in pair report')
+    if endpoint_order(report['left']['path'], report['right']['path'],
+                      *(root/(key+'.mkv') for key in pair)):
+        raise ValueError('reversed input in ordered pair report')
     for j,mode in enumerate(('visual','acoustic'),1):
         section = report[mode]; status = section['status']
         if status not in ('reported_profile','incomplete','scope_unknown') or section['evidence'].get('issues'):
@@ -191,8 +229,9 @@ def optins(exe, root, out):
                *(root/(k+'.mkv') for k in pair)])
         r.check_returncode(); p=load(path)
         if p['issues']: raise ValueError(p['issues'])
-        spans=[extents(m,'acoustic',Path(m['left']).stem!='A') for m in p['matches']]
         canon=pair if pair[0]=='A' else pair[::-1]
+        spans=[extents(m,'acoustic',endpoint_order(m['left'], m['right'],
+                *(root/(key+'.mkv') for key in canon))) for m in p['matches']]
         rows['secondary_'+pair] = score(spans, PLAN[canon][2],any(p.get(k, 0) > 0 for k in ('suppressed_lookups','suppressed_offsets','suppressed_hypotheses')))
     return rows
 
@@ -219,6 +258,7 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--root',required=True,type=Path)
     ap.add_argument('--baseline',type=Path); ap.add_argument('--candidate',type=Path); ap.add_argument('--reuse',action='store_true')
     args=ap.parse_args(); root=args.root.resolve()
+    check_endpoint_identity()
     if not (args.baseline or args.candidate): ap.error('specify at least one executable')
     if not args.reuse: root.mkdir(parents=True,exist_ok=False); generate(root)
     if load(root/'truth.json')!=json.loads(json.dumps(PLAN)): raise ValueError('ground truth changed')
