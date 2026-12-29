@@ -76,8 +76,13 @@ Create the matching GitHub Actions environment and restrict its deployment
 branches to main. Enable required reviewer protection where available.
 Do not add a long-lived registry token to the repository.
 
-A successful production **Release** run automatically queues
-**Publish crates.io** for the newest published stable version only. The
+A successful production **Release** run can queue
+**Publish crates.io** for the newest published stable version only. However,
+crates.io rejected the `workflow_run` trigger during the v0.6.6 release
+(HTTP 400: unsupported event for Trusted Publishing). Until a supported
+automatic trigger is implemented and validated, use the explicit repository
+publication request below after verifying the GitHub release. Do not retry
+this unsupported trigger or bypass the protected environment. The
 read-only plan validates the exact completed Release run and required jobs,
 production ancestry, version tag, and public GitHub release/installer
 manifest. A successful ordinary push with a skipped Release, failure,
@@ -299,6 +304,17 @@ tested `2537cab9031c132f34dfa77f3e55c6491f72efc9`, then a separate request at
 The automatic continuation and its negative and retry controls are tracked in
 [#121](https://github.com/uberfap/uncopy/issues/121). Run the offline planner
 suite with `python3 -m unittest discover -s tools -p 'test_crates_publication.py'`.
-These tests make no publication or credential requests. Actual automatic
-publication is verified on the next intentional stable release, not by
-republishing a historical tag.
+These tests make no publication or credential requests. Do not test automatic publication by republishing a historical tag.
+
+
+## 0.6.6 stable publication complete
+
+The [v0.6.6 release](https://github.com/uberfap/uncopy/releases/tag/v0.6.6)
+was published at `29e2ea34e2117555ac570ddbec0ac8ccba3e4947` on 2026-12-29.
+All ten [production release jobs](https://github.com/uberfap/uncopy/actions/runs/52615822493)
+passed, including installer provenance and actual packaged-worker verification.
+The automatic registry continuation was rejected before uploading either crate
+because its `workflow_run` event cannot obtain a crates.io Trusted Publishing token.
+The explicit request at `9e8bde6c3f75387a31d04c557e049101475b4089` succeeded:
+[ordered publication and fresh Linux/Windows registry installations](https://github.com/uberfap/uncopy/actions/runs/52620555435)
+all passed. Public installation pins now use 0.6.6. No released tag was changed.
