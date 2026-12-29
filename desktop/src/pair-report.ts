@@ -41,6 +41,22 @@ export type TrackInventory = {
   status: "reported_profile" | "not_requested" | "unavailable";
   streams: TrackView[];
 };
+export type PcmReviewProbe = {
+  recordIndex: number;
+  estimateEnds: [number, number];
+  status: "sample_difference_observed" | "no_difference_in_window" | "inconclusive";
+  sampleRate: number | null;
+  firstDifference: [number, number] | null;
+  firstDifferenceSamples: [number, number] | null;
+  reason: string | null;
+};
+export type PcmEdgeReview = {
+  probes: PcmReviewProbe[];
+  recordsConsidered: number;
+  unprobedRecords: number;
+  caps: { recordIndex:number; leftEnd:number; rightEnd:number }[];
+  cappedCoverage: Record<PairSide,PairCoverage> | null;
+};
 export type PairView = {
   left: PairIdentity; right: PairIdentity;
   coverage: Record<PairSide, { visual: PairCoverage; acoustic: PairCoverage }>;
@@ -50,6 +66,7 @@ export type PairView = {
   exactStatus: string;
   tracks: Record<PairSide, TrackInventory>;
   audioTrackStatus: string;
+  pcmEdgeReview: PcmEdgeReview | null;
 };
 
 function fail(where: string): never { throw new Error("Invalid pair report: " + where); }
@@ -118,7 +135,8 @@ function coverage(
   v: unknown,
   records: Map<number,{record:Obj;swapped:boolean}>,
   side: PairSide,
-  modality: "visual" | "acoustic"
+  modality: "visual" | "acoustic",
+  caps?: ReadonlyMap<number,number>
 ): PairCoverage {
   const o = obj(v, "coverage");
   const duration = o.duration_seconds === null ? null : number(o.duration_seconds, "duration");
@@ -128,13 +146,16 @@ function coverage(
   const s = scope(o.scope);
   let previous = 0, observedSum = 0, ambiguousSum = 0, gapSum = 0;
   const referenceLengths = new Map<number,number>();
-  const recordInterval = (entry: {record:Obj;swapped:boolean}): [number,number] => {
+  const recordInterval = (entry: {record:Obj;swapped:boolean}, i:number): [number,number] => {
     const original = (side === "left") !== entry.swapped ? "left" : "right";
     if (modality === "visual") return interval(entry.record[original+"_interval"]);
     const start = number(entry.record[original+"_start_seconds"],"acoustic start");
     const length = number(entry.record.duration_seconds,"acoustic duration");
     if (start < 0 || length <= 0 || !Number.isFinite(start+length)) fail("acoustic interval");
-    return [start,start+length];
+    const end = start+length;
+    const cap = caps?.get(i);
+    if (cap !== undefined && !(start < cap && cap < end)) fail("acoustic cap bounds");
+    return [start,cap ?? end];
   };
   const spans: PairSpan[] = list(o.spans, "spans").map(v => {
     const span = obj(v, "span");
@@ -148,7 +169,7 @@ function coverage(
     let expectedAmbiguous = indices.length > 1;
     for (const i of indices) {
       const entry = records.get(i)!;
-      const [a,b] = recordInterval(entry);
+      const [a,b] = recordInterval(entry,i);
       if (start < a-1e-6 || end > b+1e-6) fail("coverage outside record");
       referenceLengths.set(i,(referenceLengths.get(i) ?? 0)+end-start);
       if (modality === "visual") expectedAmbiguous ||= bool(entry.record.ambiguous,"ambiguity");
@@ -167,7 +188,7 @@ function coverage(
   });
   const close = (a: number, b: number) => Math.abs(a-b) <= 1e-6 + Math.abs(b)*1e-8;
   for (const [i,entry] of records) {
-    const [a,b] = recordInterval(entry);
+    const [a,b] = recordInterval(entry,i);
     if (!referenceLengths.has(i) || !close(referenceLengths.get(i)!,b-a)) fail("incomplete record coverage");
   }
   if (![observedSum,ambiguousSum,gapSum].every(Number.isFinite)) fail("coverage overflow");
@@ -177,6 +198,133 @@ function coverage(
   if (duration === null ? unconfirmed !== null : duration <= 0 || !close(previous, duration) || unconfirmed === null || !close(unconfirmed, gapSum)) fail("coverage extent");
   if (s === "not_requested" && (spans.length || duration !== null || records.size)) fail("unexpected coverage");
   return {scope:s, duration, observed, ambiguous, unconfirmed, spans};
+}
+
+function pcmEdgeReview(
+  section:Obj, records:Map<number,{record:Obj;swapped:boolean}>,
+  original:PairView["coverage"]
+): PcmEdgeReview | null {
+  if (section.pcm_edge_probes === undefined) {
+    if (section.probe_capped_coverage !== undefined) fail("capped coverage without PCM probes");
+    return null;
+  }
+  const edge = obj(section.pcm_edge_probes,"PCM edge probes");
+  if (section.status === "not_requested" ||
+      edge.profile !== "native_mono_pcm_s16le_decoded_ordinal_trailing_v1" ||
+      edge.timeline !== "zero_based_decoded_sample_ordinal" ||
+      edge.continuous_coverage_verified !== false ||
+      edge.max_probes !== 2 || edge.max_records_considered !== 16 || edge.max_decode_seconds !== 30)
+    fail("PCM probe profile or limits");
+  const raw = list(edge.probes,"PCM probes");
+  const recordsConsidered = index(edge.records_considered,"PCM records considered");
+  const unprobedRecords = index(edge.unprobed_records,"PCM unprobed records");
+  const bounds = (entry:{record:Obj;swapped:boolean}) => {
+    const length = number(entry.record.duration_seconds,"PCM duration");
+    const start = (entry.swapped ? ["right","left"] : ["left","right"]).map(side=>
+      number(entry.record[side+"_start_seconds"],"PCM interval start")) as [number,number];
+    const end = start.map(t=>t+length) as [number,number];
+    return {start,end,length};
+  };
+  // Producer considers records in original evidence index order and selects
+  // at most two eligible windows among its first sixteen direct records.
+  const selected:number[] = [];
+  let considered = 0;
+  for (const [i,entry] of [...records].sort(([a],[b])=>a-b).slice(0,16)) {
+    considered++;
+    const {start,end} = bounds(entry);
+    if (end.every((t,j)=>t-start[j]>=0.5 && t>=0.25 && t<=29.75)) {
+      selected.push(i);
+      if (selected.length===2) break;
+    }
+  }
+  if (raw.length!==selected.length || recordsConsidered!==considered ||
+      unprobedRecords!==records.size-raw.length ||
+      edge.scope !== (raw.length ? "bounded_probe" : "no_eligible_record"))
+    fail("PCM record selection or scope");
+  const permitted = new Map<number,[number,number]>();
+  const probes:PcmReviewProbe[] = raw.map((entry,j)=>{
+    const p = obj(entry,"PCM edge probe");
+    const recordIndex = index(p.record_index,"PCM record index");
+    if (recordIndex!==selected[j]) fail("PCM record index");
+    const {start,end,length} = bounds(records.get(recordIndex)!);
+    if (length<0.5 || Math.abs(number(p.left_estimated_end_seconds,"PCM left estimate")-end[0])>1e-9 ||
+        Math.abs(number(p.right_estimated_end_seconds,"PCM right estimate")-end[1])>1e-9)
+      fail("PCM estimated end");
+    const result = obj(p.evidence,"PCM evidence");
+    const status = allowed(result.status,["sample_difference_observed","no_difference_in_window","inconclusive"],
+      "PCM outcome") as PcmReviewProbe["status"];
+    const sampleRate = p.sample_rate===null ? null : index(p.sample_rate,"PCM sample rate");
+    const samples = [p.left_start_sample,p.right_start_sample];
+    if (sampleRate===null) {
+      if (p.left_stream_index!==null || p.right_stream_index!==null ||
+          samples.some(v=>v!==null) || status!=="inconclusive") fail("PCM native provenance");
+    } else {
+      if (sampleRate<8000 || sampleRate>192000) fail("PCM sample rate bounds");
+      index(p.left_stream_index,"PCM left stream"); index(p.right_stream_index,"PCM right stream");
+    }
+    const half = sampleRate===null ? 0 : Math.floor(sampleRate/4);
+    let ordinals:[number,number] | null = null;
+    if (samples.every(v=>v===null)) {
+      if (status!=="inconclusive") fail("PCM missing window");
+    } else {
+      if (sampleRate===null) fail("PCM missing rate");
+      ordinals = samples.map(v=>index(v,"PCM window start")) as [number,number];
+      if (!ordinals.every((v,k)=>v+2*half<=sampleRate*30 &&
+          Math.abs(v+half-end[k]*sampleRate)<=0.500001) ||
+          Math.abs(ordinals[1]-ordinals[0]-(end[1]-end[0])*sampleRate)>1e-6)
+        fail("PCM ordinal window or offset");
+    }
+    let firstDifference:[number,number] | null = null;
+    let firstDifferenceSamples:[number,number] | null = null;
+    let reason:string | null = null;
+    if (status==="inconclusive") reason = text(result.reason,"PCM inconclusive reason");
+    else {
+      if (sampleRate===null || ordinals===null) fail("PCM missing native window");
+      if (status==="no_difference_in_window") {
+        if (index(result.left_end_sample_exclusive,"PCM left horizon")!==ordinals[0]+2*half ||
+            index(result.right_end_sample_exclusive,"PCM right horizon")!==ordinals[1]+2*half)
+          fail("PCM checked horizon");
+      } else {
+        const differences = [index(result.left_first_different_sample,"PCM left difference"),
+          index(result.right_first_different_sample,"PCM right difference")] as [number,number];
+        const relative = differences[0]-ordinals[0];
+        if (relative!==differences[1]-ordinals[1] || relative<Math.floor(sampleRate/32) || relative>=2*half)
+          fail("PCM difference not paired or inside window");
+        firstDifferenceSamples = differences;
+        firstDifference = differences.map(v=>v/sampleRate) as [number,number];
+        if (firstDifference.every((v,k)=>start[k]<v && v<end[k])) permitted.set(recordIndex,firstDifference);
+      }
+    }
+    return {recordIndex,estimateEnds:end,status,sampleRate,firstDifference,firstDifferenceSamples,reason};
+  });
+  const caps = list(edge.applied_end_caps,"PCM end caps").map(value=>{
+    const cap = obj(value,"PCM cap");
+    const recordIndex = index(cap.record_index,"PCM cap index");
+    const expected = permitted.get(recordIndex);
+    const leftEnd = number(cap.left_end_seconds,"PCM left cap"), rightEnd = number(cap.right_end_seconds,"PCM right cap");
+    if (!expected || Math.abs(expected[0]-leftEnd)>1e-9 || Math.abs(expected[1]-rightEnd)>1e-9)
+      fail("PCM cap differs from observed sample ordinal");
+    permitted.delete(recordIndex); // duplicate cap is refused
+    return {recordIndex,leftEnd,rightEnd};
+  });
+  if (permitted.size) fail("PCM eligible cap omitted");
+  let cappedCoverage:Record<PairSide,PairCoverage> | null = null;
+  if (section.probe_capped_coverage === undefined) {
+    if (caps.length) fail("PCM capped coverage omitted");
+  } else {
+    const capped = obj(section.probe_capped_coverage,"PCM capped coverage");
+    if (!caps.length || capped.profile !== "shorten_only_on_observed_native_pcm_difference_v1" ||
+        capped.continuous_coverage_verified !== false) fail("PCM capped coverage profile");
+    const read = (side:PairSide) => {
+      const result = coverage(capped[side],records,side,"acoustic",new Map<number,number>(caps.map(c=>
+        [c.recordIndex,side==="left" ? c.leftEnd : c.rightEnd])));
+      const base = original[side].acoustic;
+      if (result.scope!==base.scope || result.duration!==base.duration) fail("PCM capped coverage changes scope or duration");
+      return result;
+    };
+    cappedCoverage = {left:read("left"),right:read("right")};
+  }
+  return {probes,recordsConsidered,unprobedRecords,caps,cappedCoverage};
 }
 
 function optionalText(v: unknown, where: string): string | null {
@@ -450,6 +598,7 @@ export function parsePairView(value: unknown): PairView {
   return {
     left, right, visual,
     coverage:timelines,
+    pcmEdgeReview:pcmEdgeReview(a,acoustics,timelines),
     spatialStatus:text(spatial.status, "spatial status"),
     spatial:parseSpatial(spatial),
     exactStatus:text(obj(doc.exact, "exact").status, "exact status"),

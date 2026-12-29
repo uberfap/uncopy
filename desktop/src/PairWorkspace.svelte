@@ -177,6 +177,53 @@
       <div class="legend"><span><i class="swatch observed"></i>Observed</span><span><i class="swatch ambiguous"></i>Ambiguous</span><span><i class="swatch gap"></i>Unconfirmed</span></div>
       <small class="note">Observed coverage includes competing records. Unknown duration is never shown as a complete timeline.</small>
     </section>
+    {#if view.pcmEdgeReview}
+      {@const edge = view.pcmEdgeReview}
+      <section class="panel" aria-label="Native PCM edge review">
+        <div class="panel-heading"><h3>Native PCM edge review</h3><span>{edge.probes.length} checked · {edge.unprobedRecords} unprobed</span></div>
+        <small class="note">Reported bounded decoded-sample checks near estimated acoustic trailing edges. Original acoustic records and coverage above are unchanged. These checks do not establish continuous sample equality or container timing.</small>
+        {#each edge.probes as probe (probe.recordIndex)}
+          <div class="pcm-probe">
+            <strong>Acoustic record #{probe.recordIndex}</strong>
+            <small>Estimated ends · Left {probe.estimateEnds[0].toFixed(6)} s · Right {probe.estimateEnds[1].toFixed(6)} s</small>
+            {#if probe.firstDifference && probe.firstDifferenceSamples}
+              <span>First difference in checked window · Left {probe.firstDifference[0].toFixed(6)} s · Right {probe.firstDifference[1].toFixed(6)} s</span>
+              <small>Sample ordinals {probe.firstDifferenceSamples[0]} / {probe.firstDifferenceSamples[1]} · {probe.sampleRate} Hz</small>
+              <small>{edge.caps.some(c=>c.recordIndex===probe.recordIndex) ? "Both estimated trailing edges shortened in the separate view." : "No interior cap applied; estimated coverage unchanged."}</small>
+            {:else if probe.status==="no_difference_in_window"}
+              <span>No difference in checked window; coverage not extended.</span>
+            {:else}
+              <span>Inconclusive · {probe.reason?.replaceAll("_"," ")}</span>
+            {/if}
+          </div>
+        {:else}
+          <div class="no-extent">No eligible record among {edge.recordsConsidered} considered.</div>
+        {/each}
+        {#if edge.cappedCoverage}
+          <div class="modality">Probe-capped acoustic estimate <small>{edge.caps.length} shortened {edge.caps.length===1?"record":"records"}</small></div>
+          {#each (["left","right"] as const) as side}
+            {@const c = edge.cappedCoverage[side]}
+            {@const end = extent(c)}
+            <div class="timeline-row">
+              <span class="side-label">{sideLabel(side)}</span>
+              <div class="timeline-body">
+                <div class="timeline-meta"><span>{scopeLabel(c.scope)}</span><span>{c.duration===null?"Total duration unknown":seconds(c.duration)}</span></div>
+                {#if end>0}
+                  <svg class="timeline" viewBox="0 0 1000 18" preserveAspectRatio="none" role="img" aria-label={sideLabel(side)+" probe-capped acoustic evidence timeline"}>
+                    {#if c.duration!==null}<rect width="1000" height="18" rx="4" fill="var(--line)"/>{/if}
+                    {#each c.spans as span}
+                      <rect x={span.start/end*1000} width={(span.end-span.start)/end*1000} height="18" fill={span.status==="ambiguous"?"var(--warning)":span.status==="observed"?"var(--blue)":"var(--line)"}/>
+                    {/each}
+                  </svg>
+                {:else}<div class="no-extent">No reported temporal extent</div>{/if}
+                <div class="timeline-meta"><span>Observed {c.observed.toFixed(3)} s · Ambiguous {c.ambiguous.toFixed(3)} s</span><span>Unconfirmed {c.unconfirmed===null?"Unknown":c.unconfirmed.toFixed(3)+" s"}</span></div>
+              </div>
+            </div>
+          {/each}
+          <small class="note">This separate estimate shortens only the probed records. Other alignments can still cover those intervals. Neither view is a safe-removal determination.</small>
+        {/if}
+      </section>
+    {/if}
     <section class="panel">
       <div class="panel-heading"><h3>Visual alignments</h3><span>Original evidence indices retained</span></div>
       <div class="filters">
@@ -264,6 +311,7 @@
   .source-action button { background:var(--bg); border:1px solid var(--line); font-size:12px; }
   .verified { display:flex; align-items:center; gap:5px; font-size:11px; color:var(--blue); margin-top:4px; }
   .size { font-variant-numeric:tabular-nums; color:var(--muted); font-size:12px; white-space:nowrap; }
+  .pcm-probe { display:grid; gap:4px; min-width:0; overflow-wrap:anywhere; border:1px solid var(--line); border-radius:10px; padding:10px; font-size:13px; }
   .panel { border:1px solid var(--line); border-radius:15px; padding:18px; display:flex; flex-direction:column; gap:12px; background:var(--bg); }
   .panel-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; }
   h3 { margin:0; font-size:17px; letter-spacing:-.3px; }

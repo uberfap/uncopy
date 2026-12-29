@@ -44,6 +44,15 @@
       </div>
     {/each}
   </div>
+  {#if view.pcmEdgeReview?.cappedCoverage}
+    {@const capped = view.pcmEdgeReview.cappedCoverage[summary.other]}
+    <div class="estimate">
+      <h3>Probe-capped sound estimate · {summary.other}</h3>
+      <p><strong>{capped.unconfirmed===null?"Unconfirmed total unknown":seconds(capped.unconfirmed)+" unconfirmed"}</strong></p>
+      <p>{seconds(capped.observed)} observed, including {seconds(capped.ambiguous)} ambiguous.</p>
+      <small>Bounded native PCM differences shortened reported trailing edges in a separate estimate. Sound intervals above use the original perceptual evidence. See Native PCM edge review below; neither establishes safe removal.</small>
+    </div>
+  {/if}
   <div class="track-summary">
     <h3>Tracks in the {summary.other} file</h3>
     {#if !summary.knownInventories}

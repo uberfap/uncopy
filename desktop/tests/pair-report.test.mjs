@@ -142,3 +142,124 @@ test("distinct sample counts agree with exhaustive assignment across all 3×3 gr
    assert.equal(distinctPairs(edges),brute(edges,0,0));
  }
 });
+
+function withPcmEdges() {
+  const f=fixture();
+  const leftEnd=336001/48000, rightEnd=385153/48000;
+  f.acoustic={
+    status:"scope_unknown",direct_records:[{index:0,swapped:true}],
+    evidence:{matches:[{left:"b",right:"a",left_start_seconds:1.024,right_start_seconds:0,duration_seconds:7.128}]},
+    pcm_edge_probes:{
+      profile:"native_mono_pcm_s16le_decoded_ordinal_trailing_v1",
+      scope:"bounded_probe",timeline:"zero_based_decoded_sample_ordinal",continuous_coverage_verified:false,
+      max_probes:2,max_records_considered:16,max_decode_seconds:30,records_considered:1,unprobed_records:0,
+      probes:[{record_index:0,left_estimated_end_seconds:7.128,right_estimated_end_seconds:8.152,
+        sample_rate:48000,left_stream_index:1,right_stream_index:2,left_start_sample:330144,right_start_sample:379296,
+        evidence:{status:"sample_difference_observed",left_first_different_sample:336001,right_first_different_sample:385153}}],
+      applied_end_caps:[{record_index:0,left_end_seconds:leftEnd,right_end_seconds:rightEnd}]
+    },probe_capped_coverage:{profile:"shorten_only_on_observed_native_pcm_difference_v1",continuous_coverage_verified:false}
+  };
+  for (const [side,start,end] of [["left",0,leftEnd],["right",1.024,rightEnd]]) {
+    const coverage=(finish)=>({scope:"scope_unknown",duration_seconds:null,observed_seconds:finish-start,
+      ambiguous_seconds:0,unconfirmed_seconds:null,observed_fraction:null,
+      spans:[{start_seconds:start,end_seconds:finish,status:"observed",evidence_indices:[0]}]});
+    f.coverage[side].acoustic=coverage(start+7.128);
+    f.acoustic.probe_capped_coverage[side]=coverage(end);
+  }
+  return f;
+}
+
+test("native PCM review preserves original perceptual estimate and swapped ordinal cap",()=>{
+  const f=withPcmEdges();
+  const view=parsePairView(f);
+  assert.ok(Math.abs(view.coverage.left.acoustic.observed-7.128)<1e-12);
+  assert.ok(Math.abs(view.coverage.right.acoustic.observed-7.128)<1e-12);
+  assert.deepEqual(view.pcmEdgeReview.probes[0].firstDifferenceSamples,[336001,385153]);
+  assert.deepEqual(view.pcmEdgeReview.probes[0].firstDifference,[336001/48000,385153/48000]);
+  assert.equal(view.pcmEdgeReview.caps[0].leftEnd,336001/48000);
+  assert.equal(view.pcmEdgeReview.cappedCoverage.left.observed,336001/48000);
+  assert.equal(view.pcmEdgeReview.cappedCoverage.left.unconfirmed,null);
+  assert.equal(retention(view,"right").acoustic.observed,view.coverage.left.acoustic.observed);
+  assert.equal(retention(view,"left").acoustic.observed,view.coverage.right.acoustic.observed);
+  assert.equal(parsePairView(fixture()).pcmEdgeReview,null);
+});
+
+test("inconclusive and no-difference PCM results never imply a cap or extension",()=>{
+  for (const evidence of [
+    {status:"inconclusive",reason:"equal_anchor_missing"},
+    {status:"no_difference_in_window",left_end_sample_exclusive:354144,right_end_sample_exclusive:403296},
+    {status:"sample_difference_observed",left_first_different_sample:342144,right_first_different_sample:391296}
+  ]) {
+    const f=withPcmEdges(), edge=f.acoustic.pcm_edge_probes;
+    edge.probes[0].evidence=evidence;
+    edge.applied_end_caps=[];
+    delete f.acoustic.probe_capped_coverage;
+    const view=parsePairView(f);
+    assert.equal(view.pcmEdgeReview.probes[0].status,evidence.status);
+    assert.deepEqual(view.pcmEdgeReview.caps,[]);
+    assert.equal(view.pcmEdgeReview.cappedCoverage,null);
+    assert.ok(Math.abs(view.coverage.left.acoustic.observed-7.128)<1e-12);
+  }
+});
+test("no eligible PCM record leaves original short interval intact",()=>{
+  const f=withPcmEdges(), edge=f.acoustic.pcm_edge_probes;
+  f.acoustic.evidence.matches[0].duration_seconds=.25;
+  edge.scope="no_eligible_record";edge.probes=[];edge.applied_end_caps=[];edge.unprobed_records=1;
+  delete f.acoustic.probe_capped_coverage;
+  for (const side of ["left","right"]) {
+    const c=f.coverage[side].acoustic;c.observed_seconds=.25;c.spans[0].end_seconds=c.spans[0].start_seconds+.25;
+  }
+  const view=parsePairView(f);
+  assert.equal(view.pcmEdgeReview.recordsConsidered,1);
+  assert.equal(view.pcmEdgeReview.unprobedRecords,1);
+  assert.equal(view.pcmEdgeReview.probes.length,0);
+  assert.equal(view.pcmEdgeReview.cappedCoverage,null);
+});
+
+test("capping one PCM record preserves a competing acoustic record and its union",()=>{
+  const f=withPcmEdges(), edge=f.acoustic.pcm_edge_probes;
+  f.acoustic.evidence.matches.push({left:"a",right:"b",left_start_seconds:6.95,right_start_seconds:7.974,duration_seconds:.3});
+  f.acoustic.direct_records.push({index:1,swapped:false});
+  edge.records_considered=2;edge.unprobed_records=1;
+  for(const [side,base,overlapStart,cap] of [["left",0,6.95,336001/48000],["right",1.024,7.974,385153/48000]]) {
+    const cover=(end)=>({scope:"scope_unknown",duration_seconds:null,observed_seconds:overlapStart+.3-base,ambiguous_seconds:end-overlapStart,
+      unconfirmed_seconds:null,observed_fraction:null,spans:[
+        {start_seconds:base,end_seconds:overlapStart,status:"observed",evidence_indices:[0]},
+        {start_seconds:overlapStart,end_seconds:end,status:"ambiguous",evidence_indices:[0,1]},
+        {start_seconds:end,end_seconds:overlapStart+.3,status:"observed",evidence_indices:[1]},
+      ]});
+    f.coverage[side].acoustic=cover(base+7.128);
+    f.acoustic.probe_capped_coverage[side]=cover(cap);
+  }
+  const view=parsePairView(f);
+  assert.equal(view.coverage.left.acoustic.observed,view.pcmEdgeReview.cappedCoverage.left.observed);
+  assert.ok(view.pcmEdgeReview.cappedCoverage.left.ambiguous<view.coverage.left.acoustic.ambiguous);
+  assert.deepEqual(view.pcmEdgeReview.cappedCoverage.left.spans.at(-1).indices,[1]);
+});
+
+test("rejects forged PCM caps, provenance and coverage instead of displaying them",()=>{
+  for (const mutate of [
+    f=>delete f.acoustic.pcm_edge_probes,
+    f=>delete f.acoustic.probe_capped_coverage,
+    f=>f.acoustic.pcm_edge_probes.continuous_coverage_verified=true,
+    f=>f.acoustic.pcm_edge_probes.max_probes=3,
+    f=>f.acoustic.pcm_edge_probes.records_considered=0,
+    f=>f.acoustic.pcm_edge_probes.unprobed_records=1,
+    f=>f.acoustic.pcm_edge_probes.probes[0].record_index=1,
+    f=>f.acoustic.pcm_edge_probes.probes[0].evidence.right_first_different_sample++,
+    f=>f.acoustic.pcm_edge_probes.probes[0].left_start_sample++,
+    f=>f.acoustic.pcm_edge_probes.probes[0].sample_rate=null,
+    f=>f.acoustic.pcm_edge_probes.probes[0].right_stream_index=null,
+    f=>f.acoustic.pcm_edge_probes.applied_end_caps[0].left_end_seconds=6.9,
+    f=>f.acoustic.pcm_edge_probes.applied_end_caps=[],
+    f=>f.acoustic.pcm_edge_probes.applied_end_caps.push({...f.acoustic.pcm_edge_probes.applied_end_caps[0]}),
+    f=>f.acoustic.probe_capped_coverage.left.scope="incomplete",
+    f=>f.acoustic.probe_capped_coverage.right.spans[0].end_seconds=8.152,
+    f=>f.coverage.left.acoustic.spans[0].end_seconds=7,
+    f=>f.acoustic.pcm_edge_probes.probes[0].evidence={status:"inconclusive",reason:"unknown"},
+    f=>f.acoustic.pcm_edge_probes.probes[0].evidence={status:"no_difference_in_window",left_end_sample_exclusive:354145,right_end_sample_exclusive:403296},
+  ]) {
+    const f=withPcmEdges();mutate(f);
+    assert.throws(()=>parsePairView(f),/Invalid pair report/);
+  }
+});

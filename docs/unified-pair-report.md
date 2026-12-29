@@ -254,3 +254,11 @@ difference, over-budget and unprobed records are not capped. Native
 sample disagreement is not a classification of unrelated audio and
 this view does not certify continuous coverage, timing, metadata,
 or safe removal. See [the PCM probe contract](pcm-edge-probe.md).
+
+The desktop pair reviewer presents the original perceptual estimate alongside a
+separate native PCM edge review when present in the report. It validates the
+record indices, paired sample ordinals, bounded window and cap coverage before
+showing the first observed difference and the two probe-capped timelines. The
+retention panel shows the capped sound estimate separately; its original
+retention calculations are unchanged. Reports without this optional extension
+retain their existing presentation.
