@@ -64,6 +64,13 @@ def positive_integer(value, label):
     return value
 
 
+def dispatch_integer(value, label):
+    """workflow_dispatch inputs are strings; reject coercions and injection."""
+    require(isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,18}", value),
+            f"invalid {label}")
+    return int(value)
+
+
 def valid_repo(repo):
     return isinstance(repo, dict) and repo.get("full_name") == REPO
 
@@ -194,6 +201,7 @@ def plan_publication(event_name, event, context_sha, context_ref, repository, st
             and context_ref == "refs/heads/main", "publication must run from production main")
     validate_sha(context_sha)
     state.refresh()
+    continuation = None
     if event_name == "workflow_run":
         observed = event.get("workflow_run") or {}
         # A normal main push can produce an all-skipped Release. This is not a request.
@@ -224,14 +232,36 @@ def plan_publication(event_name, event, context_sha, context_ref, repository, st
             inputs = event.get("inputs") or {}
             tag = validate_tag(inputs.get("tag"))
             package = inputs.get("package")
-            require(package in PACKAGES, "choose exactly one registered package")
-            core, cli = package == PACKAGES[0], package == PACKAGES[1]
+            if package == "automatic":
+                validate_tag(tag, stable=True)
+                continuation = (
+                    dispatch_integer(inputs.get("release_run_id"), "Release run ID"),
+                    dispatch_integer(inputs.get("release_run_attempt"), "Release attempt"),
+                    validate_sha(inputs.get("release_sha")),
+                )
+                core = cli = True
+            else:
+                require(package in PACKAGES, "choose exactly one registered package")
+                require(all(inputs.get(key) in (None, "") for key in
+                            ("release_run_id", "release_run_attempt", "release_sha")),
+                        "automatic provenance inputs require the automatic route")
+                core, cli = package == PACKAGES[0], package == PACKAGES[1]
         else:
             raise GateError("unsupported event for publication")
         sha = validate_sha(state.resolve_tag(tag))
         require(state.is_ancestor(sha), "release tag is outside production history")
         require("v" + state.version(sha) == tag, "tag does not match the workspace version")
-        run = find_successful_run(state, sha, tag)
+        if continuation is None:
+            run = find_successful_run(state, sha, tag)
+        else:
+            run_id, attempt, observed_sha = continuation
+            require(sha == observed_sha, "tag moved since automatic continuation")
+            run = state.run(run_id)
+            require(run.get("id") == run_id and type(run.get("run_attempt")) is int
+                    and run["run_attempt"] == attempt, "stale automatic Release completion")
+            verify_selected_run(state, run, sha, tag)
+            require(state.resolve_tag(tag) == sha, "tag no longer identifies Release's tested commit")
+            require(state.latest_release_tag() == tag, "stale stable Release; use explicit retry")
     release = state.release(tag)
     validate_release(release, tag)
     if "-" not in tag:
