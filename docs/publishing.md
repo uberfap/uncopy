@@ -76,23 +76,43 @@ Create the matching GitHub Actions environment and restrict its deployment
 branches to main. Enable required reviewer protection where available.
 Do not add a long-lived registry token to the repository.
 
-A successful production **Release** run can queue
-**Publish crates.io** for the newest published stable version only. However,
-crates.io rejected the `workflow_run` trigger during the v0.6.6 release
-(HTTP 400: unsupported event for Trusted Publishing). Until a supported
-automatic trigger is implemented and validated, use the explicit repository
-publication request below after verifying the GitHub release. Do not retry
-this unsupported trigger or bypass the protected environment. The
-read-only plan validates the exact completed Release run and required jobs,
-production ancestry, version tag, and public GitHub release/installer
-manifest. A successful ordinary push with a skipped Release, failure,
-prerelease, stale attempt, moved tag or mismatched release cannot enter the
-publication job. A manually pushed stable version tag is eligible only when
-the successful Release reports that tag as its source. If provenance is
-ambiguous, use the reviewed retry route instead. No untrusted workflow-run
-artifacts or caches are carried over. Every required job must belong to the
-same run attempt; if a partial rerun is missing a required job, rerun the
-entire Release workflow rather than bypassing the gate.
+The v0.6.6 release established that crates.io OIDC rejects the
+`workflow_run` event (HTTP 400), even when the completed Release passed every
+gate. The automatic continuation now separates event handling from credentials:
+
+1. **Continue verified crates publication** (`crates-continue.yml`) listens
+   for successful Release completions. Its read-only plan uses the workflow's
+   trusted main checkout, never the triggering source, artifacts or caches.
+   The plan validates the exact completed Release run and required jobs,
+   production ancestry, version/tag, latest public stable release, and actual
+   installer manifest/digest metadata. Skipped, failed, foreign, stale,
+   prerelease and mismatched releases cannot advance.
+2. A separate job with only `actions: write` dispatches the registered
+   **Publish crates.io** workflow on main using the built-in `GITHUB_TOKEN`.
+   GitHub explicitly supports triggering `workflow_dispatch` with that token
+   ([documentation](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)).
+   The bridge has no registry environment, OIDC permissions, package upload
+   steps or long-lived token. It sends the stable tag, exact tested commit,
+   Release run ID, and attempt; it never chooses a substitute run.
+3. The registered publisher accepts only `push` (the explicit request) and
+   `workflow_dispatch`. Its automatic dispatch path revalidates the live
+   Release, all jobs from that same attempt, the exact commit/tag and public
+   assets independently, and requires the stable release still to be latest.
+   It rechecks the same plan after the protected environment's approval.
+   A stale or retried run cannot silently switch to a different attempt.
+
+A manually pushed stable version tag is eligible only when the successful
+Release reports it as its source. Every required job must belong to the same
+run attempt; if a partial rerun is missing a required job, rerun the entire
+Release workflow rather than bypassing the gate.
+
+The bridge and publisher's event/permission separation and provenance
+rechecks are covered by offline tests. The new automatic route's end-to-end
+credential exchange must be verified on the next **intentional new stable
+release**, not by dispatching or republishing v0.6.6 or another historical
+tag. If the automatic dispatch cannot proceed, use the existing explicit
+repository request below. Do not retry the unsupported `workflow_run`
+credential exchange or bypass environment protection.
 
 The publication job retains the registered workflow filename and protected
 `crates-io` environment; it revalidates the plan after approval and checks

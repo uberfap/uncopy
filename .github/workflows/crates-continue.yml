@@ -1,0 +1,62 @@
+name: Continue verified crates publication
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  plan:
+    # Main receives ordinary all-skipped Release runs. The planner checks the
+    # live Release, jobs, source, tag and assets before returning a request.
+    if: >-
+      github.repository == 'uberfap/uncopy' && github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      (startsWith(github.event.workflow_run.head_commit.message, 'Release v') ||
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.gate.outputs.publish }}
+      tag: ${{ steps.gate.outputs.tag }}
+      sha: ${{ steps.gate.outputs.sha }}
+      run_id: ${{ steps.gate.outputs.run_id }}
+      run_attempt: ${{ steps.gate.outputs.run_attempt }}
+    steps:
+      # Always evaluate trusted main, never the triggering run's source,
+      # artifacts or caches.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate completed release
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/plan_crates_publication.py plan >> "$GITHUB_OUTPUT"
+
+  dispatch:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      # No source checkout, registry credentials, protected environment or
+      # OIDC here. The registered publisher independently rechecks this exact run.
+      - name: Dispatch the registered publisher on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          RUN_ID: ${{ needs.plan.outputs.run_id }}
+          RUN_ATTEMPT: ${{ needs.plan.outputs.run_attempt }}
+        run: |
+          set -euo pipefail
+          gh workflow run crates-publish.yml --repo uberfap/uncopy --ref main \
+            -f tag="$TAG" -f package=automatic \
+            -f release_run_id="$RUN_ID" -f release_run_attempt="$RUN_ATTEMPT" \
+            -f release_sha="$SHA"

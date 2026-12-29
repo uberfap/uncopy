@@ -4,6 +4,7 @@ from contextlib import redirect_stdout, redirect_stderr
 import io
 import hashlib
 import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -279,6 +280,96 @@ class PlanTest(unittest.TestCase):
         with self.assertRaisesRegex(GateError, "superseded"):
             self.plan("push", event)
 
+    def dispatched_completion(self, plan=None):
+        plan = plan or self.plan()
+        return {"repository": REPOSITORY.copy(), "inputs": {
+            "tag": plan.tag, "package": "automatic", "release_sha": plan.sha,
+            "release_run_id": str(plan.run_id), "release_run_attempt": str(plan.run_attempt),
+        }}
+
+    def test_automatic_dispatch_matches_read_only_completion(self):
+        plan = self.plan()
+        self.assertEqual(self.plan("workflow_dispatch", self.dispatched_completion(plan)), plan)
+        # Exact stable tag pushes remain eligible without a Release subject.
+        self.state.live["head_branch"] = self.event["workflow_run"]["head_branch"] = TAG
+        self.state.commit_subject = "Accepted candidate"
+        plan = self.plan()
+        self.assertEqual(self.plan("workflow_dispatch", self.dispatched_completion(plan)), plan)
+
+    def test_automatic_dispatch_refuses_incomplete_or_noncanonical_provenance(self):
+        event = self.dispatched_completion()
+        for key in ("release_run_id", "release_run_attempt", "release_sha"):
+            bad = copy.deepcopy(event)
+            del bad["inputs"][key]
+            with self.subTest(missing=key), self.assertRaises(GateError):
+                self.plan("workflow_dispatch", bad)
+        for key, value in (
+            ("release_run_id", "0"), ("release_run_id", "1\nsha=other"),
+            ("release_run_id", RUN_ID), ("release_run_id", "9" * 20),
+            ("release_run_attempt", "01"), ("release_run_attempt", "2"),
+            ("release_sha", OTHER), ("release_sha", "not-a-sha"),
+        ):
+            bad = copy.deepcopy(event)
+            bad["inputs"][key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(GateError):
+                self.plan("workflow_dispatch", bad)
+        bad = copy.deepcopy(event)
+        bad["inputs"]["release_run_id"] = str(RUN_ID + 1)
+        with self.assertRaisesRegex(GateError, "stale"):
+            self.plan("workflow_dispatch", bad)
+
+    def test_automatic_dispatch_rechecks_live_release_after_bridge(self):
+        event = self.dispatched_completion()
+        for mutate in (
+            lambda s: s.live.update(run_attempt=2),
+            lambda s: s.live.update(conclusion="failure"),
+            lambda s: s.live.update(workflow_id=WORKFLOW_ID + 1),
+            lambda s: s.live.update(head_repository={"full_name": "fork/uncopy", "id": 3}),
+            lambda s: s.job_list.pop(),
+            lambda s: setattr(s, "latest", "v0.6.6"),
+            lambda s: setattr(s, "tag_sha", OTHER),
+            lambda s: setattr(s, "ancestor", False),
+            lambda s: s.release_data.update(draft=True),
+            lambda s: s.release_data["assets"].pop(),
+        ):
+            self.state = FakeGitHub()
+            mutate(self.state)
+            with self.subTest(mutate=mutate), self.assertRaises(GateError):
+                self.plan("workflow_dispatch", event)
+
+    def test_no_prerelease_or_mixed_manual_automatic_inputs(self):
+        event = self.dispatched_completion()
+        event["inputs"]["tag"] = "v0.6.6-rc.1"
+        with self.assertRaises(GateError):
+            self.plan("workflow_dispatch", event)
+        event = self.dispatched_completion()
+        event["inputs"]["package"] = "uncopy"
+        with self.assertRaisesRegex(GateError, "automatic provenance"):
+            self.plan("workflow_dispatch", event)
+        # GitHub's manual dispatch UI may send optional fields as empty strings.
+        event["inputs"].update(release_run_id="", release_run_attempt="", release_sha="")
+        self.assertTrue(self.plan("workflow_dispatch", event).cli)
+
+    def test_automatic_recheck_refuses_rerun_after_approval(self):
+        plan = self.plan()
+        event = self.dispatched_completion(plan)
+        env = {
+            "GITHUB_EVENT_PATH": "event.json", "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": OTHER, "GITHUB_REF": "refs/heads/main", "GITHUB_REPOSITORY": REPO,
+            **{"EXPECTED_" + key.upper(): value for key, value in plan.outputs().items()},
+        }
+
+        def invoke():
+            with patch("sys.argv", ["plan_crates_publication.py", "plan", "--recheck"]), \
+                    patch.dict("os.environ", env, clear=True), \
+                    patch("plan_crates_publication.Path.read_text", return_value=json.dumps(event)), \
+                    patch("plan_crates_publication.GitHub", return_value=self.state), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                return main()
+        self.assertEqual(invoke(), 0)
+        self.state.live["run_attempt"] = 2
+        self.assertEqual(invoke(), 1)
+
     def test_manual_per_crate_retry(self):
         for package in ("uncopy-core", "uncopy"):
             event = {"repository": REPOSITORY, "inputs": {"tag": TAG, "package": package}}
@@ -325,6 +416,31 @@ class PlanTest(unittest.TestCase):
         self.state.release_data, self.state.manifest_data = asset_fixture(tag)
         event = {"repository": REPOSITORY, "inputs": {"tag": tag, "package": "uncopy-core"}}
         self.assertTrue(self.plan("workflow_dispatch", event).core)
+
+
+class WorkflowRoutingTest(unittest.TestCase):
+    def test_only_supported_events_enter_oidc_workflow(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        publisher = (workflows / "crates-publish.yml").read_text(encoding="utf-8")
+        bridge = (workflows / "crates-continue.yml").read_text(encoding="utf-8")
+        # No workflow_run event on the registered OIDC workflow, and no OIDC,
+        # publish commands, protected environment or artifact use in the bridge.
+        self.assertNotIn("\n  workflow_run:", publisher)
+        self.assertIn("\n  workflow_dispatch:", publisher)
+        self.assertIn("\n  push:", publisher)
+        self.assertIn("environment: crates-io", publisher)
+        self.assertIn("id-token: write", publisher)
+        self.assertIn("plan --recheck", publisher)
+        self.assertIn("\n  workflow_run:", bridge)
+        for forbidden in ("id-token:", "environment:", "cargo publish",
+                          "crates-io-auth-action", "download-artifact", "actions/cache"):
+            self.assertNotIn(forbidden, bridge)
+        self.assertIn("ref: ${{ github.sha }}", bridge)
+        self.assertIn("persist-credentials: false", bridge)
+        self.assertIn("gh workflow run crates-publish.yml --repo uberfap/uncopy --ref main", bridge)
+        for input_field in ("release_run_id", "release_run_attempt", "release_sha"):
+            self.assertIn("-f " + input_field + "=", bridge)
+        self.assertEqual(bridge.count("actions: write"), 1)
 
 
 class RegistryTest(unittest.TestCase):
