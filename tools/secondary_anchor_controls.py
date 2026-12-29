@@ -55,10 +55,51 @@ def scan(exe, paths, report, extra):
     return result
 
 
-def normalized(rows, reference):
-    return [(r["left_start_seconds"], r["right_start_seconds"], r["duration_seconds"])
-            if Path(r["left"]) == reference
-            else (r["right_start_seconds"], r["left_start_seconds"], r["duration_seconds"]) for r in rows]
+def normalized(rows, reference, excerpt):
+    # Rust canonicalize() can report Windows verbatim (\\\\?\\) paths that
+    # differ lexically from the paths supplied to the CLI. Check file
+    # identity on both sides, rather than silently treating any other
+    # spelling of the reference as the excerpt.
+    hits = []
+    for row in rows:
+        left, right = Path(row["left"]), Path(row["right"])
+        a, b = row["left_start_seconds"], row["right_start_seconds"]
+        if left.samefile(reference) and right.samefile(excerpt):
+            hits.append((a, b, row["duration_seconds"]))
+        elif left.samefile(excerpt) and right.samefile(reference):
+            hits.append((b, a, row["duration_seconds"]))
+        else:
+            raise AssertionError(("unexpected match endpoints", row))
+    return hits
+
+
+def check_path_normalization(root):
+    reference, excerpt = root / "identity-reference", root / "identity-excerpt"
+    reference.touch()
+    excerpt.touch()
+    nested = root / "nested"
+    nested.mkdir()
+    alias = nested / ".." / reference.name
+    aliases = [alias]
+    if sys.platform == "win32":
+        # Exercise the actual spelling emitted by std::fs::canonicalize.
+        aliases.append(Path("\\\\?\\" + str(reference.absolute())))
+    for alias in aliases:
+        for left, right, a, b in [(alias, excerpt, OFFSET, 0.0),
+                                  (excerpt, alias, 0.0, OFFSET)]:
+            row = dict(left=str(left), right=str(right), left_start_seconds=a,
+                       right_start_seconds=b, duration_seconds=DURATION)
+            assert normalized([row], reference, excerpt) == [(OFFSET, 0.0, DURATION)]
+    wrong = root / "identity-unrelated"
+    wrong.touch()
+    row = dict(left=str(reference), right=str(wrong), left_start_seconds=OFFSET,
+               right_start_seconds=0.0, duration_seconds=DURATION)
+    try:
+        normalized([row], reference, excerpt)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("unrelated endpoint accepted")
 
 
 def main():
@@ -68,6 +109,7 @@ def main():
     summary = []
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        check_path_normalization(root)
         reference = root / "reference.wav"
         source(reference, 17, 81)
         for label, lo, hi, encoded, positive in [
@@ -89,7 +131,7 @@ def main():
                 assert "secondary_anchors" not in base
                 assert opt["cache"]["decode_attempts"] == 0 and opt["cache"]["hits"] == 2, opt["cache"]
                 assert base["indexed_landmarks"] == opt["indexed_landmarks"]
-                hits = normalized(opt["matches"], reference)
+                hits = normalized(opt["matches"], reference, other)
                 if positive:
                     assert hits and all(abs(ref - query - OFFSET) <= 0.15 and length >= 0.8 * DURATION
                                         for ref, query, length in hits), (label, hits)
