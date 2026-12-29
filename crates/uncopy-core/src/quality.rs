@@ -5,7 +5,8 @@ use std::{io, path::Path};
 mod decode;
 mod detail;
 pub use detail::{
-    DetailComparison, DetailCorrection, DetailSample, DetailSource, DetailVerdict, compare_detail,
+    DetailComparison, DetailCorrection, DetailMap, DetailSample, DetailSource, DetailVerdict,
+    Patch as DetailPatch, compare_detail, compare_detail_map,
 };
 
 /// Measurements from several independent positions in one video interval.

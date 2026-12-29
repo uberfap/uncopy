@@ -17,9 +17,12 @@ macro_rules! eprintln {
 mod logging;
 mod pair_boundaries;
 mod pair_native_edge;
+mod pair_pcm_edge;
 mod pair_preview;
 mod pair_report;
+mod phase_library;
 mod progress;
+mod quality_map;
 mod reporting;
 use uncopy_core::{
     CacheValidation, DecodeOptions, DecodePlan, ExcerptOptions, ExcerptSampling, FileSelection,
@@ -46,6 +49,8 @@ enum Command {
         #[arg(long)]
         end: f64,
     },
+    /// Map local edge definition over manually aligned video spans; no deletion verdict.
+    QualityMap(quality_map::Args),
     /// Find overlapping video intervals, including short rotated excerpts.
     FindExcerpts {
         /// Internal desktop worker: wait for process-tree containment before scanning.
@@ -156,11 +161,25 @@ enum Command {
         /// Experimental bounded recovery of frequent landmark postings.
         #[arg(long)]
         recover_frequent_keys: bool,
+        /// Also look up the second spectral peak in the existing index (bounded; experimental).
+        #[arg(long)]
+        secondary_anchors: bool,
         /// Disable acoustic stage progress on stderr.
         #[arg(long)]
         no_progress: bool,
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
+    },
+    /// Search a small explicit file list for short clips; bounded opt-in native phase survey.
+    FindPhaseExcerpts(phase_library::Options),
+    /// Search a bounded target window for a short clip at native frame phases (experimental).
+    ProbePhase {
+        /// Short query file (2 to 8 seconds of native video, at most 255 frames).
+        query: PathBuf,
+        /// Search the first 64 seconds from the given target start.
+        target: PathBuf,
+        #[arg(long, default_value_t = 0.0)]
+        target_start: f64,
     },
     /// Diagnose a known acoustic offset in two short inputs (experimental).
     ProbeAudio {
@@ -431,6 +450,7 @@ impl From<SamplingArg> for ExcerptSampling {
 fn main() -> ExitCode {
     let status = match Cli::parse().command {
         Command::AnalyzePair(args) => pair_preview::run(args),
+        Command::QualityMap(args) => quality_map::run(args),
         Command::Quality { path, start, end } => {
             match uncopy_core::inspect_quality(&path, start, end) {
                 Ok(q) => {
@@ -566,6 +586,7 @@ fn main() -> ExitCode {
             consolidate,
             min_duration,
             recover_frequent_keys,
+            secondary_anchors,
             no_progress,
         } => {
             if let Err(error) = reporting::preflight_outputs([json_report.as_deref()]) {
@@ -583,7 +604,7 @@ fn main() -> ExitCode {
             }
             let mut last_stage = None;
             let mut last_update = std::time::Instant::now();
-            let report = uncopy_core::scan_audio_intervals_with_progress(
+            let report = uncopy_core::scan_audio_intervals_with_secondary_anchors(
                 paths,
                 uncopy_core::AudioSearchOptions {
                     cache_dir: cache_dir.as_deref(),
@@ -595,6 +616,7 @@ fn main() -> ExitCode {
                     min_duration_seconds: min_duration,
                     recover_frequent_keys,
                 },
+                secondary_anchors,
                 |event| {
                     if no_progress {
                         return;
@@ -623,6 +645,12 @@ fn main() -> ExitCode {
                     }
                 },
             );
+            if let Some(s) = &report.secondary_anchors {
+                println!(
+                    "Secondary acoustic anchors: {} postings visited, {} extra offsets verified, budget exhausted: {}",
+                    s.posting_visits, s.verified_hypotheses, s.budget_exhausted
+                );
+            }
             println!(
                 "Audio matching: signal-aware {}, recover frequent keys {}, consolidate {}, minimum duration {:.3}s; {} recovered lookups, {} short and {} redundant reports filtered",
                 report.signal_aware,
@@ -717,6 +745,32 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
+            }
+        }
+        Command::FindPhaseExcerpts(args) => phase_library::run(args),
+        Command::ProbePhase {
+            query,
+            target,
+            target_start,
+        } => {
+            use uncopy_core::spatial_features::phase_probe::probe;
+            match probe(&query, &target, target_start) {
+                Ok(result) => {
+                    let hits: Vec<_> = result.hits.iter().map(phase_library::hit).collect();
+                    println!(
+                        "{}",
+                        serde_json::json!({"format": "uncopy.phase-probe", "schema_version": 1,
+                        "status": result.status, "query_frames": result.query_frames,
+                        "target_samples": result.target_samples, "target_start_seconds": target_start,
+                        "checked_hypotheses": result.checked_hypotheses, "sampled_hits": hits,
+                        "scope": "identity grayscale samples only; no continuous coverage, audio or deletion verdict"})
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("uncopy: phase probe failed: {error}");
+                    ExitCode::FAILURE
+                }
             }
         }
         Command::ProbePcmEdge { left, right, at } => {
@@ -1285,12 +1339,16 @@ fn report_excerpt_diagnostics(
     }
     if let Some(replay) = replay {
         println!(
-            "Saturation replay: {} extra matches from {} attempted pairs",
-            replay.added_matches, replay.attempted_pairs
+            "Saturation replay: {} extra matches from {} attempted pairs ({} already matched, {} redundant alignments ignored; {} partial-band-loss short clips)",
+            replay.added_matches,
+            replay.attempted_pairs,
+            replay.replayed_existing_pairs,
+            replay.redundant_matches,
+            replay.partial_band_short_clips
         );
         if replay.unresolved {
             eprintln!(
-                "uncopy: saturation replay is not exhaustive ({} target-limited, {} already matched, {} budget-skipped, {} truncated pairs); remaining matches are unknown",
+                "uncopy: saturation replay is not exhaustive ({} target-limited, {} baseline-record-limited, {} budget-skipped, {} truncated pairs); remaining matches are unknown",
                 replay.skipped_target_pairs,
                 replay.skipped_existing_pairs,
                 replay.skipped_budget_pairs,

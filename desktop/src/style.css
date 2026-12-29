@@ -259,13 +259,14 @@ body {overflow:hidden;}
   }
 }
 
-.session-status { display:flex; align-items:center; gap:8px; padding: 5px 22px; color: var(--muted); font-size:14px; flex-shrink:0; border-bottom:1px solid var(--line); }
+.session-status { display:flex; align-items:center; gap:8px; padding: 5px 22px; color: var(--muted); font-size:14px; flex-shrink:0; flex-wrap:wrap; border-bottom:1px solid var(--line); }
 .pair-negative { color:var(--danger); }
 .import-confirm { margin: 8px 22px; }
 .import-confirm .row { margin-top: 8px; justify-content: flex-end; }
 header, footer { flex-wrap: wrap; }
 
-button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible,
+summary:focus-visible, [tabindex="-1"]:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 
 /* A neutral selected state still needs a non-color cue. */
 nav button.active { box-shadow: inset 3px 0 0 var(--blue); }

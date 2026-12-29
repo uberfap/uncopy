@@ -1,4 +1,5 @@
 import test from "node:test";
+import { retention, distinctPairs } from "../src/pair-retention.ts";
 import assert from "node:assert/strict";
 import { parsePairView, bindPlayback } from "../src/pair-report.ts";
 
@@ -106,4 +107,38 @@ test("reverse temporal alignments retain signed rate and invert when swapped",()
   assert.equal(candidate.rate,-.5);assert.equal(candidate.offset,7.5);
   assert.equal(bindPlayback(candidate,{left:"a",right:"b"}).rate,-2);
   r.rate=0;assert.throws(()=>parsePairView(f),/Invalid pair report/);
+});
+
+test("two source tracks competing for one retained PCM track count once; incomplete is not unequal",()=>{
+  const f=withAudio(), d=f.decoded_audio_tracks;
+  f.track_inventory.left.streams.push({...f.track_inventory.left.streams[0],index:5});
+  f.track_findings.left.push({index:5,finding:{status:"counterparts_unverified",indices:[4]}});
+  f.track_findings.right[0].finding.indices.push(5);
+  d.left.push({...structuredClone(d.left[0]),index:5});
+  d.matches.push({...d.matches[0],left_index:5});
+  d.right[0].finding.counterparts.push({index:5,equality:"samples_and_reported_layout"});
+  const view=parsePairView(f);
+  assert.deepEqual(retention(view,"right").audio,{known:1,withLayout:1,ceiling:1,sourceCount:2,minimumUnpaired:1});
+  assert.equal(retention(view,"left").audio.minimumUnpaired,0);
+  d.left[1].decode={status:"failed"};
+  d.left[1].finding={status:"incomplete"}; d.matches.pop();
+  d.right[0].finding.counterparts.pop(); d.status="incomplete";
+  assert.equal(retention(parsePairView(f),"right").audio.minimumUnpaired,1,"two tracks cannot fit one slot");
+  d.left[0].decode={status:"failed"};d.left[0].finding={status:"incomplete"};
+  d.right[0].finding={status:"incomplete"}; d.matches=[];
+  assert.deepEqual(retention(parsePairView(f),"left").audio,{known:0,withLayout:0,ceiling:1,sourceCount:1,minimumUnpaired:0});
+});
+test("unknown retained inventory does not imply role loss; omitted analysis has no total",()=>{
+ const f=withAudio(); f.track_inventory.right={status:"unavailable"};
+ f.track_findings={status:"unavailable"}; f.decoded_audio_tracks={status:"unavailable"};
+ const r=retention(parsePairView(f),"right");
+ assert.equal(r.knownInventories,false); assert.deepEqual(r.deficits,[]); assert.equal(r.audio,null);
+ assert.equal(r.acoustic.unconfirmed,null); assert.deepEqual(r.visual.rangeGroups,[{label:"Ambiguous",total:1,preview:[{start:1,end:3}]}]);
+});
+test("distinct sample counts agree with exhaustive assignment across all 3×3 graphs",()=>{
+ const brute=(edges,row,used)=> row===edges.length?0:Math.max(brute(edges,row+1,used),...edges[row].filter(j=>!(used&(1<<j))).map(j=>1+brute(edges,row+1,used|(1<<j))));
+ for(let mask=0;mask<512;mask++) {
+   const edges=[0,1,2].map(i=>[0,1,2].filter(j=>mask & (1<<(3*i+j))));
+   assert.equal(distinctPairs(edges),brute(edges,0,0));
+ }
 });

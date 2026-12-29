@@ -55,3 +55,19 @@ A transformation experiment is not a deletion decision. Matching visible
 content does not establish equal audio, subtitles, metadata or fidelity.
 Semantic similarity (same subject/location/action) is not evidence that
 two files share the same recorded footage.
+
+See the [bounded short compound crop/orientation/rate fallback](oriented-crop-rate.md)
+for a tested subset of the composite-edit roadmap.
+
+## Integrated generated accuracy gate
+
+`python tools/matching_accuracy_gate.py --uncopy /path/to/candidate --reference /path/to/backlog-baseline`
+runs the pair and bounded-library phase probes, oriented crop/rate, secondary audio
+anchors, directional track retention and detail maps, subtitle packet review, and
+exact thumbnail parity. The [crossed-modality matrix](cross-modal-matrix.md) checks
+sixteen directional default reports for parity and tests the opt-in evidence
+against known offsets and independent-sound controls. Build the baseline at
+`e4eec98ff456924c25bfb98c23a17c6e0a40051a`. Both Linux and Windows jobs are
+defined in the manually triggered matching-accuracy workflow; defining a job
+is not evidence that it passed. These small generated controls do not establish
+natural-library recall, full content preservation or Windows installer behavior.

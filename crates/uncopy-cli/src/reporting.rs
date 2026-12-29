@@ -897,17 +897,24 @@ fn write_replay_report(
         write!(
             out,
             concat!(
-                ",\"saturation_replay\":{{\"triggered_short_clips\":{},\"attempted_pairs\":{},",
-                "\"skipped_target_pairs\":{},\"skipped_existing_pairs\":{},\"skipped_budget_pairs\":{},",
-                "\"truncated_pairs\":{},\"posting_visits\":{},\"verification_work\":{},\"added_matches\":{},\"unresolved\":{}}}"
+                ",\"saturation_replay\":{{\"triggered_short_clips\":{},\"partial_band_short_clips\":{},\"attempted_pairs\":{},",
+                "\"skipped_target_pairs\":{},\"skipped_existing_pairs\":{},\"replayed_existing_pairs\":{},\"redundant_matches\":{},\"skipped_budget_pairs\":{},",
+                "\"truncated_pairs\":{},\"posting_visits\":{},\"charged_posting_visits\":{},",
+                "\"peak_index_bytes\":{},\"peak_view_bytes\":{},\"verification_work\":{},\"added_matches\":{},\"unresolved\":{}}}"
             ),
             replay.triggered_short_clips,
+            replay.partial_band_short_clips,
             replay.attempted_pairs,
             replay.skipped_target_pairs,
             replay.skipped_existing_pairs,
+            replay.replayed_existing_pairs,
+            replay.redundant_matches,
             replay.skipped_budget_pairs,
             replay.truncated_pairs,
             replay.posting_visits,
+            replay.charged_posting_visits,
+            replay.peak_index_bytes,
+            replay.peak_view_bytes,
             replay.verification_work,
             replay.added_matches,
             replay.unresolved,
@@ -1024,7 +1031,24 @@ pub(super) fn write_audio_report(
             quoted(&issue.error.to_string())
         )?;
     }
-    writeln!(out, "]}}")?;
+    if let Some(s) = &report.secondary_anchors {
+        write!(
+            out,
+            "],\"secondary_anchors\":{{\"query_frames\":{},\"posting_visits\":{},\"common_keys_skipped\":{},\"peak_offsets\":{},\"offsets_skipped\":{},\"hypotheses_skipped\":{},\"verified_hypotheses\":{},\"overlap_frames\":{},\"budget_exhausted\":{}",
+            s.query_frames,
+            s.posting_visits,
+            s.common_keys_skipped,
+            s.peak_offsets,
+            s.offsets_skipped,
+            s.hypotheses_skipped,
+            s.verified_hypotheses,
+            s.overlap_frames,
+            s.budget_exhausted
+        )?;
+        writeln!(out, "}}}}")?;
+    } else {
+        writeln!(out, "]}}")?;
+    }
     out.flush()
 }
 

@@ -338,7 +338,7 @@ impl<'a> ClipView<'a> {
     }
 }
 
-fn probe_duration(path: &Path) -> io::Result<f64> {
+pub(crate) fn probe_duration(path: &Path) -> io::Result<f64> {
     let duration_output = crate::media_process::capture(
         Command::new("ffprobe")
             .args([
@@ -974,9 +974,9 @@ pub fn scan_excerpts_with_plan(
 }
 
 /// Opt in to bounded saturation replay using already decoded fingerprints.
-/// Adds ordinary RGB evidence only for pairs not matched by the baseline.
-/// Baseline match records and matching counters are preserved; replay work is
-/// reported separately.
+/// Adds ordinary RGB evidence, including distinct alignments for baseline pairs.
+/// Baseline verified evidence and ordinary matching counters are preserved;
+/// derived ambiguity/ranks may change and replay work is reported separately.
 pub fn scan_excerpts_with_saturation_replay(
     roots: impl IntoIterator<Item = impl AsRef<Path>>,
     options: ExcerptOptions,
@@ -1378,7 +1378,7 @@ fn scan_excerpts_with_optional_replay(
     // 4 Hz buckets are a subset of 8 Hz buckets, so both passes can reuse
     // the same decoded PTS and thumbnails without synthesizing frames.
     let decoded_hz = report.sampling_hz;
-    let mut replay_triggers = replay.is_some().then(|| vec![false; clips.len()]);
+    let mut replay_triggers = replay.is_some().then(|| vec![0_u8; clips.len()]);
     for hz in [STANDARD_HZ, DENSE_HZ] {
         if hz > decoded_hz {
             continue;
@@ -1970,6 +1970,24 @@ fn same_time_map(a: &IntervalMatch, b: &IntervalMatch) -> bool {
             .all(|t| (a.temporal.right_time(t) - b.temporal.right_time(t)).abs() <= tolerance)
 }
 
+// A candidate shadowed by a retained alignment is redundant. Keep this
+// asymmetric (coverage of the candidate) for the ordinary and replay paths.
+fn redundant_alignment(m: &IntervalMatch, r: &IntervalMatch) -> bool {
+    m.transform == r.transform
+        && same_crop_geometry(m, r)
+        && same_time_map(m, r)
+        && overlap(m.left_interval, r.left_interval)
+            >= 0.8 * (m.left_interval.end_seconds - m.left_interval.start_seconds)
+        && overlap(m.right_interval, r.right_interval)
+            >= 0.8 * (m.right_interval.end_seconds - m.right_interval.start_seconds)
+}
+
+fn competing_alignment(a: &IntervalMatch, b: &IntervalMatch) -> bool {
+    let step = comparison_step(a, b);
+    overlap(a.left_interval, b.left_interval) > step
+        || overlap(a.right_interval, b.right_interval) > step
+}
+
 fn retain_alignments(mut matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
     // Nearby voting bins and different sampling rates can describe the
     // same interval. Compare supported seconds, not raw sample counts,
@@ -2001,15 +2019,7 @@ fn retain_alignments(mut matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
     for mut m in matches {
         // Recompute ambiguity after coalescing the results of both passes.
         m.ambiguous = false;
-        if retained.iter().any(|r| {
-            m.transform == r.transform
-                && same_crop_geometry(&m, r)
-                && same_time_map(&m, r)
-                && overlap(m.left_interval, r.left_interval)
-                    >= 0.8 * (m.left_interval.end_seconds - m.left_interval.start_seconds)
-                && overlap(m.right_interval, r.right_interval)
-                    >= 0.8 * (m.right_interval.end_seconds - m.right_interval.start_seconds)
-        }) {
+        if retained.iter().any(|r| redundant_alignment(&m, r)) {
             continue;
         }
         retained.push(m);
@@ -2018,10 +2028,7 @@ fn retain_alignments(mut matches: Vec<IntervalMatch>) -> Vec<IntervalMatch> {
         for j in i + 1..retained.len() {
             let a = &retained[i];
             let b = &retained[j];
-            let step = comparison_step(a, b);
-            if overlap(a.left_interval, b.left_interval) > step
-                || overlap(a.right_interval, b.right_interval) > step
-            {
+            if competing_alignment(a, b) {
                 retained[i].ambiguous = true;
                 retained[j].ambiguous = true;
             }

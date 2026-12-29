@@ -217,7 +217,7 @@ impl Gradients {
 // Measure narrow and broad gradients at the same locations. Dividing the
 // two energies reduces sensitivity to a simple contrast change. Signed
 // gradient agreement rejects unrelated edges, overlays and much random noise.
-fn compare(a: &Image, b: &Image) -> DetailSample {
+fn compare(a: &Image, b: &Image, mut record: impl FnMut(Patch)) -> DetailSample {
     let mut result = DetailSample::default();
     let unit = 1. / a.density.min(b.density).min(1.);
     for cy in (-510..540).step_by(60) {
@@ -246,19 +246,28 @@ fn compare(a: &Image, b: &Image) -> DetailSample {
                     }
                 }
             }
-            if valid < 180 || broad.left.max(broad.right) < valid as f64 * 64. {
+            if valid < 180 {
+                record(Patch::Outside);
+                continue;
+            }
+            if broad.left.max(broad.right) < valid as f64 * 64. {
+                record(Patch::LowSignal);
                 continue;
             }
             if broad.correlation() < 0.86 || fine.correlation() < 0.55 {
+                record(Patch::Uncorrelated);
                 result.rejected += 1;
                 continue;
             }
             let ratio = ((fine.left / broad.left) / (fine.right / broad.right)).sqrt();
             if ratio > 1.22 {
+                record(Patch::Left);
                 result.left += 1;
             } else if ratio < 1. / 1.22 {
+                record(Patch::Right);
                 result.right += 1;
             } else {
+                record(Patch::Similar);
                 result.similar += 1;
             }
         }
@@ -287,14 +296,163 @@ pub fn compare_detail(
         let fraction = (i as f64 + 0.5) / 3.;
         let a = left.image(fraction, DetailCorrection::default())?;
         let b = right.image(fraction, correction)?;
-        *sample = compare(&a, &b);
+        *sample = compare(&a, &b, |_| {});
     }
     Ok(DetailComparison { samples })
+}
+
+/// Evidence on one of the 32×18 tiles in a 1920×1080 display plane.
+/// A left or right vote describes *correlated grayscale edge structure*,
+/// not provenance, the presence of unique footage, or an overall winner.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Patch {
+    Outside,
+    LowSignal,
+    Uncorrelated,
+    Left,
+    Right,
+    Similar,
+    /// The whole pair of sampled frames lacked corroborating structure.
+    Unverified,
+}
+
+#[derive(Debug)]
+pub struct DetailMap {
+    pub left_digest: [u8; 32],
+    pub right_digest: [u8; 32],
+    /// Row-major, top-left to bottom-right, 32 columns × 18 rows.
+    pub samples: [[Patch; 32 * 18]; 3],
+    /// Requested seek times, not certified native timestamps.
+    pub requested_seconds: [(f64, f64); 3],
+}
+
+impl DetailMap {
+    /// Demand two agreeing observations and allow no conflicting or
+    /// rejected observation before reporting a persistent tile direction.
+    pub fn consensus(&self) -> [Patch; 32 * 18] {
+        use Patch::*;
+        std::array::from_fn(|i| {
+            let v = [self.samples[0][i], self.samples[1][i], self.samples[2][i]];
+            if v[0] == v[1] && v[1] == v[2] {
+                return v[0];
+            }
+            if v.iter()
+                .any(|a| matches!(a, Outside | LowSignal | Uncorrelated | Unverified))
+            {
+                return Unverified;
+            }
+            if v.contains(&Left) && v.contains(&Right) {
+                return Unverified;
+            }
+            for side in [Left, Right] {
+                if v.iter().filter(|x| **x == side).count() >= 2 {
+                    return side;
+                }
+            }
+            Unverified
+        })
+    }
+}
+
+/// Source-bound diagnostic for an explicitly aligned, matched region.
+/// No timestamps or geometry are discovered. Each requested pair uses one
+/// native 8-bit luma frame per file. No conclusion outside the sampled ROI.
+pub fn compare_detail_map(
+    left: DetailSource<'_>,
+    right: DetailSource<'_>,
+) -> io::Result<DetailMap> {
+    use crate::excerpts::content_identity;
+    left.validate()?;
+    right.validate()?;
+    let lp = left.path.canonicalize()?;
+    let rp = right.path.canonicalize()?;
+    if !lp.is_file() || !rp.is_file() {
+        return Err(io::Error::other("expected regular local video files"));
+    }
+    let left = DetailSource { path: &lp, ..left };
+    let right = DetailSource { path: &rp, ..right };
+    let left_digest = content_identity(&lp)?.hash_key();
+    let right_digest = content_identity(&rp)?.hash_key();
+    let mut samples = [[Patch::Unverified; 32 * 18]; 3];
+    let mut requested_seconds = [(0., 0.); 3];
+    let mut geometry = None;
+    for (i, map) in samples.iter_mut().enumerate() {
+        let f = (i as f64 + 0.5) / 3.;
+        requested_seconds[i] = (
+            left.from + (left.to - left.from) * f,
+            right.from + (right.to - right.from) * f,
+        );
+        let a = left.image(f, DetailCorrection::default())?;
+        let b = right.image(f, DetailCorrection::default())?;
+        let dims = (
+            a.stride,
+            a.data.len() / a.stride,
+            b.stride,
+            b.data.len() / b.stride,
+        );
+        if geometry.is_some_and(|x| x != dims) {
+            return Err(io::Error::other("sampled geometry changed"));
+        }
+        geometry = Some(dims);
+        let mut cells = map.iter_mut();
+        let vote = compare(&a, &b, |v| *cells.next().expect("fixed display grid") = v);
+        debug_assert!(cells.next().is_none());
+        let supporting = vote.left + vote.right + vote.similar;
+        if supporting < 24 || supporting < 2 * vote.rejected {
+            for p in map {
+                if matches!(p, Patch::Left | Patch::Right | Patch::Similar) {
+                    *p = Patch::Unverified;
+                }
+            }
+        }
+    }
+    if content_identity(&lp)?.hash_key() != left_digest
+        || content_identity(&rp)?.hash_key() != right_digest
+    {
+        return Err(io::Error::other("detail-map source changed during decode"));
+    }
+    Ok(DetailMap {
+        left_digest,
+        right_digest,
+        samples,
+        requested_seconds,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn map_consensus_keeps_conflicts_gaps_and_failed_correspondence_unknown() {
+        use Patch::*;
+        let cells = [
+            ([Left, Left, Similar], Left),
+            ([Right, Similar, Right], Right),
+            ([Similar, Similar, Similar], Similar),
+            ([Left, Right, Left], Unverified),
+            ([Left, Left, Uncorrelated], Unverified),
+            ([Left, Left, Outside], Unverified),
+            ([Right, Right, LowSignal], Unverified),
+            ([Similar, Similar, Right], Unverified),
+            ([Outside, Outside, Outside], Outside),
+        ];
+        let mut m = DetailMap {
+            left_digest: [0; 32],
+            right_digest: [1; 32],
+            samples: [[Unverified; 32 * 18]; 3],
+            requested_seconds: [(0., 0.); 3],
+        };
+        for (i, (votes, _)) in cells.iter().enumerate() {
+            for (s, v) in m.samples.iter_mut().zip(votes) {
+                s[i] = *v;
+            }
+        }
+        let c = m.consensus();
+        for (i, (_, expected)) in cells.iter().enumerate() {
+            assert_eq!(c[i], *expected);
+        }
+    }
+
     #[test]
     fn inconsistent_or_sparse_evidence_does_not_pick_a_side() {
         let a = DetailSample {

@@ -10,6 +10,7 @@ import json
 import math
 import os
 import platform
+import shutil
 from pathlib import Path
 from statistics import median
 import subprocess
@@ -54,6 +55,20 @@ def profile_settings(profile):
     return base.removesuffix(suffix), base.endswith(suffix), threads
 
 
+def input_threads(profile, jobs):
+    """Requested FFmpeg input threads, not a total CPU resource cap."""
+    lanes = mixed_settings(profile, jobs)
+    if lanes:
+        return sum(lane["workers"] * lane["decoder_threads"] for lane in lanes)
+    return jobs * profile_settings(profile)[2]
+
+
+def planned_combinations(profiles, workers, budget=None):
+    """Keep the initial ordinary software reference first, then prune the matrix."""
+    return [(profile, jobs) for profile in sorted(profiles, key=lambda p: p != "software")
+            for jobs in workers if budget is None or input_threads(profile, jobs) <= budget]
+
+
 def tool_version(name):
     try:
         result = subprocess.run([name, "-version"], capture_output=True, text=True,
@@ -69,6 +84,21 @@ def fingerprint(path):
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def media_tool_identities():
+    """Identify the same PATH-resolved tools used by the child scanner."""
+    result = {}
+    for name in ("ffmpeg", "ffprobe"):
+        executable = shutil.which(name)
+        if executable is None:
+            raise ValueError(f"{name} not found on PATH")
+        path = Path(executable).resolve(strict=True)
+        version = tool_version(str(path))
+        if version is None:
+            raise ValueError(f"could not identify {name} version")
+        result[name] = {"path": str(path), "sha256": fingerprint(path), "version": version}
+    return result
 
 
 def payloads(cache):
@@ -366,6 +396,10 @@ def main(argv=None):
     parser.add_argument("--jobs", nargs="+", type=int, default=[4])
     parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=list(DEFAULT_PROFILES))
     parser.add_argument("--warm", action="store_true")
+    parser.add_argument("--cpu-thread-budget", type=int,
+                        help="skip combinations exceeding requested input decoder thread budget (1..256)")
+    parser.add_argument("--pin-media-tools", action="store_true",
+                        help="require identical FFmpeg and ffprobe binaries and version at each pass boundary")
     parser.add_argument("--mixed-lane-weights",
                         help="relative per-worker CUDA, software, QSV speeds (1..1000 each)")
     parser.add_argument("--allow-cuda-recovery-diagnostic", action="store_true",
@@ -420,6 +454,17 @@ def main(argv=None):
             parser.error(str(error))
     if len(set(args.jobs)) != len(args.jobs) or len(set(args.profiles)) != len(args.profiles):
         parser.error("duplicate jobs or profiles")
+    if args.cpu_thread_budget is not None and not 1 <= args.cpu_thread_budget <= 256:
+        parser.error("CPU thread budget must be 1..256")
+    combinations = planned_combinations(args.profiles, args.jobs, args.cpu_thread_budget)
+    if not combinations:
+        parser.error("no combination fits the CPU thread budget")
+    if "software" in args.profiles and not any(p == "software" for p, _ in combinations):
+        parser.error("no ordinary software reference fits the CPU thread budget")
+    try:
+        media_tools = media_tool_identities() if args.pin_media_tools else None
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     exe = args.uncopy.resolve(strict=True)
     reference = args.reference.resolve(strict=True) if args.reference else None
     if reference == exe:
@@ -450,6 +495,8 @@ def main(argv=None):
         "profiles": args.profiles,
         "mixed_lane_weights": lane_weights,
         "workers": args.jobs,
+        "cpu_thread_budget": args.cpu_thread_budget,
+        "media_tool_identities": media_tools,
         "sampling": "dense",
         "warm": args.warm,
         "resource_monitoring": args.resources,
@@ -467,10 +514,11 @@ def main(argv=None):
 
         def unchanged():
             return (fingerprint(binary) == expected[role]
-                    and [fingerprint(p) for p in files] == inputs)
+                    and [fingerprint(p) for p in files] == inputs
+                    and (media_tools is None or media_tool_identities() == media_tools))
 
         if not unchanged():
-            parser.error("executable or input changed before benchmark pass")
+            parser.error("executable, media tools or input changed before benchmark pass")
         extra = {"resources": True} if args.resources else {}
         if lane_weights is not None and mixed_settings(profile, jobs):
             extra["lane_weights"] = lane_weights
@@ -481,7 +529,7 @@ def main(argv=None):
         if args.generated and report is not None:
             row["localization"] = localization(report)
         if not unchanged():
-            parser.error("executable or input changed during benchmark pass")
+            parser.error("executable, media tools or input changed during benchmark pass")
         return row, report
 
     rows = []
@@ -587,8 +635,6 @@ def main(argv=None):
 
     # The candidate software reference is established first. Each requested
     # published-build pass uses its own fresh cache; no cross-build reuse.
-    combinations = [(profile, jobs) for profile in sorted(args.profiles, key=lambda p: p != "software")
-                    for jobs in args.jobs]
     for trial in range(1, args.repeat + 1):
         # The first valid software pass must establish the evidence baseline.
         # Alternate subsequent matrix order without changing paired-build order.

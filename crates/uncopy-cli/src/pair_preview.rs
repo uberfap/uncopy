@@ -55,6 +55,9 @@ pub(super) struct PairArgs {
     /// Also search acoustic intervals (not all individual tracks).
     #[arg(long)]
     audio: bool,
+    /// Probe bounded native PCM trailing edges for up to two eligible acoustic matches.
+    #[arg(long, requires_all = ["audio", "json_report"])]
+    probe_audio_edges: bool,
     /// Reuse acoustic interval fingerprints (strict validation).
     #[arg(long, requires = "audio", value_name = "DIR")]
     audio_cache: Option<PathBuf>,
@@ -139,6 +142,7 @@ fn preview(
     report: &Analysis,
     all_alignments: bool,
     native_edges: Option<&crate::pair_native_edge::Check>,
+    pcm_edges: Option<&crate::pair_pcm_edge::Check>,
 ) -> io::Result<bool> {
     let pair = report.pair()?;
     println!(
@@ -159,6 +163,13 @@ fn preview(
         println!("Probe-capped visual coverage (estimates, not verified continuous coverage):");
         coverage("Left visual", pair.left.visual_scope, left);
         coverage("Right visual", pair.right.visual_scope, right);
+    }
+    if let Some([left, right]) = pcm_edges.and_then(|edge| edge.capped_coverage.as_ref()) {
+        println!(
+            "Probe-capped acoustic coverage (decoded-ordinal estimates, not verified continuous coverage):"
+        );
+        coverage("Left acoustic", pair.left.audio_scope, left);
+        coverage("Right acoustic", pair.right.audio_scope, right);
     }
     let review = pair.visual_review();
     println!(
@@ -420,18 +431,29 @@ pub(super) fn run(args: PairArgs) -> ExitCode {
         } else {
             None
         };
+        let pcm_edges = if args.probe_audio_edges {
+            eprintln!("uncopy: probe bounded native PCM acoustic edges");
+            Some(crate::pair_pcm_edge::check(&report)?)
+        } else {
+            None
+        };
         if let Some(path) = &args.json_report {
             eprintln!(
                 "uncopy: [{:.1}s] Export unified JSON",
                 started.elapsed().as_secs_f64()
             );
-            crate::pair_report::export(path, &report, native_edges.as_ref())?;
+            crate::pair_report::export(path, &report, native_edges.as_ref(), pcm_edges.as_ref())?;
         }
         eprintln!(
             "uncopy: [{:.1}s] Summarize evidence",
             started.elapsed().as_secs_f64()
         );
-        preview(&report, args.all_alignments, native_edges.as_ref())
+        preview(
+            &report,
+            args.all_alignments,
+            native_edges.as_ref(),
+            pcm_edges.as_ref(),
+        )
     });
     match result {
         Ok(true) => ExitCode::SUCCESS,

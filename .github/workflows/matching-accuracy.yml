@@ -1,0 +1,52 @@
+name: Matching accuracy controls
+# Deliberately opt-in: builds two binaries and performs media scans.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    types: [labeled, synchronize]
+permissions:
+  contents: read
+jobs:
+  generated:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'validate-matching-accuracy') ||
+      (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'validate-matching-accuracy'))
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Checkout the immutable pre-feature baseline
+        uses: actions/checkout@v4
+        with:
+          ref: e4eec98ff456924c25bfb98c23a17c6e0a40051a
+          path: reference
+          persist-credentials: false
+      - name: Install Linux media tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install Windows media tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable build --release --locked -p uncopy
+      - run: cargo +stable build --release --locked -p uncopy --manifest-path reference/Cargo.toml --target-dir reference/target
+      - name: Run generated regression controls
+        shell: bash
+        run: |
+          suffix=""
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=".exe"; fi
+          python tools/matching_accuracy_gate.py --uncopy "target/release/uncopy$suffix" --reference "reference/target/release/uncopy$suffix"

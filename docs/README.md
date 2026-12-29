@@ -1037,6 +1037,9 @@ Experimental matching switches are independent and disabled by default:
 - `--recover-frequent-keys`: admits otherwise suppressed keys with at most
   512 global postings, skipping individual file groups exceeding 128.
   Offset/hypothesis caps still apply; added votes can alter candidate ranking.
+- [`--secondary-anchors`](acoustic-secondary-anchors.md): propose additional offsets
+  from second-ranked peaks after the ordinary search, with a separate bounded
+  budget and unchanged interval verification. No extra decode or index.
 - `--consolidate`: removes weaker, at least 90%-covered candidates on both
   timelines with offsets within one hop. It never joins intervals or invents
   coverage. Different offsets and separated intervals remain separate.

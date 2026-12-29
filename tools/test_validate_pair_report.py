@@ -51,10 +51,75 @@ def visual():
     return r
 
 
+def acoustic_edge():
+    r = base()
+    r["acoustic"] = {
+        "status": "scope_unknown",
+        "direct_records": [{"index": 0, "swapped": True}],
+        "evidence": {"matches": [{
+            "left": "b", "right": "a",
+            "left_start_seconds": 1.024,
+            "right_start_seconds": 0,
+            "duration_seconds": 7.128,
+        }]},
+        "pcm_edge_probes": {
+            "profile": "native_mono_pcm_s16le_decoded_ordinal_trailing_v1",
+            "scope": "bounded_probe", "timeline": "zero_based_decoded_sample_ordinal",
+            "continuous_coverage_verified": False,
+            "max_probes": 2, "max_records_considered": 16, "max_decode_seconds": 30,
+            "records_considered": 1, "unprobed_records": 0,
+            "probes": [{
+                "record_index": 0, "left_estimated_end_seconds": 7.128,
+                "right_estimated_end_seconds": 8.152, "sample_rate": 48000,
+                "left_stream_index": 1, "right_stream_index": 2,
+                "left_start_sample": 330144, "right_start_sample": 379296,
+                "evidence": {"status": "sample_difference_observed",
+                             "left_first_different_sample": 336001,
+                             "right_first_different_sample": 385153},
+            }],
+            "applied_end_caps": [{
+                "record_index": 0, "left_end_seconds": 336001 / 48000,
+                "right_end_seconds": 385153 / 48000,
+            }],
+        },
+        "probe_capped_coverage": {
+            "profile": "shorten_only_on_observed_native_pcm_difference_v1",
+            "continuous_coverage_verified": False,
+        },
+    }
+    for side, start, native_end in (("left", 0, 336001), ("right", 1.024, 385153)):
+        c = r["coverage"][side]["acoustic"]
+        c.update(scope="scope_unknown", observed_seconds=7.128,
+                 spans=[{"start_seconds": start, "end_seconds": start + 7.128,
+                         "status": "observed", "evidence_indices": [0]}])
+        capped = copy.deepcopy(c)
+        capped["spans"][0]["end_seconds"] = native_end / 48000
+        capped["observed_seconds"] = native_end / 48000 - start
+        r["acoustic"]["probe_capped_coverage"][side] = capped
+    return r
+
+
 class ConsumerTest(unittest.TestCase):
     def test_exact_only_and_swapped_visual(self):
         validate(base())
         validate(visual())
+
+    def test_pcm_caps_are_sample_bound_paired_and_cannot_change_original_evidence(self):
+        validate(acoustic_edge())
+        for mutation in (
+            lambda r: r["acoustic"]["pcm_edge_probes"]["probes"][0]["evidence"].update(right_first_different_sample=385154),
+            lambda r: r["acoustic"]["pcm_edge_probes"]["probes"][0]["evidence"].update(status="inconclusive", reason="unknown"),
+            lambda r: r["acoustic"]["pcm_edge_probes"]["probes"][0].update(left_start_sample=330145),
+            lambda r: r["acoustic"]["pcm_edge_probes"]["applied_end_caps"][0].update(left_end_seconds=6.9),
+            lambda r: r["acoustic"]["pcm_edge_probes"].update(applied_end_caps=[]),
+            lambda r: r["acoustic"]["probe_capped_coverage"]["left"].update(scope="incomplete"),
+            lambda r: r["acoustic"]["probe_capped_coverage"]["right"]["spans"][0].update(end_seconds=8.152),
+            lambda r: r["coverage"]["left"]["acoustic"]["spans"][0].update(end_seconds=7.0),
+        ):
+            r = acoustic_edge()
+            mutation(r)
+            with self.assertRaises(InvalidReport):
+                validate(r)
 
     def test_invalid_cross_references(self):
         for mutation in (

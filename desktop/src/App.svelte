@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
     Film,
@@ -41,9 +41,42 @@
   let warningHidden = $state(false);
   let librarySidebar = $state(false);
   let advancedOpen = $state(false);
+  let appWindow: HTMLDivElement;
+  let advancedActions = $state<HTMLDetailsElement>();
+  async function focusAfter(selector: string) {
+    await tick();
+    appWindow.querySelector<HTMLElement>(selector)?.focus();
+  }
+  function showScan() {
+    scanMode = true;
+    error = "";
+    void focusAfter(".scan-content h1");
+  }
+  function leaveScan() {
+    scanMode = false;
+    error = "";
+    void focusAfter("[data-scan-button]");
+  }
+  function openAlignment(index: number) {
+    libraryMode = false;
+    choose(index);
+    void focusAfter(".alignment-title h1");
+  }
+  function toggleNotes() {
+    notes = !notes;
+    if (notes) void focusAfter("#alignment-note");
+  }
+  function advancedEscape(e: KeyboardEvent) {
+    if (e.key !== "Escape" || !advancedOpen ||
+        !(e.target instanceof Node) || !advancedActions?.contains(e.target)) return;
+    e.preventDefault();
+    advancedOpen = false;
+    void focusAfter(".advanced-actions > summary");
+  }
   function toggleScopeWarning(hidden:boolean) {
     warningHidden=hidden;
     try { localStorage.setItem("uncopy:hide-warning:" + key,hidden ? "1" : "0"); } catch { /* Session-only. */ }
+    void focusAfter(hidden ? ".scope-reopen" : ".scope-banner button");
   }
   let report = $state.raw<Report>();
   let bindings = $state.raw<Bindings>(new Map());
@@ -283,6 +316,7 @@
     pairView = undefined;
     pairReview = undefined;
     error = "";
+    void focusAfter(".advanced-actions > summary");
   }
   function discardExportedPair() {
     if (!pairExported || pairSaving || loading) return;
@@ -303,6 +337,7 @@
       pairView = view;
       pairDirty = false;
       pairExported = false;
+      void focusAfter(".pair-content h1");
     } catch (e) {
       error = String(e);
     } finally {
@@ -371,6 +406,7 @@
       status = next.saved || migrate ? `Restored ${Object.values(s.decisions).filter(d => d.verdict).length} decisions and ${Object.keys(s.unrelated).length} pair labels` : "Reviews save automatically";
       error = jobId === undefined ? warning : "";
       if (migrate) changed();
+      void focusAfter(".library-workspace h1");
     } catch (e) {
       error = String(e);
     } finally {
@@ -498,12 +534,13 @@
   }
 </script>
 
-<div class="window" class:dark>
+<svelte:window onkeydown={advancedEscape} />
+<div class="window" class:dark bind:this={appWindow}>
   {#if pairView && pairReview}
     <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} importPending={pairImportPending} onimport={importPair} onacceptimport={acceptPairImport} oncancelimport={()=>pairImportPending=undefined} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance}/>
   {:else if scanMode}
     <ScanWorkspace disabled={loading} openError={error} onopen={id=>open(id)}
-      onback={()=>{scanMode=false;error="";}} ontheme={toggleAppearance}/>
+      onback={leaveScan} ontheme={toggleAppearance}/>
   {:else}
   {#if showQueue && report}
     <aside>
@@ -512,15 +549,17 @@
       <label>
         <Search size={16} /><input
           type="search"
+          aria-label="Search review queue"
           placeholder="Search videos"
           bind:value={query}
         />
       </label>
-      <nav>
+      <nav aria-label="Review queue">
         {#each pairs as {p, index} (index)}
           {@const id = p.groups[0].representative}
           <button
             class:active={p === pair}
+            aria-current={p === pair && !libraryMode ? "true" : undefined}
             title={p.left + " ↔ " + p.right}
             onclick={() => { libraryMode=false; sidebar=true; choose(id); }}
           >
@@ -547,12 +586,12 @@
       <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={() => open()}>
         <FolderOpen size={18} />{loading ? "Opening…" : "Open report"}
       </button>
-      <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={()=>{scanMode=true;error="";}}>Scan library</button>
+      <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} data-scan-button onclick={showScan}>Scan library</button>
       <button disabled={!report?.matches.length || loading || !!importPending || discardPending} class:active={!libraryMode} onclick={() => libraryMode=!libraryMode}>{libraryMode?"Review alignments":"Media library"}</button>
       <button disabled={!report || loading || saving || dirty || !!importPending} onclick={importFile}>Import reviews</button>
       <button disabled={!report || loading || archiving || saving || dirty || !!importPending || discardPending} onclick={importMigration}>Migrate reviews…</button>
       <button disabled={!report || loading || !!importPending} onclick={exportFile}>Export reviews</button>
-      <details class="advanced-actions" bind:open={advancedOpen}>
+      <details class="advanced-actions" bind:this={advancedActions} bind:open={advancedOpen}>
         <summary title="Advanced report actions">More <span aria-hidden="true">⌄</span></summary>
         <div class="advanced-menu">
           <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={()=>{advancedOpen=false;void openPair();}}>Open pair report</button>
@@ -568,6 +607,7 @@
         title="Inspect alignment"
         disabled={!match || libraryMode}
         class:active={inspector}
+        aria-pressed={inspector}
         onclick={() => (inspector = !inspector)}
       >
         <Info size={19} />
@@ -633,13 +673,13 @@
       </div>
     {/if}
     {#if report && libraryMode}
-      <LibraryWorkspace {report} {bindings} {linkedMessage} onlink={chooseMedia} onclear={clearMedia} {decisions} {unrelated} disabled={loading || !!importPending || discardPending} onchoose={i=>{libraryMode=false;choose(i);}}/>
+      <LibraryWorkspace {report} {bindings} {linkedMessage} onlink={chooseMedia} onclear={clearMedia} {decisions} {unrelated} disabled={loading || !!importPending || discardPending} onchoose={openAlignment}/>
     {:else if report && match && pair}
       <article>
         {#if warningHidden && inspector && scopeSummary}<div class="details">{scopeSummary}</div>{/if}
-        <div class="row title">
+        <div class="row title alignment-title">
           <div>
-            <h1>{match.relationship.replace(/([a-z])([A-Z])/g, "$1 $2")}</h1>
+            <h1 tabindex="-1">{match.relationship.replace(/([a-z])([A-Z])/g, "$1 $2")}</h1>
             <span>
               {(
                 match.left_interval.end_seconds -
@@ -681,7 +721,7 @@
             {/if}
           </div>
         </div>
-        <div class="row">
+        <div class="row alignment-controls">
           <button aria-pressed={grouped} onclick={() => grouped = !grouped}
             title="Group only records with identical geometry and time mapping that overlap on both timelines. All records remain available.">
             {grouped ? "Show all alignments" : "Group overlapping alignments"}
@@ -748,6 +788,8 @@
           </div>
         {/if}
         {#if notes}<textarea
+            id="alignment-note"
+            aria-label="Alignment review note"
             disabled={loading || !!importPending || discardPending}
             placeholder="Note about this alignment"
             value={decisions[selected]?.note ?? ""}
@@ -755,7 +797,7 @@
           ></textarea>{/if}
       </article>
       <footer>
-        <button onclick={() => (notes = !notes)}>
+        <button aria-expanded={notes} aria-controls={notes ? "alignment-note" : undefined} onclick={toggleNotes}>
           <StickyNote size={17} />{decisions[selected]?.note
             ? "View note"
             : "Add note"}
@@ -786,7 +828,7 @@
         >
           Choose JSON report
         </button>
-        <button disabled={loading || saving || dirty || !!importPending} onclick={()=>{scanMode=true;error="";}}>Start a library scan</button>
+        <button disabled={loading || saving || dirty || !!importPending} onclick={showScan}>Start a library scan</button>
       </div>
     {/if}
   </main>
@@ -794,10 +836,18 @@
 </div>
 
 <style>
+  .alignment-title, .alignment-title > .row, .alignment-controls {flex-wrap:wrap;}
+  .alignment-title > div, .alignment-controls > * {min-width:0;}
+  .alignment-title select, .alignment-controls select {max-width:100%;}
   .advanced-actions {position:relative;flex-shrink:0;}
   .advanced-actions > summary {cursor:pointer;list-style:none;padding:10px 12px;border-radius:9px;font-weight:500;white-space:nowrap;}
   .advanced-actions > summary::-webkit-details-marker {display:none;}
   .advanced-actions > summary:hover,.advanced-actions[open] > summary {background:var(--line);}
   .advanced-menu {position:absolute;z-index:20;right:0;top:calc(100% + 6px);min-width:220px;padding:6px;border:1px solid var(--line);border-radius:12px;background:var(--side);box-shadow:0 12px 30px #0003;}
   .advanced-menu button {width:100%;text-align:left;white-space:nowrap;}
+  @media (max-width: 980px) {
+    header {position:relative;}
+    .advanced-actions {position:static;}
+    .advanced-menu {right:10px;top:100%;}
+  }
 </style>

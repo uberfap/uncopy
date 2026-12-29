@@ -10,6 +10,7 @@ pub mod library;
 pub mod library_verification;
 pub mod native_refinement;
 pub mod pair_search;
+pub mod phase_probe;
 mod retrieval;
 pub mod sketches;
 pub mod storage;

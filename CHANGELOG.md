@@ -4,6 +4,26 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.6.6 — Unreleased
+
+- Expand the opt-in saturated-band replay to recover additional distinct short
+  excerpts without replacing ordinary match evidence. Add a bounded native
+  phase probe and explicit small-library phase search for eligible short clips.
+- Extend the opt-in crop/rate fallback to some nearly full-length clips with
+  an orthogonal orientation change, and add secondary spectral-anchor lookup
+  to experimental audio discovery. Existing matching defaults are unchanged.
+- Add bounded native PCM trailing-edge probes and separate probe-capped
+  acoustic coverage to pair reports; unsupported inputs stay inconclusive.
+- Add directional visual detail maps and a keep-either-file review that
+  distinguishes observed footage, unknown coverage, reported track slots and
+  direct one-to-one decoded audio matches. Evidence is not a deletion verdict.
+- Improve desktop keyboard navigation, focus restoration, gallery labels and
+  minimum-window comparison layout, with generated browser regression tests.
+- Optimize exact full-frame thumbnail aggregation; add local parity, decoder
+  calibration/recovery and cross-modal ground-truth controls. No inferred
+  natural-library speedup or exhaustive transformed matching claim.
+- Keep source media read-only; opt-in analysis never establishes safe removal.
+
 ## 0.6.5 — 2026-12-22
 
 - Opt-in crop search recovers more off-grid crops combined with horizontal

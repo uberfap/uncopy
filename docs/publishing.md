@@ -76,19 +76,37 @@ Create the matching GitHub Actions environment and restrict its deployment
 branches to main. Enable required reviewer protection where available.
 Do not add a long-lived registry token to the repository.
 
-For stable releases, use the [explicit repository request](#explicit-repository-publication-requests)
-to publish both crates and check fresh installs without manual workflow dispatch.
-The **Release** workflow does not start crates.io publication by itself.
+A successful production **Release** run automatically queues
+**Publish crates.io** for the newest published stable version only. The
+read-only plan validates the exact completed Release run and required jobs,
+production ancestry, version tag, and public GitHub release/installer
+manifest. A successful ordinary push with a skipped Release, failure,
+prerelease, stale attempt, moved tag or mismatched release cannot enter the
+publication job. A manually pushed stable version tag is eligible only when
+the successful Release reports that tag as its source. If provenance is
+ambiguous, use the reviewed retry route instead. No untrusted workflow-run
+artifacts or caches are carried over. Every required job must belong to the
+same run attempt; if a partial rerun is missing a required job, rerun the
+entire Release workflow rather than bypassing the gate.
 
-For prereleases or a per-crate retry, the manual **Publish crates.io** route
-remains available. Select main, the already published GitHub tag and
-`uncopy-core`. Wait for that version to be indexed before dispatching `uncopy`.
-If the core version is already indexed and not yanked, retry only the failed
-CLI publication. The workflow verifies each package before requesting a
-short-lived credential to publish it. After a manual publication,
-run **Registry installation** on main with its `version` input set to the
-published version. Only then update the root README installation example and
-docs.rs link.
+The publication job retains the registered workflow filename and protected
+`crates-io` environment; it revalidates the plan after approval and checks
+out the exact tested commit. It verifies packages before requesting short-lived
+credentials, skips already indexed non-yanked versions, refuses yanked or
+malformed registry evidence, and requires core to be indexed before CLI.
+Fresh Linux and Windows registry smoke jobs run only after CLI availability.
+The [explicit repository request](#explicit-repository-publication-requests)
+remains a stable-release retry route.
+
+Prereleases are not automatically uploaded to crates.io. For a prerelease or a
+per-crate retry, use the manual **Publish crates.io** route on main with the
+already published GitHub tag and `uncopy-core`, then `uncopy`. Both require
+a successful Release for the exact tag commit; the CLI retry refuses to run
+until the core version is indexed and not yanked. A successful CLI retry
+also runs both fresh-install smoke jobs. The independent **Registry installation**
+workflow remains available with its `version` input for registry verification.
+Only after both fresh installs pass should the root README installation
+example and docs.rs link be updated.
 
 See the [Cargo publishing guide](https://doc.rust-lang.org/cargo/reference/publishing.html)
 and [Trusted Publishing announcement](https://blog.rust-lang.org/2025/07/11/crates-io-development-update-2025-07/).
@@ -258,8 +276,10 @@ remain opt-in; macOS compatibility remains unverified.
    is published (not draft or prerelease), and its tag resolves to the run's
    tested commit. Stop if those checks disagree.
 2. Push an intentional commit to main changing `.github/crates-publish-request`
-   to the released stable tag (`vX.Y.Z` only). An ordinary development push or
-   successful release run does not trigger this route. Do not edit the tag.
+   to the released stable tag (`vX.Y.Z` only). This explicit route is a recovery
+   option when the automatic continuation is ineligible or requires a retry.
+   An ordinary development push does not authorize publication. Do not edit
+   the tag.
 3. Check **Publish crates.io** for the request commit. The job uses the existing
    `crates-io` environment and a short-lived credential. It verifies the tag
    and version, publishes core and waits for index availability before the CLI,
@@ -276,5 +296,9 @@ remain opt-in; macOS compatibility remains unverified.
 tested `2537cab9031c132f34dfa77f3e55c6491f72efc9`, then a separate request at
 `d95262659c50e53e2ca3b53fab6446bb814df45a` drove
 [ordered registry publication and both fresh-install jobs](https://github.com/uberfap/uncopy/actions/runs/50148130067).
-The automatic handoff from a successful Release run is still tracked in
-[#121](https://github.com/uberfap/uncopy/issues/121).
+The automatic continuation and its negative and retry controls are tracked in
+[#121](https://github.com/uberfap/uncopy/issues/121). Run the offline planner
+suite with `python3 -m unittest discover -s tools -p 'test_crates_publication.py'`.
+These tests make no publication or credential requests. Actual automatic
+publication is verified on the next intentional stable release, not by
+republishing a historical tag.

@@ -11,7 +11,9 @@ use std::{
 };
 
 mod cache;
+mod secondary;
 pub use cache::AudioCacheStats;
+pub use secondary::SecondaryAnchorStats;
 
 const RATE: usize = 8000;
 const WINDOW: usize = 1024;
@@ -372,6 +374,8 @@ pub struct AudioSearchReport {
     pub redundant_matches: usize,
     pub recover_frequent_keys: bool,
     pub recovered_lookups: usize,
+    /// None for ordinary scans; bounded proposal costs when requested.
+    pub secondary_anchors: Option<SecondaryAnchorStats>,
 }
 
 /// Stage-local progress; counts files, not media duration.
@@ -653,6 +657,16 @@ fn retrieve(
                     .map(|(offset, votes)| (right, offset, votes)),
             );
         }
+        if let Some(stats) = &mut report.secondary_anchors {
+            hypotheses.extend(secondary::proposals(
+                left,
+                clips,
+                &lookup,
+                &index,
+                &hypotheses,
+                stats,
+            ));
+        }
         report.verified_hypotheses += hypotheses.len();
         let started = Instant::now();
         let verify_one = |&(right, offset, votes): &(u32, i32, u32)| {
@@ -768,6 +782,18 @@ pub fn scan_audio_intervals_with_validation(
 pub fn scan_audio_intervals_with_progress(
     roots: impl IntoIterator<Item = impl AsRef<Path>>,
     options: AudioSearchOptions<'_>,
+    progress: impl FnMut(AudioProgress),
+) -> AudioSearchReport {
+    scan_audio_intervals_with_secondary_anchors(roots, options, false, progress)
+}
+
+/// Optionally query the ordinary landmark index using the second strongest
+/// peak as an additional anchor. This changes neither decoding nor the
+/// underlying interval verification. Limits are reported separately.
+pub fn scan_audio_intervals_with_secondary_anchors(
+    roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    options: AudioSearchOptions<'_>,
+    secondary_anchors: bool,
     mut progress: impl FnMut(AudioProgress),
 ) -> AudioSearchReport {
     let AudioSearchOptions {
@@ -793,6 +819,7 @@ pub fn scan_audio_intervals_with_progress(
         .collect();
     let mut report = AudioSearchReport {
         issues: discovery.issues,
+        secondary_anchors: secondary_anchors.then(SecondaryAnchorStats::default),
         discovery_ms: discovery_started.elapsed().as_millis(),
         decode_workers: workers.min(paths.len()),
         verification_workers: verification_workers.clamp(1, MAX_WORKERS),

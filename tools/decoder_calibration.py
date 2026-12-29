@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 from statistics import median
 
-from decoder_benchmark import PROFILES, mixed_settings, profile_settings
+from decoder_benchmark import PROFILES, input_threads, planned_combinations, profile_settings
 
 MAX_SUMMARY_BYTES = 64 * 1024 * 1024
 
@@ -67,6 +67,9 @@ def validate_provenance(data):
         raise ValueError("incomplete benchmark provenance")
     if not all(isinstance(row, dict) for row in data["runs"]):
         raise ValueError("invalid benchmark rows")
+    budget = p.get("cpu_thread_budget")
+    if budget is not None and not integer(budget, 1, 256):
+        raise ValueError("invalid measured CPU thread budget")
     return p
 
 
@@ -136,15 +139,18 @@ def recommend(data, cpu_budget, baseline_jobs=4, minimum_gain=0.1):
         raise ValueError("baseline exceeds CPU budget")
     if not 0 <= minimum_gain < 1:
         raise ValueError("minimum gain must be in [0, 1)")
-    if baseline_jobs not in p["workers"]:
-        raise ValueError("requested baseline workers absent from matrix")
+    measured_budget = p.get("cpu_thread_budget")
+    planned = set(planned_combinations(p["profiles"], p["workers"], measured_budget))
+    if ("software", baseline_jobs) not in planned:
+        raise ValueError("requested baseline absent from measured matrix")
     phases = ["cold", "warm"] if p["warm"] else ["cold"]
     roles = ["candidate", "reference"] if "reference" in p["executables_sha256"] else ["candidate"]
     groups = {}
     for row in data["runs"]:
         profile = row.get("comparison_profile")
         jobs, phase, role, trial = (row.get(k) for k in ("jobs", "phase", "build_role", "trial"))
-        if (profile not in p["profiles"] or jobs not in p["workers"] or phase not in phases
+        if (not isinstance(profile, str) or type(jobs) is not int
+                or (profile, jobs) not in planned or phase not in phases
                 or role not in roles or not integer(trial, 1, p["repeats"])):
             raise ValueError("unexpected row outside the declared matrix")
         key = (profile, jobs, phase, role, trial)
@@ -163,14 +169,14 @@ def recommend(data, cpu_budget, baseline_jobs=4, minimum_gain=0.1):
     comparisons = []
     for profile in p["profiles"]:
         for jobs in p["workers"]:
-            hardware, scale_first, threads = profile_settings(profile)
-            lanes = mixed_settings(profile, jobs)
-            # Mixed profiles have distinct per-lane FFmpeg input thread settings.
-            requested_threads = sum(lane["workers"] * lane["decoder_threads"]
-                                    for lane in lanes) if lanes else jobs * threads
+            hardware, scale_first, _ = profile_settings(profile)
+            requested_threads = input_threads(profile, jobs)
             item = {"profile": profile, "jobs": jobs,
                     "requested_input_threads": requested_threads, "eligible": False}
             comparisons.append(item)
+            if (profile, jobs) not in planned:
+                item["reason"] = "not measured: requested input decoder threads exceed benchmark budget"
+                continue
             rows = []
             valid = True
             for phase in phases:
@@ -206,6 +212,8 @@ def recommend(data, cpu_budget, baseline_jobs=4, minimum_gain=0.1):
         "candidate_sha256": p["executables_sha256"]["candidate"],
         "repeats": p["repeats"],
         "cpu_budget": cpu_budget,
+        "measured_cpu_thread_budget": measured_budget,
+        "media_tool_identities": p.get("media_tool_identities"),
         "minimum_gain": minimum_gain,
         "baseline_jobs": baseline_jobs,
         "resource_monitoring": p.get("resource_monitoring", False),
@@ -214,6 +222,7 @@ def recommend(data, cpu_budget, baseline_jobs=4, minimum_gain=0.1):
         "recommendation": None,
         "limitations": [
             "Evidence equality is relative to the tested software reference, not ground truth.",
+            "Fingerprint payload parity is a multiset comparison, not a per-source mapping.",
             "Requested FFmpeg input threads exclude filter, output, hashing and other threads.",
             "No hardware backend attribution or automatic settings change.",
             "Timing ranges are not confidence intervals and do not control thermal or OS-cache effects.",
@@ -229,7 +238,7 @@ def recommend(data, cpu_budget, baseline_jobs=4, minimum_gain=0.1):
     # Require even the slowest candidate to beat the fastest baseline by the
     # requested margin. A noisy or small gain does not justify a new profile.
     candidates = [i for i in comparisons if i["eligible"] and i is not baseline
-                  and i["conservative_gain"] >= minimum_gain]
+                  and i["conservative_gain"] > 0 and i["conservative_gain"] >= minimum_gain]
     if not candidates:
         result["status"] = "retain_baseline"
         result["recommendation"] = {"profile": "software", "jobs": baseline_jobs,
