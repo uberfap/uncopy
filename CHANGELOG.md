@@ -4,7 +4,7 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
-## 0.6.6 — Unreleased
+## 0.6.6 — 2026-12-29
 
 - Expand the opt-in saturated-band replay to recover additional distinct short
   excerpts without replacing ordinary match evidence. Add a bounded native
