@@ -151,13 +151,11 @@ async fn locate_pair_source(
 }
 
 #[tauri::command]
-async fn revalidate_pair_source(
-    source_id: u32,
-    expected_hash: String,
-    expected_bytes: u64,
-) -> Result<String, String> {
+async fn revalidate_pair_sources(
+    sources: [gallery::HistoricalBinding; 2],
+) -> Result<[String; 2], String> {
     tauri::async_runtime::spawn_blocking(move || {
-        gallery::GALLERY.revalidate_pair(source_id, &expected_hash, expected_bytes)
+        gallery::GALLERY.revalidate_pair_sources([&sources[0], &sources[1]])
     })
     .await
     .map_err(|e| e.to_string())?
@@ -492,7 +490,7 @@ fn main() {
             spatial_samples,
             save_pair_review,
             locate_pair_source,
-            revalidate_pair_source,
+            revalidate_pair_sources,
             preview,
             stop_preview,
             still,

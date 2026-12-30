@@ -1,7 +1,7 @@
 //! Media comes from native pickers or digest-admitted local scan jobs.
 //! Imported report paths are never used as filesystem inputs. Historical
 //! identities on admitted sources are checked before preview or playback.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
@@ -40,6 +40,13 @@ pub struct Choice {
     pub id: u32,
     pub path: String,
     pub historical_identity: bool,
+}
+
+#[derive(Deserialize)]
+pub struct HistoricalBinding {
+    pub source_id: u32,
+    pub blake3: String,
+    pub size_bytes: u64,
 }
 
 struct Source {
@@ -408,15 +415,19 @@ impl Gallery {
             .ok_or_else(|| "No selected source.".into())
     }
 
-    pub fn revalidate_pair(&self, id: u32, digest: &str, len: u64) -> Result<String, String> {
-        let source = self.source(id)?;
-        let expected = blake3::Hash::from_hex(digest).map_err(|e| e.to_string())?;
-        if source.expected != Some(expected) || source.len != len {
-            return Err("Selected source identity does not match this report.".into());
+    pub fn revalidate_pair_sources(
+        &self,
+        bindings: [&HistoricalBinding; 2],
+    ) -> Result<[String; 2], String> {
+        let ids = bindings.map(|binding| binding.source_id);
+        let sources = [self.source(ids[0])?, self.source(ids[1])?];
+        for (binding, source) in bindings.into_iter().zip(&sources) {
+            let expected = blake3::Hash::from_hex(&binding.blake3).map_err(|e| e.to_string())?;
+            if source.expected != Some(expected) || source.len != binding.size_bytes {
+                return Err("Selected source identity does not match this report.".into());
+            }
         }
-        source.verify(&|| false)?;
-        self.ensure_current(id, &source)?;
-        Ok(source.path.clone())
+        self.playback_sources(ids, sources)
     }
 
     fn ensure_current(&self, id: u32, source: &Arc<Source>) -> Result<(), String> {
@@ -446,8 +457,14 @@ impl Gallery {
     }
 
     pub fn playback(&self, ids: [u32; 2]) -> Result<[String; 2], String> {
-        let a = self.source(ids[0])?;
-        let b = self.source(ids[1])?;
+        self.playback_sources(ids, [self.source(ids[0])?, self.source(ids[1])?])
+    }
+
+    fn playback_sources(
+        &self,
+        ids: [u32; 2],
+        [a, b]: [Arc<Source>; 2],
+    ) -> Result<[String; 2], String> {
         if a.path == b.path || same_file::is_same_file(&a.path, &b.path).map_err(|_| CHANGED)? {
             return Err("Choose two distinct source recordings, not two paths to one file.".into());
         }
@@ -455,6 +472,10 @@ impl Gallery {
         b.verify(&|| false)?;
         self.ensure_current(ids[0], &a)?;
         self.ensure_current(ids[1], &b)?;
+        // Recheck identity after both full reads, in case the second was slow.
+        if same_file::is_same_file(&a.path, &b.path).map_err(|_| CHANGED)? {
+            return Err(CHANGED.into());
+        }
         Ok([a.path.clone(), b.path.clone()])
     }
 
@@ -545,15 +566,40 @@ mod tests {
         let selected = gallery.register_pair(&path, &digest, 8).unwrap();
         assert_eq!(selected.id, 1);
         assert!(selected.historical_identity);
-        assert!(gallery.revalidate_pair(selected.id, &digest, 8).is_ok());
+        let other_path = dir.path().join("other.mp4");
+        fs::write(&other_path, b"expected").unwrap();
+        let other = gallery.register_pair(&other_path, &digest, 8).unwrap();
+        let binding = |id, blake3: String| HistoricalBinding {
+            source_id: id,
+            blake3,
+            size_bytes: 8,
+        };
+        let first = binding(selected.id, digest.clone());
+        let second = binding(other.id, digest.clone());
+        assert!(gallery.revalidate_pair_sources([&first, &second]).is_ok());
         assert!(
             gallery
-                .revalidate_pair(selected.id, &"f".repeat(64), 8)
+                .revalidate_pair_sources([&first, &binding(other.id, "f".repeat(64))])
                 .is_err()
         );
-        assert!(gallery.use_verified(selected.id, |_| Ok(())).is_ok());
+        let alias_path = dir.path().join("alias.mp4");
+        fs::hard_link(&path, &alias_path).unwrap();
+        // Linking changes Unix ctime of the originally selected file. Re-admit
+        // both picker results to test physical alias refusal independently.
+        let original = gallery.register_pair(&path, &digest, 8).unwrap();
+        let alias = gallery.register_pair(&alias_path, &digest, 8).unwrap();
+        assert!(
+            gallery
+                .revalidate_pair_sources([
+                    &binding(original.id, digest.clone()),
+                    &binding(alias.id, digest.clone())
+                ])
+                .unwrap_err()
+                .contains("one file")
+        );
+        assert!(gallery.use_verified(original.id, |_| Ok(())).is_ok());
         fs::write(&path, b"changed!").unwrap();
-        assert!(gallery.use_verified(selected.id, |_| Ok(())).is_err());
+        assert!(gallery.use_verified(original.id, |_| Ok(())).is_err());
     }
 
     #[test]

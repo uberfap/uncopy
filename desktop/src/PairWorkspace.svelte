@@ -96,23 +96,18 @@
     viewerMatch = undefined;
     locateError = "";
     try {
-      const confirmed = await Promise.allSettled((["left","right"] as const).map(side =>
-        invoke<string>("revalidate_pair_source", {
-          sourceId:chosen[side].id, expectedHash:view[side].blake3, expectedBytes:view[side].size_bytes
-        })
-      ));
-      if (confirmed[0].status !== "fulfilled" || confirmed[1].status !== "fulfilled") {
-        forget([...owned]);
-        located = {};
-        throw Error("Source verification failed. Locate both source files again. " +
-          confirmed.map(result=>result.status==="rejected" ? String(result.reason) : "").join(" "));
-      }
-      if(destroyed) return;
-      if (confirmed[0].value === confirmed[1].value) throw Error("Choose two distinct local source recordings.");
+      const [left,right] = await invoke<[string,string]>("revalidate_pair_sources",{
+        sources:(["left","right"] as const).map(side=>({
+          source_id:chosen[side].id,blake3:view[side].blake3,size_bytes:view[side].size_bytes
+        }))
+      });
+      if(destroyed)return;
       viewerIds = candidate.swapped ? [chosen.right.id,chosen.left.id] : [chosen.left.id,chosen.right.id];
-      viewerMatch = bindPlayback(candidate,{left:confirmed[0].value,right:confirmed[1].value}) ?? undefined;
+      viewerMatch = bindPlayback(candidate,{left,right}) ?? undefined;
     } catch (e) {
-      locateError = String(e);
+      forget([...owned]);
+      located={};
+      locateError="Source verification failed. Locate both source recordings again. "+String(e);
     } finally {
       checking = false;
     }

@@ -74,10 +74,12 @@ async function invoke(command,args){
       const isLeft=args.expectedHash==="1".repeat(64);
       return {value:{id:isLeft?701:702,path:isLeft?"/tmp/left-copy.mp4":"/tmp/right-copy.mp4",historical_identity:true}};
     }
-    case "revalidate_pair_source":
-      assert.ok(!("path" in args));
-      assert.equal(args.sourceId,args.expectedHash==="1".repeat(64)?701:702);
-      return {value:args.sourceId===701?"/tmp/left-copy.mp4":"/tmp/right-copy.mp4"};
+    case "revalidate_pair_sources":
+      assert.deepEqual(args.sources,[
+        {source_id:701,blake3:"1".repeat(64),size_bytes:12},
+        {source_id:702,blake3:"2".repeat(64),size_bytes:15}
+      ]);
+      return {value:["/tmp/left-copy.mp4","/tmp/right-copy.mp4"]};
     case "preview":
       assert.ok(!("path" in args.request));
       pairPreviews.push([args.request.lane,args.request.source_id]);
