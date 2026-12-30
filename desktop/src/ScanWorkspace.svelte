@@ -11,9 +11,9 @@
   type Video = {work_fraction:number;timestamp_rate:number;sampled_fps:number;complete_files:number;partial_files:number;failed_files:number};
   type Progress = {kind:"progress"|"stage_finished";stage:string;workers:number;completed:number;total:number;elapsed_seconds:number;eta_seconds:number|null;active_files:number;active_queries:number;video:Video|null};
   type Output = {progress:Progress|null;tail:{stream:"stdout"|"stderr";text:string;truncated:boolean}[];discarded_lines:number};
-  type Detail = Omit<Summary,"input_count"> & {inputs:string[];output:Output;exit_code:number|null};
+  type Detail = Omit<Summary,"input_count"> & {inputs:string[];output:Output;exit_code:number|null;options?:HistoricalOptions;tuning?:HistoricalTuning|null;tuning_warning?:string|null};
   type Status = {worker_available:boolean;active:Detail|null;fault:string|null};
-  import {defaultScanSettings,readScanSettings,scanSettingsKey,type Sampling,type Decoder} from "./scan-settings";
+  import {defaultScanSettings,readScanSettings,scanSettingsKey,historicalScanSettings,type ScanSettings,type HistoricalOptions,type HistoricalTuning,type Sampling,type Decoder} from "./scan-settings";
   let {disabled,openError,onopen,onback,ontheme,ink,onpalette}:{
     disabled:boolean;openError:string;onopen:(id:string)=>Promise<void>;onback:()=>void;ontheme:()=>void;ink:boolean;onpalette:()=>void
   } = $props();
@@ -23,6 +23,7 @@
   let detail = $state.raw<Detail>();
   let selection = $state("");
   let actionError = $state("");
+  let settingsNotice=$state("");
   let statusError = $state("");
   let detailError = $state("");
   let awaitingState = $state(false);
@@ -44,12 +45,12 @@
     if(!Number.isInteger(workers)||(workers??0)<1||(workers??0)>32)return;
     try{localStorage.setItem(scanSettingsKey,JSON.stringify(settings));}catch{/* Session-only. */}
   });
-  function resetSettings(){
-    const defaults=defaultScanSettings();
-    sampling=defaults.sampling;decoder=defaults.decoder;workers=defaults.workers;
-    recoverPartial=defaults.recoverPartial;decoderThreads=defaults.decoderThreads;
-    streamGrids=defaults.streamGrids;decodeJobs=defaults.decodeJobs;resume=defaults.resume;
+  function setSettings(settings:ScanSettings){
+    sampling=settings.sampling;decoder=settings.decoder;workers=settings.workers;
+    recoverPartial=settings.recoverPartial;decoderThreads=settings.decoderThreads;
+    streamGrids=settings.streamGrids;decodeJobs=settings.decodeJobs;resume=settings.resume;
   }
+  function resetSettings(){setSettings(defaultScanSettings());settingsNotice="";}
   let effectiveDecodeJobs = $derived(decodeJobs || (workers ?? 0));
   let requestedThreads = $derived(effectiveDecodeJobs * decoderThreads);
   let page = $state(0);
@@ -64,6 +65,12 @@
   let pages = $derived(Math.max(1,Math.ceil(history.length/pageSize)));
   let visible = $derived(history.slice(page*pageSize,(page+1)*pageSize));
   let shown = $derived(selection===active?.id ? active : detail?.id===selection ? detail : undefined);
+  let historicalSettings=$derived(shown&&!shown.tuning_warning?historicalScanSettings(shown.options,shown.tuning):null);
+  function useHistoricalSettings(){
+    if(!historicalSettings||!verifiedState||active||disabled||status?.fault)return;
+    setSettings(historicalSettings);
+    settingsNotice="Historical settings applied. Choose the files or folder explicitly to start a new scan.";
+  }
   let stopped = false, polling = false, needsHistory = true, request = 0, mutation = 0;
   let previousActive = "";
   let previousState = "";
@@ -234,6 +241,7 @@
         </div>
       </details>
       <small>Software is the reference decoder. Hardware decoding is experimental. Settings are saved on this device. Choose a folder to scan it recursively, or select individual files.</small>
+      {#if settingsNotice}<small role="status">{settingsNotice}</small>{/if}
       <div class="actions">
         <button class="primary" disabled={!canStart} onclick={()=>start("folder")}><FolderOpen size={17}/>Choose folder and scan</button>
         <button disabled={!canStart} onclick={()=>start("files")}><Film size={17}/>Choose files and scan</button>
@@ -282,6 +290,19 @@
         <p>{shown.message}</p>
         {#if shown.state==="incomplete"}<div class="scope-explanation"><strong>Why the evidence is limited</strong>{#each scopeReasons(shown) as reason}<small>{reason}</small>{/each}<small>Suppressed lookups or withheld candidate runs are evidence limitations, not a count of lost matches or failed files. No reported match does not prove unique content.</small></div>{/if}
         {#if shown.report}<small>{number(shown.report.files)} reported files · {number(shown.report.affected_inputs)} affected inputs · {number(shown.report.suppressed_lookups)} suppressed lookups · {number(shown.report.suppressed_rate_groups)} suppressed rate groups{#if shown.report.withheld_fine_motion_runs} · {number(shown.report.withheld_fine_motion_runs)} fine-motion candidate runs withheld{/if}</small>{/if}
+        <details class="recorded-settings">
+          <summary>Requested scan settings</summary>
+          {#if shown.options}
+            <small>Sampling: {shown.options.sampling} · Decoder: {shown.options.decoder} · Workers: {shown.options.workers}</small>
+            <small>Partial recovery: {shown.options.recover_partial?"On":"Off"}</small>
+          {:else}<small>Scan options unavailable</small>{/if}
+          {#if historicalSettings && shown.tuning}
+            <small>Decode workers: {shown.tuning.decode_jobs??"Same as workers"} · Threads per worker: {shown.tuning.decoder_threads}</small>
+            <small>Streaming: {shown.tuning.stream_grids?"On":"Off"} · Resume: {shown.tuning.resume?"On":"Off"}</small>
+            <button disabled={!verifiedState||!!active||disabled||!!status?.fault} onclick={useHistoricalSettings}>Use settings for next scan</button>
+            <small>These are the requested settings, not proof that a hardware decoder or checkpoint was used.</small>
+          {:else}<small>{shown.tuning_warning||"Exact decoder tuning unavailable for this job; cannot reproduce it automatically."}</small>{/if}
+        </details>
         <details><summary>Selected inputs ({shown.inputs.length})</summary>{#each shown.inputs as path}<div class="path">{displayPath(path)}</div>{/each}</details>
         <details open><summary>Diagnostic tail · {shown.output.discarded_lines} older lines discarded</summary>
           <pre>{shown.output.tail.map(line=>line.stream+": "+line.text+(line.truncated?" [truncated]":"")).join("\n") || "No diagnostics yet."}</pre>
@@ -292,6 +313,8 @@
 </main>
 
 <style>
+  .recorded-settings small {display:block;margin:6px 0;}
+  .recorded-settings button {border:1px solid var(--line);padding:6px 9px;margin:6px 0;}
   .scan-workspace {width:100%;min-width:0;}
   .scan-content {display:grid;grid-template-columns: repeat(2,minmax(0,1fr));align-content:start;align-items:stretch;gap:22px;width:100%;max-width:1720px;margin:0 auto;padding:clamp(20px,3vw,48px);overflow:auto;box-sizing:border-box;}
   .intro,.notice,.scan-content > p {grid-column:1/-1;}

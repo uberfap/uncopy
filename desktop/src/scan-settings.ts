@@ -34,3 +34,22 @@ export function readScanSettings(storage:Pick<Storage,"getItem">):ScanSettings{
   try{return parseScanSettings(JSON.parse(storage.getItem(scanSettingsKey)??"null"));}
   catch{return defaultScanSettings();}
 }
+
+export type HistoricalOptions={sampling:Sampling;decoder:Decoder;workers:number;recover_partial:boolean};
+export type HistoricalTuning={decoder_threads:number;stream_grids:boolean;decode_jobs:number|null;resume:boolean};
+// Unlike saved UI preferences, historical reproduction cannot fall back
+// field-by-field: missing or malformed tuning does not mean defaults.
+export function historicalScanSettings(options:unknown,tuning:unknown):ScanSettings|null{
+  if(!options||typeof options!=="object"||Array.isArray(options)||!tuning||typeof tuning!=="object"||Array.isArray(tuning))return null;
+  const o=options as Partial<HistoricalOptions>,t=tuning as Partial<HistoricalTuning>;
+  if(typeof o.recover_partial!=="boolean"||typeof t.stream_grids!=="boolean"||typeof t.resume!=="boolean"||
+    (t.decode_jobs!==null&&!integer(t.decode_jobs,1,32)))return null;
+  const requested={
+    sampling:o.sampling,decoder:o.decoder,workers:o.workers,recoverPartial:o.recover_partial,
+    decoderThreads:t.decoder_threads,streamGrids:t.stream_grids,decodeJobs:t.decode_jobs??0,resume:t.resume
+  };
+  const decoded=parseScanSettings({schema:1,...requested});
+  for(const key of Object.keys(requested) as (keyof ScanSettings)[])
+    if(requested[key]!==decoded[key])return null;
+  return decoded;
+}

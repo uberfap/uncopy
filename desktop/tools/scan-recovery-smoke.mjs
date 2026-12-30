@@ -9,12 +9,13 @@ const url = `http://127.0.0.1:${port}/screenshot.html`;
 const server = spawn(process.execPath, ["node_modules/vite/bin/vite.js", "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {stdio:"inherit"});
 let browser;
 const job = {id:"synthetic-job", created_unix_seconds:1700000000, updated_unix_seconds:1700000000,
-  state:"running", inputs:["synthetic-folder"], report:null, message:"Synthetic scan running", exit_code:null,
+  state:"running", inputs:["synthetic-folder"], options:{sampling:"standard",decoder:"software",workers:5,recover_partial:false},
+  tuning:{decoder_threads:2,stream_grids:false,decode_jobs:null,resume:true},report:null, message:"Synthetic scan running", exit_code:null,
   output:{progress:null, tail:[], discarded_lines:0}};
 const record = {...job, input_count:job.inputs.length};
 let statusFailures=1, historyFailures=1, historyCalls=0, statusCalls=0;
 let active=null, statusGate=null, blockedStatusCalls=0;
-let startCalls=0, cancelCalls=0;
+let startCalls=0, cancelCalls=0, startedSettings;
 const errors=[];
 const defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 const button=(page,name)=>page.getByRole("button",{name,exact:true});
@@ -49,7 +50,7 @@ async function invoke(command,args) {
       return {value:[{...record,state:active?.state??"completed"}]};
     }
     case "scan_detail": return {value:{...job,state:active?.state??"completed"}};
-    case "start_scan": startCalls++;active={...job};return {value:job.id};
+    case "start_scan": startCalls++;startedSettings=args;active={...job};return {value:job.id};
     case "cancel_scan": cancelCalls++;active={...job,state:"cancel_requested"};return {value:null};
     default:throw Error(`Unexpected IPC ${command} ${JSON.stringify(args)}`);
   }
@@ -70,12 +71,22 @@ try {
   await until(()=>historyCalls>=2,"Transient history failure should be retried automatically, not wait for a manual refresh");
   await page.getByText("1 jobs · page 1 of 1",{exact:true}).waitFor();
   assert.equal(await page.getByText(/synthetic (status|history) transport failure/).count(),0,"Recovered transport alerts should clear independently");
+  await page.getByRole("button",{name:/^completed.*No admitted report$/i}).click();
+  const details=page.getByRole("region",{name:"Job details",exact:true});
+  await details.getByText("Requested scan settings",{exact:true}).click();
+  await details.getByText("Decode workers: Same as workers · Threads per worker: 2",{exact:true}).waitFor();
+  await button(page,"Use settings for next scan").click();
+  await page.getByText(/Historical settings applied/).waitFor();
+  assert.equal(await page.getByLabel("Sampling",{exact:true}).inputValue(),"standard");
+  assert.equal(await page.getByLabel("Workers",{exact:true}).inputValue(),"5");
+  assert.equal(startCalls,0,"Reuse does not start a scan or select previous inputs");
   // Hold a poll with an idle snapshot while the user starts a scan. Its stale
   // completion must not expose another start or allow leaving the scan view.
   const gate=defer();statusGate=gate;
   await until(()=>blockedStatusCalls>0,"Expected a held idle status poll");
   await start.click();
   await until(()=>startCalls===1,"Scan command did not start");
+  assert.deepEqual(startedSettings,{kind:"folder",options:job.options,tuning:job.tuning});
   await eventually(page,()=>document.querySelector(".new-scan button.primary")?.disabled);
   assert.equal(await back.isDisabled(),true,"Do not leave while the new job is awaiting confirmation");
   statusGate=null;gate.resolve();
@@ -96,6 +107,7 @@ try {
   assert.equal(await start.isDisabled(),false);
   // Preserve deliberate local tuning when switching workspaces. This never
   // starts a scan, accesses a path or enables incompatible resume options.
+  await button(page,"Reset settings").click();
   await page.getByLabel("Sampling",{exact:true}).selectOption("dense");
   await page.getByLabel("Decoder",{exact:true}).selectOption("qsv");
   await page.getByLabel("Workers",{exact:true}).fill("7");

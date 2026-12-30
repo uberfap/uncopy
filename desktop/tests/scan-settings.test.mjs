@@ -19,3 +19,15 @@ test("malformed/outdated preferences fall back independently and safely",()=>{
   assert.deepEqual(readScanSettings({getItem(){return "{broken";}}),defaultScanSettings());
   assert.deepEqual(readScanSettings({getItem(){throw Error("disabled storage");}}),defaultScanSettings());
 });
+test("historical reuse is exact and refuses legacy, malformed, or incompatible tuning",async()=>{
+ const {historicalScanSettings}=await import("../src/scan-settings.ts");
+ const options={sampling:"standard",decoder:"software",workers:5,recover_partial:false};
+ const tuning={decoder_threads:2,stream_grids:false,decode_jobs:null,resume:true};
+ assert.deepEqual(historicalScanSettings(options,tuning),{sampling:"standard",decoder:"software",workers:5,recoverPartial:false,decoderThreads:2,streamGrids:false,decodeJobs:0,resume:true});
+ assert.equal(historicalScanSettings(options,null),null);
+ assert.equal(historicalScanSettings(options,{...tuning,decode_jobs:undefined}),null);
+ assert.equal(historicalScanSettings(options,{...tuning,decoder_threads:9}),null);
+ assert.equal(historicalScanSettings({...options,decoder:"qsv"},tuning),null);
+ assert.equal(historicalScanSettings({...options,sampling:"bogus"},tuning),null);
+ assert.equal(historicalScanSettings({...options,workers:"5"},tuning),null);
+});
