@@ -113,7 +113,7 @@ function invoke(command, args) {
       ? {schema:1,report_hash:(nativePairMode?"1":"0").repeat(64),decisions:{0:{verdict:"uncertain"}}}
       : {review_schema_version:1,uncopy_version:report.version,source_match_count:report.matches.length,decisions:[]} };
     case "save_pair_review": pairSaves.push(args.data); return { value: args.revision + 1 };
-    case "open_pair_report": return { value: { report: nativePairMode?nativePair:pair, key: (nativePairMode?"1":"0").repeat(64), saved: null } };
+    case "open_pair_report": return { value: { report: nativePairMode?nativePair:pair, report_id:nativePairMode?2002:2001, key: (nativePairMode?"1":"0").repeat(64), saved: null } };
     case "library_playback": assert.deepEqual(args.ids, [1, 2]); return { value: paths.slice(0, 2) };
     case "thumbnail": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: jpeg.toString("base64") };
     case "library_thumbnail": return { binary: jpeg.toString("base64") };

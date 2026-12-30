@@ -29,10 +29,15 @@
   import { emptyPairReview, validatePairReview, editPairReview, type PairReview, type PairDecision } from "./pair-reviews";
   let pairView = $state.raw<PairView>();
   let pairReview = $state.raw<PairReview>();
+  import {planPairMerge,resolvePairMerge,type PairMergePlan} from "./pair-review-merge";
+  let pairHandle=$state<number>();
+  let pairBase:PairReview|undefined;
+  let pairConcurrent=$state(false);
+  let pairMergePending=$state.raw<{plan:PairMergePlan;saved:PairReview;revision:number;local:PairReview}>();
   let pairRevision = $state(0), pairSaving = $state(false), pairDirty = $state(false);
   let pairExported = $state(false);
   let pairImportPending = $state.raw<PairReview>();
-  type OpenedPair = {report:unknown;key:string;saved:{revision:number;data:unknown}|null};
+  type OpenedPair = {report:unknown;report_id:number;key:string;saved:{revision:number;data:unknown}|null};
   import { loadVerification, type Verification } from "./verification";
   import VerificationPanel from "./VerificationPanel.svelte";
   import { nameOf, clock, sessionKey, type Report } from "./report";
@@ -364,7 +369,7 @@
     mergeIndex=index;diffPage=0;
   }
   async function persistPair() {
-    if (pairSaving || !pairReview || !pairDirty) return;
+    if (pairSaving || !pairReview || !pairDirty || pairConcurrent) return;
     pairSaving = true;
     try {
       while (pairDirty && pairReview) {
@@ -372,14 +377,54 @@
         pairDirty = false;
         try {
           pairRevision = await invoke<number>("save_pair_review", {key:data.report_hash,revision:pairRevision,data});
+          pairBase=data;pairConcurrent=false;
           error = "";
         } catch (e) {
           pairDirty = true;
+          pairConcurrent=String(e).includes("Review changed in another instance.");
           error = "Pair review not saved: "+String(e);
           break;
         }
       }
     } finally { pairSaving = false; }
+  }
+  async function preparePairMerge(){
+    if(!pairView || !pairReview || !pairBase || pairHandle===undefined || !pairDirty || !pairConcurrent || pairSaving || loading || pairImportPending)return;
+    const local=pairReview, view=pairView, handle=pairHandle;
+    loading=true;
+    try{
+      const latest=await invoke<{revision:number;data:unknown}|null>("read_pair_review",{reportId:handle});
+      if(pairReview!==local || pairView!==view)throw Error("Pair review changed while loading the saved version. Try again.");
+      const nextRevision=latest?.revision??0;
+      if(!Number.isSafeInteger(nextRevision)||nextRevision<0)throw Error("Invalid saved review revision.");
+      const saved=latest?validatePairReview(latest.data,local.report_hash,view):emptyPairReview(local.report_hash);
+      const plan=planPairMerge(view,local.report_hash,pairBase,local,saved);
+      pairMergePending={plan,saved,revision:nextRevision,local};
+      error="";
+      void focusAfter("[data-pair-merge-cancel]");
+    }catch(e){error=String(e);}
+    finally{if(!pairMergePending)loading=false;}
+  }
+  function cancelPairMerge(){
+    pairMergePending=undefined;
+    loading=false;
+    void focusAfter("[data-pair-merge]");
+  }
+  function acceptPairMerge(picks:Record<number,MergeSide>){
+    const pending=pairMergePending;
+    if(!pending || !pairView || pairReview!==pending.local || pairSaving || !pairDirty || !pairConcurrent)return;
+    try{
+      pairReview=resolvePairMerge(pairView,pending.plan,picks);
+      pairRevision=pending.revision;
+      pairBase=pending.saved;
+      pairConcurrent=false;
+      pairMergePending=undefined;
+      loading=false;
+      pairDirty=true;
+      pairExported=false;
+      void persistPair();
+      void focusAfter(".pair-content h1");
+    }catch(e){error=String(e);}
   }
   function changePair(i: number, patch: PairDecision) {
     if (!pairView || !pairReview || loading || pairImportPending) return;
@@ -430,6 +475,7 @@
     if (loading || pairSaving || pairDirty || pairImportPending) return;
     pairView = undefined;
     pairReview = undefined;
+    forgetReport(pairHandle);pairHandle=undefined;pairBase=undefined;pairConcurrent=false;pairMergePending=undefined;
     error = "";
     void focusAfter(".advanced-actions > summary");
   }
@@ -442,12 +488,16 @@
     if (loading || archiving || saving || dirty || importPending || discardPending || pairSaving || pairDirty || pairImportPending) return;
     loading = true;
     error = "";
+    let pendingReport:number|undefined;
     try {
       const raw = await invoke<OpenedPair | null>("open_pair_report");
       if (raw === null) return;
+      pendingReport=raw.report_id;
       const view = parsePairView(raw.report);
       const review = raw.saved ? validatePairReview(raw.saved.data,raw.key,view) : emptyPairReview(raw.key);
       pairRevision = raw.saved?.revision ?? 0;
+      forgetReport(pairHandle);pairHandle=pendingReport;pendingReport=undefined;
+      pairBase=review;pairConcurrent=false;pairMergePending=undefined;
       pairReview = review;
       pairView = view;
       pairDirty = false;
@@ -456,6 +506,7 @@
     } catch (e) {
       error = String(e);
     } finally {
+      forgetReport(pendingReport);
       loading = false;
     }
   }
@@ -733,7 +784,7 @@
 <svelte:window onkeydown={advancedEscape} />
 <div class="window" class:dark data-palette={ink?"ink":"original"} bind:this={appWindow}>
   {#if pairView && pairReview}
-    <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} importPending={pairImportPending} onimport={importPair} onacceptimport={acceptPairImport} oncancelimport={cancelPairImport} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance} {ink} onpalette={togglePalette}/>
+    <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} reviewConcurrent={pairConcurrent} mergePlan={pairMergePending?.plan} onmerge={preparePairMerge} onmergecancel={cancelPairMerge} onmergeaccept={acceptPairMerge} importPending={pairImportPending} onimport={importPair} onacceptimport={acceptPairImport} oncancelimport={cancelPairImport} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance} {ink} onpalette={togglePalette}/>
   {:else if scanMode}
     <ScanWorkspace disabled={loading} openError={error} onopen={id=>open(id)}
       onback={leaveScan} ontheme={toggleAppearance} {ink} onpalette={togglePalette}/>

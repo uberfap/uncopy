@@ -11,10 +11,14 @@
   import { bindPlayback } from "./pair-report";
   import type { PairView, PairCoverage, PairSide, VisualCandidate } from "./pair-report";
   import type { PairReview, PairDecision, PairVerdict } from "./pair-reviews";
+  import type {PairMergePlan} from "./pair-review-merge";
+  import type {MergeSide} from "./review-merge";
 
-  let { view, review, dark, error, loading, reviewSaving, reviewDirty, reviewExported, importPending, onimport, onacceptimport, oncancelimport, onreview, onretry, onexport, ondiscard, onopen, onclose, ontheme, ink, onpalette }: {
+  let { view, review, dark, error, loading, reviewSaving, reviewDirty, reviewExported, reviewConcurrent, mergePlan, onmerge, onmergecancel, onmergeaccept, importPending, onimport, onacceptimport, oncancelimport, onreview, onretry, onexport, ondiscard, onopen, onclose, ontheme, ink, onpalette }: {
     view: PairView; dark: boolean; error: string; loading: boolean;
     review:PairReview; reviewSaving:boolean; reviewDirty:boolean; reviewExported:boolean;
+    reviewConcurrent:boolean; mergePlan:PairMergePlan|undefined;
+    onmerge:()=>void; onmergecancel:()=>void; onmergeaccept:(picks:Record<number,MergeSide>)=>void;
     importPending:PairReview|undefined; onimport:()=>void; onacceptimport:()=>void; oncancelimport:()=>void;
     onreview:(i:number,patch:PairDecision)=>void; onretry:()=>void; onexport:()=>void; ondiscard:(snapshot:PairReview)=>void;
     onopen: () => void; onclose: () => void; ontheme: () => void; ink:boolean; onpalette:()=>void;
@@ -32,6 +36,12 @@
   let discardButton = $state<HTMLButtonElement>();
   let discardCancel = $state<HTMLButtonElement>();
   const verdictLabels: Record<PairVerdict,string> = {confirmed:"Confirm match",uncertain:"Uncertain",false_positive:"False positive"};
+  let mergePicks=$state<Record<number,MergeSide>>({});
+  let mergePosition=$state(0);
+  let conflictingAlignment=$derived(mergePlan?.conflicts[mergePosition]);
+  $effect(()=>{void mergePlan;mergePicks={};mergePosition=0;});
+  const describe=(decision?:PairDecision)=>decision?
+    (decision.verdict?verdictLabels[decision.verdict]:"Note only")+(decision.note?" · "+decision.note:""):"No annotation";
   let locateError = $state("");
   let viewerMatch = $state.raw<Match>();
   let viewerIds = $state.raw<[number,number]>();
@@ -161,14 +171,17 @@
     <div class="spacer"></div>
     <span class="mode"><Layers size={15}/> Pair evidence</span>
     <div class="spacer"></div>
-    <button onclick={onopen} disabled={loading || locating !== null || checking || reviewSaving || reviewDirty || !!importPending}><FolderOpen size={17}/> {loading ? "Opening…" : "Open pair"}</button>
+    <button onclick={onopen} disabled={loading || locating !== null || checking || reviewSaving || reviewDirty || !!importPending}><FolderOpen size={17}/> {loading && !mergePlan ? "Opening…" : "Open pair"}</button>
     <PaletteButton {ink} onchange={onpalette}/>
     <button title="Toggle appearance" onclick={ontheme}>{#if dark}<Sun size={18}/>{:else}<Moon size={18}/>{/if}</button>
   </header>
   {#if error}<p role="alert">{error}</p>{/if}
   <div class="session-status" role="status">
     {Object.values(review.decisions).filter(d=>d.verdict).length} reviewed · {reviewSaving ? "Saving…" : reviewDirty ? "Unsaved changes" : "Reviews saved locally"}
-    {#if reviewDirty && !reviewSaving}<button disabled={loading} onclick={onretry}>Retry save</button>{/if}
+    {#if reviewDirty && !reviewSaving}
+      {#if reviewConcurrent}<button disabled={loading || checking || locating!==null} data-pair-merge onclick={onmerge}>Resolve concurrent review edits</button>
+      {:else}<button disabled={loading} onclick={onretry}>Retry save</button>{/if}
+    {/if}
     <button disabled={reviewSaving || loading || !!importPending} onclick={onexport}>Export review</button>
     <button disabled={reviewSaving || reviewDirty || loading || !!importPending || checking || locating!==null} data-pair-import onclick={onimport}>Import review</button>
     {#if canDiscard}
@@ -179,6 +192,29 @@
       {/if}
     {/if}
   </div>
+  {#if mergePlan}
+    <section class="details import-confirm merge-preview" aria-label="Resolve concurrent pair review edits">
+      <strong>Pair review merge preview</strong>
+      <p>Independent annotations are preserved. Nothing is saved until you confirm.</p>
+      {#if conflictingAlignment}
+        <div class="row"><strong>Conflict {mergePosition+1} of {mergePlan.conflicts.length}</strong><small>{Object.keys(mergePicks).length} resolved</small></div>
+        <div class="merge-difference">
+          <strong>Original record #{conflictingAlignment.record}</strong>
+          <div><small>My changes</small><span>{describe(conflictingAlignment.local)}</span></div>
+          <div><small>Saved changes</small><span>{describe(conflictingAlignment.saved)}</span></div>
+        </div>
+        <div class="row">
+          <button aria-pressed={mergePicks[conflictingAlignment.record]==="local"} class:primary={mergePicks[conflictingAlignment.record]==="local"} onclick={()=>{if(conflictingAlignment)mergePicks={...mergePicks,[conflictingAlignment.record]:"local"};}}>Use my choice</button>
+          <button aria-pressed={mergePicks[conflictingAlignment.record]==="saved"} class:primary={mergePicks[conflictingAlignment.record]==="saved"} onclick={()=>{if(conflictingAlignment)mergePicks={...mergePicks,[conflictingAlignment.record]:"saved"};}}>Use saved choice</button>
+        </div>
+        <div class="row">
+          <button disabled={mergePosition===0} onclick={()=>mergePosition--}>Previous conflict</button>
+          <button disabled={mergePosition+1>=mergePlan.conflicts.length} onclick={()=>mergePosition++}>Next conflict</button>
+        </div>
+      {:else}<small>No conflicting annotations; both versions' independent changes can be combined.</small>{/if}
+      <div class="row"><button data-pair-merge-cancel onclick={onmergecancel}>Cancel</button><button class="primary" disabled={Object.keys(mergePicks).length!==mergePlan.conflicts.length} onclick={()=>onmergeaccept(mergePicks)}>Merge and save</button></div>
+    </section>
+  {/if}
   {#if importPending}
     <div class="details import-confirm">
       Replace the current review with {Object.keys(importPending.decisions).length} imported annotations? The report hash and all record indices match exactly.

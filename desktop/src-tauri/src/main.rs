@@ -87,6 +87,7 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
 #[derive(Serialize)]
 struct OpenedPair {
     report: Value,
+    report_id: u32,
     key: String,
     saved: Option<sessions::Stored>,
 }
@@ -111,12 +112,31 @@ async fn open_pair_report(app: tauri::AppHandle) -> Result<Option<OpenedPair>, S
     tauri::async_runtime::spawn_blocking(move || {
         let (report, key) = pair_import::load(file.path())?;
         let saved = sessions::read(&root, &key)?;
-        Ok(Some(OpenedPair { report, key, saved }))
+        let report_id = report_access::REPORTS.register_pair(file.path(), &key)?;
+        Ok(Some(OpenedPair {
+            report,
+            report_id,
+            key,
+            saved,
+        }))
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn read_pair_review(
+    app: tauri::AppHandle,
+    report_id: u32,
+) -> Result<Option<sessions::Stored>, String> {
+    let root = pair_session_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = report_access::REPORTS.session_key(report_id, report_access::ReportKind::Pair)?;
+        sessions::read(&root, &key)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 #[tauri::command]
 async fn save_pair_review(
     app: tauri::AppHandle,
@@ -172,7 +192,8 @@ async fn read_review_session(
 ) -> Result<Option<sessions::Stored>, String> {
     let root = session_root(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let key = report_access::REPORTS.session_key(report_id)?;
+        let key =
+            report_access::REPORTS.session_key(report_id, report_access::ReportKind::Library)?;
         sessions::read(&root, &key)
     })
     .await
@@ -514,6 +535,7 @@ fn main() {
             cancel_library_thumbnail,
             open_pair_report,
             spatial_samples,
+            read_pair_review,
             save_pair_review,
             locate_pair_source,
             revalidate_pair_sources,

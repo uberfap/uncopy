@@ -69,7 +69,7 @@ async function invoke(command,args){
   switch(command){
     case "plugin:event|listen":return {value:1};
     case "plugin:event|unlisten":return {value:null};
-    case "open_pair_report":return {value:{report:sparseMode?sparsePair:pair,key:(sparseMode?"9":"3").repeat(64),saved:null}};
+    case "open_pair_report":return {value:{report:sparseMode?sparsePair:pair,report_id:sparseMode?1202:1201,key:(sparseMode?"9":"3").repeat(64),saved:null}};
     case "locate_pair_source": {
       const isLeft=args.expectedHash==="1".repeat(64);
       return {value:{id:isLeft?701:702,path:isLeft?"/tmp/left-copy.mp4":"/tmp/right-copy.mp4",historical_identity:true}};
