@@ -1058,3 +1058,25 @@ from pair-level detection. The offset tolerance is a diagnostic matching
 criterion, not a deletion margin. Missing or partial evidence never certifies
 that material is unique or safe to remove. The nested segment results are
 diagnostic; the four existing smoke controls remain the benchmark gate.
+
+
+## Ordinary forward temporal evidence
+
+Compare a candidate forward motion gate against the replay-only checkpoint
+`ebd71d3`:
+
+    python tools/ordinary_motion_guard_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy
+    python tools/ordinary_motion_guard_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy --brightness-negative
+    python tools/ordinary_motion_guard_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy --codec-sweep
+
+The controls use generated independent negative and known source excerpts,
+including non-native temporal phase, and check full measured-record parity
+where previous true evidence exists. They verify withheld ordinary runs make
+unified pair scope incomplete, not evidence of absence. See
+[ordinary temporal evidence](../docs/ordinary-temporal-evidence.md).
+
+### Bounded adaptive crop and fixed-crop signed motion
+
+`python tools/adaptive_crop_controls.py --uncopy target/release/uncopy [--reference /path/to/prior/uncopy]` creates independent asymmetric/oriented crop+H.264, exact half-step, two-sided partial, repeated CFR, low-amplitude independent and localized unique-overlay FFmpeg fixtures. It verifies measured crop geometry/time relations, incomplete-scope telemetry, strict work ceilings and that retained repeat occurrences remain ambiguous. See `docs/adaptive-crop-recovery.md` for limits; it does not establish deletion safety.
+
+`python tools/saturation_truncated_replay_controls.py --uncopy target/release/uncopy [--reference /path/to/prior/uncopy]` tests a previously admitted but coarse-capped replay, exact later offsets, independently generated negative, mild H.264 query and competing early/late repeat. It checks budget ceilings, completed-hypothesis reuse, worker parity and exact preservation of prior measured evidence apart from derived ambiguity.

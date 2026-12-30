@@ -54,7 +54,10 @@ pass a conservative signed fine-motion gate: over actual aligned adjacent
 thumbnail transitions with signed channel changes a and b, require positive
 total activity A = sum(|a|+|b|) and 2 sum(|a-b|) <= A. Thus at least half the
 total change magnitude is shared in the same direction. This gate is
-replay-only; default, micro and overlay matching are unchanged. Genuine
+adjacent-only for replay. The ordinary forward RGB matcher now has the
+same adjacent check plus a conservative independent multiscale rescue;
+other specialized geometry/rate/photometric/overlay profiles retain their
+own verifier. See [ordinary temporal evidence](ordinary-temporal-evidence.md). Genuine
 heavily altered or weakly correlated motion can be withheld, as well as
 unrelated near-threshold texture. A withheld run is inconclusive, never proof
 of absence or retention safety. It uses only cadences
@@ -134,8 +137,8 @@ true.
 It also reports actual and charged posting visits and conservative peak
 posting/view-buffer estimates. These are not total RSS: the fixed 16,384-entry histogram (128 KiB on x86-64), hash tables, vote
 maps and existing fingerprints are excluded from the posting/view estimates. The retained result cap is 128 added alignments per scan.
-`unresolved` remains true after any ordinary RGB suppression, even if replay
-recovered a real excerpt. Missing matches never establish absence or retention
+`unresolved` remains true after any ordinary RGB suppression or withheld
+forward candidate runs, even if replay recovered a real excerpt. Missing matches never establish absence or retention
 safety.
 
 The offline short-first reference tests use the same seeded, repetitive
@@ -273,10 +276,12 @@ python tools/saturation_motion_sensitivity.py --uncopy target/release/uncopy --r
 python tools/saturation_motion_sensitivity.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy --crop
 ```
 
-Ordinary unsuppressed matching is deliberately unchanged and can still
-produce misleading candidates for independent near-threshold textures.
-The replay motion gate can also withhold genuine footage with sufficiently
-altered motion. These controls describe their generated fixtures only;
+At the earlier replay-only checkpoint ordinary unsuppressed matching was
+unchanged and still produced misleading candidates for independent
+near-threshold textures. The later ordinary forward motion gate addresses
+the observed failure separately, without changing replay's adjacent-only
+criterion. Both can still withhold genuine footage with sufficiently
+altered motion or produce misleading candidates on other inputs. These controls describe their generated fixtures only;
 neither the gate nor exact anchor identity is a deletion-safety certificate.
 
 This remains a bounded opt-in experiment, not evidence that arbitrary
@@ -345,3 +350,13 @@ cadences, before alignment verification. This demonstrates that a
 one-frame shift can cause a six-second miss even losslessly on this
 fixture. It does not diagnose the private Windows clip or validate
 saturation replay.
+
+### Residual retry after an admitted pair truncates
+
+A fully admitted coarse replay can still truncate at votes, verification, or result limits. In a long, low-amplitude texture background many unrelated offsets can tie ahead of the actual late excerpt. The residual exact/texture anchor fallback now also reconsiders these truncated pairs **after every existing coarse, histogram, budget-skipped exact and texture phase**. It uses only remaining scan-wide work budgets. Each original coarse attempt records at most 64 completed hypotheses per cadence; repeated exact/texture passes skip precisely those already-completed verifier inputs. Prior retained records are never replaced. Newly supported repeat occurrences only update the derived ambiguity flags. Distinct-pair and skipped-budget counts do not count repeated attempts again.
+
+`attempted_truncated_exact_anchor_pairs` and `attempted_truncated_texture_anchor_pairs` are subsets of the total anchor attempt counts; `truncated_residual_anchor_passes` counts repeat anchor passes that themselves truncated. `truncated_pairs` still reports initial incomplete attempts, and unresolved status remains true. A successful retry does not establish exhaustive recovery.
+
+Independent FFmpeg fixtures (2800 frames at 8 Hz, 64-frame genuine cuts at frame 2200; independently generated low-amplitude texture background): old replay found none of the exact 12/13/14 amplitude plants despite prior coarse admission. The residual path finds all three at 275s, RGB error zero and full query coverage. An independent negative remains absent. A true repeated excerpt at offsets 5s and 275s changes from one to two records; the original measured early interval is preserved, both marked ambiguous. A mildly re-encoded H.264 query changes from zero to one correct 275s record, measured RGB error 0.976. Actual per-pair conservative posting charges ≤3.38M against the 12M scan-wide cap, verification ≤62k against 750k; 128–132 completed hypotheses reused. No claim of safe file removal.
+
+Reproduce with `python tools/saturation_truncated_replay_controls.py --uncopy target/release/uncopy --reference /path/to/previous/uncopy` (optional reference). Fixtures are locally generated.

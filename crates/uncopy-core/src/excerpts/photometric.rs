@@ -154,6 +154,7 @@ fn search_with_budget(
                 decoded_hz: result.sampling_hz,
                 jobs,
                 micro: false,
+                fine_motion_guard: false,
             },
             &mut candidates,
             &stage,
