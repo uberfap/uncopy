@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
+  import PaletteButton from "./PaletteButton.svelte";
   import { displayPath } from "./report";
   import { ArrowLeft, FolderOpen, Film, RefreshCw, SunMoon } from "@lucide/svelte";
 
@@ -14,8 +15,8 @@
   type Status = {worker_available:boolean;active:Detail|null;fault:string|null};
   type Sampling = "adaptive"|"standard"|"dense"|"micro";
   type Decoder = "software"|"auto"|"cuda"|"cuda-fallback"|"cuda-thumbnail"|"d3d11va"|"qsv"|"vaapi";
-  let {disabled,openError,onopen,onback,ontheme}:{
-    disabled:boolean;openError:string;onopen:(id:string)=>Promise<void>;onback:()=>void;ontheme:()=>void
+  let {disabled,openError,onopen,onback,ontheme,ink,onpalette}:{
+    disabled:boolean;openError:string;onopen:(id:string)=>Promise<void>;onback:()=>void;ontheme:()=>void;ink:boolean;onpalette:()=>void
   } = $props();
 
   let status = $state.raw<Status>();
@@ -151,6 +152,7 @@
     <button onclick={onback} disabled={disabled || busy || awaitingState || !!active}><ArrowLeft size={17}/>Back to reviews</button>
     <div class="spacer"></div>
     <button onclick={()=>{actionError="";void refresh(true);}} disabled={disabled || busy} title="Refresh scan history"><RefreshCw size={17}/>Refresh</button>
+    <PaletteButton {ink} onchange={onpalette}/>
     <button onclick={ontheme} title="Toggle appearance"><SunMoon size={18}/></button>
   </header>
   <article class="scan-content">

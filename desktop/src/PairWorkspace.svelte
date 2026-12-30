@@ -5,18 +5,19 @@
   import type { Choice } from "./gallery";
   import { nameOf, clock, displayPath, type Match } from "./report";
   import Frames from "./Frames.svelte";
+  import PaletteButton from "./PaletteButton.svelte";
   import SpatialInspector from "./SpatialInspector.svelte";
   import RetentionPanel from "./RetentionPanel.svelte";
   import { bindPlayback } from "./pair-report";
   import type { PairView, PairCoverage, PairSide, VisualCandidate } from "./pair-report";
   import type { PairReview, PairDecision, PairVerdict } from "./pair-reviews";
 
-  let { view, review, dark, error, loading, reviewSaving, reviewDirty, reviewExported, importPending, onimport, onacceptimport, oncancelimport, onreview, onretry, onexport, ondiscard, onopen, onclose, ontheme }: {
+  let { view, review, dark, error, loading, reviewSaving, reviewDirty, reviewExported, importPending, onimport, onacceptimport, oncancelimport, onreview, onretry, onexport, ondiscard, onopen, onclose, ontheme, ink, onpalette }: {
     view: PairView; dark: boolean; error: string; loading: boolean;
     review:PairReview; reviewSaving:boolean; reviewDirty:boolean; reviewExported:boolean;
     importPending:PairReview|undefined; onimport:()=>void; onacceptimport:()=>void; oncancelimport:()=>void;
     onreview:(i:number,patch:PairDecision)=>void; onretry:()=>void; onexport:()=>void; ondiscard:(snapshot:PairReview)=>void;
-    onopen: () => void; onclose: () => void; ontheme: () => void;
+    onopen: () => void; onclose: () => void; ontheme: () => void; ink:boolean; onpalette:()=>void;
   } = $props();
   let located = $state<Partial<Record<PairSide,Choice>>>({});
   const owned = new Set<number>();
@@ -166,6 +167,7 @@
     <span class="mode"><Layers size={15}/> Pair evidence</span>
     <div class="spacer"></div>
     <button onclick={onopen} disabled={loading || locating !== null || checking || reviewSaving || reviewDirty || !!importPending}><FolderOpen size={17}/> {loading ? "Opening…" : "Open pair"}</button>
+    <PaletteButton {ink} onchange={onpalette}/>
     <button title="Toggle appearance" onclick={ontheme}>{#if dark}<Sun size={18}/>{:else}<Moon size={18}/>{/if}</button>
   </header>
   {#if error}<p role="alert">{error}</p>{/if}

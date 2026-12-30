@@ -17,6 +17,7 @@
     X,
   } from "@lucide/svelte";
   import LibraryPlayback from "./LibraryPlayback.svelte";
+  import PaletteButton from "./PaletteButton.svelte";
   import { linkMedia, planHistoricalBindings, type Bindings, type Choice } from "./gallery";
   import PairWorkspace from "./PairWorkspace.svelte";
   import LibraryWorkspace from "./LibraryWorkspace.svelte";
@@ -129,6 +130,15 @@
     const saved = localStorage.getItem("uncopy:appearance");
     if (saved === "light" || saved === "dark") appearance = saved;
   } catch { /* System appearance remains available. */ }
+  let ink=$state(false);
+  try {ink=localStorage.getItem("uncopy:palette")==="ink";} catch { /* Original remains available. */ }
+  function togglePalette() {
+    ink=!ink;
+    try {
+      if(ink)localStorage.setItem("uncopy:palette","ink");
+      else localStorage.removeItem("uncopy:palette");
+    } catch { /* Session-only. */ }
+  }
   let systemDark = $state(themePreference.matches);
   let dark = $derived(appearance === "system" ? systemDark : appearance === "dark");
   function toggleAppearance() {
@@ -633,12 +643,12 @@
 </script>
 
 <svelte:window onkeydown={advancedEscape} />
-<div class="window" class:dark bind:this={appWindow}>
+<div class="window" class:dark data-palette={ink?"ink":"original"} bind:this={appWindow}>
   {#if pairView && pairReview}
-    <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} importPending={pairImportPending} onimport={importPair} onacceptimport={acceptPairImport} oncancelimport={cancelPairImport} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance}/>
+    <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} importPending={pairImportPending} onimport={importPair} onacceptimport={acceptPairImport} oncancelimport={cancelPairImport} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance} {ink} onpalette={togglePalette}/>
   {:else if scanMode}
     <ScanWorkspace disabled={loading} openError={error} onopen={id=>open(id)}
-      onback={leaveScan} ontheme={toggleAppearance}/>
+      onback={leaveScan} ontheme={toggleAppearance} {ink} onpalette={togglePalette}/>
   {:else}
   {#if showQueue && report}
     <aside>
@@ -709,6 +719,7 @@
         </div>
       </details>
       <div class="spacer"></div>
+      <PaletteButton {ink} onchange={togglePalette}/>
       <button title="Toggle appearance" onclick={toggleAppearance}>
         {#if dark}<Sun size={18} />{:else}<Moon size={18} />{/if}
       </button>

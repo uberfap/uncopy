@@ -92,6 +92,13 @@ single-alignment verdicts.
 Run npm run build to check the frontend and npm run tauri build -- --no-bundle
 to compile the native executable.
 
+### Appearance
+The original grayscale palette remains the default. The palette icon in the
+review, pair and scan toolbars switches between Original and the portfolio's
+Blue Ink colors, independently of light/dark/system appearance. The choice
+persists locally; preview surrounds stay neutral black/gray in both palettes
+to avoid introducing color bias during footage comparison.
+
 ### Keyboard and minimum-window checks
 
 In the media library, Tab to a recording and press Enter or Space to open and

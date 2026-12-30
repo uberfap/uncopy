@@ -184,6 +184,21 @@ async function layout(page, context) {
   if (await article.count()) assert.ok(await article.evaluate(el => el.clientHeight > 70),
     context + ": content squeezed out by chrome");
 }
+async function exercisePalette(theme,viewport) {
+  const page=await browser.newPage({viewport,colorScheme:theme,deviceScaleFactor:1});
+  try {
+    await page.exposeBinding("captureIPC",(_source,command,args)=>invoke(command,args));
+    await page.goto(url,{waitUntil:"networkidle",timeout:60000});
+    const button=name=>page.getByRole("button",{name,exact:true});
+    const palette=()=>page.locator(".window").evaluate(el=>({bg:getComputedStyle(el).getPropertyValue("--bg").trim(),media:getComputedStyle(el).getPropertyValue("--media-bg").trim()}));
+    await button("Switch to Blue Ink palette").click();
+    assert.deepEqual(await palette(),{bg:theme==="dark"?"#10151d":"#f7f8fb",media:"#000000"});
+    await page.reload({waitUntil:"networkidle",timeout:60000});
+    assert.deepEqual(await palette(),{bg:theme==="dark"?"#10151d":"#f7f8fb",media:"#000000"});
+    await button("Switch to Original palette").click();
+    assert.deepEqual(await palette(),{bg:theme==="dark"?"#111111":"#ffffff",media:"#000000"});
+  }finally{await page.close();}
+}
 async function exercise(theme, viewport) {
   const page = await browser.newPage({ viewport, colorScheme: theme, deviceScaleFactor: 1 });
   page.setDefaultTimeout(15000);
@@ -377,14 +392,20 @@ async function exercise(theme, viewport) {
     await focused(page.getByRole("heading", { name: "Scan library", exact: true }));
     await page.getByRole("button", { name: "Choose folder and scan" }).waitFor();
     await layout(page, "Scan");
+    await button("Switch to Blue Ink palette").click();
+    await layout(page,"Blue Ink scan");
     await activate(page, button("Back to reviews"));
     await focused(button("Scan library"));
+    await button("Switch to Original palette").click();
 
     // Pair evidence also keeps both source actions distinct.
     await activate(page, summary);
     await activate(page, button("Open pair report"));
     await focused(page.getByRole("heading", { name: "Shared content", exact: true }));
     await layout(page, "Pair review");
+    await button("Switch to Blue Ink palette").click();
+    await layout(page,"Blue Ink pair review");
+    await button("Switch to Original palette").click();
     pairImportMode = true;
     const importReview = button("Import review");
     pickerCancelled = true;
@@ -467,6 +488,7 @@ try {
       saves = [];
       pairSaves = [];
       pairImportMode = migrationMode = pickerCancelled = nativePairMode = false;
+      await exercisePalette(theme,viewport);
       await exercise(theme, viewport);
     }
   }

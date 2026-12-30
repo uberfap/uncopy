@@ -271,3 +271,18 @@ summary:focus-visible, [tabindex="-1"]:focus-visible { outline: 2px solid var(--
 /* A neutral selected state still needs a non-color cue. */
 nav button.active { box-shadow: inset 3px 0 0 var(--blue); }
 @media (prefers-reduced-motion: reduce) { button, select { transition: none; } }
+
+/* Optional Blue Ink portfolio palette. Keep the original grayscale palette
+   as the default, and keep all video/canvas surround tokens neutral. */
+.window[data-palette="ink"] {
+  --bg:#f7f8fb; --side:#edf1f6; --line:#d5dde5;
+  --text:#17232e; --muted:#526171; --blue:#315b90;
+  --tint:#eaf0f8; --primary:#344e70; --primary-hover:#263e5c;
+  --on-primary:#ffffff;
+}
+.window.dark[data-palette="ink"] {
+  --bg:#10151d; --side:#191f2b; --line:#303b4b;
+  --text:#e9edf4; --muted:#a9b5c5; --blue:#adc7f0;
+  --tint:#192334; --primary:#dce7f8; --primary-hover:#b9c9e3;
+  --on-primary:#111821;
+}
