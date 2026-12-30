@@ -121,8 +121,18 @@ and removes only its disposable fixture directory.
 The harness imports the actual desktop native source files, including scan
 history, report/session validation, decoder, gallery and spatial replay. It
 does not build the Tauri command bridge or emulate an installed Windows app.
-Windows-specific contained-worker tests still require Windows and the
-same-version CLI. Keep its version and lockfile aligned with src-tauri when
+A cross-target type check of the actual Windows native implementation and
+its tests can be run on Linux after installing the Rust Windows GNU target:
+
+```sh
+rustup target add x86_64-pc-windows-gnu
+cargo check --locked --manifest-path desktop/native-tests/Cargo.toml --target x86_64-pc-windows-gnu --features blake3/pure --tests
+```
+
+This uses BLAKE3's portable Rust implementation to avoid needing a cross-C
+compiler; it does not produce a Windows app or exercise Windows runtime
+process containment. Windows-specific contained-worker tests still require
+Windows and the same-version CLI. Keep its version and lockfile aligned with src-tauri when
 updating desktop dependencies: start from the desktop Cargo.lock, resolve
 the smaller harness manifest, and run check-lock.py before relying on results.
 

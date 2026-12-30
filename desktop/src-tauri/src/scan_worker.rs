@@ -407,6 +407,7 @@ pub enum WorkerExit {
 }
 
 #[cfg(windows)]
+#[path = "scan_worker/windows_worker.rs"]
 mod windows_worker;
 #[cfg(windows)]
 pub use windows_worker::run;
