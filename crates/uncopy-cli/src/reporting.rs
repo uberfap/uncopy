@@ -892,12 +892,55 @@ fn write_replay_report(
     }
     write!(
         out,
-        "]}},\"suppressed_lookups\":{},\"suppressed_rate_groups\":{},\"withheld_fine_motion_runs\":{},\"multiscale_motion_rescues\":{}",
+        "]}},\"suppressed_lookups\":{},\"suppressed_rate_groups\":{},\"withheld_fine_motion_runs\":{},\"multiscale_motion_rescues\":{},\"withheld_crop_motion_runs\":{},\"crop_multiscale_motion_rescues\":{}",
         report.suppressed_lookups,
         report.suppressed_rate_groups,
         report.withheld_fine_motion_runs(),
-        report.multiscale_motion_rescues()
+        report.multiscale_motion_rescues(),
+        report.withheld_crop_motion_runs,
+        report.crop_multiscale_motion_rescues,
     )?;
+    if let Some(crop) = &report.crop_adaptive {
+        write!(
+            out,
+            concat!(
+                ",\"crop_adaptive\":{{\"sampling_hz\":{},\"attempted_sources\":{},\"considered_sources\":{},\"uninspected_sources\":{},",
+                "\"considered_target_clips\":{},\"uninspected_target_clips\":{},\"truncated_matches\":{},",
+                "\"eligible_pairs\":{},\"skipped_pairs\":{},\"index_memberships\":{},",
+                "\"geometry_probes\":{},\"posting_memberships\":{},\"posting_visits\":{},\"suppressed_lookups\":{},",
+                "\"truncated_regions\":{},\"skipped_seeds\":{},\"attempted_candidates\":{},\"refinement_probes\":{},",
+                "\"attempted_standard_fallback\":{},\"standard_fallback_matches\":{},\"charged_fallback_setup_samples\":{},",
+                "\"verification_positions\":{},\"rejected_motion_runs\":{},\"added_matches\":{},\"budget_limited\":{},",
+                "\"unresolved\":{}}}",
+            ),
+            crop.sampling_hz,
+            crop.attempted_sources,
+            crop.considered_sources,
+            crop.uninspected_sources,
+            crop.considered_target_clips,
+            crop.uninspected_target_clips,
+            crop.truncated_matches,
+            crop.eligible_pairs,
+            crop.skipped_pairs,
+            crop.index_memberships,
+            crop.geometry_probes,
+            crop.posting_memberships,
+            crop.posting_visits,
+            crop.suppressed_lookups,
+            crop.truncated_regions,
+            crop.skipped_seeds,
+            crop.attempted_candidates,
+            crop.refinement_probes,
+            crop.attempted_standard_fallback,
+            crop.standard_fallback_matches,
+            crop.charged_fallback_setup_samples,
+            crop.verification_positions,
+            crop.rejected_motion_runs,
+            crop.added_matches,
+            crop.budget_limited,
+            crop.unresolved,
+        )?;
+    }
     if let Some(replay) = replay {
         write!(
             out,

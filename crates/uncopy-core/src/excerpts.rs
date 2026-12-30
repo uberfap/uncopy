@@ -30,6 +30,7 @@ mod rotation;
 mod simd;
 pub use cache::{CacheValidation, FingerprintCacheStats};
 pub(crate) use cache::{ContentIdentity, content_identity, content_snapshot};
+pub use crops::AdaptiveCropStats;
 use decoder::DecodeContext;
 pub use decoder::{DecodeLane, DecodeOptions, DecodePlan, HardwareAcceleration, PartialDecode};
 use descriptor::Blocks;
@@ -256,6 +257,7 @@ pub struct ExcerptReport {
     pub reverse: Option<ReverseReport>,
     pub rotation: Option<RotationReport>,
     pub local: Option<LocalReport>,
+    pub crop_adaptive: Option<AdaptiveCropStats>,
     /// Container durations of complete decodes and explicitly recovered
     /// prefixes, including files with no matching intervals.
     pub video_durations: BTreeMap<PathBuf, f64>,
@@ -281,24 +283,34 @@ pub struct ExcerptReport {
     pub suppressed_lookups: usize,
     /// Local rate-vote groups or crop geometries truncated by a candidate budget.
     pub suppressed_rate_groups: usize,
+    /// Legacy fixed-crop runs withheld after final geometry verification.
+    pub withheld_crop_motion_runs: usize,
+    /// Legacy fixed-crop runs retained by the multiscale signed-motion fallback.
+    pub crop_multiscale_motion_rescues: usize,
 }
 
 impl ExcerptReport {
-    /// Ordinary-qualified forward RGB runs withheld for inconsistent signed
+    /// Ordinary-qualified forward or fixed-crop RGB runs withheld for inconsistent signed
     /// fine temporal change. Such candidates are inconclusive, not proof of
     /// absence. Like ordinary posting suppression this is scan-wide.
     pub fn withheld_fine_motion_runs(&self) -> usize {
-        self.metrics.matching.iter().fold(0_usize, |sum, pass| {
-            sum.saturating_add(pass.rejected_fine_motion_runs)
-        })
+        self.metrics
+            .matching
+            .iter()
+            .fold(self.withheld_crop_motion_runs, |sum, pass| {
+                sum.saturating_add(pass.rejected_fine_motion_runs)
+            })
     }
 
-    /// Ordinary runs accepted by the independent half/one-second signed
+    /// Forward or fixed-crop runs accepted by the independent half/one-second signed
     /// motion fallback after adjacent changes were inconsistent.
     pub fn multiscale_motion_rescues(&self) -> usize {
-        self.metrics.matching.iter().fold(0_usize, |sum, pass| {
-            sum.saturating_add(pass.multiscale_motion_rescues)
-        })
+        self.metrics
+            .matching
+            .iter()
+            .fold(self.crop_multiscale_motion_rescues, |sum, pass| {
+                sum.saturating_add(pass.multiscale_motion_rescues)
+            })
     }
 }
 
@@ -1501,6 +1513,15 @@ fn scan_excerpts_with_optional_replay(
             crops::search_fractional(&crop_sources, &clips, &mut report);
             report.metrics.stages.push(stage.finish());
         }
+        let stage = Stage::new(
+            "Crop sparse geometry",
+            crop_sources.len(),
+            execution.progress,
+        );
+        let adaptive =
+            crops::search_adaptive(&crop_sources, &clips, decoded_hz, &mut report, &stage);
+        report.crop_adaptive = Some(adaptive);
+        report.metrics.stages.push(stage.finish());
     }
     if experiments.photometric {
         report.photometric = Some(photometric::search(

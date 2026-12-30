@@ -1,9 +1,21 @@
 //! Opt-in, bounded crop retrieval against the library's full-frame index.
 use super::*;
-use crate::spatial::{GRID, GridFrame};
+use crate::spatial::{GRID, GridFrame, GridIntegral};
 use std::fs::File;
 
+mod adaptive;
+pub use adaptive::AdaptiveCropStats;
 mod oriented_rate;
+
+pub(super) fn search_adaptive(
+    sources: &[CropSource],
+    clips: &[Clip],
+    decoded_hz: u32,
+    report: &mut ExcerptReport,
+    stage: &Stage<'_>,
+) -> AdaptiveCropStats {
+    adaptive::search(sources, clips, decoded_hz, report, stage)
+}
 mod small;
 
 pub(super) struct CropSource {
@@ -612,12 +624,14 @@ fn search_source(
     let mut votes: Vec<BTreeMap<Vote, Support>> =
         (0..regions.len()).map(|_| BTreeMap::new()).collect();
     let mut grid = [0; GRID_BYTES];
+    let mut integral = GridIntegral::new(&grid);
     for &i in &indices {
         read_grid(&mut reader, i, &mut grid)?;
+        integral.update(&grid);
         for (&region, votes) in regions.iter().zip(&mut votes) {
             let sample = Sample {
                 time: source.times[i],
-                frame: thumbnail(&grid, region),
+                frame: integral.thumbnail(region),
             };
             for (vote, error) in vote_distances(
                 &sample,
@@ -680,7 +694,21 @@ fn search_source(
                 if midpoint && (m.left_interval.coverage < 0.5 || m.right_interval.coverage < 0.5) {
                     continue;
                 }
-                let refined = refine_match(source, &mut reader, &indices, right, m)?;
+                let (refined, gate) = refine_match(source, &mut reader, &indices, &view, right, m)?;
+                if !midpoint {
+                    match gate {
+                        CropMotionGate::Withheld => {
+                            report.withheld_crop_motion_runs =
+                                report.withheld_crop_motion_runs.saturating_add(1);
+                            continue;
+                        }
+                        CropMotionGate::Multiscale => {
+                            report.crop_multiscale_motion_rescues =
+                                report.crop_multiscale_motion_rescues.saturating_add(1)
+                        }
+                        CropMotionGate::Adjacent => {}
+                    }
+                }
                 if midpoint {
                     let Some(full) = views.iter().find(|full| full.path == source.path) else {
                         continue;
@@ -707,7 +735,7 @@ fn search_source(
 }
 
 struct Anchor {
-    source: GridFrame,
+    source: GridIntegral,
     target: Frame,
 }
 
@@ -716,7 +744,7 @@ fn region_score(region: VisualRegion, transform: VisualTransform, anchors: &[Anc
         .iter()
         .map(|a| {
             u64::from(distance(
-                &transform.apply(&thumbnail(&a.source, region)),
+                &transform.apply(&a.source.thumbnail(region)),
                 &a.target,
             ))
         })
@@ -773,13 +801,60 @@ fn refine_region(
     best
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CropMotionGate {
+    Adjacent,
+    Multiscale,
+    Withheld,
+}
+
+// Verify signed temporal changes on exactly the geometry and actual PTS
+// pairs being retained. Coarse geometry is allowed to nominate a candidate
+// before refinement; bad motion on the coarse crop cannot prevent a true
+// refined crop from being tested. Never silently choose among duplicate PTS.
+fn crop_motion_gate(
+    m: &IntervalMatch,
+    left: &ClipView<'_>,
+    right: &ClipView<'_>,
+) -> CropMotionGate {
+    let position = |view: &ClipView<'_>, time: f64| {
+        let i = view
+            .samples
+            .binary_search_by(|s| s.time.total_cmp(&time))
+            .ok()?;
+        if (i > 0 && view.samples[i - 1].time == time)
+            || (i + 1 < view.samples.len() && view.samples[i + 1].time == time)
+        {
+            None
+        } else {
+            Some(i)
+        }
+    };
+    let Some(run): Option<Vec<_>> = m
+        .aligned_positions
+        .iter()
+        .map(|&(a, b)| Some((position(left, a)?, position(right, b)?)))
+        .collect()
+    else {
+        return CropMotionGate::Withheld;
+    };
+    if descriptor::shared_fine_motion(left, right, m.transform, &run) {
+        CropMotionGate::Adjacent
+    } else if descriptor::shared_multiscale_motion(left, right, m.transform, &run) {
+        CropMotionGate::Multiscale
+    } else {
+        CropMotionGate::Withheld
+    }
+}
+
 fn refine_match(
     source: &CropSource,
     reader: &mut BufReader<File>,
     indices: &[usize],
+    coarse_view: &ClipView<'_>,
     target: &ClipView<'_>,
     coarse: IntervalMatch,
-) -> io::Result<IntervalMatch> {
+) -> io::Result<(IntervalMatch, CropMotionGate)> {
     let count = coarse.aligned_positions.len();
     let mut anchors = Vec::new();
     for n in 0..count.min(6) {
@@ -795,13 +870,14 @@ fn refine_match(
         let mut grid = [0; GRID_BYTES];
         read_grid(reader, i, &mut grid)?;
         anchors.push(Anchor {
-            source: grid,
+            source: GridIntegral::new(&grid),
             target: target.samples[j].frame,
         });
     }
     let refined = refine_region(coarse.left_region, coarse.transform, &anchors);
     if refined == coarse.left_region {
-        return Ok(coarse);
+        let gate = crop_motion_gate(&coarse, coarse_view, target);
+        return Ok((coarse, gate));
     }
     // A lower anchor error alone is not evidence of a matching video.
     // Reverify the entire interval with the refined fixed geometry.
@@ -825,7 +901,13 @@ fn refine_match(
             && m.mean_rgb_error < coarse.mean_rgb_error
     })
     .min_by(|a, b| a.mean_rgb_error.total_cmp(&b.mean_rgb_error));
-    Ok(candidate.unwrap_or(coarse))
+    if let Some(candidate) = candidate {
+        let gate = crop_motion_gate(&candidate, &view, target);
+        Ok((candidate, gate))
+    } else {
+        let gate = crop_motion_gate(&coarse, coarse_view, target);
+        Ok((coarse, gate))
+    }
 }
 
 #[cfg(test)]
@@ -961,7 +1043,7 @@ mod tests {
             height: 44,
         };
         let anchors = [Anchor {
-            source: grid,
+            source: GridIntegral::new(&grid),
             target: thumbnail(&grid, expected),
         }];
         let initial = region_from_edges([8, 8, 8, 8]).unwrap();

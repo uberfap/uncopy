@@ -199,9 +199,158 @@ fn weighted_thumbnail(frame: &GridFrame, region: VisualRegion) -> Thumbnail {
     result
 }
 
+/// Exact area integration of a piecewise-constant RGB grid. Reuse this
+/// prefix table when testing many rectangles on the same decoded frame.
+/// At fractional thumbnail-cell boundaries (integer 1/16 grid units),
+/// the integral is the full-pixel prefix plus two strips and one corner.
+/// The four-corner difference therefore equals the original integer
+/// overlap-weight sum, including its rounding, for every legal region.
+#[derive(Clone)]
+pub(crate) struct GridIntegral {
+    prefix: Vec<[u32; 3]>,
+}
+
+impl GridIntegral {
+    const STRIDE: usize = GRID + 1;
+    const UNIT: usize = THUMB_SIDE;
+
+    pub(crate) fn new(frame: &GridFrame) -> Self {
+        let mut table = Self {
+            prefix: vec![[0; 3]; Self::STRIDE * Self::STRIDE],
+        };
+        table.update(frame);
+        table
+    }
+
+    pub(crate) fn update(&mut self, frame: &GridFrame) {
+        // Row 0 and column 0 stay zero between frames; every other entry
+        // is overwritten in row-major order. Maximum prefix is 64²*255.
+        for (y, row) in frame.as_chunks::<{ GRID * 3 }>().0.iter().enumerate() {
+            let mut running = [0_u32; 3];
+            for (x, pixel) in row.as_chunks::<3>().0.iter().enumerate() {
+                let previous = self.prefix[y * Self::STRIDE + x + 1];
+                for c in 0..3 {
+                    running[c] += u32::from(pixel[c]);
+                    self.prefix[(y + 1) * Self::STRIDE + x + 1][c] = previous[c] + running[c];
+                }
+            }
+        }
+    }
+
+    fn at(&self, x: usize, y: usize) -> [u32; 3] {
+        let (ix, dx) = (x / Self::UNIT, x % Self::UNIT);
+        let (iy, dy) = (y / Self::UNIT, y % Self::UNIT);
+        let p = |x, y| self.prefix[y * Self::STRIDE + x];
+        let base = p(ix, iy);
+        let col = if dx == 0 { base } else { p(ix + 1, iy) };
+        let row = if dy == 0 { base } else { p(ix, iy + 1) };
+        let corner = if dx == 0 || dy == 0 {
+            base
+        } else {
+            p(ix + 1, iy + 1)
+        };
+        std::array::from_fn(|c| {
+            let mut value = base[c] * (Self::UNIT * Self::UNIT) as u32;
+            value += (col[c] - base[c]) * (Self::UNIT * dx) as u32;
+            value += (row[c] - base[c]) * (Self::UNIT * dy) as u32;
+            if dx != 0 && dy != 0 {
+                value += (corner[c] + base[c] - col[c] - row[c]) * (dx * dy) as u32;
+            }
+            // Maximum scaled integral is 64²*255*256 < 2³².
+            value
+        })
+    }
+
+    pub(crate) fn thumbnail(&self, region: VisualRegion) -> Thumbnail {
+        let mut out = [0; THUMB_SIDE * THUMB_SIDE * 3];
+        let x = usize::from(region.x) * Self::UNIT;
+        let y = usize::from(region.y) * Self::UNIT;
+        let w = usize::from(region.width);
+        let h = usize::from(region.height);
+        debug_assert!(
+            w > 0
+                && h > 0
+                && x + w * Self::UNIT <= GRID * Self::UNIT
+                && y + h * Self::UNIT <= GRID * Self::UNIT
+        );
+        let denominator = (w * h) as u32;
+        let mut previous: [[u32; 3]; THUMB_SIDE + 1] =
+            std::array::from_fn(|i| self.at(x + i * w, y));
+        for dy in 0..THUMB_SIDE {
+            let next: [[u32; 3]; THUMB_SIDE + 1] =
+                std::array::from_fn(|i| self.at(x + i * w, y + (dy + 1) * h));
+            for dx in 0..THUMB_SIDE {
+                let k = (dy * THUMB_SIDE + dx) * 3;
+                for c in 0..3 {
+                    let sum = next[dx + 1][c] + previous[dx][c] - next[dx][c] - previous[dx + 1][c];
+                    out[k + c] = ((sum + denominator / 2) / denominator) as u8;
+                }
+            }
+            previous = next;
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integral_thumbnails_match_weighted_oracle_all_mixed_lattice_and_fractional_sizes() {
+        let mut state = 0x173a9847_u32;
+        let mut next = || {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 24) as u8
+        };
+        let mut grid = [0; GRID_BYTES];
+        let mut integral = GridIntegral::new(&grid);
+        for case in 0..3 {
+            grid = if case == 0 {
+                [255; GRID_BYTES]
+            } else {
+                std::array::from_fn(|_| next())
+            };
+            integral.update(&grid);
+            for l in (0..=24).step_by(4) {
+                for t in (0..=24).step_by(4) {
+                    for r in (0..=24).step_by(4) {
+                        for b in (0..=24).step_by(4) {
+                            if l + r > 32 || t + b > 32 {
+                                continue;
+                            }
+                            let region = VisualRegion {
+                                x: l,
+                                y: t,
+                                width: 64 - l - r,
+                                height: 64 - t - b,
+                            };
+                            assert_eq!(
+                                integral.thumbnail(region),
+                                weighted_thumbnail(&grid, region)
+                            );
+                        }
+                    }
+                }
+            }
+            for _ in 0..1024 {
+                let x = next() % 64;
+                let y = next() % 64;
+                let width = 1 + next() % (64 - x);
+                let height = 1 + next() % (64 - y);
+                let region = VisualRegion {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
+                assert_eq!(
+                    integral.thumbnail(region),
+                    weighted_thumbnail(&grid, region)
+                );
+            }
+        }
+    }
 
     fn black_border_region(frames: &[GridFrame]) -> Option<VisualRegion> {
         let mut detector = BorderDetector::new();

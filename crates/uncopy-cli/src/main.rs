@@ -1391,15 +1391,27 @@ fn report_excerpt_diagnostics(
     }
     if report.multiscale_motion_rescues() > 0 {
         println!(
-            "  {} ordinary candidate runs passed the fixed half-second and one-second temporal fallback",
+            "  {} fixed-rate RGB candidate runs passed the half-second and one-second temporal fallback",
             report.multiscale_motion_rescues()
         );
     }
     if report.withheld_fine_motion_runs() > 0 {
         eprintln!(
-            "uncopy: {} ordinary-qualified runs withheld for inconsistent signed temporal motion; visual evidence may be incomplete",
+            "uncopy: {} qualified RGB runs withheld for inconsistent signed temporal motion; visual evidence may be incomplete",
             report.withheld_fine_motion_runs()
         );
+    }
+    if let Some(crop) = &report.crop_adaptive {
+        println!(
+            "  Sparse crop search: {} new alignments, {} geometry probes, {} verified candidates",
+            crop.added_matches, crop.geometry_probes, crop.attempted_candidates
+        );
+        if crop.unresolved {
+            eprintln!(
+                "uncopy: sparse crop search is non-exhaustive; missing alignments remain unconfirmed (budget limited: {})",
+                crop.budget_limited
+            );
+        }
     }
     if report.suppressed_rate_groups > 0 {
         eprintln!(
