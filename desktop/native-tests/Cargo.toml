@@ -7,6 +7,15 @@ version = "0.6.6"
 edition = "2024"
 publish = false
 
+# The production archive bridge uses the desktop library's crate name.
+# Reuse it here rather than requiring Tauri/WebView to test real I/O.
+[lib]
+name = "uncopy_desktop"
+
+[[example]]
+name = "library_archive_bridge"
+path = "../src-tauri/examples/library_archive_bridge.rs"
+
 [dependencies]
 blake3 = "1"
 flate2 = "1"

@@ -102,6 +102,22 @@ cargo test --locked --manifest-path desktop/native-tests/Cargo.toml
 cargo test --locked --manifest-path desktop/native-tests/Cargo.toml -- --include-ignored
 ```
 
+The same harness can run the large-library browser acceptance test with
+real Rust archive/load/session persistence, without a WebView build:
+
+```sh
+cargo build --release --locked --manifest-path desktop/native-tests/Cargo.toml --example library_archive_bridge
+cd desktop
+npm ci
+npx playwright install chromium
+node tools/library-archive-smoke.mjs native-tests/target/release/examples/library_archive_bridge
+```
+
+Append `.exe` on Windows. Set `UNCOPY_TEST_CHROMIUM` to an explicitly chosen
+Chromium executable or `UNCOPY_TEST_PORT` when the default test port is already
+in use. The browser test generates its own report, never scans source media,
+and removes only its disposable fixture directory.
+
 The harness imports the actual desktop native source files, including scan
 history, report/session validation, decoder, gallery and spatial replay. It
 does not build the Tauri command bridge or emulate an installed Windows app.

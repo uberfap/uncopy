@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createServer } from "node:http";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,12 +13,12 @@ import { counts, writeFixture } from "./library-fixture.mjs";
 
 const bridge = resolve(process.argv[2] ?? join("src-tauri","target","debug","examples",
   "library_archive_bridge" + (process.platform === "win32" ? ".exe" : "")));
-const port = 4175;
+const port = Number(process.env.UNCOPY_TEST_PORT || 4175);
 const url = "http://127.0.0.1:" + port + "/screenshot.html";
 const dir = await mkdtemp(join(tmpdir(),"uncopy-archive-smoke-"));
 const raw = join(dir,"library.json"), archive = join(dir,"library.json.gz");
 const sessions = join(dir,"sessions");
-let browser, server;
+let browser, server, apiServer;
 const metrics = [];
 let nextPath = raw, openedKey, openedDigest, mode = "cancel", archiveCalls = 0;
 let migrationPicker = null, migrationFixture = false;
@@ -175,20 +176,63 @@ try {
   server = spawn(process.execPath,["node_modules/vite/bin/vite.js","--host","127.0.0.1","--port",String(port),"--strictPort"],
     {stdio:"inherit"});
   await ready();
-  browser = await chromium.launch({headless:true,args:["--enable-precise-memory-info"]});
+  const executablePath=process.env.UNCOPY_TEST_CHROMIUM || process.env.UNCOPY_CHROMIUM_PATH;
+  browser = await chromium.launch({headless:true,...(executablePath?{executablePath}:{}),
+    args:["--enable-precise-memory-info",...(executablePath?["--no-sandbox"]:[])]});
   const page = await browser.newPage({viewport:{width:1440,height:1000}});
   page.setDefaultTimeout(180000);
   const errors = [];
   page.on("pageerror",error=>errors.push(String(error)));
-  await page.exposeBinding("captureIPC",(_source,command,args)=>invoke(command,args));
+  // Large projections (17+ MiB) do not need to traverse Playwright's
+  // exposed-binding command protocol. The test-only loopback endpoint sends
+  // JSON directly, with no external network or production IPC changes.
+  apiServer=createServer(async(req,res)=>{
+    res.setHeader("Access-Control-Allow-Origin","http://127.0.0.1:"+port);
+    res.setHeader("Access-Control-Allow-Methods","POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers","Content-Type");
+    if(req.url!=="/ipc"){res.writeHead(404).end();return;}
+    if(req.method==="OPTIONS"){res.writeHead(204).end();return;}
+    if(req.method!=="POST"){res.writeHead(405).end();return;}
+    res.setHeader("Content-Type","application/json");
+    try {
+      const chunks=[];let total=0;
+      for await(const chunk of req){total+=chunk.length;if(total>64*1024*1024)throw Error("Bridge request too large");chunks.push(chunk);}
+      const {command,args}=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const result=await invoke(command,args);
+      const body=JSON.stringify(result);
+      res.setHeader("Content-Length",Buffer.byteLength(body));
+      res.end(body);
+    } catch(error) {
+      console.error("Archive smoke bridge: "+String(error));
+      res.statusCode=400;res.end(JSON.stringify({error:String(error)}));
+    }
+  });
+  await new Promise((resolve,reject)=>{apiServer.once("error",reject);apiServer.listen(0,"127.0.0.1",resolve);});
+  const apiUrl="http://127.0.0.1:"+apiServer.address().port+"/ipc";
+  await page.addInitScript(endpoint=>{
+    window.captureIPC=async(command,args)=>{
+      const response=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({command,args})});
+      const data=await response.json();
+      if(!response.ok)throw Error(data.error);
+      return data;
+    };
+  },apiUrl);
   await page.goto(url,{waitUntil:"networkidle"});
   const heapBefore = await page.evaluate(()=>performance.memory?.usedJSHeapSize??null);
   const openButton = page.getByRole("button",{name:"Open report",exact:true});
   async function openGallery() {
     const before = await page.evaluate(()=>performance.getEntriesByName("uncopy-test-open-report").length);
+    console.log("Opening generated archive fixture, invocation "+(before+1));
     await openButton.evaluate(el=>el.addEventListener("click",()=>performance.mark("archive-smoke-click"),{once:true,capture:true}));
     await openButton.click();
-    await page.waitForFunction(n=>performance.getEntriesByName("uncopy-test-open-report").length>n,before);
+    const settled=await page.waitForFunction(n=>{
+      const fault=document.querySelector('main > p[role="alert"]');
+      if(fault)return {error:fault.textContent};
+      if(performance.getEntriesByName("uncopy-test-open-report").length>n)return {ok:true};
+      return false;
+    },before);
+    const outcome=await settled.jsonValue();
+    assert.ok(outcome.ok,outcome.error);
     // The old gallery stays mounted during a reopen. Wait for the new
     // bridge response AND the loading state to finish before measuring.
     await openButton.waitFor();
@@ -462,6 +506,8 @@ try {
 } finally {
   releaseCancel();
   await browser?.close();
+  apiServer?.closeAllConnections();
+  apiServer?.close();
   server?.kill();
   await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});
 }

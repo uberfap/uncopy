@@ -10,7 +10,7 @@ mod gallery;
 #[path = "../../src-tauri/src/inspection.rs"]
 mod inspection;
 #[path = "../../src-tauri/src/library_input.rs"]
-mod library_input;
+pub mod library_input;
 #[path = "../../src-tauri/src/pair_import.rs"]
 mod pair_import;
 #[path = "../../src-tauri/src/report_access.rs"]
@@ -22,8 +22,8 @@ mod scan_jobs;
 #[path = "../../src-tauri/src/scan_worker.rs"]
 mod scan_worker;
 #[path = "../../src-tauri/src/sessions.rs"]
-mod sessions;
+pub mod sessions;
 #[path = "../../src-tauri/src/spatial_replay.rs"]
 mod spatial_replay;
 #[path = "../../src-tauri/src/strict_json.rs"]
-mod strict_json;
+pub mod strict_json;
