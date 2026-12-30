@@ -35,9 +35,9 @@ def frames(seed, count):
         yield b"".join(row * 4 for row in rows)
 
 
-def encode(path, rgb):
+def encode(path, rgb, hz=HZ):
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
-                    "-video_size", "64x64", "-framerate", str(HZ), "-i", "pipe:0",
+                    "-video_size", "64x64", "-framerate", str(hz), "-i", "pipe:0",
                     "-an", "-c:v", "ffv1", "-pix_fmt", "bgr0", "-threads", "1", str(path)],
                    input=rgb, check=True, timeout=60)
 

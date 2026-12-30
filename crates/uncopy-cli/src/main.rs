@@ -1348,6 +1348,12 @@ fn report_excerpt_diagnostics(
             replay.partial_band_short_clips,
             replay.partial_band_long_clips
         );
+        if replay.histogram_probes != 0 {
+            println!(
+                "  Histogram-bounded replay: {} previously budget-skipped longer pairs attempted from {} charged probes",
+                replay.attempted_histogram_pairs, replay.histogram_probes
+            );
+        }
         if replay.unresolved {
             eprintln!(
                 "uncopy: saturation replay is not exhaustive ({} target-limited, {} baseline-record-limited, {} budget/query-limited, {} truncated pairs; {} size-limited longer queries); remaining matches are unknown",

@@ -3,6 +3,23 @@
 Run with Python 3 (standard library only). These developer tools do not
 change matching, thresholds, the Rust API, or the fingerprint cache.
 
+## Saturated longer-edit replay
+
+With FFmpeg and ffprobe on PATH, use the generated lossless controls to compare
+candidate binaries against independent known intervals. `saturation_histogram_controls.py`
+requires a release binary of the preceding longer-query checkpoint `f9f3d419`
+(without histogram admission):
+
+    python tools/saturation_histogram_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy
+    python tools/saturation_histogram_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy --standard
+
+The fixture is generated entirely in a temporary directory, tests both file
+orders, checks every aligned timestamp and rotation, confirms that unique and
+negative footage remain unmatched, and asserts zero warm decodes and invariant
+fingerprint payloads. The second command uses an independently generated
+native 4 Hz fixture. This is not a deletion-safety certificate.
+See [replay limits](../docs/saturation-replay.md).
+
 ## Exact parity between builds
 
 From the repository root:

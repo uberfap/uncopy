@@ -41,6 +41,10 @@ pub struct SaturationReplayReport {
     pub attempted_pairs: usize,
     /// Subset of attempted pairs whose query is a longer clip.
     pub attempted_long_pairs: usize,
+    /// Longer pairs admitted in the final, histogram-bounded budget phase.
+    pub attempted_histogram_pairs: usize,
+    /// Budget-skipped longer pairs for which a histogram was actually built.
+    pub histogram_probes: usize,
     /// Earlier long-target pairs outside the retained target window or size limit.
     pub skipped_target_pairs: usize,
     /// Pairs with too many baseline records for bounded comparison.
@@ -59,6 +63,9 @@ pub struct SaturationReplayReport {
     pub charged_posting_visits: usize,
     /// Included conservative setup, indexing and lookup overhead for longer queries.
     pub charged_long_setup_work: usize,
+    /// Included work for full-decoded-cadence histogram probes, even if a pair
+    /// is still unaffordable. This is not a separate budget.
+    pub charged_histogram_probe_work: usize,
     /// Largest estimated isolated posting and sample-view buffers, respectively.
     /// These exclude hash table overhead, query votes and existing fingerprints.
     pub peak_index_bytes: usize,
@@ -104,11 +111,14 @@ pub(super) fn recover(
     }
 
     let mut recovered = Vec::new();
+    // Each admitted longer query has at most MAX_TARGETS earlier candidates.
+    // Reconsider budget-skipped ones only after ALL previous replay phases.
+    let mut deferred = Vec::new();
     let initial_verification_budget = verification_budget;
     let cadences = usize::from(report.sampling_hz >= DENSE_HZ) + 1;
-    // Any larger target is unaffordable even for the smallest allowed query.
-    // Use the fixed scan cap, not the currently remaining budget, so exhausted
-    // admitted pairs still contribute to the budget-skip counter.
+    // Keep the original worst-case target ceiling, even for the final
+    // histogram pass. Use the fixed scan cap, not the currently remaining
+    // budget, so exhausted eligible pairs contribute to the budget-skip count.
     let max_target_samples =
         MAX_POSTING_VISITS / (MIN_SHORT_SAMPLES * VisualTransform::ALL.len() * cadences);
     // Preserve the entire old target-size pass order, including its severe
@@ -235,75 +245,80 @@ pub(super) fn recover(
                     stats.skipped_existing_pairs += 1;
                     continue;
                 }
-                let Some((charge, setup)) =
-                    pair_charge(count, target.samples.len(), cadences, long_query)
-                else {
-                    stats.skipped_budget_pairs += 1;
-                    continue;
-                };
-                if charge > budget
-                    || verification_budget == 0
-                    || recovered.len() == MAX_RETAINED_MATCHES
-                {
+                if verification_budget == 0 || recovered.len() == MAX_RETAINED_MATCHES {
                     stats.skipped_budget_pairs += 1;
                     continue;
                 }
+                let charge = pair_charge(count, target.samples.len(), cadences, long_query);
+                let Some((charge, setup)) = charge.filter(|&(charge, _)| charge <= budget) else {
+                    stats.skipped_budget_pairs += 1;
+                    if long_query {
+                        deferred.push((short, target, lo..hi));
+                    }
+                    continue;
+                };
                 budget -= charge;
                 stats.charged_posting_visits += charge;
                 stats.charged_long_setup_work += setup;
-                stats.attempted_pairs += 1;
                 stats.attempted_long_pairs += usize::from(long_query);
-                stats.replayed_existing_pairs += usize::from(lo != hi);
-                let mut trimmed = false;
-                let mut pair_matches = Vec::new();
-                // Dense first so a pathological result budget cannot discard it in
-                // favor of 4 Hz evidence. Coalescing below still uses normal rules.
-                for hz in [DENSE_HZ, STANDARD_HZ]
-                    .into_iter()
-                    .filter(|&hz| hz <= report.sampling_hz)
-                {
-                    trimmed |= replay_pair(
-                        short,
-                        target,
-                        hz,
-                        report.sampling_hz,
-                        &mut pair_matches,
-                        &mut stats,
-                        &mut verification_budget,
-                    );
-                }
-                // Coalesce the replay passes, but not the baseline. A replay
-                // record duplicating baseline evidence must not replace it.
-                let baseline = &mut report.matches[lo..hi];
-                let mut additions = coalesce(pair_matches);
-                let before = additions.len();
-                additions.retain(|m| {
-                    !baseline.iter().any(|r| {
-                        // Do not discard ordinary full-frame evidence on
-                        // account of a crop, overlay or rate-only candidate.
-                        r.spatial_match == m.spatial_match
-                            && r.left_region == m.left_region
-                            && r.right_region == m.right_region
-                            && r.overlay.is_none()
-                            && r.temporal.rate == 1.0
-                            && redundant_alignment(m, r)
-                    })
-                });
-                stats.redundant_matches += before - additions.len();
-                let room = MAX_RETAINED_MATCHES - recovered.len();
-                if additions.len() > room {
-                    additions.truncate(room);
-                    trimmed = true;
-                }
-                // Only retained competing records update derived ambiguity;
-                // original alignments and measured evidence stay unchanged.
-                mark_competitors(baseline, &mut additions);
-                if trimmed {
-                    stats.truncated_pairs += 1;
-                }
-                recovered.extend(additions);
+                replay_admitted_pair(
+                    short,
+                    target,
+                    report,
+                    lo..hi,
+                    &mut recovered,
+                    &mut stats,
+                    &mut verification_budget,
+                );
             }
         }
+    }
+    // A conservative histogram of the actual band memberships can be far
+    // tighter than all query × target sample pairs at all eight orientations.
+    // Pay for each probe before running it, including probes that still fail
+    // admission. Never take budget away from any preceding replay attempt.
+    for (short, target, baseline) in deferred {
+        if verification_budget == 0 || recovered.len() == MAX_RETAINED_MATCHES {
+            break;
+        }
+        let count = short.samples.len();
+        let target_count = target.samples.len();
+        let Some(probe) = histogram_probe_charge(count, target_count) else {
+            continue;
+        };
+        let Some(setup) = long_setup_charge(count, target_count, cadences) else {
+            continue;
+        };
+        // If even zero postings cannot fit, no descriptor work is justified.
+        if probe.checked_add(setup).is_none_or(|cost| cost > budget) {
+            continue;
+        }
+        budget -= probe;
+        stats.histogram_probes += 1;
+        stats.charged_posting_visits += probe;
+        stats.charged_histogram_probe_work += probe;
+        stats.charged_long_setup_work += probe;
+        let Some(posting) = histogram_posting_bound(short, target, cadences) else {
+            continue;
+        };
+        let Some(charge) = posting.checked_add(setup).filter(|&cost| cost <= budget) else {
+            continue;
+        };
+        budget -= charge;
+        stats.charged_posting_visits += charge;
+        stats.charged_long_setup_work += setup;
+        stats.skipped_budget_pairs -= 1;
+        stats.attempted_long_pairs += 1;
+        stats.attempted_histogram_pairs += 1;
+        replay_admitted_pair(
+            short,
+            target,
+            report,
+            baseline,
+            &mut recovered,
+            &mut stats,
+            &mut verification_budget,
+        );
     }
     // Preserve baseline order. Sort only the new pairs for reproducibility.
     recovered.sort_by(|a, b| (&a.left, &a.right).cmp(&(&b.left, &b.right)));
@@ -311,6 +326,67 @@ pub(super) fn recover(
     stats.verification_work = initial_verification_budget - verification_budget;
     report.matches.extend(recovered);
     stats
+}
+
+fn replay_admitted_pair(
+    short: &Clip,
+    target: &Clip,
+    report: &mut ExcerptReport,
+    baseline: std::ops::Range<usize>,
+    recovered: &mut Vec<IntervalMatch>,
+    stats: &mut SaturationReplayReport,
+    verification_budget: &mut usize,
+) {
+    stats.attempted_pairs += 1;
+    stats.replayed_existing_pairs += usize::from(!baseline.is_empty());
+    let mut trimmed = false;
+    let mut pair_matches = Vec::new();
+    // Dense first so a pathological result budget cannot discard it in
+    // favor of 4 Hz evidence. Coalescing below still uses normal rules.
+    for hz in [DENSE_HZ, STANDARD_HZ]
+        .into_iter()
+        .filter(|&hz| hz <= report.sampling_hz)
+    {
+        trimmed |= replay_pair(
+            short,
+            target,
+            hz,
+            report.sampling_hz,
+            &mut pair_matches,
+            stats,
+            verification_budget,
+        );
+    }
+    // Coalesce the replay passes, but not the baseline. A replay
+    // record duplicating baseline evidence must not replace it.
+    let baseline = &mut report.matches[baseline];
+    let mut additions = coalesce(pair_matches);
+    let before = additions.len();
+    additions.retain(|m| {
+        !baseline.iter().any(|r| {
+            // Do not discard ordinary full-frame evidence on
+            // account of a crop, overlay or rate-only candidate.
+            r.spatial_match == m.spatial_match
+                && r.left_region == m.left_region
+                && r.right_region == m.right_region
+                && r.overlay.is_none()
+                && r.temporal.rate == 1.0
+                && redundant_alignment(m, r)
+        })
+    });
+    stats.redundant_matches += before - additions.len();
+    let room = MAX_RETAINED_MATCHES - recovered.len();
+    if additions.len() > room {
+        additions.truncate(room);
+        trimmed = true;
+    }
+    // Only retained competing records update derived ambiguity;
+    // original alignments and measured evidence stay unchanged.
+    mark_competitors(baseline, &mut additions);
+    if trimmed {
+        stats.truncated_pairs += 1;
+    }
+    recovered.extend(additions);
 }
 
 // Each informative query sample can visit each target sample at most once
@@ -332,6 +408,11 @@ fn pair_charge(
     if !long_query {
         return Some((posting, 0));
     }
+    let setup = long_setup_charge(query_count, target_count, cadences)?;
+    Some((posting.checked_add(setup)?, setup))
+}
+
+fn long_setup_charge(query_count: usize, target_count: usize, cadences: usize) -> Option<usize> {
     let blocks = query_count.div_ceil(MAX_SHORT_SAMPLES);
     let shards = target_count.div_ceil(MAX_INDEX_SAMPLES);
     let per_block = target_count
@@ -341,12 +422,59 @@ fn pair_charge(
         .checked_mul(shards)?
         .checked_mul(VisualTransform::ALL.len())?
         .checked_mul(BAND_KEYS_PER_SAMPLE)?;
-    let setup = query_count
+    query_count
         .checked_add(target_count)?
         .checked_add(blocks.checked_mul(per_block)?)?
         .checked_add(lookup_work)?
-        .checked_mul(cadences)?;
-    Some((posting.checked_add(setup)?, setup))
+        .checked_mul(cadences)
+}
+
+// One full-cadence sample preparation per frame, fixed histogram zeroing,
+// four target counts per sample and 32 oriented lookups per query sample.
+// As with the preceding setup model, units are conservative position/lookup
+// work estimates, not a CPU instruction count or runtime guarantee.
+fn histogram_probe_charge(query_count: usize, target_count: usize) -> Option<usize> {
+    LOOKUP_SLOTS
+        .checked_add(target_count.checked_mul(1 + BAND_KEYS_PER_SAMPLE)?)?
+        .checked_add(
+            query_count.checked_mul(1 + VisualTransform::ALL.len() * BAND_KEYS_PER_SAMPLE)?,
+        )
+}
+
+// For each full-decoded-cadence informative query position and orientation,
+// the union of its four sorted posting lists has size at most both the sum
+// of the four bucket lengths and the number of informative target positions.
+// Shards partition positions, so no shard can increase the overall union.
+// Every lower-cadence view is a subset of the decoded samples (with the same
+// information gate and blocks). Multiplication by the number of decoded
+// cadences therefore also bounds the sum of ALL unique posting visits.
+fn histogram_posting_bound(short: &Clip, target: &Clip, cadences: usize) -> Option<usize> {
+    let mut frequencies = vec![0_usize; LOOKUP_SLOTS];
+    let mut informative_target = 0;
+    for sample in &target.samples {
+        if informative(&sample.frame) {
+            informative_target += 1;
+            for key in Blocks::new(&sample.frame).keys() {
+                frequencies[usize::from(key)] += 1;
+            }
+        }
+    }
+    let mut posting = 0_usize;
+    for sample in &short.samples {
+        if informative(&sample.frame) {
+            let blocks = Blocks::new(&sample.frame);
+            for transform in VisualTransform::ALL {
+                let sum: usize = blocks
+                    .oriented(transform)
+                    .keys()
+                    .iter()
+                    .map(|&key| frequencies[usize::from(key)])
+                    .sum();
+                posting = posting.checked_add(sum.min(informative_target))?;
+            }
+        }
+    }
+    posting.checked_mul(cadences)
 }
 
 fn mark_competitors(baseline: &mut [IntervalMatch], additions: &mut [IntervalMatch]) {
@@ -512,6 +640,109 @@ fn verification_charge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unaffordable_histogram_probe_is_charged_and_never_admits_verification() {
+        let frame = std::array::from_fn(|i| (i * 37) as u8);
+        let make = |name: &str, count: usize| Clip {
+            path: name.into(),
+            duration: count as f64 / 8.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..count)
+                .map(|i| Sample {
+                    time: i as f64 / 8.0,
+                    frame,
+                })
+                .collect(),
+        };
+        let clips = [make("a", 2048), make("b", 128)];
+        let probe = histogram_probe_charge(128, 2048).unwrap();
+        let setup = long_setup_charge(128, 2048, 2).unwrap();
+        assert!(histogram_posting_bound(&clips[1], &clips[0], 2).unwrap() > 0);
+        let report = || ExcerptReport {
+            sampling_hz: DENSE_HZ,
+            metrics: ScanMetrics {
+                matching: vec![MatchingStats {
+                    suppressed_lookups: 1,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut too_little = report();
+        let skipped = recover(&clips, &[0, 4], &mut too_little, probe + setup - 1, 750_000);
+        assert_eq!(skipped.histogram_probes, 0);
+        assert_eq!(skipped.charged_posting_visits, 0);
+        assert_eq!(skipped.skipped_budget_pairs, 1);
+        let mut probed = report();
+        let rejected = recover(&clips, &[0, 4], &mut probed, probe + setup, 750_000);
+        assert_eq!(rejected.histogram_probes, 1);
+        assert_eq!(rejected.attempted_histogram_pairs, 0);
+        assert_eq!(rejected.charged_posting_visits, probe);
+        assert_eq!(rejected.charged_histogram_probe_work, probe);
+        assert_eq!(rejected.charged_long_setup_work, probe);
+        assert_eq!(rejected.skipped_budget_pairs, 1);
+        assert_eq!(rejected.posting_visits, 0);
+        assert_eq!(rejected.verification_work, 0);
+        assert!(rejected.unresolved && probed.matches.is_empty());
+    }
+
+    #[test]
+    fn histogram_bounds_actual_posting_unions_at_both_cadences() {
+        // Repeated descriptors, distinct keys, constant/uninformative frames,
+        // irregular/duplicate PTS, all orientation families and shard seams.
+        let patterned = |seed: usize| std::array::from_fn(|i| ((i * 37 + seed * 29) % 256) as u8);
+        let mixed = [
+            patterned(2),
+            [128; BYTES],
+            patterned(9),
+            patterned(2),
+            patterned(1),
+        ];
+        let target = Clip {
+            path: "target".into(),
+            duration: 10.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..73)
+                .map(|i| Sample {
+                    time: (i * 3 / 4) as f64 / 8.0,
+                    frame: mixed[i % mixed.len()],
+                })
+                .collect(),
+        };
+        let query = Clip {
+            path: "query".into(),
+            duration: 10.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..65)
+                .map(|i| Sample {
+                    time: (i * 4 / 5) as f64 / 8.0,
+                    frame: VisualTransform::ALL[i % 8].apply(&mixed[i % mixed.len()]),
+                })
+                .collect(),
+        };
+        let bound = histogram_posting_bound(&query, &target, 2).unwrap();
+        let all_pairs = query.samples.len() * target.samples.len() * 8 * 2;
+        assert!(bound > 0 && bound < all_pairs);
+        let mut stats = SaturationReplayReport::default();
+        for hz in [DENSE_HZ, STANDARD_HZ] {
+            let views = [
+                ClipView::new(&target, hz, DENSE_HZ),
+                ClipView::new(&query, hz, DENSE_HZ),
+            ];
+            retrieve_votes(&views, 1.0 / f64::from(hz), 17, 7, &mut stats).unwrap();
+        }
+        assert!(stats.posting_visits > 0 && stats.posting_visits <= bound as u64);
+        assert_eq!(
+            histogram_probe_charge(65, 73),
+            Some(LOOKUP_SLOTS + 5 * 73 + 33 * 65)
+        );
+        assert_eq!(histogram_probe_charge(usize::MAX, 1), None);
+    }
 
     #[test]
     fn shards_union_support_without_double_counting_duplicate_pts() {
