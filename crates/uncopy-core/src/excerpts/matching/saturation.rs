@@ -726,6 +726,80 @@ fn longer_edit_replay_recovers_two_reordered_segments_and_no_negative() {
 }
 
 #[test]
+fn histogram_bounded_phase_recovers_budget_skipped_long_edit() {
+    let mut seed = 22781;
+    let source_frames: Vec<_> = (0..4160).map(|_| texture(&mut seed)).collect();
+    let unique: Vec<_> = (0..64).map(|_| texture(&mut seed)).collect();
+    let negative_frames: Vec<_> = (0..224).map(|_| texture(&mut seed)).collect();
+    let make_source = || clip("a", source_frames.iter().copied());
+    let make_edit = || {
+        clip(
+            "b",
+            source_frames[930..1010]
+                .iter()
+                .map(|f| VisualTransform::Rotate90Clockwise.apply(f))
+                .chain(unique.iter().copied())
+                .chain(source_frames[32..112].iter().copied()),
+        )
+    };
+    let make_negative = || clip("c", negative_frames.iter().copied());
+    let clips = [make_source(), make_edit(), make_negative()];
+    let (mut baseline, triggers) = tracked_search(&clips);
+    assert!(baseline.matches.is_empty());
+    assert_eq!(triggers, [0, 4, 4]);
+    let suppressed = baseline.suppressed_lookups;
+    // Even ONE full pair exceeds the original scan-wide budget, regardless
+    // of preceding attempts. Actual bucket support is much smaller.
+    assert!(clips[1].samples.len() * clips[0].samples.len() * 8 * 2 > 12_000_000);
+    let stats = recover_saturation(&clips, &triggers, &mut baseline);
+    assert_eq!(stats.triggered_long_clips, 2);
+    assert!(stats.histogram_probes > 0 && stats.attempted_histogram_pairs > 0);
+    assert!(stats.charged_histogram_probe_work > 0);
+    assert!(stats.charged_histogram_probe_work <= stats.charged_long_setup_work);
+    assert!(stats.charged_posting_visits <= 12_000_000);
+    assert!(
+        stats.posting_visits
+            <= (stats.charged_posting_visits - stats.charged_long_setup_work) as u64
+    );
+    assert!(stats.verification_work > 0 && stats.verification_work <= 750_000);
+    assert_eq!(stats.added_matches, 2);
+    assert_eq!(baseline.suppressed_lookups, suppressed);
+    assert!(stats.unresolved);
+    let mut oracle = search(&[make_edit(), make_negative(), make_source()]);
+    assert_eq!(oracle.suppressed_lookups, 0);
+    assert_eq!(oracle.matches.len(), 2);
+    let by_start = |a: &IntervalMatch, b: &IntervalMatch| {
+        a.left_interval
+            .start_seconds
+            .total_cmp(&b.left_interval.start_seconds)
+    };
+    baseline.matches.sort_by(by_start);
+    oracle.matches.sort_by(by_start);
+    assert_eq!(baseline.matches, oracle.matches);
+    for (m, start, target, transform) in [
+        (
+            &baseline.matches[0],
+            0,
+            930,
+            VisualTransform::Rotate270Clockwise,
+        ),
+        (&baseline.matches[1], 144, 32, VisualTransform::Identity),
+    ] {
+        assert_eq!(m.left, Path::new("b"));
+        assert_eq!(m.right, Path::new("a"));
+        assert_eq!(m.transform, transform);
+        assert_eq!(m.mean_rgb_error, 0.0);
+        assert_eq!(
+            m.aligned_positions,
+            (0..80)
+                .map(|i| ((start + i) as f64 / 8.0, (target + i) as f64 / 8.0))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(m.left_interval.end_seconds, (start + 80) as f64 / 8.0);
+    }
+}
+
+#[test]
 fn longer_queries_never_spend_budget_before_legacy_sharded_pairs() {
     let mut seed = 9179;
     let large: Vec<_> = (0..16_448).map(|_| texture(&mut seed)).collect();
@@ -745,14 +819,21 @@ fn longer_queries_never_spend_budget_before_legacy_sharded_pairs() {
     let stats = replay::recover(&clips, &triggers, &mut baseline, budget, 750_000);
     assert_eq!(stats.triggered_short_clips, 1);
     assert_eq!(stats.triggered_long_clips, 2);
-    assert_eq!(stats.attempted_pairs, 3);
-    assert_eq!(stats.attempted_long_pairs, 0);
-    assert_eq!(stats.skipped_budget_pairs, 3);
-    assert_eq!(stats.charged_posting_visits, 20 * (65 + 8192 + 16448) * 16);
-    assert_eq!(stats.charged_long_setup_work, 0);
-    assert_eq!(stats.added_matches, 1);
+    // Every legacy short attempt still runs. Histogram admission happens only
+    // afterwards and may add the otherwise unaffordable c→b match.
+    eprintln!("priority control: {stats:?}");
+    assert_eq!(stats.attempted_pairs - stats.attempted_long_pairs, 3);
+    assert_eq!(stats.attempted_long_pairs, stats.attempted_histogram_pairs);
+    assert_eq!(stats.attempted_long_pairs + stats.skipped_budget_pairs, 3);
+    assert!(stats.charged_posting_visits >= 20 * (65 + 8192 + 16448) * 16);
+    assert!(stats.charged_posting_visits <= budget);
+    assert!(stats.charged_histogram_probe_work <= stats.charged_long_setup_work);
     assert!(stats.unresolved);
-    let m = &baseline.matches[0];
+    let m = baseline
+        .matches
+        .iter()
+        .find(|m| m.left == Path::new("d"))
+        .unwrap();
     assert_eq!(m.left, Path::new("d"));
     assert_eq!(m.right, Path::new("a"));
     assert_eq!(m.temporal.offset_seconds, 16_374.0 / 8.0);

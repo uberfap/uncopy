@@ -35,17 +35,17 @@ def fixture(root, boundary):
             [target, edit, negative], [edit, negative, target_last])
 
 
-def scan(exe, files, run, label, expected_samples, cold, replay=False):
+def scan(exe, files, run, label, expected_samples, cold, replay=False, hz=HZ):
     run.mkdir(parents=True, exist_ok=True)
     output = run / f"{label}.json"
-    subprocess.run([exe, "find-excerpts", "--sampling", "dense", "--jobs", "2",
+    subprocess.run([exe, "find-excerpts", "--sampling", "dense" if hz == 8 else "standard", "--jobs", "2",
                     "--no-progress", "--cache-dir", run / "cache", "--json-report", output,
                     *(["--saturation-replay"] if replay else []), *files],
                    timeout=180, check=True, stdout=subprocess.DEVNULL)
     report = report_schema(read_json(output))
     metrics = report["metrics"]
-    require(report["sampling_hz"] == HZ and not report["issues"] and not report["partial_videos"],
-            "fixture must decode complete 8Hz visual evidence")
+    require(report["sampling_hz"] == hz and not report["issues"] and not report["partial_videos"],
+            f"fixture must decode complete {hz}Hz visual evidence")
     require([Path(v["path"]).name for v in report["videos"]] == [p.name for p in files],
             "unintended file ordering")
     require(metrics["fingerprint_samples"] == expected_samples and metrics["discovered_files"] == 3,
@@ -56,7 +56,7 @@ def scan(exe, files, run, label, expected_samples, cold, replay=False):
     return report
 
 
-def check(report, placements):
+def check(report, placements, hz=HZ):
     require(len(report["matches"]) == len(placements), "missing or extraneous alignment")
     normalized = []
     for match in report["matches"]:
@@ -76,15 +76,15 @@ def check(report, placements):
         normalized.append(n)
     normalized.sort(key=lambda m: m["left_interval"]["start_seconds"])
     for m, (edit_start, source_start, count, transform) in zip(normalized, placements):
-        require(m["transform"] == transform and m["mean_rgb_error"] == 0 and m["sampling_hz"] == HZ
+        require(m["transform"] == transform and m["mean_rgb_error"] == 0 and m["sampling_hz"] == hz
                 and m["spatial_match"] == "FullFrame" and m["rate"] == 1,
                 "changed lossless orientation or verification evidence")
         require((m["left_interval"]["start_seconds"], m["left_interval"]["end_seconds"],
                  m["right_interval"]["start_seconds"], m["right_interval"]["end_seconds"])
-                == (edit_start / HZ, (edit_start + count) / HZ, source_start / HZ, (source_start + count) / HZ),
+                == (edit_start / hz, (edit_start + count) / hz, source_start / hz, (source_start + count) / hz),
                 "unique gap or exact planted interval was lost")
-        require(m["offset_seconds"] == (source_start - edit_start) / HZ
-                and m["aligned_positions"] == [[(edit_start + i) / HZ, (source_start + i) / HZ] for i in range(count)],
+        require(m["offset_seconds"] == (source_start - edit_start) / hz
+                and m["aligned_positions"] == [[(edit_start + i) / hz, (source_start + i) / hz] for i in range(count)],
                 "changed exact aligned timestamps")
     return [verified_content(m) for m in normalized]
 

@@ -10,22 +10,25 @@ at least one band for a sample orientation, replay considers up to 16
 earlier, complete full-frame targets longer than eight seconds or containing
 more than 64 fingerprints, subject to the scan-wide work budget. Targets
 through 16,384 fingerprints retain their priority; larger targets can use
-unused places in the 16-target window. A target too large for even the
-minimum eight-sample query is excluded up front (93,750 fingerprints at
-both cadences or 187,500 at standard cadence).
+unused places in the 16-target window. The original worst-case ceiling
+for even the minimum eight-sample query remains in force (93,750 target
+fingerprints at both cadences or 187,500 at standard cadence).
 Even partial loss can hide every useful posting: a surviving band may not
 occur in the true target. Clips losing all four bands in an orientation
 get priority over partially suppressed clips within each target-size group.
 All previously eligible ordinary-sized pairs keep their original global
 processing order and budget priority; larger targets consume only leftover
 budget. Each group considers its most recent earlier targets first. After
-all short-query phases (including the larger targets), a final phase may
+all short-query phases (including the larger targets), a longer-query phase may
 replay a suppressed longer query against earlier long targets using only
 remaining query slots, pair windows and scan budget. A longer query is
 one over eight seconds or over 64 decoded fingerprints. It must still
 have 8–16,384 fingerprints. Longer queries beyond this explicit size
 ceiling remain unresolved. The severe-before-partial order applies within
-the final phase. Older, unaffordable, incomplete, border-normalized and
+the longer-query phase. Only after every preceding phase has finished, a
+final histogram-budget pass may reconsider longer pairs skipped solely for
+insufficient posting budget. It does not extend the earlier-target window or
+query ceiling. Older, unaffordable, incomplete, border-normalized and
 unsupported inputs can remain unresolved.
 
 Replay indexes one target in nonoverlapping shards of at most 16,384
@@ -56,6 +59,16 @@ charge is unchanged. For a longer query with `q` samples and a target with
 `c * (8*q*t + q + t + b*(4*t + 32768*s) + 32*q*s)`.
 It bounds posting visits plus full-view sample preparation, repeated index
 memberships, lookup table initialization/fill and oriented band lookups.
+In the final histogram pass each eligible probe first pays `16384 + 5*t + 33*q` work
+positions for the fixed histogram, full-cadence descriptors, band memberships
+and oriented lookups. Each informative full-cadence query position and
+orientation can visit at most the smaller of the informative target count
+and the sum of its four target-bucket counts. Their sum over positions and
+orientations times `c` replaces only the `8*q*t*c` posting term; the earlier
+setup charge still applies. Lower-cadence views contain subsets of the decoded
+samples, and target shards partition positions, so this is a conservative
+upper bound across both cadences. Unsuccessful probes retain their charge.
+No lower bound on similarity, recall, or elapsed time is implied.
 Verification charges use actual timestamp windows, including dense or
 irregular clusters. These are work limits, not guaranteed runtime or RSS.
 The optional JSON `saturation_replay` object reports attempted, skipped
@@ -63,10 +76,12 @@ and truncated work, including queries with partial loss, existing pairs
 replayed, redundant alignments dropped and added matches. Separate longer-query
 counters include `triggered_long_clips`, `partial_band_long_clips`,
 `skipped_long_queries`, `attempted_long_pairs` and `charged_long_setup_work`
-(a component of `charged_posting_visits`, not a second budget). It also reports
-actual and charged posting visits and conservative peak posting/view-buffer
-estimates (not total RSS; hash tables, votes and existing fingerprints are
-excluded). The retained result cap is 128 added alignments per scan.
+(a component of `charged_posting_visits`, not a second budget). The final pass
+adds `histogram_probes`, `attempted_histogram_pairs` and
+`charged_histogram_probe_work` (already included in `charged_long_setup_work`).
+It also reports actual and charged posting visits and conservative peak
+posting/view-buffer estimates. These are not total RSS: the fixed 16,384-entry histogram (128 KiB on x86-64), hash tables, vote
+maps and existing fingerprints are excluded from the posting/view estimates. The retained result cap is 128 added alignments per scan.
 `unresolved` remains true after any ordinary RGB suppression, even if replay
 recovered a real excerpt. Missing matches never establish absence or retention
 safety.
@@ -110,6 +125,30 @@ caps. Run both controls:
 python tools/saturation_long_edit_controls.py --uncopy target/release/uncopy
 python tools/saturation_long_edit_controls.py --uncopy target/release/uncopy --boundary
 ```
+
+Two additional generated controls deliberately exceed the preceding all-pair
+budget. The dense 8 Hz control uses a 4,160-frame source and 224-frame edit
+(two 10-second excerpts separated by eight unique seconds). The independent
+standard 4 Hz control uses a 6,250-frame source and 288-frame edit (two
+26-second excerpts separated by 20 unique seconds). Both include a rotated
+segment and an independent same-key negative. They verify every aligned
+timestamp, reverse-file-order unsuppressed evidence, unchanged ordinary
+suppression, and exact cold/warm fingerprint payload parity. Compare the
+candidate to a build of checkpoint `f9f3d419`:
+
+```sh
+python tools/saturation_histogram_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy
+python tools/saturation_histogram_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy --standard
+```
+
+On Linux, the preceding checkpoint recovered neither planted interval in
+either fixture; histogram replay recovered both, exactly matching the
+unsuppressed oracle with no negative. The 8 Hz and 4 Hz work charges were
+5,740,608 and 5,166,408 of 12,000,000, respectively. Neither result implies
+general recall or runtime improvement; the opted-in scanner does more useful
+work. Two experiments reducing target index constructions were rejected
+because counterbalanced wall and child CPU timings failed to establish a
+consistent benefit across cadences. They are not included here.
 
 This remains a bounded opt-in experiment, not evidence that arbitrary
 long-vs-long libraries are exhaustively scanned.
