@@ -1,12 +1,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use uncopy_desktop::{library_input, sessions, strict_json};
+use uncopy_desktop::{library_input, review_scope, sessions, strict_json};
 use uncopy_review::{frame, model};
 
 mod decoder;
 mod gallery;
 mod inspection;
 mod pair_import;
+mod report_access;
 mod scan_commands;
 mod spatial_replay;
 
@@ -18,10 +19,12 @@ use tauri::Manager;
 #[derive(Serialize)]
 struct Opened {
     report: model::Evidence,
+    report_id: u32,
     path: String,
     key: String,
     evidence_hash: String,
     saved: Option<sessions::Stored>,
+    review_issue: Option<String>,
     nearby_review: Option<Value>,
     warning: Option<String>,
     media: Vec<gallery::Choice>,
@@ -47,9 +50,12 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = file.path();
         let (report, key, evidence_hash) = library_input::load(path)?;
-        let saved = sessions::read(&root, &key)?;
+        let scope = review_scope::ReviewScope::library(&report)?;
+        let read = scope.read_saved(&root, &key);
+        let saved = read.saved;
+        let review_issue = read.issue;
         let mut warning = None;
-        let nearby_review = if saved.is_none() {
+        let nearby_review = if saved.is_none() && review_issue.is_none() {
             let candidate = path.with_file_name("uncopy-review.json");
             if candidate != path && candidate.is_file() {
                 match sessions::read_json(&candidate) {
@@ -65,12 +71,18 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
         } else {
             None
         };
+        let report_id = report_access::REPORTS.register(path, &evidence_hash, &key, scope)?;
+        if review_issue.is_some() {
+            report_access::REPORTS.restrict_writes(report_id)?;
+        }
         Ok(Some(Opened {
             report,
+            report_id,
             path: path.to_string_lossy().into_owned(),
             key,
             evidence_hash,
             saved,
+            review_issue,
             nearby_review,
             warning,
             media: Vec::new(),
@@ -83,8 +95,10 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
 #[derive(Serialize)]
 struct OpenedPair {
     report: Value,
+    report_id: u32,
     key: String,
     saved: Option<sessions::Stored>,
+    review_issue: Option<String>,
 }
 
 fn pair_session_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -106,27 +120,58 @@ async fn open_pair_report(app: tauri::AppHandle) -> Result<Option<OpenedPair>, S
     let root = pair_session_root(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let (report, key) = pair_import::load(file.path())?;
-        let saved = sessions::read(&root, &key)?;
-        Ok(Some(OpenedPair { report, key, saved }))
+        let scope = review_scope::ReviewScope::pair(&report)?;
+        let read = scope.read_saved(&root, &key);
+        let saved = read.saved;
+        let review_issue = read.issue;
+        let report_id = report_access::REPORTS.register_pair(file.path(), &key, scope)?;
+        if review_issue.is_some() {
+            report_access::REPORTS.restrict_writes(report_id)?;
+        }
+        Ok(Some(OpenedPair {
+            report,
+            report_id,
+            key,
+            saved,
+            review_issue,
+        }))
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
+async fn read_pair_review(
+    app: tauri::AppHandle,
+    report_id: u32,
+) -> Result<Option<sessions::Stored>, String> {
+    let root = pair_session_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = report_access::REPORTS.session_key(report_id, report_access::ReportKind::Pair)?;
+        sessions::read(&root, &key)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 async fn save_pair_review(
     app: tauri::AppHandle,
-    key: String,
+    report_id: u32,
     revision: u64,
     data: Value,
 ) -> Result<u64, String> {
-    if data["schema"].as_u64() != Some(1) || data["report_hash"].as_str() != Some(key.as_str()) {
-        return Err("Pair review identity mismatch.".into());
-    }
     let root = pair_session_root(&app)?;
-    tauri::async_runtime::spawn_blocking(move || sessions::save(&root, &key, revision, data))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        report_access::REPORTS.save_review(
+            &root,
+            report_id,
+            report_access::ReportKind::Pair,
+            revision,
+            data,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -151,29 +196,49 @@ async fn locate_pair_source(
 }
 
 #[tauri::command]
-async fn revalidate_pair_source(
-    source_id: u32,
-    expected_hash: String,
-    expected_bytes: u64,
-) -> Result<String, String> {
+async fn revalidate_pair_sources(
+    sources: [gallery::HistoricalBinding; 2],
+) -> Result<[String; 2], String> {
     tauri::async_runtime::spawn_blocking(move || {
-        gallery::GALLERY.revalidate_pair(source_id, &expected_hash, expected_bytes)
+        gallery::GALLERY.revalidate_pair_sources([&sources[0], &sources[1]])
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
+async fn read_review_session(
+    app: tauri::AppHandle,
+    report_id: u32,
+) -> Result<Option<sessions::Stored>, String> {
+    let root = session_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let key =
+            report_access::REPORTS.session_key(report_id, report_access::ReportKind::Library)?;
+        sessions::read(&root, &key)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 async fn save_review_session(
     app: tauri::AppHandle,
-    key: String,
+    report_id: u32,
     revision: u64,
     data: Value,
 ) -> Result<u64, String> {
     let root = session_root(&app)?;
-    tauri::async_runtime::spawn_blocking(move || sessions::save(&root, &key, revision, data))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        report_access::REPORTS.save_review(
+            &root,
+            report_id,
+            report_access::ReportKind::Library,
+            revision,
+            data,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -205,7 +270,9 @@ async fn import_verification() -> Result<Option<Value>, String> {
 }
 
 #[tauri::command]
-async fn compress_library_report(source: String, expected: String) -> Result<Option<u64>, String> {
+async fn compress_library_report(report_id: u32, expected: String) -> Result<Option<u64>, String> {
+    // Refuse unknown/revoked handles even before the native destination picker.
+    report_access::REPORTS.resolve(report_id, &expected)?;
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_file_name("uncopy-library.json.gz")
         .add_filter("Compressed visual evidence", &["gz"])
@@ -215,12 +282,52 @@ async fn compress_library_report(source: String, expected: String) -> Result<Opt
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        library_input::compress(std::path::Path::new(&source), file.path(), &expected).map(Some)
+        let source = report_access::REPORTS.resolve(report_id, &expected)?;
+        library_input::compress(&source, file.path(), &expected).map(Some)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+fn forget_report(report_id: u32) {
+    report_access::REPORTS.forget(report_id);
+}
+
+async fn export_recovery(
+    app: tauri::AppHandle,
+    report_id: u32,
+    kind: report_access::ReportKind,
+) -> Result<bool, String> {
+    report_access::REPORTS.recovery_key(report_id, kind)?;
+    let root = match kind {
+        report_access::ReportKind::Library => session_root(&app)?,
+        report_access::ReportKind::Pair => pair_session_root(&app)?,
+    };
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("Save exact recovery copy of unavailable review")
+        .set_file_name("uncopy-review-recovery.bak")
+        .add_filter("Raw recovery backup", &["bak"])
+        .save_file()
+        .await
+    else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = report_access::REPORTS.recovery_key(report_id, kind)?;
+        sessions::copy_recovery(&root, &key, file.path()).map(|_| true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn export_library_recovery(app: tauri::AppHandle, report_id: u32) -> Result<bool, String> {
+    export_recovery(app, report_id, report_access::ReportKind::Library).await
+}
+#[tauri::command]
+async fn export_pair_recovery(app: tauri::AppHandle, report_id: u32) -> Result<bool, String> {
+    export_recovery(app, report_id, report_access::ReportKind::Pair).await
+}
 #[tauri::command]
 async fn export_reviews(data: Value) -> Result<bool, String> {
     let Some(file) = rfd::AsyncFileDialog::new()
@@ -405,8 +512,10 @@ async fn choose_library_media(single: bool) -> Result<Vec<gallery::Choice>, Stri
 }
 
 #[tauri::command]
-fn require_library_identities(identities: Vec<(u32, String)>) -> Result<(), String> {
-    gallery::GALLERY.constrain_historical(&identities)
+async fn require_library_identities(identities: Vec<(u32, String)>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || gallery::GALLERY.constrain_historical(&identities))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -480,6 +589,7 @@ fn main() {
             scan_commands::cancel_scan,
             scan_commands::open_scan_report,
             compress_library_report,
+            forget_report,
             choose_library_media,
             require_library_identities,
             forget_library_media,
@@ -488,9 +598,10 @@ fn main() {
             cancel_library_thumbnail,
             open_pair_report,
             spatial_samples,
+            read_pair_review,
             save_pair_review,
             locate_pair_source,
-            revalidate_pair_source,
+            revalidate_pair_sources,
             preview,
             stop_preview,
             still,
@@ -498,9 +609,12 @@ fn main() {
             frame_times,
             audio_clip,
             quality,
+            read_review_session,
             save_review_session,
             import_reviews,
             import_verification,
+            export_library_recovery,
+            export_pair_recovery,
             export_reviews
         ])
         .run(tauri::generate_context!())

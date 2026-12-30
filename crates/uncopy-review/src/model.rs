@@ -80,6 +80,23 @@ struct Issue {
     path: String,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize)]
+pub struct CropAdaptiveScope {
+    pub unresolved: bool,
+    pub budget_limited: bool,
+}
+impl CropAdaptiveScope {
+    pub fn limited(self) -> bool {
+        self.unresolved || self.budget_limited
+    }
+}
+// Older reports omit this field. A present null or malformed object should
+// not silently remove a conservative scope warning.
+fn read_crop_scope<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<CropAdaptiveScope>, D::Error> {
+    CropAdaptiveScope::deserialize(de).map(Some)
+}
 #[derive(Debug, Deserialize)]
 struct Raw {
     schema_version: u32,
@@ -95,6 +112,10 @@ struct Raw {
     suppressed_lookups: usize,
     #[serde(default)]
     suppressed_rate_groups: usize,
+    #[serde(default)]
+    withheld_fine_motion_runs: usize,
+    #[serde(default, deserialize_with = "read_crop_scope")]
+    crop_adaptive: Option<CropAdaptiveScope>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -125,6 +146,9 @@ pub struct Evidence {
     pub pairs: Vec<Pair>,
     pub suppressed_lookups: usize,
     pub suppressed_rate_groups: usize,
+    pub withheld_fine_motion_runs: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crop_adaptive: Option<CropAdaptiveScope>,
     pub group_count: usize,
 }
 
@@ -335,6 +359,8 @@ fn build(raw: Raw) -> Result<Evidence, String> {
         pairs,
         suppressed_lookups: raw.suppressed_lookups,
         suppressed_rate_groups: raw.suppressed_rate_groups,
+        withheld_fine_motion_runs: raw.withheld_fine_motion_runs,
+        crop_adaptive: raw.crop_adaptive,
         group_count,
     })
 }
@@ -386,6 +412,61 @@ mod tests {
         );
         value["videos"][0]["source_blake3"] = json!("bad");
         assert!(build(serde_json::from_value(value).unwrap()).is_err());
+    }
+
+    #[test]
+    fn withheld_motion_diagnostic_is_optional_and_preserved() {
+        let mut v = fixture();
+        assert_eq!(
+            build(serde_json::from_value(v.clone()).unwrap())
+                .unwrap()
+                .withheld_fine_motion_runs,
+            0
+        );
+        v["withheld_fine_motion_runs"] = json!(27);
+        let e = build(serde_json::from_value(v.clone()).unwrap()).unwrap();
+        assert_eq!(e.withheld_fine_motion_runs, 27);
+        assert_eq!(e.matches.len(), 4);
+        assert_eq!(
+            serde_json::to_value(e).unwrap()["withheld_fine_motion_runs"],
+            27
+        );
+        v["withheld_fine_motion_runs"] = json!(-1);
+        assert!(serde_json::from_value::<Raw>(v).is_err());
+    }
+
+    #[test]
+    fn adaptive_crop_scope_is_optional_strict_and_preserved() {
+        let mut v = fixture();
+        assert!(
+            build(serde_json::from_value(v.clone()).unwrap())
+                .unwrap()
+                .crop_adaptive
+                .is_none()
+        );
+        for (unresolved, budget_limited) in
+            [(false, false), (true, false), (true, true), (false, true)]
+        {
+            v["crop_adaptive"] =
+                json!({"unresolved":unresolved,"budget_limited":budget_limited,"added_matches":7});
+            let e = build(serde_json::from_value(v.clone()).unwrap()).unwrap();
+            assert_eq!(
+                e.crop_adaptive.unwrap().limited(),
+                unresolved || budget_limited
+            );
+            let projected = serde_json::to_value(e).unwrap();
+            assert_eq!(projected["crop_adaptive"]["unresolved"], unresolved);
+            assert_eq!(projected["crop_adaptive"]["budget_limited"], budget_limited);
+        }
+        for bad in [
+            json!(null),
+            json!({}),
+            json!({"unresolved":"true","budget_limited":false}),
+            json!({"unresolved":true}),
+        ] {
+            v["crop_adaptive"] = bad;
+            assert!(serde_json::from_value::<Raw>(v.clone()).is_err());
+        }
     }
 
     #[test]

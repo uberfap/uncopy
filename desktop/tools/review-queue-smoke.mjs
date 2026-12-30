@@ -18,9 +18,10 @@ const report={version:"synthetic",matches,videos:Object.fromEntries(matches.flat
 const saves=[];
 function invoke(command,args){
   switch(command){
-    case "open_report":return {value:{report,path:"synthetic.json",key:"a".repeat(64),evidence_hash:"b".repeat(64),saved:null,nearby_review:null,warning:null}};
-    case "save_review_session":saves.push(args.data);return {value:args.revision+1};
+    case "open_report":return {value:{report,report_id:1,path:"synthetic.json",key:"a".repeat(64),evidence_hash:"b".repeat(64),saved:null,nearby_review:null,warning:null}};
+    case "save_review_session":assert.equal(args.reportId,1);assert.ok(!("key" in args));saves.push(args.data);return {value:args.revision+1};
     case "plugin:event|listen":return {value:1};
+    case "forget_report":return {value:null};
     case "plugin:event|unlisten":return {value:null};
     default:throw Error("Unexpected test IPC "+command);
   }
@@ -59,6 +60,37 @@ try{
   assert.equal(await items.last().getAttribute("aria-current"),"true");
   await page.waitForFunction(()=>document.querySelector(".session-status")?.textContent.includes("Reviews saved locally"));
   assert.equal(saves.at(-1).selected,306);
+  const filter=page.getByRole("combobox",{name:"Review queue status"});
+  await button("Confirm match").click();
+  await filter.selectOption("confirmed");
+  assert.equal(await items.count(),1);
+  assert.match(await items.first().innerText(),/fixture-0306-a/);
+  await filter.selectOption("needs_review");
+  assert.equal(await items.count(),100);
+  await button("Show current pair").click();
+  assert.equal(await filter.inputValue(),"all");
+  assert.equal(await items.count(),7);
+  assert.equal(await items.last().getAttribute("aria-current"),"true");
+  await filter.selectOption("needs_review");
+  await button("Next needs review").click();
+  await page.waitForFunction(()=>document.querySelector("nav [aria-current=true]")?.textContent.includes("fixture-0000-a"));
+  await button("Unsure").click();
+  assert.match(await items.first().textContent(),/1 unsure/);
+  await button("Next needs review").click();
+  await page.waitForFunction(()=>document.querySelector("nav [aria-current=true]")?.textContent.includes("fixture-0001-a"));
+  await button("Mark pair unrelated").click();
+  await filter.selectOption("unrelated");
+  assert.equal(await items.count(),1);
+  assert.match(await items.first().innerText(),/fixture-0001-a/);
+  assert.ok(await button("Next needs review").isDisabled());
+  await filter.selectOption("resolved");
+  assert.equal(await items.count(),1);
+  assert.match(await items.first().innerText(),/fixture-0306-a/);
+  await page.waitForFunction(()=>document.querySelector(".session-status")?.textContent.includes("Reviews saved locally"));
+  assert.equal(saves.at(-1).selected,1);
+  assert.equal(saves.at(-1).decisions[0].verdict,"uncertain");
+  assert.equal(saves.at(-1).decisions[306].verdict,"confirmed");
+  assert.equal(saves.at(-1).unrelated[1],"");
   assert.deepEqual(errors,[]);
   console.log("PASS 307 direct pairs, 100 DOM queue rows, search reset, original ID, final page and keyboard focus");
 }finally{await browser?.close();server.kill();}

@@ -38,19 +38,19 @@ const sparseSpans=[...sparseMatches.flatMap((m,i)=>[
   {start_seconds:i===0?0:3*(i-1)+2,end_seconds:m.left_interval.start_seconds,status:"unconfirmed",evidence_indices:[]},
   {start_seconds:m.left_interval.start_seconds,end_seconds:m.left_interval.end_seconds,status:"observed",evidence_indices:[i]}]),
   {start_seconds:35,end_seconds:36,status:"unconfirmed",evidence_indices:[]}];
-const sparseCoverage={scope:"reported_profile",duration_seconds:36,observed_seconds:12,ambiguous_seconds:0,unconfirmed_seconds:24,spans:sparseSpans};
-const sparsePair={...pair,visual:{...pair.visual,direct_records:sparseMatches.map((_,index)=>({index,swapped:false})),
-  evidence:{matches:sparseMatches},review:{...pair.visual.review,priority_indices:sparseMatches.map((_,i)=>i),competing_indices:[],unranked_indices:[]}},
+const sparseCoverage={scope:"incomplete",duration_seconds:36,observed_seconds:12,ambiguous_seconds:0,unconfirmed_seconds:24,spans:sparseSpans};
+const sparsePair={...pair,visual:{...pair.visual,status:"incomplete",direct_records:sparseMatches.map((_,index)=>({index,swapped:false})),
+  evidence:{matches:sparseMatches,withheld_fine_motion_runs:7},review:{...pair.visual.review,priority_indices:sparseMatches.map((_,i)=>i),competing_indices:[],unranked_indices:[]}},
   coverage:{left:{visual:sparseCoverage,acoustic:blank},right:{visual:sparseCoverage,acoustic:blank}}};
 let saveFailure=false, exportGate=null, archiveGate=null, archiveCalls=0;
 const defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 const library={version:"synthetic-library",matches:[matches[1]],videos:{[left]:102,[right]:102},
   source_blake3:{[left]:"1".repeat(64),[right]:"2".repeat(64)},
-  incomplete:[],suppressed_lookups:0,suppressed_rate_groups:0,
+  incomplete:[],suppressed_lookups:0,suppressed_rate_groups:0,withheld_fine_motion_runs:4,crop_adaptive:{unresolved:true,budget_limited:true},
   pairs:[{left,right,search:left+" "+right,groups:[{members:[0],representative:0}]}]};
-let nearbyReview=null, importReviewFile=null;
+let nearbyReview=null, importReviewFile=null, openedReportId=1000, forgottenReports=[];
 let pairPreviews=[];
-let librarySaves=[],linkRequests=[],revoked=[],nextMediaId=80,linkFailure=false;
+let librarySaves=[],linkRequests=[],revoked=[],nextMediaId=80,linkFailure=false,linkGate=null;
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function ready(){
   for(let n=0;n<100;n++){
@@ -69,21 +69,24 @@ async function invoke(command,args){
   switch(command){
     case "plugin:event|listen":return {value:1};
     case "plugin:event|unlisten":return {value:null};
-    case "open_pair_report":return {value:{report:sparseMode?sparsePair:pair,key:(sparseMode?"9":"3").repeat(64),saved:null}};
+    case "open_pair_report":return {value:{report:sparseMode?sparsePair:pair,report_id:sparseMode?1202:1201,key:(sparseMode?"9":"3").repeat(64),saved:null}};
     case "locate_pair_source": {
       const isLeft=args.expectedHash==="1".repeat(64);
       return {value:{id:isLeft?701:702,path:isLeft?"/tmp/left-copy.mp4":"/tmp/right-copy.mp4",historical_identity:true}};
     }
-    case "revalidate_pair_source":
-      assert.ok(!("path" in args));
-      assert.equal(args.sourceId,args.expectedHash==="1".repeat(64)?701:702);
-      return {value:args.sourceId===701?"/tmp/left-copy.mp4":"/tmp/right-copy.mp4"};
+    case "revalidate_pair_sources":
+      assert.deepEqual(args.sources,[
+        {source_id:701,blake3:"1".repeat(64),size_bytes:12},
+        {source_id:702,blake3:"2".repeat(64),size_bytes:15}
+      ]);
+      return {value:["/tmp/left-copy.mp4","/tmp/right-copy.mp4"]};
     case "preview":
       assert.ok(!("path" in args.request));
       pairPreviews.push([args.request.lane,args.request.source_id]);
       throw Error("Synthetic preview intentionally unavailable");
     case "stop_preview":return {value:null};
     case "save_pair_review":
+      assert.equal(args.reportId,sparseMode?1202:1201);assert.ok(!("key" in args));
       saves.push(JSON.parse(JSON.stringify(args.data)));
       if(saveFailure)throw Error("synthetic save failure");
       return {value:args.revision+1};
@@ -96,11 +99,13 @@ async function invoke(command,args){
       return {value:[{id:nextMediaId,path:`/relocated/recording-${nextMediaId}.mp4`,historical_identity:false}]};
     case "require_library_identities":
       linkRequests.push(args.identities);
-      if(linkFailure)throw Error("synthetic linkage failure");
+      if(linkGate)await linkGate.promise;
+      if(linkFailure)throw Error("synthetic linkage failure: Source bytes differ from the original scan.");
       return {value:null};
     case "compress_library_report":
       archiveCalls++;
-      assert.equal(args.source,"synthetic-report.json");
+      assert.equal(args.reportId,openedReportId);
+      assert.ok(!("source" in args));
       assert.equal(args.expected,"4".repeat(64));
       return {value:await archiveGate.promise};
     case "library_thumbnail":
@@ -108,9 +113,11 @@ async function invoke(command,args){
       throw Error("Source bytes differ from the original scan. Locate the original recording or rescan this file.");
     case "cancel_library_thumbnail":return {value:null};
     case "forget_library_media":revoked.push(...args.ids);return {value:null};
-    case "open_report":return {value:{report:library,path:"synthetic-report.json",key:"5".repeat(64),evidence_hash:"4".repeat(64),saved:null,nearby_review:nearbyReview,warning:null}};
+    case "forget_report":forgottenReports.push(args.reportId);return {value:null};
+    case "open_report":return {value:{report:library,report_id:++openedReportId,path:"synthetic-report.json",key:"5".repeat(64),evidence_hash:"4".repeat(64),saved:null,nearby_review:nearbyReview,warning:null}};
     case "import_reviews":return {value:importReviewFile};
     case "save_review_session":
+      assert.equal(args.reportId,openedReportId);assert.ok(!("key" in args));
       librarySaves.push(JSON.parse(JSON.stringify(args.data)));
       if(saveFailure)throw Error("synthetic save failure");
       return {value:args.revision+1};
@@ -184,6 +191,7 @@ try{
   await button("Library review").click();
   await until(()=>revoked.includes(701)&&revoked.includes(702),"Pair source handles revoked when leaving the viewer");
   await button("Open report").first().click();
+  await page.getByText("Incomplete report · 4 fine-motion candidate runs withheld · adaptive crop search not exhaustive · crop budget reached",{exact:true}).waitFor();
   await page.getByRole("heading",{name:"Media library",exact:true}).waitFor();
   exportGate=defer();
   await button("Export reviews").click();
@@ -214,7 +222,12 @@ try{
   await page.locator(".session-status").filter({hasText:"Reviews saved locally"}).waitFor();
   // Relocation must retain a recorded digest; the native boundary gets only
   // a picker-issued ID, never a path taken from report contents.
+  linkGate=defer();
   await button("Choose A file").click();
+  await page.getByText("Checking selected recording bytes…",{exact:true}).waitFor();
+  assert.ok(await button("Choose A file").isDisabled());
+  assert.equal(await page.getByText("/relocated/recording-81.mp4",{exact:true}).count(),0,"Do not publish an unverified replacement");
+  linkGate.resolve();linkGate=null;
   await button("Change A file").waitFor();
   assert.deepEqual(linkRequests,[[[81,"1".repeat(64)]]]);
   await page.getByText("/relocated/recording-81.mp4",{exact:true}).waitFor();
@@ -227,6 +240,7 @@ try{
   await page.getByText("/relocated/recording-81.mp4",{exact:true}).waitFor();
   assert.equal(await page.getByText("/relocated/recording-82.mp4",{exact:true}).count(),0);
   await button("Media library").click();
+  await page.locator("button.asset[title=\"synthetic-left.mp4\"]").scrollIntoViewIfNeeded();
   const tile=page.locator(".still").filter({hasText:"Original differs"});
   await tile.waitFor();
   assert.match(await tile.getAttribute("title"),/Locate the original recording or rescan/);
@@ -264,6 +278,7 @@ try{
   await button("Discard and close report").click();
   await page.getByRole("heading",{name:"Review matching footage",exact:true}).waitFor();
   await until(()=>revoked.includes(81),"Close review revokes linked handles only");
+  await until(()=>forgottenReports.includes(openedReportId),"Close review revokes its archive source handle");
   // Portable exports bind the exact raw report bytes. A sibling legacy
   // review must never become saved without explicit user consent.
   assert.equal(exports.at(-1).source_report_blake3,"4".repeat(64));
@@ -271,6 +286,7 @@ try{
   nearbyReview={...exports.at(-1)}; delete nearbyReview.source_report_blake3;delete nearbyReview.source_report_sha256;
   const before=librarySaves.length;
   await button("Open report").first().click();
+  await page.getByText("Incomplete report · 4 fine-motion candidate runs withheld · adaptive crop search not exhaustive · crop budget reached",{exact:true}).waitFor();
   await page.getByText(/Found a nearby legacy review/).waitFor();
   assert.ok(await button("Cancel").evaluate(el=>document.activeElement===el));
   assert.equal(librarySaves.length,before,"No implicit legacy annotations");
@@ -284,12 +300,14 @@ try{
   nearbyReview={...nearbyReview,source_report_blake3:"4".repeat(64),source_report_sha256:"5".repeat(64)};
   saveFailure=false;
   await button("Open report").first().click();
+  await page.getByText("Incomplete report · 4 fine-motion candidate runs withheld · adaptive crop search not exhaustive · crop budget reached",{exact:true}).waitFor();
   await until(()=>librarySaves.length===before+1,"Restored exact-report annotations must be saved");
   assert.equal(librarySaves.at(-1).decisions[0].verdict,"false_positive");
   // All unconfirmed intervals must be discoverable, including late footage.
   sparseMode=true;
   await page.locator(".advanced-actions > summary").click();
   await button("Open pair report").click();
+  await page.getByText(/7 fine-motion candidate runs were withheld/).waitFor();
   const retention=page.getByRole("region",{name:"What if I keep only one?"});
   await retention.getByText("Inspect footage ranges",{exact:true}).click();
   assert.match(await retention.innerText(),/1–4 of 13/);

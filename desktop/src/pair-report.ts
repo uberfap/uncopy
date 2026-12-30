@@ -76,6 +76,7 @@ export type PairView = {
   left: PairIdentity; right: PairIdentity;
   coverage: Record<PairSide, { visual: PairCoverage; acoustic: PairCoverage }>;
   visual: VisualCandidate[];
+  withheldFineMotionRuns: number;
   spatialStatus: string;
   spatial: SpatialView;
   exactStatus: string;
@@ -687,6 +688,9 @@ export function parsePairView(value: unknown): PairView {
   if (left.path === right.path) fail("identical paths");
   const v = obj(doc.visual, "visual"), a = obj(doc.acoustic, "acoustic");
   const visuals = direct(v, left.path, right.path), acoustics = direct(a, left.path, right.path);
+  const withheldRaw = v.status === "not_requested" ? undefined : obj(v.evidence,"visual evidence").withheld_fine_motion_runs;
+  const withheldFineMotionRuns = withheldRaw === undefined ? 0 : index(withheldRaw,"withheld fine-motion candidate runs");
+  if (withheldFineMotionRuns && v.status !== "incomplete") fail("withheld motion requires incomplete visual scope");
   const classification = new Map<number, VisualCandidate["priority"]>();
   if (v.review !== undefined) {
     const review = obj(v.review, "review");
@@ -735,7 +739,7 @@ export function parsePairView(value: unknown): PairView {
   const spatial = obj(doc.spatial, "spatial");
   if (spatial.continuous_coverage !== undefined && spatial.continuous_coverage !== false) fail("spatial coverage");
   return {
-    left, right, visual,
+    left, right, visual, withheldFineMotionRuns,
     coverage:timelines,
     visualEdgeReview:visualEdgeReview(v,visuals,classification,timelines),
     pcmEdgeReview:pcmEdgeReview(a,acoustics,timelines),

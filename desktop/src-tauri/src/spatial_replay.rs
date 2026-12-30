@@ -1,6 +1,6 @@
 //! Replay an existing assignment in the verifier's own coordinate system.
 //! Only the two explicitly located source paths are passed in by the viewer.
-use crate::gallery::GALLERY;
+use crate::gallery::{GALLERY, HistoricalBinding};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Mutex};
 use uncopy_core::spatial_features::{
@@ -14,19 +14,6 @@ use uncopy_core::spatial_features::{
 };
 
 static ACTIVE: Mutex<()> = Mutex::new(());
-
-#[derive(Deserialize)]
-struct Source {
-    source_id: u32,
-    blake3: String,
-    size_bytes: u64,
-}
-
-impl Source {
-    fn check(&self) -> Result<String, String> {
-        GALLERY.revalidate_pair(self.source_id, &self.blake3, self.size_bytes)
-    }
-}
 
 #[derive(Deserialize)]
 struct Time {
@@ -45,8 +32,8 @@ impl Time {
 
 #[derive(Deserialize)]
 pub struct Replay {
-    left: Source,
-    right: Source,
+    left: HistoricalBinding,
+    right: HistoricalBinding,
     edge: usize,
     query_start: f64,
     target_seek: f64,
@@ -98,11 +85,7 @@ impl Replay {
         let _slot = ACTIVE
             .try_lock()
             .map_err(|_| "A spatial comparison is already loading.")?;
-        let left = self.left.check()?;
-        let right = self.right.check()?;
-        if left == right {
-            return Err("Choose two distinct local source recordings.".into());
-        }
+        let [left, right] = GALLERY.revalidate_pair_sources([&self.left, &self.right])?;
         let query = decode_timestamped_spatial_batch(
             Path::new(&left),
             self.query_start,
@@ -145,7 +128,7 @@ impl Replay {
                 "The selected model did not pass pixel and motion checks on replay.".into(),
             );
         }
-        if self.left.check()? != left || self.right.check()? != right {
+        if GALLERY.revalidate_pair_sources([&self.left, &self.right])? != [left, right] {
             return Err("Source binding changed while decoding.".into());
         }
         Ok(pairs

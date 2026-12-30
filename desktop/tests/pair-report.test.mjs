@@ -421,3 +421,20 @@ test("rejects malformed or forged native visual probe selection, timestamps, cap
     f=>f.visual.probe_capped_coverage.right.spans[0].evidence_indices=[99],
   ]) {const f=withVisualEdges();mutate(f);assert.throws(()=>parsePairView(f),/Invalid pair report/);}
 });
+
+test("withheld fine-motion count is optional and requires incomplete search scope",()=>{
+  const f=fixture();
+  assert.equal(parsePairView(f).withheldFineMotionRuns,0);
+  f.visual.evidence.withheld_fine_motion_runs=14;
+  assert.equal(parsePairView(f).withheldFineMotionRuns,14);
+  assert.equal(parsePairView(f).visual.length,1);
+  f.visual.status="reported_profile";
+  f.coverage.left.visual.scope=f.coverage.right.visual.scope="reported_profile";
+  assert.throws(()=>parsePairView(f),/withheld motion requires incomplete/);
+  f.visual.status="incomplete";
+  f.coverage.left.visual.scope=f.coverage.right.visual.scope="incomplete";
+  for(const n of [-1,1.5,"14",null]){
+    f.visual.evidence.withheld_fine_motion_runs=n;
+    assert.throws(()=>parsePairView(f),/withheld fine-motion/);
+  }
+});
