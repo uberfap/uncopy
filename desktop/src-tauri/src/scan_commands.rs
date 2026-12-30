@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use tauri::Manager;
 use uncopy_desktop::{
     scan_controller::{JobSummary, ScanController, Status, sibling_worker},
-    scan_jobs::{JobRecord, JobState},
+    scan_jobs::{JobDetails, JobState},
     scan_worker::{DecodeTuning, ScanOptions},
     sessions,
 };
@@ -75,7 +75,7 @@ pub async fn scan_history(app: tauri::AppHandle) -> Result<Vec<JobSummary>, Stri
 }
 
 #[tauri::command]
-pub async fn scan_detail(app: tauri::AppHandle, id: String) -> Result<JobRecord, String> {
+pub async fn scan_detail(app: tauri::AppHandle, id: String) -> Result<JobDetails, String> {
     with_controller(app, move |controller| controller.detail(&id)).await
 }
 
@@ -122,7 +122,7 @@ pub async fn cancel_scan(app: tauri::AppHandle, id: String) -> Result<(), String
 pub async fn open_scan_report(app: tauri::AppHandle, id: String) -> Result<Opened, String> {
     let root = session_root(&app)?;
     with_controller(app, move |controller| {
-        let job = controller.detail(&id)?;
+        let job = controller.detail(&id)?.record;
         let (report, identity, path) = controller.open_evidence(&id)?;
         let saved = sessions::read(&root, &identity.session_key)?;
         let warning = (job.state == JobState::Incomplete).then(|| {

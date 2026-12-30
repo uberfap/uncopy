@@ -110,7 +110,7 @@
   );
   let asset = $derived(visible.find((a) => a.path === selected));
   let reviewCoverage=$derived(asset?reviewedCoverage(report,asset,decisions,unrelated):undefined);
-  let coverageLimited=$derived(!!(report.incomplete.length||report.suppressed_lookups||report.suppressed_rate_groups||report.withheld_fine_motion_runs));
+  let coverageLimited=$derived(!!(report.incomplete.length||report.suppressed_lookups||report.suppressed_rate_groups||report.withheld_fine_motion_runs||report.crop_adaptive?.unresolved||report.crop_adaptive?.budget_limited));
   $effect(() => {
     page = 0;
     selected = null;

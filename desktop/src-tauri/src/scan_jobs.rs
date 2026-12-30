@@ -3,7 +3,7 @@
 //! finished. A new owner never resumes or trusts an interrupted scan.
 use crate::{
     library_input,
-    scan_worker::{ScanOptions, ScanOutput, ScanPlan, WorkerExit, validate_inputs},
+    scan_worker::{DecodeTuning, ScanOptions, ScanOutput, ScanPlan, WorkerExit, validate_inputs},
     strict_json,
 };
 use serde::{Deserialize, Serialize};
@@ -14,13 +14,15 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tempfile::{Builder, NamedTempFile};
-use uncopy_review::model::Evidence;
+use uncopy_review::model::{CropAdaptiveScope, Evidence};
 
 const SCHEMA: u32 = 1;
 const MAX_JOBS: usize = 1024;
 const MAX_RECORD: u64 = 512 * 1024;
 const REPORT: &str = "evidence.json";
 const RECORD: &str = "job.json";
+const TUNING: &str = "tuning.json";
+const MAX_TUNING: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -57,6 +59,8 @@ pub struct ReportIdentity {
     pub suppressed_rate_groups: usize,
     #[serde(default)]
     pub withheld_fine_motion_runs: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop_adaptive: Option<CropAdaptiveScope>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -74,6 +78,59 @@ pub struct JobRecord {
     pub exit_code: Option<i32>,
     pub message: String,
     pub output: ScanOutput,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct JobDetails {
+    #[serde(flatten)]
+    pub record: JobRecord,
+    pub tuning: Option<DecodeTuning>,
+    pub tuning_warning: Option<String>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StoredTuning {
+    schema: u32,
+    tuning: DecodeTuning,
+}
+
+fn write_tuning(dir: &Path, tuning: DecodeTuning) -> Result<(), String> {
+    let bytes =
+        serde_json::to_vec(&StoredTuning { schema: 1, tuning }).map_err(|e| e.to_string())?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join(TUNING))
+        .map_err(|e| e.to_string())?;
+    file.write_all(&bytes).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())
+}
+fn read_tuning(dir: &Path, options: &ScanOptions) -> Result<Option<DecodeTuning>, String> {
+    let path = dir.join(TUNING);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !meta.file_type().is_file() || meta.len() > MAX_TUNING {
+        return Err("Invalid scan settings record.".into());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(MAX_TUNING + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_TUNING {
+        return Err("Scan settings record exceeds limit.".into());
+    }
+    let tuning: StoredTuning =
+        serde_json::from_value(strict_json::parse(&bytes)?).map_err(|e| e.to_string())?;
+    if tuning.schema != 1 {
+        return Err("Unsupported scan settings record.".into());
+    }
+    tuning.tuning.validate(options, true)?;
+    Ok(Some(tuning.tuning))
 }
 
 fn now() -> u64 {
@@ -182,6 +239,7 @@ fn inspect_report(path: &Path, engine_version: &str) -> Result<(Evidence, Report
         suppressed_lookups: report.suppressed_lookups,
         suppressed_rate_groups: report.suppressed_rate_groups,
         withheld_fine_motion_runs: report.withheld_fine_motion_runs,
+        crop_adaptive: report.crop_adaptive,
     };
     Ok((report, identity))
 }
@@ -270,8 +328,31 @@ impl JobStore {
         Ok(jobs)
     }
 
-    pub fn create(&self, inputs: Vec<PathBuf>, options: ScanOptions) -> Result<JobRecord, String> {
+    pub fn details(&self, record: JobRecord) -> JobDetails {
+        let result = self
+            .dir(&record.id)
+            .and_then(|dir| read_tuning(&dir, &record.options));
+        let (tuning, tuning_warning) = match result {
+            Ok(tuning) => (tuning, None),
+            Err(error) => (
+                None,
+                Some(format!("Saved decoder settings unavailable: {error}")),
+            ),
+        };
+        JobDetails {
+            record,
+            tuning,
+            tuning_warning,
+        }
+    }
+    pub fn create(
+        &self,
+        inputs: Vec<PathBuf>,
+        options: ScanOptions,
+        tuning: DecodeTuning,
+    ) -> Result<JobRecord, String> {
         validate_inputs(&inputs, &options)?;
+        tuning.validate(&options, true)?;
         if self.list()?.len() >= MAX_JOBS {
             return Err("Scan history is full. Existing jobs are protected.".into());
         }
@@ -307,6 +388,7 @@ impl JobStore {
             output: ScanOutput::default(),
         };
         write_record(temporary.path(), &job, true)?;
+        write_tuning(temporary.path(), tuning)?;
         // Publish the directory only after its complete record is durable.
         // An interruption before rename leaves an unadmitted staging directory,
         // not an apparent corrupt job. The exclusive store lease serializes
@@ -326,6 +408,9 @@ impl JobStore {
             return Err("Only a new same-version job may start.".into());
         }
         validate_inputs(&job.inputs, &job.options)?;
+        let tuning = read_tuning(&dir, &job.options)?
+            .ok_or("Missing requested scan tuning; start a new scan.")?;
+        tuning.validate(&job.options, cache.is_some())?;
         let report = dir.join(REPORT);
         if report.try_exists().map_err(|e| e.to_string())? {
             return Err("A job report already exists; it will not be overwritten.".into());
@@ -340,7 +425,7 @@ impl JobStore {
             report,
             cache,
             options: job.options,
-            tuning: Default::default(),
+            tuning,
         })
     }
 
@@ -400,7 +485,10 @@ impl JobStore {
                             && identity.affected_inputs == 0
                             && identity.suppressed_lookups == 0
                             && identity.suppressed_rate_groups == 0
-                            && identity.withheld_fine_motion_runs == 0;
+                            && identity.withheld_fine_motion_runs == 0
+                            && !identity
+                                .crop_adaptive
+                                .is_some_and(CropAdaptiveScope::limited);
                         job.state = if complete {
                             JobState::Completed
                         } else {
@@ -465,7 +553,11 @@ mod tests {
 
     fn create(store: &JobStore, root: &Path) -> JobRecord {
         store
-            .create(vec![root.to_path_buf()], ScanOptions::default())
+            .create(
+                vec![root.to_path_buf()],
+                ScanOptions::default(),
+                DecodeTuning::default(),
+            )
             .unwrap()
     }
 
@@ -584,6 +676,110 @@ mod tests {
                 .withheld_fine_motion_runs,
             0
         );
+    }
+
+    #[test]
+    fn crop_scope_limitation_survives_history_and_exit_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("jobs");
+        let mut store = JobStore::open(root.clone()).unwrap();
+        for (unresolved, budget_limited, expected) in [
+            (false, false, JobState::Completed),
+            (true, false, JobState::Incomplete),
+            (true, true, JobState::Incomplete),
+            (false, true, JobState::Incomplete),
+        ] {
+            let job = create(&store, dir.path());
+            let plan = store.start(&job.id, None).unwrap();
+            fixture(&plan.report, false, 0);
+            let mut raw: serde_json::Value =
+                serde_json::from_slice(&fs::read(&plan.report).unwrap()).unwrap();
+            raw["crop_adaptive"] = json!({"unresolved":unresolved,"budget_limited":budget_limited});
+            fs::write(&plan.report, serde_json::to_vec(&raw).unwrap()).unwrap();
+            let finished = store
+                .finish(&job.id, exited(true), ScanOutput::default())
+                .unwrap();
+            assert_eq!(finished.state, expected);
+            let scope = finished.report.unwrap().crop_adaptive.unwrap();
+            assert_eq!(scope.unresolved, unresolved);
+            assert_eq!(scope.budget_limited, budget_limited);
+        }
+        drop(store);
+        let reopened = JobStore::open(root).unwrap();
+        assert_eq!(
+            reopened
+                .list()
+                .unwrap()
+                .iter()
+                .filter(|j| j.state == JobState::Incomplete)
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn requested_decoder_tuning_is_durable_and_old_job_schema_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("jobs");
+        let mut store = JobStore::open(root.clone()).unwrap();
+        let tuning = DecodeTuning {
+            decoder_threads: 2,
+            stream_grids: true,
+            decode_jobs: Some(3),
+            resume: false,
+        };
+        let job = store
+            .create(vec![dir.path().into()], ScanOptions::default(), tuning)
+            .unwrap();
+        let record_path = store.dir(&job.id).unwrap().join(RECORD);
+        let wire: serde_json::Value =
+            serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+        assert!(wire.get("tuning").is_none(), "old job schema unchanged");
+        assert_eq!(
+            store.details(store.get(&job.id).unwrap()).tuning,
+            Some(tuning)
+        );
+        let plan = store.start(&job.id, None).unwrap();
+        assert_eq!(plan.tuning, tuning);
+        fixture(&plan.report, false, 0);
+        store
+            .finish(&job.id, exited(true), ScanOutput::default())
+            .unwrap();
+        drop(store);
+        let store = JobStore::open(root).unwrap();
+        let details = store.details(store.get(&job.id).unwrap());
+        assert_eq!(details.tuning, Some(tuning));
+        assert!(details.tuning_warning.is_none());
+        let path = record_path.with_file_name(TUNING);
+        fs::remove_file(&path).unwrap();
+        let legacy = store.details(store.get(&job.id).unwrap());
+        assert!(legacy.tuning.is_none() && legacy.tuning_warning.is_none());
+        assert!(store.open_evidence(&job.id).is_ok());
+        fs::write(&path, b"broken").unwrap();
+        assert!(
+            store
+                .details(store.get(&job.id).unwrap())
+                .tuning_warning
+                .is_some()
+        );
+        assert!(
+            store.open_evidence(&job.id).is_ok(),
+            "corrupt supplementary settings must not invalidate original evidence"
+        );
+        assert_eq!(fs::read(path).unwrap(), b"broken");
+    }
+
+    #[test]
+    fn missing_invalid_or_mismatched_tuning_cannot_start_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = JobStore::open(dir.path().join("jobs")).unwrap();
+        let job = create(&store, dir.path());
+        let path = store.dir(&job.id).unwrap().join(TUNING);
+        fs::remove_file(&path).unwrap();
+        assert!(store.start(&job.id, None).is_err());
+        fs::write(&path, b"{}").unwrap();
+        assert!(store.start(&job.id, None).is_err());
+        assert_eq!(store.get(&job.id).unwrap().state, JobState::Queued);
     }
 
     #[test]

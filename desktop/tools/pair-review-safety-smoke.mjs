@@ -46,7 +46,7 @@ let saveFailure=false, exportGate=null, archiveGate=null, archiveCalls=0;
 const defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 const library={version:"synthetic-library",matches:[matches[1]],videos:{[left]:102,[right]:102},
   source_blake3:{[left]:"1".repeat(64),[right]:"2".repeat(64)},
-  incomplete:[],suppressed_lookups:0,suppressed_rate_groups:0,withheld_fine_motion_runs:4,
+  incomplete:[],suppressed_lookups:0,suppressed_rate_groups:0,withheld_fine_motion_runs:4,crop_adaptive:{unresolved:true,budget_limited:true},
   pairs:[{left,right,search:left+" "+right,groups:[{members:[0],representative:0}]}]};
 let nearbyReview=null, importReviewFile=null, openedReportId=1000, forgottenReports=[];
 let pairPreviews=[];
@@ -189,7 +189,7 @@ try{
   await button("Library review").click();
   await until(()=>revoked.includes(701)&&revoked.includes(702),"Pair source handles revoked when leaving the viewer");
   await button("Open report").first().click();
-  await page.getByText("Incomplete report · 4 fine-motion candidate runs withheld",{exact:true}).waitFor();
+  await page.getByText("Incomplete report · 4 fine-motion candidate runs withheld · adaptive crop search not exhaustive · crop budget reached",{exact:true}).waitFor();
   await page.getByRole("heading",{name:"Media library",exact:true}).waitFor();
   exportGate=defer();
   await button("Export reviews").click();
@@ -238,6 +238,7 @@ try{
   await page.getByText("/relocated/recording-81.mp4",{exact:true}).waitFor();
   assert.equal(await page.getByText("/relocated/recording-82.mp4",{exact:true}).count(),0);
   await button("Media library").click();
+  await page.locator("button.asset[title=\"synthetic-left.mp4\"]").scrollIntoViewIfNeeded();
   const tile=page.locator(".still").filter({hasText:"Original differs"});
   await tile.waitFor();
   assert.match(await tile.getAttribute("title"),/Locate the original recording or rescan/);
@@ -283,7 +284,7 @@ try{
   nearbyReview={...exports.at(-1)}; delete nearbyReview.source_report_blake3;delete nearbyReview.source_report_sha256;
   const before=librarySaves.length;
   await button("Open report").first().click();
-  await page.getByText("Incomplete report · 4 fine-motion candidate runs withheld",{exact:true}).waitFor();
+  await page.getByText("Incomplete report · 4 fine-motion candidate runs withheld · adaptive crop search not exhaustive · crop budget reached",{exact:true}).waitFor();
   await page.getByText(/Found a nearby legacy review/).waitFor();
   assert.ok(await button("Cancel").evaluate(el=>document.activeElement===el));
   assert.equal(librarySaves.length,before,"No implicit legacy annotations");
@@ -297,7 +298,7 @@ try{
   nearbyReview={...nearbyReview,source_report_blake3:"4".repeat(64),source_report_sha256:"5".repeat(64)};
   saveFailure=false;
   await button("Open report").first().click();
-  await page.getByText("Incomplete report · 4 fine-motion candidate runs withheld",{exact:true}).waitFor();
+  await page.getByText("Incomplete report · 4 fine-motion candidate runs withheld · adaptive crop search not exhaustive · crop budget reached",{exact:true}).waitFor();
   await until(()=>librarySaves.length===before+1,"Restored exact-report annotations must be saved");
   assert.equal(librarySaves.at(-1).decisions[0].verdict,"false_positive");
   // All unconfirmed intervals must be discoverable, including late footage.

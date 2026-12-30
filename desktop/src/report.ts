@@ -32,6 +32,7 @@ export type Report = {
   suppressed_lookups: number;
   suppressed_rate_groups: number;
   withheld_fine_motion_runs?: number;
+  crop_adaptive?: {unresolved:boolean;budget_limited:boolean};
   pairs: {
     left: string;
     right: string;
@@ -106,5 +107,7 @@ export function evidenceScopeSummary(report:Report):string {
   if(report.suppressed_lookups)reasons.push(report.suppressed_lookups.toLocaleString()+" suppressed lookups");
   if(report.suppressed_rate_groups)reasons.push(report.suppressed_rate_groups.toLocaleString()+" suppressed rate groups");
   if(report.withheld_fine_motion_runs)reasons.push(report.withheld_fine_motion_runs.toLocaleString()+" fine-motion candidate runs withheld");
+  if(report.crop_adaptive?.unresolved||report.crop_adaptive?.budget_limited)reasons.push("adaptive crop search not exhaustive");
+  if(report.crop_adaptive?.budget_limited)reasons.push("crop budget reached");
   return reasons.length?"Incomplete report · "+reasons.join(" · "):"";
 }

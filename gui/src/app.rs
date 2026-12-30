@@ -169,15 +169,17 @@ impl eframe::App for App {
                     || e.suppressed_lookups > 0
                     || e.suppressed_rate_groups > 0
                     || e.withheld_fine_motion_runs > 0
+                    || e.crop_adaptive.is_some_and(|s|s.limited())
                 {
                     ui.colored_label(
                         crate::theme::warning(ui.visuals().dark_mode),
                         format!(
-                            "Incomplete evidence: {} affected inputs; {} suppressed lookups; {} suppressed rate groups; {} fine-motion candidate runs withheld",
+                            "Incomplete evidence: {} affected inputs; {} suppressed lookups; {} suppressed rate groups; {} fine-motion candidate runs withheld{}",
                             e.incomplete.len(),
                             e.suppressed_lookups,
                             e.suppressed_rate_groups,
-                            e.withheld_fine_motion_runs
+                            e.withheld_fine_motion_runs,
+                            if e.crop_adaptive.is_some_and(|s|s.limited()) {"; adaptive crop search not exhaustive"}else{""}
                         ),
                     );
                 }
