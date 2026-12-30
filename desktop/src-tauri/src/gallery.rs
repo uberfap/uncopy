@@ -80,7 +80,7 @@ impl Source {
 
     fn check(&self) -> Result<(), String> {
         let path = Path::new(&self.path);
-        let current = path.metadata().map_err(|e| e.to_string())?;
+        let current = path.metadata().map_err(|_| CHANGED)?;
         #[cfg(unix)]
         if unix_identity(&current) != self.unix_identity {
             return Err(CHANGED.into());

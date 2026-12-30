@@ -96,6 +96,7 @@ let nativePairMode = false;
 // Generated 32x18 solid steelblue frames (FFmpeg JPEG/PNG), not user media.
 const jpeg = Buffer.from("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYxLjE5LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABAEBAQAAAAAAAAAAAAAAAAAAAAYQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAASACADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCUBRp0AAAAAB//2Q==", "base64");
 const png = "iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAH0lEQVR4nGNwbdhMU8QwasGoBaMWjFowasGoBfSwAAC2Tk4uDOQsWwAAAABJRU5ErkJggg==";
+let sourceFailure=false;
 let continuousRequests = 0, saves = [], pairSaves = [];
 let pairImportMode = false, migrationMode = false, pickerCancelled = false;
 function invoke(command, args) {
@@ -117,6 +118,7 @@ function invoke(command, args) {
     case "thumbnail": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: jpeg.toString("base64") };
     case "library_thumbnail": return { binary: jpeg.toString("base64") };
     case "preview": {
+      if(sourceFailure) throw Error("The selected file changed. Choose it again.");
       assert.ok([1,2].includes(args.request.source_id));assert.ok(!("path" in args.request));
       const n = args.request.count;
       if (n > 1) continuousRequests++;
@@ -331,6 +333,15 @@ async function exercise(theme, viewport) {
     await keyboard.press("Escape");
     await page.locator(".viewer:not(.expanded)").waitFor();
     await focused(full);
+    sourceFailure=true;
+    await activate(page,button("Play both videos"));
+    await page.getByText(/The selected file changed/).waitFor();
+    assert.equal(await page.locator(".stage canvas:not([hidden])").count(),0,"No stale frames survive source refusal");
+    assert.equal(await page.locator(".audio").count(),0,"Old audio windows are cleared");
+    assert.equal(await page.locator(".filmCells").count(),0,"Old filmstrip previews are cleared");
+    sourceFailure=false;
+    await activate(page,button("Load frames"));
+    await page.waitForFunction(()=>document.querySelectorAll(".stage canvas:not([hidden])").length===2);
     await activate(page, button("Change files"));
     await focused(button("Open comparison"));
 

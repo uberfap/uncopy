@@ -11,7 +11,7 @@
   } from "@lucide/svelte";
   import { nameOf, clock, times, type Match } from "./report";
   let { match, sourceIds }: { match: Match; sourceIds: [number,number] } = $props();
-  import { adjacent, crop, unpack } from "./playback";
+  import { adjacent, crop, unpack, sourceUnavailable } from "./playback";
   import Filmstrip from "./Filmstrip.svelte";
   import { neutral, correctionStyle, plane, register } from "./registration";
   const fields = [
@@ -62,6 +62,16 @@
     playing = false;
     busy = false;
   }
+  function recordFailure(reason: unknown) {
+    // Never leave an earlier frame displayed as evidence for a failed decode.
+    stop();
+    visible = false;
+    error = String(reason);
+    if(sourceUnavailable(reason)) {
+      audio = quality = strips = false;
+      detailUnavailable = false;
+    }
+  }
   // Both entry points mount this component only after an explicit comparison
   // request and a fresh check of the selected local sources.
   onMount(() => { void run(false); });
@@ -111,7 +121,9 @@
       try {
         if (token !== generation) return;
         if (left.status === "rejected" || right.status === "rejected") {
-          detailUnavailable = true;
+          const unavailable=[left,right].find(r=>r.status==="rejected" && sourceUnavailable(r.reason));
+          if(unavailable?.status==="rejected") recordFailure(unavailable.reason);
+          else detailUnavailable = true;
           return;
         }
         draw(canvases[0], left.value);
@@ -213,7 +225,7 @@
         batch = result.value;
       }
     } catch (e) {
-      if (token === generation) error = String(e);
+      if (token === generation) recordFailure(e);
     } finally {
       if (token === generation) stop();
     }
@@ -256,7 +268,10 @@
       message = "";
       seek((target - origin) / duration, true);
     } catch (e) {
-      if (token === generation) message = String(e);
+      if (token === generation) {
+        if(sourceUnavailable(e)) recordFailure(e);
+        else message = String(e);
+      }
     } finally {
       if (token === generation) busy = false;
     }
@@ -296,7 +311,7 @@
       }), token);
       if (token === generation) visible = true;
     } catch (e) {
-      if (token === generation) error = String(e);
+      if (token === generation) recordFailure(e);
     } finally {
       if (token === generation) busy = false;
     }

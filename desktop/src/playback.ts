@@ -32,3 +32,13 @@ export function adjacent(pts: number[], time: number, direction: number) {
   const index = pts.findIndex(t => t >= time - 0.000001);
   return index < 0 ? undefined : pts[index + direction];
 }
+
+// Native verified-handle failures forbid continued presentation of previous
+// pixels as if they were current evidence. Ordinary end-of-stream or
+// unavailable full-resolution detail can still retain a labeled preview.
+export function sourceUnavailable(error: unknown): boolean {
+  const message=String(error);
+  return ["The selected file changed.", "Choose this local file first.",
+    "Verify the selected recording before playback.", "Source bytes differ",
+    "Selected source identity does not match", "Gallery unavailable"].some(value=>message.includes(value));
+}

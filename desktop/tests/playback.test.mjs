@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { crop, unpack } from "../src/playback.ts";
+import { crop, unpack, sourceUnavailable } from "../src/playback.ts";
 import { clock, times } from "../src/report.ts";
 
 test("only valid partial regions enable cropping", () => {
@@ -65,4 +65,13 @@ test("duration labels preserve seconds across minute and hour boundaries", () =>
   assert.equal(clock(1800), "30:00.00");
   assert.equal(clock(3600), "60:00.00");
   assert.equal(clock(86399.999), "1440:00.00");
+});
+
+test("source admission failures are distinguished from ordinary decode unavailability",()=>{
+  for(const error of ["The selected file changed. Choose it again.","Choose this local file first.",
+    "Verify the selected recording before playback.","Source bytes differ from the original scan.",
+    "Selected source identity does not match this report.","Gallery unavailable"])
+    assert.equal(sourceUnavailable(Error(error)),true);
+  for(const error of ["FFmpeg reached end of source","Incomplete preview frame","Could not decode the preview pair","Native detail unavailable"])
+    assert.equal(sourceUnavailable(error),false);
 });
