@@ -192,7 +192,8 @@ def pcm_edges(report, records):
     # the first two eligible records among at most 16 direct records.
     expected_indices = []
     expected_considered = 0
-    for index, (record, _) in list(records.items())[:16]:
+    ordered_records = sorted(records.items())
+    for index, (record, _) in ordered_records[:16]:
         expected_considered += 1
         length = number(record["duration_seconds"], where)
         starts = [number(record[side + "_start_seconds"], where) for side in ("left", "right")]
@@ -210,7 +211,7 @@ def pcm_edges(report, records):
     seen = set()
     for probe in probes:
         index = integer(probe["record_index"], where)
-        require(index in list(records)[:considered] and index not in seen,
+        require(index in [i for i, _ in ordered_records[:considered]] and index not in seen,
                 where + ": dangling/repeated record index")
         seen.add(index)
         record, swapped = records[index]
@@ -273,9 +274,11 @@ def pcm_edges(report, records):
                 where + ": cap must equal the observed sample ordinal")
         caps[index] = times
     require(caps.keys() == permitted.keys(), where + ": omitted eligible cap")
-    capped = section.get("probe_capped_coverage")
-    require((capped is None) == (not caps), where + ": missing/unexpected capped view")
-    if capped is not None:
+    has_capped = "probe_capped_coverage" in section
+    require(has_capped == bool(caps), where + ": missing/unexpected capped view")
+    if has_capped:
+        capped = section["probe_capped_coverage"]
+        require(isinstance(capped, dict), where + ": malformed capped view")
         require(capped["profile"] == "shorten_only_on_observed_native_pcm_difference_v1"
                 and capped["continuous_coverage_verified"] is False, where + ": capped view profile")
         for i, side in enumerate(("left", "right")):

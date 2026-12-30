@@ -12,7 +12,8 @@ from unittest.mock import patch
 import checkpoint_benchmark as benchmark
 from test_evidence import candidate, report
 from checkpoint_benchmark import (candidate_profiles, eligible_metadata, estimate_remaining, main,
-                                  payloads, validate_checkpoint)
+                                  payloads, validate_checkpoint, validate_complete_payloads,
+                                  compare_pass)
 
 
 class CheckpointBenchmarkTests(unittest.TestCase):
@@ -116,6 +117,35 @@ class CheckpointBenchmarkTests(unittest.TestCase):
         self.assertEqual(validate_checkpoint(warm, 4, "warm"), [])
         self.assertTrue(validate_checkpoint({**warm, "decodes": True}, 4, "warm"))
 
+    def test_complete_payload_multiset_and_actual_cold_decode_are_required(self):
+        normal = dict(phase="cold", decoder_processes=2, decoded_samples=8,
+                      fingerprint_payload_sha256=["a" * 64, "b" * 64], problems=[])
+        validate_complete_payloads(normal, 2)
+        self.assertEqual(normal["problems"], [])
+        for patch in ({"fingerprint_payload_sha256": ["a" * 64]},
+                      {"fingerprint_payload_sha256": ["a" * 64, "b" * 64, "c" * 64]},
+                      {"fingerprint_payload_sha256": ["a" * 64, "bad"]},
+                      {"decoder_processes": 0}, {"decoded_samples": 0},
+                      {"decoder_processes": True}):
+            row = {**normal, **patch, "problems": []}
+            validate_complete_payloads(row, 2)
+            self.assertTrue(row["problems"], patch)
+        # Exact byte-identical copies use a single cache entry legitimately.
+        row = dict(phase="warm", fingerprint_payload_sha256=["a" * 64], problems=[])
+        validate_complete_payloads(row, 1)
+        self.assertFalse(row["problems"])
+
+    def test_compare_pass_requires_exact_invariant_counters(self):
+        before = report([candidate()])
+        after = copy.deepcopy(before)
+        after["metrics"]["matching"][0]["rgb_comparisons"] += 1
+        base = dict(problems=[], fingerprint_payload_sha256=["a" * 64])
+        row = dict(base, problems=[])
+        compare_pass(row, after, base, before)
+        self.assertTrue(row["evidence_equal"])
+        self.assertFalse(row["counters_equal"])
+        self.assertTrue(row["problems"])
+
     def test_exact_payload_digest_ignores_only_key_and_checksum(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -174,6 +204,7 @@ class ResumeBenchmarkTests(unittest.TestCase):
                                   "source_bytes_hashed": 10}
         if not warm:
             (cache / "scan.ucfp").write_bytes(b"UNCPFP01" + bytes(32) + b"payload" + bytes(32))
+            (cache / "scan2.ucfp").write_bytes(b"UNCPFP01" + bytes(32) + b"second" + bytes(32))
         destination.write_text(json.dumps(data), encoding="utf-8")
         return SimpleNamespace(returncode=0)
 
@@ -212,6 +243,27 @@ class ResumeBenchmarkTests(unittest.TestCase):
         data = benchmark.read_json(resumed_again / "summary.json")
         self.assertEqual(data["resumed_passes"], 4)
         self.assertEqual(len(data["aggregates"]), 2)
+
+    def test_global_reference_rejects_agreeing_second_trial_drift(self):
+        def drift(command, **kwargs):
+            result = self.fake_cli(command, **kwargs)
+            destination = Path(command[command.index("--json-report") + 1])
+            if "trial-2-" in destination.parent.name and destination.stem == "cold":
+                cache = destination.parent / "cache" / "scan.ucfp"
+                cache.write_bytes(b"UNCPFP01" + bytes(32) + b"drift" + bytes(32))
+            return result
+        with (redirect_stdout(StringIO()), redirect_stderr(StringIO()),
+              patch.object(benchmark, "tool_version", return_value="fixed version"),
+              patch.object(benchmark.platform, "platform", return_value="fixed platform"),
+              patch.object(benchmark, "media_tool_hashes", return_value={"ffmpeg": "fixed sha"}),
+              patch.object(benchmark.subprocess, "run", drift)):
+            code = main([*self.base, "--repeat", "2", *map(str, self.sources)])
+        self.assertEqual(code, 1)
+        root, = self.root.glob("checkpoint-*")
+        data = benchmark.read_json(root / "summary.json")
+        self.assertFalse(data["valid"])
+        self.assertNotIn("aggregates", data)
+        self.assertFalse(data["rows"][4]["global_payload_equal"])
 
     def test_resume_rejects_mutated_or_missing_reports_cache_and_changed_identity(self):
         original = self.invoke()

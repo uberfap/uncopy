@@ -87,6 +87,34 @@ class CalibrationTests(unittest.TestCase):
             data["runs"][0][section][key] = value
             self.assertEqual(self.run_fixture(data)["status"], "invalid_baseline")
 
+    def test_cold_requires_real_process_and_integer_sample_count(self):
+        for key, value in (("decoder_processes", 0), ("decoder_processes", True),
+                           ("decoded_samples", 100.5), ("decoded_samples", True)):
+            data = fixture()
+            target = next(row for row in data["runs"]
+                          if row["profile"] == "software-threads4" and row["phase"] == "cold")
+            target["metrics"][key] = value
+            self.assertEqual(self.run_fixture(data)["status"], "retain_baseline", key)
+
+    def test_warm_spool_or_worker_time_cannot_be_zero_decode(self):
+        for section, key, value in (("row", "grid_spool_bytes", 1),
+                                    ("metrics", "grid_spool_bytes", 1),
+                                    ("row", "decoder_worker_seconds", 0.1),
+                                    ("metrics", "fingerprint_worker_seconds", 0.1),
+                                    ("metrics", "decoded_samples", False)):
+            data = fixture()
+            target = next(row for row in data["runs"]
+                          if row["profile"] == "software-threads4" and row["phase"] == "warm")
+            (target if section == "row" else target["metrics"])[key] = value
+            self.assertEqual(self.run_fixture(data)["status"], "retain_baseline", key)
+
+    def test_nonintegral_or_boolean_scanner_counters_reject_baseline(self):
+        for key, value in (("exit_code", False), ("software_fallbacks", 0.0),
+                           ("requested_decoder_threads", True), ("analyzed", 2.0)):
+            data = fixture()
+            data["runs"][0][key] = value
+            self.assertEqual(self.run_fixture(data)["status"], "invalid_baseline", key)
+
     def test_slow_or_noisy_profile_retains_baseline(self):
         for elapsed in (12, 10.1, 9.5):
             data = fixture()

@@ -14,7 +14,8 @@ import sys
 import tempfile
 import time
 
-from checkpoint_benchmark import generated, measured, select_inputs
+from checkpoint_benchmark import (generated, measured, media_tool_hashes, select_inputs,
+                                  validate_complete_payloads)
 from decoder_benchmark import fingerprint, tool_version
 from evidence import compare
 
@@ -43,7 +44,7 @@ def pass_order(matrix, trial):
     return matrix if trial % 2 else matrix[:1] + list(reversed(matrix[1:]))
 
 
-def verify_row(row, report, expected, phase, baseline, positive):
+def verify_row(row, report, expected, phase, baseline, positive, expected_payloads):
     name, _, threads, batch, continuous = expected
     problems = row.setdefault("problems", [])
     if (row.get("exit_code") != 0 or report is None or row.get("batch") != batch
@@ -54,8 +55,7 @@ def verify_row(row, report, expected, phase, baseline, positive):
         value = row.get(field)
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             problems.append(f"invalid {field}")
-    if not row.get("fingerprint_payload_sha256"):
-        problems.append("missing completed fingerprint payloads")
+    validate_complete_payloads(row, expected_payloads)
     if phase == "warm" and (row.get("decoder_processes") != 0 or row.get("decoded_samples") != 0):
         problems.append("warm pass decoded media")
     if positive and not row.get("matches"):
@@ -119,18 +119,23 @@ def run_matrix(root, files, matrix, seconds, jobs, repeats, positive, progress=T
     executables = list(dict.fromkeys(exe for _, exe, *_ in matrix))
     paths = [*executables, *files]
     identity = {p: (fingerprint(p), p.stat().st_size) for p in paths}
+    expected_payloads = len({identity[p][0] for p in files})
+
+    versions = {name: tool_version(name) for name in ("ffmpeg", "ffprobe")}
+    tool_hashes = media_tool_hashes()
+    if (not all(versions.values()) or set(tool_hashes) != set(versions)
+            or not all(tool_hashes.values())):
+        raise ValueError("FFmpeg and ffprobe must be available")
 
     def verify_identity():
         for path, (digest, size) in identity.items():
             if path.stat().st_size != size or fingerprint(path) != digest:
                 raise ValueError("executable or input changed during benchmark")
-
-    versions = {name: tool_version(name) for name in ("ffmpeg", "ffprobe")}
-    if not all(versions.values()):
-        raise ValueError("FFmpeg and ffprobe must be available")
+        if media_tool_hashes() != tool_hashes:
+            raise ValueError("FFmpeg or ffprobe binary changed during benchmark")
     result = dict(schema_version=1, kind="integrated-checkpoint-matrix", valid=False,
                   status="running", platform=platform.platform(), **versions,
-                  seconds=seconds, jobs=jobs, repeats=repeats, generated=positive,
+                  tool_sha256=tool_hashes, seconds=seconds, jobs=jobs, repeats=repeats, generated=positive,
                   inputs=[dict(sha256=identity[p][0], bytes=identity[p][1]) for p in files],
                   profiles=[dict(name=name, executable_sha256=identity[exe][0],
                                  decoder_threads=threads, batch=batch, continuous=continuous)
@@ -161,7 +166,7 @@ def run_matrix(root, files, matrix, seconds, jobs, repeats, positive, progress=T
                                           continuous, progress, threads)
                     verify_identity()
                     row.update(trial=trial, profile=name)
-                    verify_row(row, report, profile, phase, baseline, positive)
+                    verify_row(row, report, profile, phase, baseline, positive, expected_payloads)
                     if baseline is None and not row["problems"]:
                         baseline = (row, report)
                     row["pass_seconds"] = time.monotonic() - started

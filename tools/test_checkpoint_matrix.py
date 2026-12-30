@@ -25,7 +25,7 @@ def measure(exe, files, directory, seconds, batch, jobs, phase, continuous, prog
     cold = phase == "cold"
     row = dict(batch=batch, continuous=continuous, phase=phase, exit_code=0,
                problems=[], requested_decoder_threads=threads, matches=1,
-               fingerprint_payload_sha256=["a" * 64], wall_seconds=8 / threads if cold else 0.1,
+               fingerprint_payload_sha256=["a" * 64, "b" * 64], wall_seconds=8 / threads if cold else 0.1,
                decode_seconds=6 / threads if cold else 0, grid_spool_bytes=100 if cold else 0,
                decoder_processes=2 if cold else 0, decoded_samples=192 if cold else 0,
                checkpoint={"source_bytes_hashed": 1000, "verification_batches": 2} if batch else None)
@@ -33,6 +33,12 @@ def measure(exe, files, directory, seconds, batch, jobs, phase, continuous, prog
 
 
 class MatrixTests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch("checkpoint_matrix.media_tool_hashes",
+                        return_value={"ffmpeg": "a" * 64, "ffprobe": "b" * 64})
+        self.media_hashes = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_profile_order_keeps_reference_first(self):
         matrix = profiles(Path("candidate"), 4, 4, Path("reference"))
         self.assertEqual(len(matrix), 6)
@@ -70,7 +76,7 @@ class MatrixTests(unittest.TestCase):
 
     @patch("checkpoint_matrix.tool_version", return_value="fixture")
     def test_failed_parity_stops_before_more_decoding(self, _):
-        for fault in ("payload", "evidence", "threads", "warm"):
+        for fault in ("payload", "evidence", "threads", "warm", "missing-payload"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as work:
                 root = Path(work)
                 exe, _, files = self.fixture(root)
@@ -85,6 +91,8 @@ class MatrixTests(unittest.TestCase):
                             evidence["matches"][0]["offset_seconds"] = 1
                         elif fault == "threads":
                             row["requested_decoder_threads"] = 8
+                        elif fault == "missing-payload":
+                            row["fingerprint_payload_sha256"] = ["a" * 64]
                         else:
                             row["decoder_processes"] = 1
                     return row, evidence
@@ -95,6 +103,23 @@ class MatrixTests(unittest.TestCase):
                 self.assertEqual(len(calls), 2)
                 self.assertTrue(result["rows"][-1]["problems"])
                 self.assertNotIn("aggregates", result)
+
+    @patch("checkpoint_matrix.tool_version", return_value="fixture")
+    def test_media_tool_change_rejects_complete_looking_pass(self, _):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            exe, _, files = self.fixture(root)
+            hashes = self.media_hashes.return_value
+            def changed(*args):
+                self.media_hashes.return_value = dict(hashes, ffprobe="c" * 64)
+                return measure(*args)
+            result = run_matrix(root, files, profiles(exe, 4, 4), 5, 2, 1,
+                                True, False, changed)
+            self.assertFalse(result["valid"])
+            self.assertEqual(result["status"], "failed")
+            self.assertIn("FFmpeg or ffprobe binary changed", result["error"])
+            self.assertNotIn("aggregates", result)
+            self.assertEqual(result["tool_sha256"], hashes)
 
     @patch("checkpoint_matrix.tool_version", return_value="fixture")
     def test_source_change_and_interrupt_do_not_publish_valid_result(self, _):
