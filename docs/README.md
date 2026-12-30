@@ -340,7 +340,7 @@ The decoder version commands still run once per cached scan.
 
 ### Beta.3 development decoder options
 
-See [measurements and rejected shortcuts](decoder-experiments.md) for the controlled results. For the opt-in short-excerpt fallback, see
+See [measurements and rejected shortcuts](decoder-experiments.md) for the controlled results. For the opt-in excerpt fallback, see
 [bounded saturation replay](saturation-replay.md).
 
 `find-excerpts`, `compare-timelines` and `analyze-pair --visual` accept

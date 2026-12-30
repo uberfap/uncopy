@@ -629,7 +629,11 @@ fn large_early_pairs_never_spend_budget_before_legacy_partial_loss_pairs() {
     assert_eq!(stats.triggered_short_clips, 2);
     assert_eq!(stats.partial_band_short_clips, 1);
     assert_eq!(stats.attempted_pairs, 1);
-    assert_eq!(stats.skipped_budget_pairs, 2);
+    // The later ordinary target itself lost postings while comparing against
+    // the oversized target; the final longer-query phase cannot afford it.
+    assert_eq!(stats.triggered_long_clips, 1);
+    assert_eq!(stats.attempted_long_pairs, 0);
+    assert_eq!(stats.skipped_budget_pairs, 3);
     assert_eq!(stats.skipped_target_pairs, 0);
     assert_eq!(stats.charged_posting_visits, ordinary_charge);
     assert_eq!(stats.added_matches, 1);
@@ -639,4 +643,154 @@ fn large_early_pairs_never_spend_budget_before_legacy_partial_loss_pairs() {
     assert_eq!(hit.right, Path::new("c"));
     assert_eq!(hit.temporal.offset_seconds, 4.0);
     assert_eq!(hit.aligned_positions.len(), 20);
+}
+
+#[test]
+fn longer_edit_replay_recovers_two_reordered_segments_and_no_negative() {
+    let mut seed = 22781;
+    let source_frames: Vec<_> = (0..2080).map(|_| texture(&mut seed)).collect();
+    let unique: Vec<_> = (0..24).map(|_| texture(&mut seed)).collect();
+    let negative_frames: Vec<_> = (0..120).map(|_| texture(&mut seed)).collect();
+    let make_source = || clip("a", source_frames.iter().copied());
+    let make_edit = || {
+        clip(
+            "b",
+            source_frames[930..978]
+                .iter()
+                .map(|f| VisualTransform::Rotate90Clockwise.apply(f))
+                .chain(unique.iter().copied())
+                .chain(source_frames[32..80].iter().copied()),
+        )
+    };
+    let make_negative = || clip("c", negative_frames.iter().copied());
+    let clips = [make_source(), make_edit(), make_negative()];
+    let (mut baseline, triggers) = tracked_search(&clips);
+    assert!(baseline.matches.is_empty());
+    assert_eq!(triggers, [0, 4, 4]);
+    let suppressed = baseline.suppressed_lookups;
+    let stats = recover_saturation(&clips, &triggers, &mut baseline);
+    assert_eq!(stats.triggered_short_clips, 0);
+    assert_eq!(stats.triggered_long_clips, 2);
+    assert_eq!(stats.partial_band_long_clips, 0);
+    assert_eq!(stats.skipped_long_queries, 0);
+    assert_eq!(stats.attempted_pairs, 3);
+    assert_eq!(stats.attempted_long_pairs, 3);
+    assert_eq!(stats.skipped_target_pairs, 0);
+    assert_eq!(stats.skipped_budget_pairs, 0);
+    assert_eq!(stats.truncated_pairs, 0);
+    assert_eq!(stats.added_matches, 2);
+    let posting_envelope = (2 * 120 * 2080 + 120 * 120) * 16;
+    assert_eq!(
+        stats.charged_posting_visits,
+        posting_envelope + stats.charged_long_setup_work
+    );
+    assert!(stats.charged_long_setup_work > 0);
+    assert!(stats.charged_posting_visits <= 12_000_000);
+    assert!(stats.posting_visits <= posting_envelope as u64);
+    assert!(stats.verification_work > 0 && stats.verification_work <= 750_000);
+    assert_eq!(baseline.metrics.decoder_processes, 0);
+    assert_eq!(baseline.suppressed_lookups, suppressed);
+    assert!(stats.unresolved);
+    let mut oracle = search(&[make_edit(), make_negative(), make_source()]);
+    assert_eq!(oracle.suppressed_lookups, 0);
+    assert_eq!(oracle.matches.len(), 2);
+    let by_start = |a: &IntervalMatch, b: &IntervalMatch| {
+        a.left_interval
+            .start_seconds
+            .total_cmp(&b.left_interval.start_seconds)
+    };
+    baseline.matches.sort_by(by_start);
+    oracle.matches.sort_by(by_start);
+    assert_eq!(baseline.matches, oracle.matches);
+    for (m, start, target, transform) in [
+        (
+            &baseline.matches[0],
+            0,
+            930,
+            VisualTransform::Rotate270Clockwise,
+        ),
+        (&baseline.matches[1], 72, 32, VisualTransform::Identity),
+    ] {
+        assert_eq!(m.left, Path::new("b"));
+        assert_eq!(m.right, Path::new("a"));
+        assert_eq!(m.transform, transform);
+        assert_eq!(m.mean_rgb_error, 0.0);
+        assert_eq!(
+            m.aligned_positions,
+            (0..48)
+                .map(|i| ((start + i) as f64 / 8.0, (target + i) as f64 / 8.0))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(m.left_interval.end_seconds, (start + 48) as f64 / 8.0);
+    }
+}
+
+#[test]
+fn longer_queries_never_spend_budget_before_legacy_sharded_pairs() {
+    let mut seed = 9179;
+    let large: Vec<_> = (0..16_448).map(|_| texture(&mut seed)).collect();
+    let ordinary: Vec<_> = (0..8_192).map(|_| texture(&mut seed)).collect();
+    let clips = [
+        clip("a", large.iter().copied()),
+        clip("b", ordinary.iter().copied()),
+        clip("c", ordinary[400..465].iter().copied()),
+        clip("d", large[16_374..16_394].iter().copied()),
+    ];
+    let (mut baseline, triggers) = tracked_search(&clips);
+    assert!(baseline.matches.is_empty());
+    assert_eq!(triggers, [0, 4, 4, 4]);
+    // Enough to admit c→b on its own, but not with the existing short
+    // replay (d→c, d→b and especially d→a across a target shard seam).
+    let budget = 10_000_000;
+    let stats = replay::recover(&clips, &triggers, &mut baseline, budget, 750_000);
+    assert_eq!(stats.triggered_short_clips, 1);
+    assert_eq!(stats.triggered_long_clips, 2);
+    assert_eq!(stats.attempted_pairs, 3);
+    assert_eq!(stats.attempted_long_pairs, 0);
+    assert_eq!(stats.skipped_budget_pairs, 3);
+    assert_eq!(stats.charged_posting_visits, 20 * (65 + 8192 + 16448) * 16);
+    assert_eq!(stats.charged_long_setup_work, 0);
+    assert_eq!(stats.added_matches, 1);
+    assert!(stats.unresolved);
+    let m = &baseline.matches[0];
+    assert_eq!(m.left, Path::new("d"));
+    assert_eq!(m.right, Path::new("a"));
+    assert_eq!(m.temporal.offset_seconds, 16_374.0 / 8.0);
+    assert_eq!(m.aligned_positions.len(), 20);
+}
+
+#[test]
+fn longer_queries_respect_shared_query_slots_and_size_limit() {
+    let mut seed = 5;
+    let frame = texture(&mut seed);
+    let make = |name: &str, count| clip(name, std::iter::repeat_n(frame, count));
+    let mut report = ExcerptReport {
+        sampling_hz: DENSE_HZ,
+        metrics: ScanMetrics {
+            matching: vec![MatchingStats {
+                suppressed_lookups: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut clips: Vec<_> = (0..32).map(|i| make(&format!("s{i:02}"), 8)).collect();
+    clips.extend([make("t", 70), make("u", 65)]);
+    let mut triggers = vec![4; clips.len()];
+    triggers[32] = 0;
+    let stats = recover_saturation(&clips, &triggers, &mut report);
+    assert_eq!(stats.triggered_short_clips, 32);
+    assert_eq!(stats.triggered_long_clips, 1);
+    assert_eq!(stats.attempted_pairs, 0);
+    assert_eq!(stats.skipped_budget_pairs, 1);
+    assert_eq!(stats.charged_posting_visits, 0);
+    let clips = [make("t", 70), make("u", 16_385)];
+    let stats = recover_saturation(&clips, &[0, 4], &mut report);
+    assert_eq!(stats.triggered_long_clips, 1);
+    assert_eq!(stats.skipped_long_queries, 1);
+    assert_eq!(stats.skipped_budget_pairs, 1);
+    assert_eq!(stats.attempted_pairs, 0);
+    assert_eq!(stats.charged_posting_visits, 0);
+    assert!(stats.unresolved);
 }

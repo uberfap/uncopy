@@ -59,7 +59,7 @@ enum Command {
         /// Control the target visual sampling rate across the scan.
         #[arg(long, value_enum, default_value = "adaptive")]
         sampling: SamplingArg,
-        /// Recover some short visual excerpts hidden by saturated bands (experimental).
+        /// Recover some visual excerpts hidden by saturated bands (experimental, short queries first).
         #[arg(long)]
         saturation_replay: bool,
         /// Independently search normalized luminance (experimental).
@@ -1339,20 +1339,23 @@ fn report_excerpt_diagnostics(
     }
     if let Some(replay) = replay {
         println!(
-            "Saturation replay: {} extra matches from {} attempted pairs ({} already matched, {} redundant alignments ignored; {} partial-band-loss short clips)",
+            "Saturation replay: {} extra matches from {} attempted pairs ({} longer-query pairs, {} already matched, {} redundant alignments ignored; {} partial-band-loss short clips, {} partial-band-loss longer clips)",
             replay.added_matches,
             replay.attempted_pairs,
+            replay.attempted_long_pairs,
             replay.replayed_existing_pairs,
             replay.redundant_matches,
-            replay.partial_band_short_clips
+            replay.partial_band_short_clips,
+            replay.partial_band_long_clips
         );
         if replay.unresolved {
             eprintln!(
-                "uncopy: saturation replay is not exhaustive ({} target-limited, {} baseline-record-limited, {} budget-skipped, {} truncated pairs); remaining matches are unknown",
+                "uncopy: saturation replay is not exhaustive ({} target-limited, {} baseline-record-limited, {} budget/query-limited, {} truncated pairs; {} size-limited longer queries); remaining matches are unknown",
                 replay.skipped_target_pairs,
                 replay.skipped_existing_pairs,
                 replay.skipped_budget_pairs,
-                replay.truncated_pairs
+                replay.truncated_pairs,
+                replay.skipped_long_queries
             );
         }
     }

@@ -1,4 +1,4 @@
-# Bounded recovery of saturated short excerpts
+# Bounded recovery of saturated visual excerpts
 
 ```sh
 uncopy find-excerpts --sampling dense --saturation-replay --summary --json-report saturation.json ./Videos
@@ -18,18 +18,27 @@ occur in the true target. Clips losing all four bands in an orientation
 get priority over partially suppressed clips within each target-size group.
 All previously eligible ordinary-sized pairs keep their original global
 processing order and budget priority; larger targets consume only leftover
-budget. Each group considers its most recent earlier targets first. Older,
-unaffordable, incomplete, border-normalized and unsupported inputs can
-remain unresolved.
+budget. Each group considers its most recent earlier targets first. After
+all short-query phases (including the larger targets), a final phase may
+replay a suppressed longer query against earlier long targets using only
+remaining query slots, pair windows and scan budget. A longer query is
+one over eight seconds or over 64 decoded fingerprints. It must still
+have 8–16,384 fingerprints. Longer queries beyond this explicit size
+ceiling remain unresolved. The severe-before-partial order applies within
+the final phase. Older, unaffordable, incomplete, border-normalized and
+unsupported inputs can remain unresolved.
 
 Replay indexes one target in nonoverlapping shards of at most 16,384
 fingerprints, keeping all postings in a shard. Votes are unioned per
-short-sample position and timestamp bin across shards, including repeated
-PTS. The ordinary short-query RGB and timestamp verifier uses the complete
-target view, preserving matches across shard boundaries. It uses only
-cadences already decoded, and never launches another media decoder or
-changes the global cap, cache key,
-thresholds, or ordinary suppression counters. Sub-second, crop, reverse,
+query-sample position and timestamp bin across shards, including repeated
+PTS. Disjoint longer-query blocks contain at most 64 original sample
+positions; each block forms its own per-bin 64-bit support mask and adds
+its popcount only after all target shards have been visited. The aggregate
+and each local vote map retain the existing 32,768-bin ceiling. The ordinary
+RGB and timestamp verifier uses the complete original query and target views,
+preserving matches across both kinds of boundary. It uses only cadences
+already decoded, and never launches another media decoder or changes the
+global cap, cache key, thresholds, or ordinary suppression counters. Sub-second, crop, reverse,
 and rate-change recovery are outside this experiment. Pairs with existing
 baseline matches are revisited unless more than 256 baseline records
 would need comparison. Coalesced new alignments that duplicate ordinary
@@ -37,14 +46,24 @@ baseline evidence are dropped without replacing that evidence. Distinct
 occurrences can be appended. Baseline records keep their order and measured
 evidence; derived ambiguity and review ranks reflect the retained set.
 
-The extra work is limited to 32 short queries, 12 million charged posting
-visits, and 750,000 short-sample/target-window verification positions per
-scan, plus per-pair limits on vote bins, hypotheses and retained matches.
+The extra work is limited to 32 total triggered query slots (legacy short
+queries first), 12 million charged posting/work positions, and 750,000
+query-sample/target-window verification positions per scan, plus per-pair
+limits on vote bins, hypotheses and retained matches. The old short-query
+charge is unchanged. For a longer query with `q` samples and a target with
+`t` samples, `c` sampled cadences, `b = ceil(q / 64)` query blocks, and
+`s = ceil(t / 16384)` target shards, the conservative charge is
+`c * (8*q*t + q + t + b*(4*t + 32768*s) + 32*q*s)`.
+It bounds posting visits plus full-view sample preparation, repeated index
+memberships, lookup table initialization/fill and oriented band lookups.
 Verification charges use actual timestamp windows, including dense or
 irregular clusters. These are work limits, not guaranteed runtime or RSS.
 The optional JSON `saturation_replay` object reports attempted, skipped
 and truncated work, including queries with partial loss, existing pairs
-replayed, redundant alignments dropped and added matches. It also reports
+replayed, redundant alignments dropped and added matches. Separate longer-query
+counters include `triggered_long_clips`, `partial_band_long_clips`,
+`skipped_long_queries`, `attempted_long_pairs` and `charged_long_setup_work`
+(a component of `charged_posting_visits`, not a second budget). It also reports
 actual and charged posting visits and conservative peak posting/view-buffer
 estimates (not total RSS; hash tables, votes and existing fingerprints are
 excluded). The retained result cap is 128 added alignments per scan.
@@ -73,6 +92,27 @@ postings (10,526,720 charged), with peak index/view estimates 1,048,576 and
 1,729,140 bytes on x86-64, respectively, and no new decoder process. Run the
 expanded generated-media controls with
 `python tools/saturation_replay_controls.py --uncopy target/release/uncopy --replay-flag=--saturation-replay --check-default --expanded`.
+
+A separate lossless 8 Hz FFV1 control uses a 2,080-frame source and a
+120-frame (15 s) edit: rotated source frames 930–977, 24 independent
+unique frames, then original source frames 32–79. An independent same-key
+120-frame negative is also scanned. The preceding replay only accepts short
+queries, misses both planted intervals in target-first order and reports
+1,440 suppressed lookups. The unsuppressed edit-first oracle finds exactly
+edit 0–6 s ↔ source 116.25–122.25 s and edit 9–15 s ↔ source 4–10 s.
+The longer-query control requires exact equality with that oracle,
+unchanged ordinary suppression/decoder payloads, and zero warm decodes.
+`--boundary` reduces the query to 65 frames (8.125 s) and the target to
+2,049 frames, just above the old query ceiling and both ordinary posting
+caps. Run both controls:
+
+```sh
+python tools/saturation_long_edit_controls.py --uncopy target/release/uncopy
+python tools/saturation_long_edit_controls.py --uncopy target/release/uncopy --boundary
+```
+
+This remains a bounded opt-in experiment, not evidence that arbitrary
+long-vs-long libraries are exhaustively scanned.
 
 ## Windows real-video smoke check (0.6.2)
 
