@@ -120,7 +120,11 @@ The recovery regressions inject temporary status/history failures, pre-command
 status replies, failed review saves, held/cancelled save pickers and relocated
 source selections. Known historical digests stay bound to newly chosen native
 source IDs, including manually relocated copies, and are checked before preview
-or playback. A mismatched recording is shown as “Original differs”; relink the
+or playback. Every comparison decoder uses a native picker-issued handle, not
+a report path. Playback first verifies whole-file digests; each subsequent decode
+checks that the same selected file remains linked and its metadata remains
+unchanged, both before and after the operation. This does not rehash the full
+recording per frame; avoid modifying files during a review. A mismatched recording is shown as “Original differs”; relink the
 original bytes or rescan instead of silently comparing different footage.
 Reports without a historical digest still require manual verification.
 

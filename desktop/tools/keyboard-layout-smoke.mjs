@@ -114,16 +114,18 @@ function invoke(command, args) {
     case "save_pair_review": pairSaves.push(args.data); return { value: args.revision + 1 };
     case "open_pair_report": return { value: { report: nativePairMode?nativePair:pair, key: (nativePairMode?"1":"0").repeat(64), saved: null } };
     case "library_playback": assert.deepEqual(args.ids, [1, 2]); return { value: paths.slice(0, 2) };
-    case "library_thumbnail": case "thumbnail": return { binary: jpeg.toString("base64") };
+    case "thumbnail": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: jpeg.toString("base64") };
+    case "library_thumbnail": return { binary: jpeg.toString("base64") };
     case "preview": {
+      assert.ok([1,2].includes(args.request.source_id));assert.ok(!("path" in args.request));
       const n = args.request.count;
       if (n > 1) continuousRequests++;
       const head = Buffer.alloc(4);
       head.writeUInt32LE(jpeg.length);
       return { binary: Buffer.concat(Array.from({ length: n }, () => Buffer.concat([head, jpeg]))).toString("base64") };
     }
-    case "still": return { binary: png };
-    case "audio_clip": return { binary: Buffer.alloc(24000 * 4).toString("base64") };
+    case "still": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: png };
+    case "audio_clip": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: Buffer.alloc(24000 * 4).toString("base64") };
     case "save_review_session": saves.push(args.data); return { value: args.revision + 1 };
     case "scan_status": return { value: { worker_available: true, active: null, fault: null } };
     case "scan_history": return { value: [] };

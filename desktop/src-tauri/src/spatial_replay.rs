@@ -1,6 +1,6 @@
 //! Replay an existing assignment in the verifier's own coordinate system.
 //! Only the two explicitly located source paths are passed in by the viewer.
-use crate::pair_import::verify_source;
+use crate::gallery::GALLERY;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Mutex};
 use uncopy_core::spatial_features::{
@@ -17,14 +17,14 @@ static ACTIVE: Mutex<()> = Mutex::new(());
 
 #[derive(Deserialize)]
 struct Source {
-    located: String,
+    source_id: u32,
     blake3: String,
     size_bytes: u64,
 }
 
 impl Source {
     fn check(&self) -> Result<String, String> {
-        verify_source(Path::new(&self.located), &self.blake3, self.size_bytes)
+        GALLERY.revalidate_pair(self.source_id, &self.blake3, self.size_bytes)
     }
 }
 
@@ -100,6 +100,9 @@ impl Replay {
             .map_err(|_| "A spatial comparison is already loading.")?;
         let left = self.left.check()?;
         let right = self.right.check()?;
+        if left == right {
+            return Err("Choose two distinct local source recordings.".into());
+        }
         let query = decode_timestamped_spatial_batch(
             Path::new(&left),
             self.query_start,
@@ -159,7 +162,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_geometry_and_assignments_before_source_access() {
-        let source = json!({"located":"unavailable","size_bytes":1,"blake3":"invalid"});
+        let source = json!({"source_id":0,"size_bytes":1,"blake3":"invalid"});
         let times = (0..5)
             .map(|pts| json!({"pts":pts,"time_base_num":1,"time_base_den":4}))
             .collect::<Vec<_>>();
@@ -244,7 +247,11 @@ mod tests {
             drop(pipe);
             assert!(child.wait().unwrap().success());
             let bytes = std::fs::read(&path).unwrap();
-            json!({"located":path,"blake3":blake3::hash(&bytes).to_hex().as_str(),"size_bytes":bytes.len()})
+            let digest = blake3::hash(&bytes).to_hex().to_string();
+            let choice = GALLERY
+                .register_pair(&path, &digest, bytes.len() as u64)
+                .unwrap();
+            json!({"located":path,"source_id":choice.id,"blake3":digest,"size_bytes":bytes.len()})
         };
         let left = make("query.mkv", "null");
         let right = make("target.mkv", "transpose=clock");

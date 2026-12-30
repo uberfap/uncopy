@@ -10,7 +10,7 @@
     Film, Maximize, Minimize,
   } from "@lucide/svelte";
   import { nameOf, clock, times, type Match } from "./report";
-  let { match }: { match: Match } = $props();
+  let { match, sourceIds }: { match: Match; sourceIds: [number,number] } = $props();
   import { adjacent, crop, unpack } from "./playback";
   import Filmstrip from "./Filmstrip.svelte";
   import { neutral, correctionStyle, plane, register } from "./registration";
@@ -96,14 +96,14 @@
     detailUnavailable = false;
     if (nativeStill || playing || busy || !visible || error || !current) return;
     const timestamps = current;
-    const paths = [match.left, match.right];
+    const ids = sourceIds;
     const token = generation;
     // Let rapid stepping settle. Only replace the pair once both images decode.
     const delay = setTimeout(async () => {
       await active;
       if (token !== generation) return;
-      const pending = Promise.allSettled(paths.map(async (path, i) => {
-        const data = await invoke<ArrayBuffer>("still", { path, seconds: timestamps[i], transform: orientation(i), region: region(i) });
+      const pending = Promise.allSettled(ids.map(async (sourceId, i) => {
+        const data = await invoke<ArrayBuffer>("still", { sourceId, seconds: timestamps[i], transform: orientation(i), region: region(i) });
         return createImageBitmap(new Blob([data], { type: "image/png" }));
       }));
       active = pending;
@@ -136,10 +136,10 @@
     const first = times(mapped, offset / duration)!;
     const last = times(mapped, (offset + (count - 1) / fps) / duration)!;
     const pending = Promise.allSettled(
-      [match.left, match.right].map((path, i) =>
+      sourceIds.map((sourceId, i) =>
         invoke<ArrayBuffer>("preview", { request: {
           session, lane: i, region: region(i),
-          path,
+          source_id:sourceId,
           transform: orientation(i),
           seconds: Math.min(first[i], last[i]),
           count,
@@ -243,7 +243,7 @@
       let target = time >= frameTimes[0] ? adjacent(frameTimes, time, direction) : undefined;
       if (target === undefined) {
         const points = await invoke<number[]>("frame_times", {
-          path: match.left, seconds: Math.max(0, time - 0.75),
+          sourceId: sourceIds[0], seconds: Math.max(0, time - 0.75),
         });
         if (token !== generation) return;
         frameTimes = points;
@@ -283,8 +283,8 @@
     const pair = current;
     error = "";
     nativeStill = true;
-    const pending = Promise.allSettled([match.left, match.right].map((path, i) =>
-      invoke<ArrayBuffer>("still", { path, seconds: pair[i], transform: orientation(i), region: region(i) }),
+    const pending = Promise.allSettled(sourceIds.map((sourceId, i) =>
+      invoke<ArrayBuffer>("still", { sourceId, seconds: pair[i], transform: orientation(i), region: region(i) }),
     ));
     active = pending;
     try {
@@ -578,7 +578,7 @@
       {#if expanded}<Minimize size={17} />{:else}<Maximize size={17} />{/if}
     </button>
   </div>
-  <Quality match={mapped} open={quality} />
+  <Quality match={mapped} {sourceIds} open={quality} />
   {#if precision}
     <div class="adjust">
       <button onclick={autoAlign} disabled={!visible || playing || busy} title="Pause on a detailed frame to estimate translation">Align B</button>
@@ -656,9 +656,9 @@
 {#if error}<p role="alert">{error}</p>{/if}
 {#if !start}<p>No shared playback range.</p>{:else}
   {#if audio}
-    <AudioCompare match={mapped} {position} {duration} playing={playing && visible && !busy} {speed} {seek} />
+    <AudioCompare match={mapped} {sourceIds} {position} {duration} playing={playing && visible && !busy} {speed} {seek} />
   {/if}
-  {#if strips}<Filmstrip match={mapped} {aligned} {position} {seek} />{/if}
+  {#if strips}<Filmstrip match={mapped} {sourceIds} {aligned} {position} {seek} />{/if}
   <div class="scrub">
     <button
       title="Step backward"

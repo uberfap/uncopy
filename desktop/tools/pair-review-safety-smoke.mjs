@@ -11,7 +11,7 @@ let browser;
 const left="synthetic-left.mp4",right="synthetic-right.mp4";
 const span=i=>({start_seconds:2*Math.max(0,i-1),end_seconds:2*Math.max(1,i),coverage:2/102});
 const matches=Array.from({length:52},(_,i)=>({
-  left,right,left_interval:span(i),right_interval:span(i),rate:1,offset_seconds:0,
+  left:i===0?right:left,right:i===0?left:right,left_interval:span(i),right_interval:span(i),rate:1,offset_seconds:0,
   relationship:"SharedMaterial",transform:"Identity",spatial_match:"FullFrame",ambiguous:false,
   mean_rgb_error:1,sampling_hz:8,review:{score:1,pair_rank:i===0?2:1,higher_scored_overlap:i===0}
 }));
@@ -21,7 +21,7 @@ const visualCoverage={scope:"reported_profile",duration_seconds:102,observed_sec
 const pair={
   format:"uncopy.pair-analysis",schema_version:1,paths_may_be_lossy:false,
   left:{path:left,blake3:"1".repeat(64),size_bytes:12},right:{path:right,blake3:"2".repeat(64),size_bytes:15},
-  visual:{status:"reported_profile",direct_records:matches.map((_,index)=>({index,swapped:false})),evidence:{matches},
+  visual:{status:"reported_profile",direct_records:matches.map((_,index)=>({index,swapped:index===0})),evidence:{matches},
     review:{profile:"original_rank_partition_v1",coverage_uses_all_records:true,
       priority_indices:matches.slice(1).map((_,i)=>i+1),competing_indices:[0],unranked_indices:[]}},
   acoustic:{status:"not_requested"},exact:{status:"reported_profile"},spatial:{status:"not_requested"},
@@ -37,6 +37,7 @@ const library={version:"synthetic-library",matches:[matches[1]],videos:{[left]:1
   incomplete:[],suppressed_lookups:0,suppressed_rate_groups:0,
   pairs:[{left,right,search:left+" "+right,groups:[{members:[0],representative:0}]}]};
 let nearbyReview=null, importReviewFile=null;
+let pairPreviews=[];
 let librarySaves=[],linkRequests=[],revoked=[],nextMediaId=80,linkFailure=false;
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function ready(){
@@ -57,6 +58,19 @@ async function invoke(command,args){
     case "plugin:event|listen":return {value:1};
     case "plugin:event|unlisten":return {value:null};
     case "open_pair_report":return {value:{report:pair,key:"3".repeat(64),saved:null}};
+    case "locate_pair_source": {
+      const isLeft=args.expectedHash==="1".repeat(64);
+      return {value:{id:isLeft?701:702,path:isLeft?"/tmp/left-copy.mp4":"/tmp/right-copy.mp4",historical_identity:true}};
+    }
+    case "revalidate_pair_source":
+      assert.ok(!("path" in args));
+      assert.equal(args.sourceId,args.expectedHash==="1".repeat(64)?701:702);
+      return {value:args.sourceId===701?"/tmp/left-copy.mp4":"/tmp/right-copy.mp4"};
+    case "preview":
+      assert.ok(!("path" in args.request));
+      pairPreviews.push([args.request.lane,args.request.source_id]);
+      throw Error("Synthetic preview intentionally unavailable");
+    case "stop_preview":return {value:null};
     case "save_pair_review":
       saves.push(JSON.parse(JSON.stringify(args.data)));
       if(saveFailure)throw Error("synthetic save failure");
@@ -114,6 +128,14 @@ try{
   assert.deepEqual(saves[0].decisions,{"51":{verdict:"uncertain"}},"Persist the visible record's original index");
   await button("Competing 1").click();
   assert.equal(await selection.textContent(),"SELECTED · RECORD #0","Changing category must not leave the old record selected");
+  await button("Locate left source").click();
+  await button("Relocate left source").waitFor();
+  await button("Locate right source").click();
+  await button("Relocate right source").waitFor();
+  await button("Compare synchronized media").click();
+  await until(()=>pairPreviews.length===2,"Swapped record starts two decoders");
+  assert.deepEqual(pairPreviews.sort((a,b)=>a[0]-b[0]),[[0,702],[1,701]],"Opaque IDs follow the original swapped record, not display sides");
+  await button("Close viewer").click();
   await button("False positive").click();
   await until(()=>saves.length===2,"Expected competing verdict");
   assert.deepEqual(saves[1].decisions,{"51":{verdict:"uncertain"},"0":{verdict:"false_positive"}});
@@ -148,6 +170,7 @@ try{
   // Opening a save picker owns the operation until it resolves; avoid stale
   // exports, multiple simultaneous dialogs, or accidental report replacement.
   await button("Library review").click();
+  await until(()=>revoked.includes(701)&&revoked.includes(702),"Pair source handles revoked when leaving the viewer");
   await button("Open report").first().click();
   await page.getByRole("heading",{name:"Media library",exact:true}).waitFor();
   exportGate=defer();

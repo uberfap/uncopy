@@ -3,8 +3,9 @@
   import { clock, times, type Match } from "./report";
   import { crop } from "./playback";
 
-  let { match, aligned, position, seek }: {
+  let { match, sourceIds, aligned, position, seek }: {
     match: Match;
+    sourceIds: [number,number];
     aligned: boolean;
     position: number;
     seek: (fraction: number) => void;
@@ -35,7 +36,7 @@
           const ctx = cells[lane * columns + column].getContext("2d")!;
           try {
             const bytes = await invoke<ArrayBuffer>("thumbnail", {
-              path: lane ? source.right : source.left,
+              sourceId: sourceIds[lane],
               seconds: pair[lane],
               region: apply ? crop(lane ? source.right_region : source.left_region) : undefined,
               transform: apply && !lane ? source.transform : "Identity",

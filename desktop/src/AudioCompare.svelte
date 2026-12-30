@@ -3,8 +3,8 @@
   import { onDestroy } from "svelte";
   import { clock, times, type Match } from "./report";
 
-  let { match, position, duration, playing, speed, seek }: {
-    match: Match; position: number; duration: number; playing: boolean;
+  let { match, sourceIds, position, duration, playing, speed, seek }: {
+    match: Match; sourceIds:[number,number]; position: number; duration: number; playing: boolean;
     speed: number; seek: (position: number) => void;
   } = $props();
 
@@ -26,11 +26,11 @@
 
   async function load(source: Match, from: number, to: number, length: number): Promise<Pair> {
     const a = times(source, from / length)!, b = times(source, to / length)!;
-    return Promise.all([source.left, source.right].map(async (path, lane) => {
+    return Promise.all(sourceIds.map(async (sourceId, lane) => {
       const seconds = Math.min(a[lane], b[lane]);
       const duration = Math.abs(b[lane] - a[lane]);
       try {
-        const bytes = await invoke<ArrayBuffer>("audio_clip", { path, seconds, duration });
+        const bytes = await invoke<ArrayBuffer>("audio_clip", { sourceId, seconds, duration });
         const samples = new Float32Array(bytes);
         const buffer = context.createBuffer(1, Math.max(1, Math.round(duration * sampleRate)), sampleRate);
         const data = buffer.getChannelData(0);

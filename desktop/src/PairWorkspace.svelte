@@ -1,7 +1,8 @@
 <script lang="ts">
   import { ArrowLeft, FolderOpen, Sun, Moon, Film, Layers, Info, CheckCircle } from "@lucide/svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
+  import type { Choice } from "./gallery";
   import { nameOf, clock, displayPath, type Match } from "./report";
   import Frames from "./Frames.svelte";
   import SpatialInspector from "./SpatialInspector.svelte";
@@ -17,7 +18,14 @@
     onreview:(i:number,patch:PairDecision)=>void; onretry:()=>void; onexport:()=>void; ondiscard:(snapshot:PairReview)=>void;
     onopen: () => void; onclose: () => void; ontheme: () => void;
   } = $props();
-  let located = $state<Partial<Record<PairSide,string>>>({});
+  let located = $state<Partial<Record<PairSide,Choice>>>({});
+  const owned = new Set<number>();
+  let destroyed = false;
+  function forget(ids:number[]) {
+    for(const id of ids) owned.delete(id);
+    if(ids.length) void invoke("forget_library_media",{ids}).catch(()=>{});
+  }
+  onDestroy(()=>{destroyed=true;forget([...owned]);});
   let locating = $state<PairSide | null>(null);
   let discardTarget = $state.raw<PairReview>();
   let discardButton = $state<HTMLButtonElement>();
@@ -25,6 +33,7 @@
   const verdictLabels: Record<PairVerdict,string> = {confirmed:"Confirm match",uncertain:"Uncertain",false_positive:"False positive"};
   let locateError = $state("");
   let viewerMatch = $state.raw<Match>();
+  let viewerIds = $state.raw<[number,number]>();
   let checking = $state(false);
   let canDiscard = $derived(reviewDirty && reviewExported && !reviewSaving && !loading && !importPending &&
     !checking && locating === null);
@@ -53,10 +62,16 @@
     locateError = "";
     const expected = view[side];
     try {
-      const result = await invoke<string | null>("locate_pair_source", {
+      const result = await invoke<Choice | null>("locate_pair_source", {
         expectedHash: expected.blake3, expectedBytes: expected.size_bytes
       });
-      if (result !== null) located = {...located, [side]:result};
+      if (result !== null) {
+        if(destroyed){forget([result.id]);return;}
+        const old=located[side];
+        owned.add(result.id);
+        located = {...located, [side]:result};
+        if(old)forget([old.id]);
+      }
     } catch (e) {
       locateError = String(e);
     } finally {
@@ -75,21 +90,25 @@
   async function startViewer() {
     if (!current || !located.left || !located.right || checking || locating !== null || loading) return;
     const candidate = current;
-    const paths = {left:located.left,right:located.right};
+    const chosen = {left:located.left,right:located.right};
     checking = true;
     viewerMatch = undefined;
     locateError = "";
     try {
       const confirmed = await Promise.allSettled((["left","right"] as const).map(side =>
         invoke<string>("revalidate_pair_source", {
-          path:paths[side], expectedHash:view[side].blake3, expectedBytes:view[side].size_bytes
+          sourceId:chosen[side].id, expectedHash:view[side].blake3, expectedBytes:view[side].size_bytes
         })
       ));
       if (confirmed[0].status !== "fulfilled" || confirmed[1].status !== "fulfilled") {
+        forget([...owned]);
         located = {};
         throw Error("Source verification failed. Locate both source files again. " +
           confirmed.map(result=>result.status==="rejected" ? String(result.reason) : "").join(" "));
       }
+      if(destroyed) return;
+      if (confirmed[0].value === confirmed[1].value) throw Error("Choose two distinct local source recordings.");
+      viewerIds = candidate.swapped ? [chosen.right.id,chosen.left.id] : [chosen.left.id,chosen.right.id];
       viewerMatch = bindPlayback(candidate,{left:confirmed[0].value,right:confirmed[1].value}) ?? undefined;
     } catch (e) {
       locateError = String(e);
@@ -114,6 +133,7 @@
     // A replacement report must not inherit an index from the last pair.
     const first = view.visual.find(c=>c.priority==="priority") ?? view.visual[0];
     selected = first?.index ?? null;
+    forget([...owned]);
     located = {};
     viewerMatch = undefined;
     locateError = "";
@@ -181,7 +201,7 @@
           <div class="source-name">
             <small>{sideLabel(side)} source</small>
             <strong title={displayPath(source.path)}>{nameOf(source.path)}</strong>
-            <small title={displayPath(located[side] ?? source.path)}>{displayPath(located[side] ?? source.path)}</small>
+            <small title={displayPath(located[side]?.path ?? source.path)}>{displayPath(located[side]?.path ?? source.path)}</small>
             {#if located[side]}<span class="verified"><CheckCircle size={13}/> Verified at selection</span>{/if}
           </div>
           <div class="source-action"><span class="size">{bytes(source.size_bytes)}</span><button disabled={locating!==null || loading || checking} aria-label={(located[side] ? "Relocate " : "Locate ")+side+" source"} onclick={() => locate(side)}>{locating===side ? "Verifying…" : located[side] ? "Relocate" : "Locate"}</button></div>
@@ -337,9 +357,9 @@
           <small class="note">Manual decisions annotate the original evidence; they do not change coverage or authorize deletion.</small>
         </div>
       {/if}
-      {#if viewerMatch}
-        <div class="viewer-heading"><small>Playback follows the original record direction. Source identities checked at opening; concurrent changes are not continuously checked.</small><button onclick={() => viewerMatch=undefined}>Close viewer</button></div>
-        {#key viewerMatch}<Frames match={viewerMatch}/>{/key}
+      {#if viewerMatch && viewerIds}
+        <div class="viewer-heading"><small>Playback follows the original record direction. Source bytes checked at opening; file metadata checked around each decode. Avoid editing media during review.</small><button onclick={() => viewerMatch=undefined}>Close viewer</button></div>
+        {#key viewerMatch}<Frames match={viewerMatch} sourceIds={viewerIds}/>{/key}
       {/if}
       <div class="candidate-list">
         {#each visible as c (c.index)}

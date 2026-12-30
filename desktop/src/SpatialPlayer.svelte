@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { Play, Pause, StepForward, StepBack, Scan } from "@lucide/svelte";
+  import type { Choice } from "./gallery";
   import type { PairView, PairSide } from "./pair-report";
   import type { SpatialHit } from "./pair-spatial";
   import {
@@ -17,7 +18,7 @@
   }: {
     hit: SpatialHit;
     view: PairView;
-    located: Partial<Record<PairSide, string>>;
+    located: Partial<Record<PairSide, Choice>>;
   } = $props();
   const modes: DisplayMode[] = [
     "Originals",
@@ -37,7 +38,7 @@
   let last = $derived(hit.samples.length - 1);
   function binding(side: PairSide) {
     return {
-      located: located[side],
+      source_id: located[side]?.id,
       blake3: view[side].blake3,
       size_bytes: view[side].size_bytes,
     };
