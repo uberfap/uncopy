@@ -350,3 +350,13 @@ cadences, before alignment verification. This demonstrates that a
 one-frame shift can cause a six-second miss even losslessly on this
 fixture. It does not diagnose the private Windows clip or validate
 saturation replay.
+
+### Residual retry after an admitted pair truncates
+
+A fully admitted coarse replay can still truncate at votes, verification, or result limits. In a long, low-amplitude texture background many unrelated offsets can tie ahead of the actual late excerpt. The residual exact/texture anchor fallback now also reconsiders these truncated pairs **after every existing coarse, histogram, budget-skipped exact and texture phase**. It uses only remaining scan-wide work budgets. Each original coarse attempt records at most 64 completed hypotheses per cadence; repeated exact/texture passes skip precisely those already-completed verifier inputs. Prior retained records are never replaced. Newly supported repeat occurrences only update the derived ambiguity flags. Distinct-pair and skipped-budget counts do not count repeated attempts again.
+
+`attempted_truncated_exact_anchor_pairs` and `attempted_truncated_texture_anchor_pairs` are subsets of the total anchor attempt counts; `truncated_residual_anchor_passes` counts repeat anchor passes that themselves truncated. `truncated_pairs` still reports initial incomplete attempts, and unresolved status remains true. A successful retry does not establish exhaustive recovery.
+
+Independent FFmpeg fixtures (2800 frames at 8 Hz, 64-frame genuine cuts at frame 2200; independently generated low-amplitude texture background): old replay found none of the exact 12/13/14 amplitude plants despite prior coarse admission. The residual path finds all three at 275s, RGB error zero and full query coverage. An independent negative remains absent. A true repeated excerpt at offsets 5s and 275s changes from one to two records; the original measured early interval is preserved, both marked ambiguous. A mildly re-encoded H.264 query changes from zero to one correct 275s record, measured RGB error 0.976. Actual per-pair conservative posting charges ≤3.38M against the 12M scan-wide cap, verification ≤62k against 750k; 128–132 completed hypotheses reused. No claim of safe file removal.
+
+Reproduce with `python tools/saturation_truncated_replay_controls.py --uncopy target/release/uncopy --reference /path/to/previous/uncopy` (optional reference). Fixtures are locally generated.
