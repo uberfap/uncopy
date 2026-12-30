@@ -238,15 +238,38 @@ def validate_pass(row, report, cache, file_count, seconds, decoder_threads):
         row["problems"].append(str(error))
 
 
+def validate_complete_payloads(row, expected_count):
+    """Require one completed payload per distinct source content identity.
+
+    Identical copies share a content-addressed cache entry. Merely having
+    a nonempty payload multiset in both passes is not complete evidence.
+    """
+    values = row.get("fingerprint_payload_sha256")
+    if (not isinstance(values, list) or len(values) != expected_count
+            or any(not isinstance(value, str) or len(value) != 64
+                   or any(c not in "0123456789abcdef" for c in value) for value in values)):
+        row["problems"].append("incomplete or invalid fingerprint payload set")
+    if row["phase"] == "cold":
+        if (not nonnegative(row.get("decoder_processes"))
+                or row["decoder_processes"] == 0
+                or not nonnegative(row.get("decoded_samples"))
+                or row["decoded_samples"] == 0):
+            row["problems"].append("cold pass did not establish fresh decoding")
+
+
 def compare_pass(row, report, baseline_row, baseline):
     if baseline is None or baseline_row["problems"] or report is None:
         row["problems"].append("valid reference unavailable")
         return
-    row["evidence_equal"] = compare(baseline, report)["evidence_equal"]
+    parity = compare(baseline, report)
+    row["evidence_equal"] = parity["evidence_equal"]
     row["payload_equal"] = (row.get("fingerprint_payload_sha256")
                             == baseline_row.get("fingerprint_payload_sha256"))
-    if not row["evidence_equal"] or not row["payload_equal"]:
-        row["problems"].append("changed evidence or fingerprint payload")
+    row["diagnostics_equal"] = not parity["diagnostic_changes"]
+    row["counters_equal"] = not parity["invariant_counter_changes"]
+    if not all(row[key] for key in ("evidence_equal", "payload_equal",
+                                   "diagnostics_equal", "counters_equal")):
+        row["problems"].append("changed evidence, diagnostic, matching counter or fingerprint payload")
 
 
 def candidate_profiles(batch=None, continuous=False, preset=None, profiles=None):
@@ -526,9 +549,11 @@ def main(argv=None):
     if args.progress:
         print(f"Benchmark run directory: {root}", file=sys.stderr, flush=True)
     profile_i = 0
+    global_baseline_row, global_baseline = None, None
+    expected_payloads = len(set(identity[1:]))
     for trial in range(1, args.repeat + 1):
         # Independent caches for every profile and trial. Reverse candidate
-        # order every other trial; each trial establishes its own reference.
+        # order every other trial; each trial also has a local timing reference.
         profiles = [(None, False)] + (candidates if trial % 2 else list(reversed(candidates)))
         baseline_row, baseline = None, None
         for batch, continuous in profiles:
@@ -561,6 +586,15 @@ def main(argv=None):
                                            args.decoder_threads)
                     row["trial"] = trial
                 require_run_identity(exe, files, identity, "during")
+                validate_complete_payloads(row, expected_payloads)
+                # The first successful ordinary cold pass is the evidence
+                # reference for the entire sweep, not just one trial.
+                if global_baseline is None and batch is None and phase == "cold":
+                    global_baseline_row, global_baseline = row, report
+                elif global_baseline is not None:
+                    compare_pass(row, report, global_baseline_row, global_baseline)
+                    for field in ("evidence_equal", "payload_equal", "diagnostics_equal", "counters_equal"):
+                        row["global_" + field] = row.get(field, False)
                 if batch is None and phase == "cold":
                     baseline_row, baseline = row, report
                     if args.generated and not row.get("matches"):
