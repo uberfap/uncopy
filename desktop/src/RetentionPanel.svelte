@@ -1,12 +1,12 @@
 <script lang="ts">
   import { nameOf } from "./report";
+  import RangePager from "./RangePager.svelte";
   import { retention } from "./pair-retention";
   import type { PairSide, PairView } from "./pair-report";
   let { view }: { view: PairView } = $props();
   let keep = $state<PairSide>("left");
   let summary = $derived(retention(view, keep));
   const seconds = (s: number) => s > 0 && s < 0.001 ? "<0.001 s" : Number(s.toFixed(3)) + " s";
-  const timeRange = (r:{start:number;end:number}) => seconds(r.start) + " to " + seconds(r.end);
   const scopeNames: Record<string,string> = {not_requested:"Not analyzed", scope_unknown:"Scope unknown", incomplete:"Incomplete search", reported_profile:"Reported estimates", unavailable:"Unavailable"};
 </script>
 
@@ -36,7 +36,7 @@
             <details>
               <summary>Inspect {medium==="visual"?"footage":"sound"} ranges</summary>
               {#each c.rangeGroups as group}
-                  <p>{group.label}: {group.preview.map(timeRange).join("; ")}{group.total > group.preview.length ? " (first 4 of "+group.total+")" : ""}.</p>
+                <RangePager label={group.label} spans={c.spans}/>
               {/each}
             </details>
           {/if}
@@ -95,5 +95,5 @@
   .columns {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:10px;}
   .estimate,.track-summary {display:grid;align-content:start;gap:5px;} .estimate {border:1px solid var(--line);border-radius:10px;padding:12px;}
   strong {display:inline;white-space:normal;}
-  small {white-space:normal;overflow-wrap:anywhere;font-size:12px;color:var(--muted);} summary {width:fit-content;cursor:pointer;color:var(--blue);} details p {margin-top:5px;}
+  small {white-space:normal;overflow-wrap:anywhere;font-size:12px;color:var(--muted);} summary {width:fit-content;cursor:pointer;color:var(--blue);}
 </style>

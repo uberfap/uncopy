@@ -30,6 +30,18 @@ const pair={
   coverage:{left:{visual:visualCoverage,acoustic:blank},right:{visual:visualCoverage,acoustic:blank}}
 };
 const errors=[],saves=[],exports=[];
+let sparseMode=false;
+const sparseMatches=Array.from({length:12},(_,i)=>({...matches[1],
+  left_interval:{start_seconds:3*i+1,end_seconds:3*i+2,coverage:1/36},
+  right_interval:{start_seconds:3*i+1,end_seconds:3*i+2,coverage:1/36}}));
+const sparseSpans=[...sparseMatches.flatMap((m,i)=>[
+  {start_seconds:i===0?0:3*(i-1)+2,end_seconds:m.left_interval.start_seconds,status:"unconfirmed",evidence_indices:[]},
+  {start_seconds:m.left_interval.start_seconds,end_seconds:m.left_interval.end_seconds,status:"observed",evidence_indices:[i]}]),
+  {start_seconds:35,end_seconds:36,status:"unconfirmed",evidence_indices:[]}];
+const sparseCoverage={scope:"reported_profile",duration_seconds:36,observed_seconds:12,ambiguous_seconds:0,unconfirmed_seconds:24,spans:sparseSpans};
+const sparsePair={...pair,visual:{...pair.visual,direct_records:sparseMatches.map((_,index)=>({index,swapped:false})),
+  evidence:{matches:sparseMatches},review:{...pair.visual.review,priority_indices:sparseMatches.map((_,i)=>i),competing_indices:[],unranked_indices:[]}},
+  coverage:{left:{visual:sparseCoverage,acoustic:blank},right:{visual:sparseCoverage,acoustic:blank}}};
 let saveFailure=false, exportGate=null, archiveGate=null, archiveCalls=0;
 const defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 const library={version:"synthetic-library",matches:[matches[1]],videos:{[left]:102,[right]:102},
@@ -57,7 +69,7 @@ async function invoke(command,args){
   switch(command){
     case "plugin:event|listen":return {value:1};
     case "plugin:event|unlisten":return {value:null};
-    case "open_pair_report":return {value:{report:pair,key:"3".repeat(64),saved:null}};
+    case "open_pair_report":return {value:{report:sparseMode?sparsePair:pair,key:(sparseMode?"9":"3").repeat(64),saved:null}};
     case "locate_pair_source": {
       const isLeft=args.expectedHash==="1".repeat(64);
       return {value:{id:isLeft?701:702,path:isLeft?"/tmp/left-copy.mp4":"/tmp/right-copy.mp4",historical_identity:true}};
@@ -273,6 +285,20 @@ try{
   await button("Open report").first().click();
   await until(()=>librarySaves.length===before+1,"Restored exact-report annotations must be saved");
   assert.equal(librarySaves.at(-1).decisions[0].verdict,"false_positive");
+  // All unconfirmed intervals must be discoverable, including late footage.
+  sparseMode=true;
+  await page.locator(".advanced-actions > summary").click();
+  await button("Open pair report").click();
+  const retention=page.getByRole("region",{name:"What if I keep only one?"});
+  await retention.getByText("Inspect footage ranges",{exact:true}).click();
+  assert.match(await retention.innerText(),/1–4 of 13/);
+  const next=retention.getByRole("button",{name:"Next unconfirmed ranges"});
+  for(let i=0;i<3;i++)await next.click();
+  assert.match(await retention.innerText(),/35 s to 36 s/);
+  assert.match(await retention.innerText(),/13–13 of 13/);
+  assert.ok(await next.isDisabled());
+  await retention.getByRole("button",{name:"Keep right",exact:true}).click();
+  assert.match(await retention.innerText(),/1–4 of 13/);
   assert.deepEqual(errors,[]);
   console.log("PASS evidence index, exact-snapshot discards, serialized export and archive, relocation and mismatch diagnostic");
 }finally{
