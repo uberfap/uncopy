@@ -235,6 +235,21 @@ a record. Other records remain estimates and can still cover the same region.
 This does not certify full-resolution color, continuous duration, or safe
 removal. Transforms, nonzero offsets and unpaired timestamps are excluded.
 
+The desktop pair reviewer presents the reported sample anchor, last equal
+checked raster and first observed difference (or inconclusive result), and the
+separate probe-capped visual timelines. It reconstructs the eligible record
+selection and anchor from the original aligned timestamps and validates the
+cap cross-references and every contributing interval. The keep-one panel
+presents a separate capped footage estimate without changing the original
+retention calculations. This checks report consistency, not source pixels.
+
+For a local producer-to-desktop check, reuse the byte-verified A/N fixtures
+from `tools/adversarial_media.py --smoke`. Generate a report in each file
+order with `analyze-pair --visual --probe-visual-edges --json-report FILE`,
+then run `node --experimental-strip-types desktop/tests/check-generated-pair.mjs FILE --native-visual-splice`
+from the repository root. This checks the planted 7-second difference and
+separate capped evidence while retaining the original estimates.
+
 ### Acoustic boundary review
 
 Opt in with `analyze-pair --audio --probe-audio-edges --json-report FILE`.

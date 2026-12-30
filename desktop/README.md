@@ -278,8 +278,12 @@ Open a unified `analyze-pair` JSON report in **Open pair report** and use
 right** to inspect the *other* snapshot. The choices change only the display.
 Expand the footage or sound ranges to see the first four unconfirmed or
 ambiguous spans of each kind. An unrequested analysis or an unknown duration
-does not count as zero unconfirmed time. These are the original estimated
-timelines; the view does not apply optional native edge caps.
+does not count as zero unconfirmed time. Original estimated timelines remain
+unchanged. When optional native visual or PCM edge probes have shortened an
+estimated trailing edge, the reviewer displays the probe results and separate
+probe-capped footage or sound estimates, including the chosen keep-one
+direction. These are bounded diagnostic checks, not continuous or lossless
+coverage or a removal decision.
 
 The track summary distinguishes a shortfall in separate same-role stream
 slots from a lack of unique content. Sample-equal audio tracks are counted
