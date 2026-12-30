@@ -38,7 +38,7 @@
   const fps = 24;
   const width = 1920, height = 1080;
   let session = "";
-  let start = $derived(times(mapped, 0));
+  let start = $derived(times(mapped,1) ? times(mapped,0) : null);
   let duration = $derived((times(mapped, 1)?.[0] ?? 0) - (start?.[0] ?? 0));
   let position = $state(0);
   let current = $derived(times(mapped, position));
@@ -145,8 +145,9 @@
     const count = continuous
       ? Math.max(1, Math.min(6, Math.floor((duration - offset) * fps)))
       : 1;
-    const first = times(mapped, offset / duration)!;
-    const last = times(mapped, (offset + (count - 1) / fps) / duration)!;
+    const first = times(mapped, offset / duration);
+    const last = times(mapped, (offset + (count - 1) / fps) / duration);
+    if(!first||!last)throw Error("Invalid shared playback range.");
     const pending = Promise.allSettled(
       sourceIds.map((sourceId, i) =>
         invoke<ArrayBuffer>("preview", { request: {

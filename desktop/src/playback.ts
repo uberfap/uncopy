@@ -29,8 +29,14 @@ export function unpack(packet: ArrayBuffer, count: number) {
 // A paused FFmpeg seek displays the first available frame at or after the
 // requested instant. Step relative to that frame, including on VFR sources.
 export function adjacent(pts: number[], time: number, direction: number) {
-  const index = pts.findIndex(t => t >= time - 0.000001);
-  return index < 0 ? undefined : pts[index + direction];
+  if(!Number.isFinite(time) || (direction!==-1 && direction!==1) ||
+    pts.some((value,i)=>!Number.isFinite(value)||value<0||(i>0&&value<pts[i-1])))return undefined;
+  const index=pts.findIndex(t=>t>=time-0.000001);
+  if(index<0)return undefined;
+  // Equal PTS values cannot be addressed as distinct seeks.
+  for(let i=index+direction;i>=0&&i<pts.length;i+=direction)
+    if(pts[i]!==pts[index])return pts[i];
+  return undefined;
 }
 
 // Native verified-handle failures forbid continued presentation of previous

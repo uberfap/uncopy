@@ -75,3 +75,26 @@ test("source admission failures are distinguished from ordinary decode unavailab
   for(const error of ["FFmpeg reached end of source","Incomplete preview frame","Could not decode the preview pair","Native detail unavailable"])
     assert.equal(sourceUnavailable(error),false);
 });
+
+test("invalid or overflowing temporal correspondences never produce out-of-range seeks",()=>{
+  const valid={left_interval:{start_seconds:10,end_seconds:18},
+    right_interval:{start_seconds:1,end_seconds:5},rate:-.5,offset_seconds:10};
+  assert.deepEqual(times(valid,0),[10,5]);
+  assert.deepEqual(times(valid,1),[18,1]);
+  assert.deepEqual(times(valid,1+1e-13),[18,1]);
+  for(const fraction of [-1,NaN,Infinity,1.001])assert.equal(times(valid,fraction),null);
+  for(const rate of [0,NaN,Infinity,1e-320])assert.equal(times({...valid,rate},.5),null);
+  const overflow={left_interval:{start_seconds:1,end_seconds:2},
+    right_interval:{start_seconds:0,end_seconds:1e308},rate:1.6e308,offset_seconds:-1.6e308};
+  assert.equal(times(overflow,1),null);
+  const tiny={left_interval:{start_seconds:0,end_seconds:1},right_interval:{start_seconds:0,end_seconds:1},rate:1,offset_seconds:1e-10};
+  assert.ok(times(tiny,1)[1]<=1);
+});
+
+test("native stepping skips duplicate timestamps and refuses malformed timelines",()=>{
+  assert.equal(adjacent([0,.1,.1,.2],.1,1),.2);
+  assert.equal(adjacent([0,.1,.1,.2],.1,-1),0);
+  assert.equal(adjacent([0,.2,.1],.1,1),undefined);
+  assert.equal(adjacent([0,NaN,.2],.1,1),undefined);
+  assert.equal(adjacent([0,.1,.2],.1,0),undefined);
+});
