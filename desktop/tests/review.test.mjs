@@ -89,3 +89,24 @@ test("new portable reviews bind all report bytes, including unannotated geometry
   for (const malformed of [null, 1, "", {}, "invalid"])
     assert.throws(()=>importReview({...doc,source_report_blake3:malformed},report,true,digest),/different report bytes/);
 });
+
+test("large report validation and negative-pair import use exact, ordered pair identities", () => {
+  const count=24000, report=fixture(), s=emptySession();
+  report.matches=Array.from({length:count},(_,i)=>({...report.matches[0],left:"left\0"+i,right:"right\n"+i}));
+  report.pairs=report.matches.map((m,i)=>({left:m.left,right:m.right,search:"",groups:[{members:[i],representative:i}]}));
+  for(let i=0;i<count;i++) {
+    if(i%2) s.decisions[i]={verdict:"confirmed"};
+    else s.unrelated[i]="unrelated "+i;
+  }
+  const doc=JSON.parse(JSON.stringify(portableReview(s,report,"fixture","a".repeat(64))));
+  const begin=performance.now();
+  const actual=importReview(doc,report,false,"a".repeat(64));
+  console.log("large portable review, 24k pairs:",Math.round(performance.now()-begin),"ms");
+  assert.equal(Object.keys(actual.decisions).length,count/2);
+  assert.deepEqual(actual.unrelated,s.unrelated);
+  const conflict={...s,unrelated:{...s.unrelated,1:"not allowed"}};
+  assert.throws(()=>validateSession(conflict,report),/conflicts/);
+  const swapped=JSON.parse(JSON.stringify(doc));
+  [swapped.pairs[0].left,swapped.pairs[0].right]=[swapped.pairs[0].right,swapped.pairs[0].left];
+  assert.throws(()=>importReview(swapped,report,false,"a".repeat(64)),/Unknown or duplicate pair/);
+});

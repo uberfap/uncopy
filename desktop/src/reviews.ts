@@ -26,8 +26,23 @@ function index(key: string, count: number) {
   require(Number.isSafeInteger(i) && i >= 0 && i < count && String(i) === key, "Invalid review index");
   return i;
 }
+// Exact ordered path identities from the immutable, native-validated report.
+const pairsByReport = new WeakMap<Report, Map<string, Map<string, number>>>();
+function pairIndex(report: Report, left: string, right: string) {
+  let index = pairsByReport.get(report);
+  if (!index) {
+    index = new Map();
+    report.pairs.forEach((pair, i) => {
+      let row = index!.get(pair.left);
+      if (!row) { row = new Map(); index!.set(pair.left,row); }
+      if (!row.has(pair.right)) row.set(pair.right,i);
+    });
+    pairsByReport.set(report,index);
+  }
+  return index.get(left)?.get(right) ?? -1;
+}
 export function pairFor(report: Report, m: Match) {
-  return report.pairs.findIndex(p => p.left === m.left && p.right === m.right);
+  return pairIndex(report,m.left,m.right);
 }
 export function validateSession(raw: unknown, report: Report): Session {
   require(object(raw) && raw.schema === 1 && object(raw.decisions) && object(raw.unrelated), "Unsupported review session");
@@ -100,8 +115,9 @@ export function importReview(raw: unknown, report: Report, allowVersionChange = 
   }
   require(raw.pairs === undefined || Array.isArray(raw.pairs), "Invalid pair labels");
   for (const p of raw.pairs ?? []) {
-    require(object(p) && Array.isArray(p.intervals) && p.intervals.length === 0 && (p.note === undefined || typeof p.note === "string"), "Only explicit negative pair labels can be imported");
-    const i = report.pairs.findIndex(q => q.left === p.left && q.right === p.right);
+    require(object(p) && typeof p.left === "string" && typeof p.right === "string" &&
+      Array.isArray(p.intervals) && p.intervals.length === 0 && (p.note === undefined || typeof p.note === "string"), "Only explicit negative pair labels can be imported");
+    const i = pairIndex(report,p.left,p.right);
     require(i >= 0 && !(i in s.unrelated), "Unknown or duplicate pair");
     s.unrelated[i] = p.note ?? "";
   }
