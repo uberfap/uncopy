@@ -50,6 +50,7 @@ type Request = (usize, SyncSender<Reply>);
 
 struct Stream {
     session: String,
+    source_id: u32,
     path: String,
     filter: String,
     next: f64,
@@ -71,6 +72,7 @@ pub fn stop(session: &str) {
 pub struct Block {
     pub session: String,
     pub lane: usize,
+    pub source_id: u32,
     pub path: String,
     pub prefix: String,
     pub seconds: f64,
@@ -101,6 +103,7 @@ impl Block {
         let next = self.seconds + self.step * self.count as f64;
         let reuse = slot.as_mut().is_some_and(|stream| {
             stream.session == self.session
+                && stream.source_id == self.source_id
                 && stream.path == self.path
                 && stream.filter == filter
                 && (stream.next - self.seconds).abs() < 0.000001
@@ -135,6 +138,7 @@ impl Block {
             std::thread::spawn(move || serve(child, incoming));
             *slot = Some(Stream {
                 session: self.session,
+                source_id: self.source_id,
                 path: self.path,
                 filter,
                 next,
@@ -225,6 +229,97 @@ mod tests {
         region.x = 250;
         assert!(filters(Some(region), "Identity").is_err());
     }
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn generated_handle_change_restarts_even_with_identical_source_path() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("chosen.mkv");
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=gray:s=64x64:r=8:d=2",
+                    "-c:v",
+                    "ffv1"
+                ])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let block = |source_id, seconds| Block {
+            session: "same-path-new-id".into(),
+            lane: 1,
+            source_id,
+            path: path.to_str().unwrap().into(),
+            prefix: String::new(),
+            seconds,
+            step: 0.125,
+            count: 1,
+        };
+        block(41, 0.).read().unwrap();
+        assert_eq!(LANES[1].lock().unwrap().as_ref().unwrap().source_id, 41);
+        block(42, 0.125).read().unwrap();
+        assert_eq!(LANES[1].lock().unwrap().as_ref().unwrap().source_id, 42);
+        stop("same-path-new-id");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[ignore = "requires FFmpeg"]
+    fn generated_replacement_at_same_path_never_reuses_previous_handle_stream() {
+        use std::{fs, process::Command};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("selected.mkv");
+        let replacement = root.path().join("replacement.mkv");
+        for (color, dest) in [("red", &path), ("blue", &replacement)] {
+            assert!(
+                Command::new("ffmpeg")
+                    .args([
+                        "-nostdin",
+                        "-v",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        &format!("color=c={color}:s=64x64:r=8:d=2"),
+                        "-c:v",
+                        "ffv1"
+                    ])
+                    .arg(dest)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let path_string = path.to_str().unwrap().to_owned();
+        let block = |session: &str, id, seconds| Block {
+            session: session.into(),
+            lane: 0,
+            source_id: id,
+            path: path_string.clone(),
+            prefix: String::new(),
+            seconds,
+            step: 0.125,
+            count: 1,
+        };
+        let original = block("replace-handle", 1, 0.).read().unwrap();
+        // Keep the old FFmpeg child open while a newly admitted source now
+        // occupies the same pathname. A contiguous request must restart.
+        fs::rename(&replacement, &path).unwrap();
+        let after = block("replace-handle", 2, 0.125).read().unwrap();
+        stop("replace-handle");
+        let fresh = block("fresh-handle", 2, 0.125).read().unwrap();
+        stop("fresh-handle");
+        assert_ne!(original, after);
+        assert_eq!(after, fresh);
+    }
+
     #[test]
     fn separates_frames_and_rejects_truncation() {
         let mut input = &[

@@ -311,6 +311,7 @@ async fn preview(request: Preview) -> Result<tauri::ipc::Response, String> {
             decoder::Block {
                 session: session.clone(),
                 lane: request.lane,
+                source_id: request.source_id,
                 path: path.into(),
                 prefix,
                 seconds: request.seconds,

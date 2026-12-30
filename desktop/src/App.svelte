@@ -192,7 +192,7 @@
   let currentPair = $derived(report ? pairForRecord(report, selected) : -1);
   let pairs = $derived(report ? matchingPairs(report,query) : []);
   let queuePageNumber=$state(0);
-  let queueNav:HTMLElement;
+  let queueNav=$state<HTMLElement>();
   let queueWindow=$derived(queuePage(pairs,queuePageNumber));
   let currentQueuePage=$derived(queuePageFor(pairs,currentPair));
   function changeQueuePage(next:number) {
