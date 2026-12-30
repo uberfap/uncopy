@@ -134,6 +134,10 @@ pub struct Pair {
     pub search: String,
 }
 
+fn usize_is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 #[derive(Debug, serde::Serialize)]
 pub struct Evidence {
     pub version: String,
@@ -146,6 +150,9 @@ pub struct Evidence {
     pub pairs: Vec<Pair>,
     pub suppressed_lookups: usize,
     pub suppressed_rate_groups: usize,
+    // Legacy WebView review discovery hashes the serialized projection. Do
+    // not change that identity for old reports whose additive count is zero.
+    #[serde(skip_serializing_if = "usize_is_zero")]
     pub withheld_fine_motion_runs: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crop_adaptive: Option<CropAdaptiveScope>,
@@ -433,6 +440,25 @@ mod tests {
         );
         v["withheld_fine_motion_runs"] = json!(-1);
         assert!(serde_json::from_value::<Raw>(v).is_err());
+    }
+
+    #[test]
+    fn zero_motion_diagnostic_preserves_legacy_projection_identity() {
+        let mut v = fixture();
+        let old = build(serde_json::from_value(v.clone()).unwrap()).unwrap();
+        let old_bytes = serde_json::to_string(&old).unwrap();
+        let old_json = serde_json::to_value(old).unwrap();
+        assert!(old_json.get("withheld_fine_motion_runs").is_none());
+        assert!(old_json.get("crop_adaptive").is_none());
+        v["withheld_fine_motion_runs"] = json!(0);
+        let zero = build(serde_json::from_value(v.clone()).unwrap()).unwrap();
+        assert_eq!(serde_json::to_string(&zero).unwrap(), old_bytes);
+        v["withheld_fine_motion_runs"] = json!(1);
+        let positive = build(serde_json::from_value(v).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(positive).unwrap()["withheld_fine_motion_runs"],
+            1
+        );
     }
 
     #[test]
