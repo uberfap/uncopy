@@ -41,6 +41,21 @@ export type TrackInventory = {
   status: "reported_profile" | "not_requested" | "unavailable";
   streams: TrackView[];
 };
+export type VisualEdgeProbe = {
+  recordIndex: number;
+  anchor: number;
+  estimateEnds: [number, number];
+  status: "raster_difference_observed" | "no_raster_difference_observed" | "inconclusive";
+  lastEqual: number | null;
+  firstDifference: number | null;
+  reason: string | null;
+};
+export type VisualEdgeReview = {
+  probes: VisualEdgeProbe[];
+  unprobedRecords: number;
+  caps: { recordIndex:number; endSeconds:number }[];
+  cappedCoverage: Record<PairSide,PairCoverage> | null;
+};
 export type PcmReviewProbe = {
   recordIndex: number;
   estimateEnds: [number, number];
@@ -66,6 +81,7 @@ export type PairView = {
   exactStatus: string;
   tracks: Record<PairSide, TrackInventory>;
   audioTrackStatus: string;
+  visualEdgeReview: VisualEdgeReview | null;
   pcmEdgeReview: PcmEdgeReview | null;
 };
 
@@ -145,16 +161,19 @@ function coverage(
   const unconfirmed = o.unconfirmed_seconds === null ? null : number(o.unconfirmed_seconds, "unconfirmed");
   const s = scope(o.scope);
   let previous = 0, observedSum = 0, ambiguousSum = 0, gapSum = 0;
-  const referenceLengths = new Map<number,number>();
+  const reached = new Map<number,number>();
   const recordInterval = (entry: {record:Obj;swapped:boolean}, i:number): [number,number] => {
     const original = (side === "left") !== entry.swapped ? "left" : "right";
-    if (modality === "visual") return interval(entry.record[original+"_interval"]);
-    const start = number(entry.record[original+"_start_seconds"],"acoustic start");
-    const length = number(entry.record.duration_seconds,"acoustic duration");
-    if (start < 0 || length <= 0 || !Number.isFinite(start+length)) fail("acoustic interval");
-    const end = start+length;
+    let start:number, end:number;
+    if (modality === "visual") [start,end] = interval(entry.record[original+"_interval"]);
+    else {
+      start = number(entry.record[original+"_start_seconds"],"acoustic start");
+      const length = number(entry.record.duration_seconds,"acoustic duration");
+      end = start+length;
+      if (start < 0 || length <= 0 || !Number.isFinite(end)) fail("acoustic interval");
+    }
     const cap = caps?.get(i);
-    if (cap !== undefined && !(start < cap && cap < end)) fail("acoustic cap bounds");
+    if (cap !== undefined && !(start < cap && cap < end)) fail(modality+" cap bounds");
     return [start,cap ?? end];
   };
   const spans: PairSpan[] = list(o.spans, "spans").map(v => {
@@ -170,8 +189,8 @@ function coverage(
     for (const i of indices) {
       const entry = records.get(i)!;
       const [a,b] = recordInterval(entry,i);
-      if (start < a-1e-6 || end > b+1e-6) fail("coverage outside record");
-      referenceLengths.set(i,(referenceLengths.get(i) ?? 0)+end-start);
+      if (Math.abs(start-(reached.get(i) ?? a))>1e-6 || end > b+1e-6) fail("coverage outside or missing part of record");
+      reached.set(i,end);
       if (modality === "visual") expectedAmbiguous ||= bool(entry.record.ambiguous,"ambiguity");
     }
     const expectedStatus = !indices.length ? "unconfirmed" : expectedAmbiguous ? "ambiguous" : "observed";
@@ -188,8 +207,8 @@ function coverage(
   });
   const close = (a: number, b: number) => Math.abs(a-b) <= 1e-6 + Math.abs(b)*1e-8;
   for (const [i,entry] of records) {
-    const [a,b] = recordInterval(entry,i);
-    if (!referenceLengths.has(i) || !close(referenceLengths.get(i)!,b-a)) fail("incomplete record coverage");
+    const [,b] = recordInterval(entry,i);
+    if (!reached.has(i) || Math.abs(reached.get(i)!-b)>1e-6) fail("incomplete record coverage");
   }
   if (![observedSum,ambiguousSum,gapSum].every(Number.isFinite)) fail("coverage overflow");
   if (o.observed_fraction !== undefined && (duration === null ? o.observed_fraction !== null
@@ -198,6 +217,126 @@ function coverage(
   if (duration === null ? unconfirmed !== null : duration <= 0 || !close(previous, duration) || unconfirmed === null || !close(unconfirmed, gapSum)) fail("coverage extent");
   if (s === "not_requested" && (spans.length || duration !== null || records.size)) fail("unexpected coverage");
   return {scope:s, duration, observed, ambiguous, unconfirmed, spans};
+}
+
+// Mirror the producer's narrow native raster profile without trusting a
+// probe's record labels or any supplied coverage totals. We validate reported
+// structure, not the underlying media or the decoded frames themselves.
+function visualEdgeReview(
+  section:Obj, records:Map<number,{record:Obj;swapped:boolean}>,
+  classification:ReadonlyMap<number,VisualCandidate["priority"]>, original:PairView["coverage"]
+): VisualEdgeReview | null {
+  if (section.native_edge_probes === undefined) {
+    if (section.probe_capped_coverage !== undefined) fail("visual capped coverage without native probes");
+    return null;
+  }
+  const edge = obj(section.native_edge_probes,"native visual edge probes");
+  if (section.status === "not_requested" || section.review === undefined ||
+      edge.profile !== "native_timestamp_gray128_zero_offset_v1" ||
+      edge.continuous_coverage_verified !== false || edge.max_probes !== 2 ||
+      edge.max_records_considered !== 16 || edge.frames_per_side !== 16) fail("native visual probe profile or limits");
+  const tol = 1e-6;
+  const rank = (i:number) => index(obj(records.get(i)!.record.review,"visual probe review").pair_rank,"visual probe rank");
+  const sides = ["left","right"] as const;
+  const extents = (entry:{record:Obj;swapped:boolean}) => sides.map(side => {
+    const original = (side === "left") !== entry.swapped ? "left" : "right";
+    return interval(entry.record[original+"_interval"]);
+  }) as [[number,number],[number,number]];
+  // Producer sorts each priority group by nonzero rank, then evidence index;
+  // competing records are never probed. Reconstruct the anchor from the
+  // original timestamp pairs (not display-oriented or extrapolated bounds).
+  const ordered = [...records.keys()].filter(i=>classification.get(i)!=="competing").sort((a,b)=>
+    Number(classification.get(a)==="unranked")-Number(classification.get(b)==="unranked") ||
+    Number(rank(a)===0)-Number(rank(b)===0) || rank(a)-rank(b) || a-b);
+  const expected:{recordIndex:number;anchor:number}[] = [];
+  for (const i of ordered.slice(0,16)) {
+    const r = records.get(i)!.record;
+    if (r.ambiguous !== false || r.transform !== "Identity" || r.spatial_match !== "FullFrame" ||
+        r.overlay !== null || r.rate !== 1 || Math.abs(number(r.offset_seconds,"native visual offset"))>tol) continue;
+    const bounds = sides.map(side=>interval(r[side+"_interval"]));
+    const first = [Infinity,Infinity], last = [-Infinity,-Infinity];
+    for (const position of list(r.aligned_positions,"native visual aligned timestamps")) {
+      const pair = list(position,"native visual timestamp pair");
+      if (pair.length!==2) fail("native visual timestamp pair");
+      for (let j=0;j<2;j++) {
+        const t = number(pair[j],"native visual timestamp");
+        first[j] = Math.min(first[j],t);
+        last[j] = Math.max(last[j],t);
+      }
+    }
+    if (!first.every(Number.isFinite) || !last.every(Number.isFinite) ||
+        first.some((t,j)=>t<bounds[j][0]-tol) || last.some((t,j)=>t>bounds[j][1]+tol) ||
+        Math.abs(last[0]-last[1])>tol || last.some((t,j)=>bounds[j][1]-t<=tol)) continue;
+    expected.push({recordIndex:i,anchor:last[0]});
+    if (expected.length===2) break;
+  }
+  const raw = list(edge.probes,"native visual probes");
+  if (raw.length!==expected.length || edge.scope!==(raw.length ? "bounded_probe" : "no_eligible_record"))
+    fail("native visual record selection or scope");
+  const permitted = new Map<number,number>();
+  const probes:VisualEdgeProbe[] = raw.map((entry,j)=>{
+    const p = obj(entry,"native visual edge probe");
+    const recordIndex = index(p.record_index,"native visual record index");
+    const anchor = number(p.anchor_seconds,"native visual anchor");
+    // The exported raw timestamps pass through the legacy JSON reader;
+    // allow only a serialization-scale discrepancy, not the probe's wider
+    // native-frame matching tolerance.
+    const expectedAnchor = expected[j].anchor;
+    if (recordIndex!==expected[j].recordIndex || anchor<0 ||
+        Math.abs(anchor-expectedAnchor)>Math.max(1e-9,Math.abs(expectedAnchor)*Number.EPSILON*2))
+      fail("native visual record or anchor");
+    const bounds = extents(records.get(recordIndex)!);
+    const estimateEnds:[number,number] = [bounds[0][1],bounds[1][1]];
+    const outcome = obj(p.evidence,"native visual evidence");
+    const status = allowed(outcome.status,["raster_difference_observed","no_raster_difference_observed","inconclusive"],
+      "native visual outcome") as VisualEdgeProbe["status"];
+    let lastEqual:number|null = null, firstDifference:number|null = null, reason:string|null = null;
+    if (status==="inconclusive") reason = allowed(outcome.reason,["native_anchor_missing_or_ambiguous","native_anchor_not_equal",
+      "native_timestamps_do_not_pair","no_later_native_pair","bounded_native_decode_incomplete"],"native visual inconclusive reason");
+    else {
+      lastEqual = number(outcome.last_equal_seconds,"native visual last equal timestamp");
+      if (lastEqual<0 || lastEqual<anchor-tol) fail("native visual timestamp order");
+      if (status==="raster_difference_observed") {
+        firstDifference = number(outcome.first_different_seconds,"native visual first different timestamp");
+        if (firstDifference<=lastEqual || firstDifference-anchor<=tol) fail("native visual difference order");
+        // Producer uses a common timestamp, shortening each side only if
+        // that timestamp lies strictly inside its own original estimate.
+        if (firstDifference>Math.max(bounds[0][0],bounds[1][0]) && firstDifference<Math.max(...estimateEnds))
+          permitted.set(recordIndex,firstDifference);
+      } else if (lastEqual-anchor<=tol) fail("native visual no-difference horizon");
+    }
+    return {recordIndex,anchor,estimateEnds,status,lastEqual,firstDifference,reason};
+  });
+  const caps = list(edge.applied_end_caps,"native visual end caps").map(value=>{
+    const cap = obj(value,"native visual cap");
+    const recordIndex = index(cap.record_index,"native visual cap index");
+    const endSeconds = number(cap.end_seconds,"native visual cap end");
+    if (permitted.get(recordIndex)!==endSeconds) fail("native visual cap differs from observed difference");
+    permitted.delete(recordIndex);
+    return {recordIndex,endSeconds};
+  });
+  if (permitted.size) fail("native visual eligible cap omitted");
+  let cappedCoverage:Record<PairSide,PairCoverage>|null = null;
+  if (section.probe_capped_coverage===undefined) {
+    if (caps.length) fail("native visual capped coverage omitted");
+  } else {
+    const capped = obj(section.probe_capped_coverage,"native visual capped coverage");
+    if (!caps.length || capped.profile!=="shorten_only_on_observed_native_raster_difference_v1" ||
+        capped.continuous_coverage_verified!==false) fail("native visual capped coverage profile");
+    const read = (side:PairSide) => {
+      const effectiveCaps = new Map<number,number>();
+      for (const cap of caps) {
+        const [start,end] = extents(records.get(cap.recordIndex)!)[side==="left"?0:1];
+        if (start<cap.endSeconds && cap.endSeconds<end) effectiveCaps.set(cap.recordIndex,cap.endSeconds);
+      }
+      const result = coverage(capped[side],records,side,"visual",effectiveCaps);
+      const base = original[side].visual;
+      if (result.scope!==base.scope || result.duration!==base.duration) fail("native visual capped coverage changes scope or duration");
+      return result;
+    };
+    cappedCoverage = {left:read("left"),right:read("right")};
+  }
+  return {probes,unprobedRecords:records.size-probes.length,caps,cappedCoverage};
 }
 
 function pcmEdgeReview(
@@ -598,6 +737,7 @@ export function parsePairView(value: unknown): PairView {
   return {
     left, right, visual,
     coverage:timelines,
+    visualEdgeReview:visualEdgeReview(v,visuals,classification,timelines),
     pcmEdgeReview:pcmEdgeReview(a,acoustics,timelines),
     spatialStatus:text(spatial.status, "spatial status"),
     spatial:parseSpatial(spatial),

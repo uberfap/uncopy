@@ -74,6 +74,25 @@ const equal="samples_and_reported_layout";
 const track=(index,others)=>({index,decode:{status:"decoded",sha256:"a".repeat(64),channels:1,sample_rate:48000,channel_layout:"mono"},finding:{status:"equal_samples",counterparts:others.map(i=>({index:i,equality:equal}))}});
 pair.decoded_audio_tracks={status:"reported_profile",profile:"native_rate_channels_f64le_sha256",limit_per_side:2,
   left:[track(1,[2]),track(5,[2])],right:[track(2,[1,5])],matches:[1,5].map(i=>({left_index:i,right_index:2,equality:equal}))};
+// A native visual trailing-edge report: original estimates differ by side,
+// with one known duration and one unknown timeline. This diagnostics-only
+// view must not replace the original retention evidence or its ranges.
+const nativePair = structuredClone(pair);
+const nativeMatch = {...nativePair.visual.evidence.matches[0],left_interval:{start_seconds:0,end_seconds:7.025,coverage:.4},
+  right_interval:{start_seconds:0,end_seconds:7.125,coverage:.4},rate:1,offset_seconds:0,
+  transform:"Identity",spatial_match:"FullFrame",overlay:null,ambiguous:false,aligned_positions:[[0,0],[6.9,6.9]]};
+nativePair.visual.evidence.matches=[nativeMatch];
+const nativeCoverage=(end,duration)=>({scope:"incomplete",duration_seconds:duration,observed_seconds:end,ambiguous_seconds:0,
+  unconfirmed_seconds:duration===null?null:duration-end,spans:[{start_seconds:0,end_seconds:end,status:"observed",evidence_indices:[0]},
+    ...(duration===null?[]:[{start_seconds:end,end_seconds:duration,status:"unconfirmed",evidence_indices:[]}])]});
+nativePair.coverage.left.visual=nativeCoverage(7.025,12);
+nativePair.coverage.right.visual=nativeCoverage(7.125,null);
+nativePair.visual.native_edge_probes={profile:"native_timestamp_gray128_zero_offset_v1",scope:"bounded_probe",continuous_coverage_verified:false,
+  max_probes:2,max_records_considered:16,frames_per_side:16,probes:[{record_index:0,anchor_seconds:6.9,
+    evidence:{status:"raster_difference_observed",last_equal_seconds:6.95,first_different_seconds:7}}],applied_end_caps:[{record_index:0,end_seconds:7}]};
+nativePair.visual.probe_capped_coverage={profile:"shorten_only_on_observed_native_raster_difference_v1",continuous_coverage_verified:false,
+  left:nativeCoverage(7,12),right:nativeCoverage(7,null)};
+let nativePairMode = false;
 // Generated 32x18 solid steelblue frames (FFmpeg JPEG/PNG), not user media.
 const jpeg = Buffer.from("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYxLjE5LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABAEBAQAAAAAAAAAAAAAAAAAAAAYQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAASACADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCUBRp0AAAAAB//2Q==", "base64");
 const png = "iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAH0lEQVR4nGNwbdhMU8QwasGoBaMWjFowasGoBfSwAAC2Tk4uDOQsWwAAAABJRU5ErkJggg==";
@@ -90,10 +109,10 @@ function invoke(command, args) {
       media: paths.slice(0, 2).map((path, i) => ({ path, id: i + 1 })),
       saved: null, nearby_review: null, warning: null } };
     case "import_reviews": return { value: pickerCancelled ? null : pairImportMode
-      ? {schema:1,report_hash:"0".repeat(64),decisions:{0:{verdict:"uncertain"}}}
+      ? {schema:1,report_hash:(nativePairMode?"1":"0").repeat(64),decisions:{0:{verdict:"uncertain"}}}
       : {review_schema_version:1,uncopy_version:report.version,source_match_count:report.matches.length,decisions:[]} };
     case "save_pair_review": pairSaves.push(args.data); return { value: args.revision + 1 };
-    case "open_pair_report": return { value: { report: pair, key: "0".repeat(64), saved: null } };
+    case "open_pair_report": return { value: { report: nativePairMode?nativePair:pair, key: (nativePairMode?"1":"0").repeat(64), saved: null } };
     case "library_playback": assert.deepEqual(args.ids, [1, 2]); return { value: paths.slice(0, 2) };
     case "library_thumbnail": case "thumbnail": return { binary: jpeg.toString("base64") };
     case "preview": {
@@ -381,6 +400,28 @@ async function exercise(theme, viewport) {
     await activate(page,keepLeft);
     assert.doesNotMatch(await retentionText(),/without a separate reported subtitle slot/);
     await layout(page,"Directional keep-one review");
+    assert.equal(await retention.getByRole("region",{name:"Probe-capped footage estimate"}).count(),0,"Old reports do not display a native cap");
+    nativePairMode = true;
+    await activate(page,button("Open pair"));
+    await focused(page.getByRole("heading", {name:"Shared content",exact:true}));
+    const cappedFootage = retention.getByRole("region",{name:"Probe-capped footage estimate"});
+    assert.match(await cappedFootage.innerText(),/Unconfirmed total unknown/);
+    assert.match(await cappedFootage.innerText(),/7 s observed, including 0 s ambiguous/);
+    assert.match(await retentionText(),/7.125 s observed, including 0 s ambiguous/);
+    await keepLeft.focus();await keyboard.press("Tab");await focused(keepRight);
+    await keyboard.press("Enter");
+    assert.match(await cappedFootage.innerText(),/5 s unconfirmed/);
+    assert.match(await cappedFootage.innerText(),/7 s observed, including 0 s ambiguous/);
+    assert.match(await retentionText(),/4.975 s unconfirmed/);
+    assert.match(await retentionText(),/7.025 s observed, including 0 s ambiguous/);
+    const nativeReview=page.getByRole("region",{name:"Native visual edge review"});
+    assert.match(await nativeReview.innerText(),/First observed raster difference · 7.000000 s/);
+    assert.match(await nativeReview.innerText(),/Last equal checked timestamp · 6.950000 s/);
+    assert.equal(await nativeReview.getByRole("img",{name:"Left probe-capped visual evidence timeline"}).count(),1);
+    assert.equal(await nativeReview.getByRole("img",{name:"Right probe-capped visual evidence timeline"}).count(),1);
+    assert.equal(await page.getByRole("img",{name:"Left visual evidence timeline"}).count(),1,"Original timeline retained");
+    assert.match(await nativeReview.innerText(),/Neither view is a safe-removal determination/);
+    await layout(page,"Native visual edge and directional retention estimates");
     assert.deepEqual(errors, [], "Frontend exceptions");
     console.log(`PASS ${theme} ${viewport.width}x${viewport.height}: gallery, queue, comparison, fallback fullscreen, review, scan and pair evidence`);
   } finally { await page.close(); }
@@ -395,7 +436,7 @@ try {
       continuousRequests = 0;
       saves = [];
       pairSaves = [];
-      pairImportMode = migrationMode = pickerCancelled = false;
+      pairImportMode = migrationMode = pickerCancelled = nativePairMode = false;
       await exercise(theme, viewport);
     }
   }

@@ -44,6 +44,15 @@
       </div>
     {/each}
   </div>
+  {#if view.visualEdgeReview?.cappedCoverage}
+    {@const capped = view.visualEdgeReview.cappedCoverage[summary.other]}
+    <section class="estimate" aria-label="Probe-capped footage estimate">
+      <h3>Probe-capped footage estimate · {summary.other}</h3>
+      <p><strong>{capped.unconfirmed===null?"Unconfirmed total unknown":seconds(capped.unconfirmed)+" unconfirmed"}</strong></p>
+      <p>{seconds(capped.observed)} observed, including {seconds(capped.ambiguous)} ambiguous.</p>
+      <small>Bounded native grayscale raster differences shortened reported trailing edges in a separate estimate. Footage above uses the original perceptual evidence. See Native visual edge review below; neither establishes safe removal.</small>
+    </section>
+  {/if}
   {#if view.pcmEdgeReview?.cappedCoverage}
     {@const capped = view.pcmEdgeReview.cappedCoverage[summary.other]}
     <div class="estimate">
