@@ -57,10 +57,14 @@ pub struct ReportIdentity {
     pub affected_inputs: usize,
     pub suppressed_lookups: usize,
     pub suppressed_rate_groups: usize,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "zero_count")]
     pub withheld_fine_motion_runs: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop_adaptive: Option<CropAdaptiveScope>,
+}
+
+fn zero_count(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -618,6 +622,13 @@ mod tests {
             assert_eq!(final_job.state, expected);
             let (_, identity, path) = store.open_evidence(&job.id).unwrap();
             assert_eq!(path, plan.report);
+            assert!(
+                serde_json::to_value(&identity)
+                    .unwrap()
+                    .get("withheld_fine_motion_runs")
+                    .is_none(),
+                "ordinary zero-scope histories keep the prior wire shape"
+            );
             assert_eq!(
                 identity.evidence_hash,
                 final_job.report.unwrap().evidence_hash
