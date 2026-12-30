@@ -10,6 +10,8 @@
     Link2,
   } from "@lucide/svelte";
   import GalleryThumbnail from "./GalleryThumbnail.svelte";
+  import ReviewedCoverage from "./ReviewedCoverage.svelte";
+  import {reviewedCoverage} from "./reviewed-coverage";
   import { tick } from "svelte";
   import type { Bindings } from "./gallery";
   import {
@@ -107,6 +109,8 @@
     filtered.slice(current * pageSize, (current + 1) * pageSize),
   );
   let asset = $derived(visible.find((a) => a.path === selected));
+  let reviewCoverage=$derived(asset?reviewedCoverage(report,asset,decisions,unrelated):undefined);
+  let coverageLimited=$derived(!!(report.incomplete.length||report.suppressed_lookups||report.suppressed_rate_groups||report.withheld_fine_motion_runs));
   $effect(() => {
     page = 0;
     selected = null;
@@ -331,6 +335,9 @@
             Union of reported intervals, including ambiguous matches
           </small>
         </div>
+        {#if reviewCoverage}
+          {#key asset.path}<ReviewedCoverage coverage={reviewCoverage} duration={asset.duration} limited={coverageLimited}/>{/key}
+        {/if}
         <h4>Direct relationships</h4>
         {#each asset.pairIndices as i}
           {@const p = report.pairs[i]}
