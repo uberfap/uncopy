@@ -30,8 +30,8 @@ def main():
         ("subtitle packet review", ["-m", "unittest", "-v", "test_subtitle_packet_review"]),
         ("secondary audio anchors", ["secondary_anchor_controls.py", "--uncopy", candidate]),
         ("directional track retention", ["-m", "unittest", "-v", "test_pair_retention"]),
-        ("full-thumbnail cold/warm parity", ["thumbnail_parity.py", "--candidate", candidate,
-                                             "--reference", reference]),
+        ("full-thumbnail cold/warm parity and motion filtering", ["thumbnail_parity.py", "--candidate", candidate,
+                                             "--reference", reference, "--allow-motion-filtering"]),
     ]
     with tempfile.TemporaryDirectory(prefix="uncopy-accuracy-") as work:
         jobs.append(("oriented crop and rate", ["compound_orientation_rate_controls.py",

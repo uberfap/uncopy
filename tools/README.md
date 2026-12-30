@@ -1080,3 +1080,15 @@ unified pair scope incomplete, not evidence of absence. See
 `python tools/adaptive_crop_controls.py --uncopy target/release/uncopy [--reference /path/to/prior/uncopy]` creates independent asymmetric/oriented crop+H.264, exact half-step, two-sided partial, repeated CFR, low-amplitude independent and localized unique-overlay FFmpeg fixtures. It verifies measured crop geometry/time relations, incomplete-scope telemetry, strict work ceilings and that retained repeat occurrences remain ambiguous. See `docs/adaptive-crop-recovery.md` for limits; it does not establish deletion safety.
 
 `python tools/saturation_truncated_replay_controls.py --uncopy target/release/uncopy [--reference /path/to/prior/uncopy]` tests a previously admitted but coarse-capped replay, exact later offsets, independently generated negative, mild H.264 query and competing early/late repeat. It checks budget ceilings, completed-hypothesis reuse, worker parity and exact preservation of prior measured evidence apart from derived ambiguity.
+
+`thumbnail_parity.py` defaults to strict cross-binary record and fingerprint
+parity. The matching-accuracy gate uses the explicit `--allow-motion-filtering`
+mode when comparing the signed-motion candidate to the immutable pre-feature
+baseline. This still requires exact cold/warm parity within each binary,
+identical fingerprint bytes and cache-corruption repair, unchanged retrieval
+counters and measured planted alignments, no unrelated static matches, and a
+strict decrease in off-target alternatives accompanied by withheld-motion
+telemetry whenever records change. Any reselected alternative must remain in
+an existing same-pair/orientation/region/rate and overlapping offset neighborhood
+within one quarter second. This allowance is fixture-specific, not a general
+exception to matching parity or an absence/deletion guarantee.
