@@ -385,7 +385,10 @@
   .library-workspace {
     gap: 16px;
     min-height: 0;
-    container-type: inline-size;
+    /* The flex-sized article is the actual scrolling viewport. Using both
+       dimensions keeps the sticky details panel inside the space remaining
+       after wrapped toolbars, report warnings and session status. */
+    container-type: size;
   }
   .top,
   .actions,
@@ -608,7 +611,7 @@
     gap: 10px;
     position: sticky;
     top: 0;
-    max-height: calc(100vh - 180px);
+    max-height: 100cqh;
     overflow: auto;
   }
   .detail h3,
@@ -705,7 +708,7 @@
     .detail {
       grid-row: 1;
       position: static;
-      max-height: 300px;
+      max-height: min(300px, 100cqh);
     }
   }
 </style>

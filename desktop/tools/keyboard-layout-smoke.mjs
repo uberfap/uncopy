@@ -297,6 +297,33 @@ async function exercise(theme, viewport) {
     await keyboard.press("Tab");
     const related = page.locator("button.relationship").first();
     await focused(related);
+    // Reopen the same details with deliberately less vertical workspace.
+    // Wrapping native-platform toolbars and scope banners can leave the
+    // article shorter than a viewport-relative sticky side panel.
+    if (theme === "light" && viewport.width === 1280) {
+      await activate(page, button("Close details"));
+      await focused(asset);
+      const pressure = await page.addStyleTag({ content: "main > header { min-height: 220px; }" });
+      try {
+        await activate(page, asset);
+        await focused(button("Close details"));
+        assert.ok(await page.locator(".detail").evaluate(el => {
+          const article = el.closest("article");
+          const style = getComputedStyle(article);
+          return el.getBoundingClientRect().height <= article.clientHeight -
+            parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) + 1;
+        }), "Details exceed the actual scrollable article height");
+        await keyboard.press("Tab");
+        await focused(button("Replace selected media"));
+        await keyboard.press("Tab");
+        await focused(page.getByRole("region", { name: "Reviewed visual coverage" }).locator("summary"));
+        await keyboard.press("Tab");
+        await focused(related);
+      } finally {
+        await pressure.evaluate(el => el.remove());
+      }
+      await focused(related);
+    }
     await keyboard.press("Enter");
     await focused(page.getByRole("heading", { name: "Shared Material", exact: true }));
     await layout(page, "Alignment review");
