@@ -67,7 +67,7 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
         } else {
             None
         };
-        let report_id = report_access::REPORTS.register(path, &evidence_hash)?;
+        let report_id = report_access::REPORTS.register(path, &evidence_hash, &key)?;
         Ok(Some(Opened {
             report,
             report_id,
@@ -165,6 +165,19 @@ async fn revalidate_pair_sources(
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn read_review_session(
+    app: tauri::AppHandle,
+    report_id: u32,
+) -> Result<Option<sessions::Stored>, String> {
+    let root = session_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = report_access::REPORTS.session_key(report_id)?;
+        sessions::read(&root, &key)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 #[tauri::command]
 async fn save_review_session(
     app: tauri::AppHandle,
@@ -511,6 +524,7 @@ fn main() {
             frame_times,
             audio_clip,
             quality,
+            read_review_session,
             save_review_session,
             import_reviews,
             import_verification,

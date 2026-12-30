@@ -41,6 +41,19 @@
   import { pairForRecord, reviewCounts } from "./library-index";
   import {matchingPairs,queuePage,queuePageFor} from "./review-queue";
   import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, portableIdentity, label, type Session, type Decision, type Verdict } from "./reviews";
+  import {planReviewMerge,resolveReviewMerge,type ReviewMergePlan,type MergeSide,type MergeDifference} from "./review-merge";
+  let mergeBase=emptySession();
+  let concurrentReview=$state(false);
+  let mergePending=$state.raw<{plan:ReviewMergePlan;saved:Session;revision:number;generation:number;key:string}>();
+  let mergeChoices=$state<Record<number,MergeSide>>({});
+  let mergeIndex=$state(0),diffPage=$state(0);
+  let activeConflict=$derived(mergePending?.plan.conflicts[mergeIndex]);
+  const diffPageSize=20;
+  const describeDifference=(value:MergeDifference["local"])=>{
+    if(value===undefined)return "No annotation";
+    if(typeof value==="string")return "Unrelated pair"+(value?" · "+value:"");
+    return (value.verdict?label(value.verdict):"Note only")+(value.note?" · "+value.note:"");
+  };
   let warningHidden = $state(false);
   let librarySidebar = $state(false);
   let advancedOpen = $state(false);
@@ -280,7 +293,7 @@
     void persist();
   }
   async function persist() {
-    if (saving || !key || !dirty) return;
+    if (saving || !key || !dirty || concurrentReview) return;
     saving = true;
     try {
       while (dirty) {
@@ -288,18 +301,67 @@
         dirty = false;
         try {
           revision = await invoke<number>("save_review_session", { key, revision, data });
+          mergeBase=data;
+          concurrentReview=false;
           status = "Reviews saved locally";
           error = "";
         } catch (e) {
           dirty = true;
           error = String(e);
-          status = "Unsaved changes — retry or export";
+          concurrentReview=String(e).includes("Review changed in another instance.");
+          status = concurrentReview ? "Review changed in another instance" : "Unsaved changes — retry or export";
           break;
         }
       }
     } finally {
       saving = false;
     }
+  }
+  async function prepareReviewMerge(){
+    if(!report || reportHandle===undefined || !dirty || saving || loading || !concurrentReview || importPending || discardPending)return;
+    const generation=editGeneration, originalKey=key, local=snapshot(), handle=reportHandle;
+    const evidence=report;
+    loading=true;
+    try{
+      const latest=await invoke<{revision:number;data:unknown}|null>("read_review_session",{reportId:handle});
+      if(key!==originalKey || generation!==editGeneration || report!==evidence)throw Error("Review changed while loading the saved version. Try again.");
+      const nextRevision=latest?.revision??0;
+      if(!Number.isSafeInteger(nextRevision)||nextRevision<0)throw Error("Invalid saved review revision.");
+      const saved=latest?validateSession(latest.data,evidence):emptySession(evidence.pairs[0]?.groups[0]?.representative??0);
+      const plan=planReviewMerge(evidence,mergeBase,local,saved);
+      mergePending={plan,saved,revision:nextRevision,generation,key:originalKey};
+      mergeChoices={};mergeIndex=0;diffPage=0;
+      error="";
+      void focusAfter("[data-merge-cancel]");
+    }catch(e){error=String(e);}
+    finally{if(!mergePending)loading=false;}
+  }
+  function cancelReviewMerge(){
+    mergePending=undefined;
+    mergeChoices={};
+    loading=false;
+    void focusAfter("[data-review-merge]");
+  }
+  function acceptReviewMerge(){
+    const pending=mergePending;
+    if(!pending || !report || pending.key!==key || pending.generation!==editGeneration || !concurrentReview || !dirty || saving)return;
+    try{
+      const result=resolveReviewMerge(report,pending.plan,mergeChoices);
+      // The next actual save still uses optimistic revision checking. If
+      // another instance writes again, all merged/unsaved work remains local.
+      revision=pending.revision;
+      mergeBase=pending.saved;
+      mergePending=undefined;
+      mergeChoices={};
+      concurrentReview=false;
+      loading=false;
+      apply(result);
+      changed();
+      void focusAfter(libraryMode?".library-workspace h1":".alignment-title h1");
+    }catch(e){error=String(e);}
+  }
+  function changeMergeConflict(index:number){
+    mergeIndex=index;diffPage=0;
   }
   async function persistPair() {
     if (pairSaving || !pairReview || !pairDirty) return;
@@ -467,6 +529,9 @@
       key = next.key;
       source = next.path;
       revision = next.saved?.revision ?? 0;
+      mergeBase=next.saved?validateSession(s,next.report):emptySession(next.report.pairs[0]?.groups[0]?.representative??0);
+      concurrentReview=false;
+      mergePending=undefined;
       query = "";
       queuePageNumber=0;
       apply(s);
@@ -635,6 +700,9 @@
     evidenceHash = "";
     decisions = {};
     unrelated = {};
+    mergeBase=emptySession();
+    concurrentReview=false;
+    mergePending=undefined;
     key = "";
     status = "";
     error = "";
@@ -724,7 +792,7 @@
         <PanelLeft size={18} />
       </button>
       <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} data-library-open-report onclick={() => open()}>
-        <FolderOpen size={18} />{loading && !exporting && !archiving && !linking ? "Opening…" : "Open report"}
+        <FolderOpen size={18} />{loading && !exporting && !archiving && !linking && !mergePending ? "Opening…" : "Open report"}
       </button>
       <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} data-scan-button onclick={showScan}>Scan library</button>
       <button disabled={!report?.matches.length || loading || !!importPending || discardPending} class:active={!libraryMode} onclick={() => libraryMode=!libraryMode}>{libraryMode?"Review alignments":"Media library"}</button>
@@ -771,7 +839,9 @@
             {archiving ? "Compressing…" : "Save compressed copy…"}
           </button>
         {/if}
-        {#if dirty && !saving && !discardPending}<button disabled={loading} onclick={persist}>Retry save</button>
+        {#if dirty && !saving && !discardPending}
+          {#if concurrentReview}<button data-review-merge disabled={loading} onclick={prepareReviewMerge}>Resolve concurrent review edits</button>
+          {:else}<button disabled={loading} onclick={persist}>Retry save</button>{/if}
           {#if exportedUnsaved}<button disabled={loading} data-library-discard onclick={beginExportedDiscard}>Discard exported unsaved changes</button>{/if}
         {/if}
       </div>
@@ -781,6 +851,34 @@
         Close this review without saving its exported changes to local session storage? The export remains intact.
         <div class="row"><button data-discard-cancel onclick={cancelExportedDiscard}>Cancel</button><button onclick={confirmExportedDiscard}>Discard and close report</button></div>
       </div>
+    {/if}
+    {#if mergePending}
+      <section class="details import-confirm merge-preview" aria-label="Resolve concurrent review edits">
+        <strong>Review merge preview</strong>
+        <p>Changes to independent annotations will be preserved. Only conflicting choices need your attention. Nothing is saved until you confirm.</p>
+        {#if activeConflict && report}
+          <div class="row"><strong>Conflict {mergeIndex+1} of {mergePending.plan.conflicts.length}</strong><small>{Object.keys(mergeChoices).length} resolved</small></div>
+          <small>{nameOf(report.pairs[activeConflict.pair].left)} ↔ {nameOf(report.pairs[activeConflict.pair].right)}</small>
+          {#each activeConflict.differences.slice(diffPage*diffPageSize,(diffPage+1)*diffPageSize) as difference}
+            <div class="merge-difference">
+              <strong>{difference.record===undefined?"Whole-pair label":"Alignment #"+(difference.record+1)}</strong>
+              <div><small>My changes</small><span>{describeDifference(difference.local)}</span></div>
+              <div><small>Saved changes</small><span>{describeDifference(difference.saved)}</span></div>
+            </div>
+          {/each}
+          {#if activeConflict.differences.length>diffPageSize}
+            <div class="row"><button disabled={diffPage===0} onclick={()=>diffPage--}>Previous differences</button><small>{diffPage+1} / {Math.ceil(activeConflict.differences.length/diffPageSize)}</small><button disabled={(diffPage+1)*diffPageSize>=activeConflict.differences.length} onclick={()=>diffPage++}>Next differences</button></div>
+          {/if}
+          <div class="row">
+            <button aria-pressed={mergeChoices[activeConflict.pair]==="local"} class:primary={mergeChoices[activeConflict.pair]==="local"} onclick={()=>{if(activeConflict)mergeChoices={...mergeChoices,[activeConflict.pair]:"local"};}}>Use my choices</button>
+            <button aria-pressed={mergeChoices[activeConflict.pair]==="saved"} class:primary={mergeChoices[activeConflict.pair]==="saved"} onclick={()=>{if(activeConflict)mergeChoices={...mergeChoices,[activeConflict.pair]:"saved"};}}>Use saved choices</button>
+          </div>
+          <div class="row"><button disabled={mergeIndex===0} onclick={()=>changeMergeConflict(mergeIndex-1)}>Previous conflict</button><button disabled={mergeIndex+1>=mergePending.plan.conflicts.length} onclick={()=>changeMergeConflict(mergeIndex+1)}>Next conflict</button></div>
+        {:else}
+          <small>No conflicting annotations; both versions' independent changes can be combined.</small>
+        {/if}
+        <div class="row"><button data-merge-cancel onclick={cancelReviewMerge}>Cancel</button><button class="primary" disabled={Object.keys(mergeChoices).length!==mergePending.plan.conflicts.length} onclick={acceptReviewMerge}>Merge and save</button></div>
+      </section>
     {/if}
     {#if importPending}
       <div class="details import-confirm">
