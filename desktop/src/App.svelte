@@ -301,7 +301,16 @@
       const raw = await invoke<unknown>("import_reviews");
       if (raw !== null) pairImportPending = validatePairReview(raw,pairReview.report_hash,pairView);
     } catch (e) { error = String(e); }
-    finally { loading = false; }
+    finally {
+      loading = false;
+      // The import button was disabled while the native picker was open.
+      // A replacement confirmation must start on its non-destructive action.
+      void focusAfter(pairImportPending ? "[data-review-import-cancel]" : "[data-pair-import]");
+    }
+  }
+  function cancelPairImport() {
+    pairImportPending = undefined;
+    void focusAfter("[data-pair-import]");
   }
   function acceptPairImport() {
     if (!pairImportPending || pairSaving || pairDirty || loading) return;
@@ -310,6 +319,7 @@
     pairDirty = true;
     pairExported = false;
     void persistPair();
+    void focusAfter(".pair-content h1");
   }
   function closePair() {
     if (loading || pairSaving || pairDirty || pairImportPending) return;
@@ -473,6 +483,7 @@
       error = String(e);
     } finally {
       loading = false;
+      void focusAfter(importPending ? "[data-review-import-cancel]" : "[data-library-import]");
     }
   }
   async function importMigration() {
@@ -506,19 +517,26 @@
       error = String(e);
     } finally {
       loading = false;
+      void focusAfter(importPending ? "[data-review-import-cancel]" : "[data-library-migration]");
     }
   }
-  function cancelImport() {
+  function clearImport() {
     importPending = null;
     importVersionNotice = "";
     migrationPending = undefined;
   }
+  function cancelImport() {
+    const origin = migrationPending ? "[data-library-migration]" : "[data-library-import]";
+    clearImport();
+    void focusAfter(origin);
+  }
   function acceptImport() {
     if (!importPending || (migrationPending && !migrationPending.additions.length)) return;
     const next = importPending;
-    cancelImport();
+    clearImport();
     apply(next);
     changed();
+    void focusAfter(libraryMode ? ".library-workspace h1" : ".alignment-title h1");
   }
   async function exportFile() {
     if (!report) return;
@@ -537,7 +555,7 @@
 <svelte:window onkeydown={advancedEscape} />
 <div class="window" class:dark bind:this={appWindow}>
   {#if pairView && pairReview}
-    <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} importPending={pairImportPending} onimport={importPair} onacceptimport={acceptPairImport} oncancelimport={()=>pairImportPending=undefined} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance}/>
+    <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} importPending={pairImportPending} onimport={importPair} onacceptimport={acceptPairImport} oncancelimport={cancelPairImport} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance}/>
   {:else if scanMode}
     <ScanWorkspace disabled={loading} openError={error} onopen={id=>open(id)}
       onback={leaveScan} ontheme={toggleAppearance}/>
@@ -588,8 +606,8 @@
       </button>
       <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} data-scan-button onclick={showScan}>Scan library</button>
       <button disabled={!report?.matches.length || loading || !!importPending || discardPending} class:active={!libraryMode} onclick={() => libraryMode=!libraryMode}>{libraryMode?"Review alignments":"Media library"}</button>
-      <button disabled={!report || loading || saving || dirty || !!importPending} onclick={importFile}>Import reviews</button>
-      <button disabled={!report || loading || archiving || saving || dirty || !!importPending || discardPending} onclick={importMigration}>Migrate reviews…</button>
+      <button disabled={!report || loading || saving || dirty || !!importPending} data-library-import onclick={importFile}>Import reviews</button>
+      <button disabled={!report || loading || archiving || saving || dirty || !!importPending || discardPending} data-library-migration onclick={importMigration}>Migrate reviews…</button>
       <button disabled={!report || loading || !!importPending} onclick={exportFile}>Export reviews</button>
       <details class="advanced-actions" bind:this={advancedActions} bind:open={advancedOpen}>
         <summary title="Advanced report actions">More <span aria-hidden="true">⌄</span></summary>
@@ -664,11 +682,11 @@
               </div>
             </details>
           {/if}
-          <div class="row"><button onclick={cancelImport}>Cancel</button><button class="primary" disabled={!migrationPending.additions.length} onclick={acceptImport}>Apply additions and save</button></div>
+          <div class="row"><button data-review-import-cancel onclick={cancelImport}>Cancel</button><button class="primary" disabled={!migrationPending.additions.length} onclick={acceptImport}>Apply additions and save</button></div>
         {:else}
           Replace this report's current reviews with {Object.values(importPending.decisions).filter(d => d.verdict).length} imported decisions and {Object.keys(importPending.unrelated).length} pair labels?
           {#if importVersionNotice}<small>{importVersionNotice}</small>{/if}
-          <div class="row"><button onclick={cancelImport}>Cancel</button><button class="primary" onclick={acceptImport}>Replace and save</button></div>
+          <div class="row"><button data-review-import-cancel onclick={cancelImport}>Cancel</button><button class="primary" onclick={acceptImport}>Replace and save</button></div>
         {/if}
       </div>
     {/if}
