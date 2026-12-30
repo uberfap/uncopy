@@ -66,18 +66,22 @@ and revision checks; a conflicting or failed write is shown as unsaved rather
 than overwriting another instance's changes. Do not edit the application data
 files manually.
 
-On first open, if no native session exists, existing decisions from the older
-desktop WebView profile are migrated when accessible. Otherwise a matching
-`uncopy-review.json` next to the report is imported after validating every
-alignment. **Import reviews** also accepts older egui review JSON from any
+On first open, if no native session exists, older WebView decisions or a nearby
+legacy `uncopy-review.json` are offered for explicit confirmation instead of silently
+restored. A nearby export carrying the exact report digest is restored automatically
+after validating the annotations. A different digest is rejected. **Import reviews** also accepts older egui review JSON from any
 folder, with confirmation before replacing the current session. **Export
 reviews** creates a portable evaluator-compatible JSON file, never overwriting
-an existing file. Export and compressed-copy save dialogs are serialized with
+an existing file. New exports carry the BLAKE3 of the exact expanded report bytes,
+including unannotated records; moving or losslessly compressing the report keeps
+the same digest. Legacy files without this field retain explicit import support.
+Export and compressed-copy save dialogs are serialized with
 other native picker operations. If local review saving fails, a successful
 export permits discarding only that exact unsaved snapshot after explicit
-confirmation; Cancel is focused first. If a new scan changes the report bytes or Uncopy version, import an export
-explicitly; match count, annotated indices and alignment metadata must still match.
-Cross-version migration requires explicit confirmation, not automatic sibling import.
+confirmation; Cancel is focused first. If a new scan changes the report bytes, use **Migrate reviews** from the original
+report for strictly verified correspondence. Legacy portable files can still
+be confirmed explicitly after index and geometry validation, including a version
+change. An exact-bound export never silently crosses to a different report.
 Whole-pair labels retain exact path identities; recheck them if source contents changed. No labels are
 silently transferred to changed alignments. Pair labels remain distinct from
 single-alignment verdicts.

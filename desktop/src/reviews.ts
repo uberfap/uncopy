@@ -76,7 +76,18 @@ function reviewedIndex(d: any, report: Report) {
     `Review does not match alignment #${i + 1}`);
   return i;
 }
-export function importReview(raw: unknown, report: Report, allowVersionChange = false): Session {
+// Exact historical report identity is optional in old evaluator-compatible
+// exports. Once provided, it must match, even on an explicit version migration.
+export function portableIdentity(raw: unknown, evidenceHash: string): "exact" | "legacy" {
+  if (!object(raw) || raw.source_report_blake3 === undefined) return "legacy";
+  require(typeof raw.source_report_blake3 === "string" &&
+    /^[0-9a-f]{64}$/.test(raw.source_report_blake3) &&
+    raw.source_report_blake3 === evidenceHash,
+    "The exported review belongs to different report bytes. Open the original report or use Migrate reviews.");
+  return "exact";
+}
+export function importReview(raw: unknown, report: Report, allowVersionChange = false, evidenceHash = ""): Session {
+  portableIdentity(raw,evidenceHash);
   require(object(raw) && raw.review_schema_version === 1 && typeof raw.uncopy_version === "string" && raw.uncopy_version.length > 0 && raw.source_match_count === report.matches.length && Array.isArray(raw.decisions), "Review schema or match count differs");
   const versionChanged = raw.uncopy_version !== report.version;
   require(!versionChanged || allowVersionChange, "Review is from another Uncopy version. Use Import reviews to validate and confirm migration.");
@@ -104,7 +115,7 @@ export function importReview(raw: unknown, report: Report, allowVersionChange = 
   }
   return validateSession(s, report);
 }
-export function portableReview(s: Session, report: Report, path: string) {
+export function portableReview(s: Session, report: Report, path: string, evidenceHash?: string) {
   const records = Object.entries(s.decisions).map(([k, d]) => {
     const i = Number(k), m = report.matches[i];
     return {
@@ -124,6 +135,7 @@ export function portableReview(s: Session, report: Report, path: string) {
     return { left: p.left, right: p.right, intervals: [], stratum: "hard-negative", note };
   });
   return { review_schema_version: 1, schema_version: 1, source_report: path,
+    source_report_blake3: evidenceHash,
     uncopy_version: report.version, source_match_count: report.matches.length,
     scope: "explicit_pair_negatives_and_individual_alignments", decisions, pairs,
     unreviewed_notes: records.filter(d => !d.verdict && d.note),

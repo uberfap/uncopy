@@ -37,7 +37,7 @@
   import { nameOf, clock, sessionKey, type Report } from "./report";
   import { clusterAlignments, alignmentPositions, clusterPositions } from "./alignment-clusters";
   import { pairForRecord, reviewCounts } from "./library-index";
-  import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, label, type Session, type Decision, type Verdict } from "./reviews";
+  import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, portableIdentity, label, type Session, type Decision, type Verdict } from "./reviews";
   let warningHidden = $state(false);
   let librarySidebar = $state(false);
   let advancedOpen = $state(false);
@@ -380,6 +380,8 @@
       pendingMedia = next.media ?? [];
       let s = emptySession(next.report.pairs[0]?.groups[0]?.representative ?? 0);
       let migrate = false;
+      let unbound: Session | null = null;
+      let legacyNotice = "";
       let warning = next.warning ?? "";
       if (next.saved) {
         s = validateSession(next.saved.data, next.report);
@@ -390,17 +392,23 @@
           if (old !== null) {
             const legacy = migrateLocalStorage(JSON.parse(old), next.report);
             if (Object.keys(legacy.decisions).length) {
-              s = legacy;
-              migrate = true;
+              unbound = legacy;
+              legacyNotice = "Found older WebView annotations. Their report identity is not exact; verify that the source files and evidence correspond before restoring.";
             }
           }
         } catch (e) {
           warning = "Previous WebView reviews could not be read: " + String(e);
         }
-        if (!migrate && next.nearby_review !== null) {
+        if (!unbound && next.nearby_review !== null) {
           try {
-            s = importReview(next.nearby_review, next.report);
-            migrate = true;
+            const candidate = importReview(next.nearby_review, next.report, false, next.evidence_hash);
+            if (portableIdentity(next.nearby_review,next.evidence_hash) === "exact") {
+              s = candidate;
+              migrate = true;
+            } else {
+              unbound = candidate;
+              legacyNotice = "Found a nearby legacy review without an exact report digest. Verify that the source files and evidence correspond before restoring.";
+            }
           } catch (e) {
             warning = "Nearby review does not match this report: " + String(e);
           }
@@ -429,7 +437,11 @@
       status = next.saved || migrate ? `Restored ${Object.values(s.decisions).filter(d => d.verdict).length} decisions and ${Object.keys(s.unrelated).length} pair labels` : "Reviews save automatically";
       error = jobId === undefined ? warning : "";
       if (migrate) changed();
-      void focusAfter(".library-workspace h1");
+      if (unbound) {
+        importPending = unbound;
+        importVersionNotice = legacyNotice;
+      }
+      void focusAfter(unbound ? "[data-review-import-cancel]" : ".library-workspace h1");
     } catch (e) {
       error = String(e);
     } finally {
@@ -486,10 +498,12 @@
     try {
       const raw = await invoke<unknown>("import_reviews");
       if (raw === null) return;
-      const pending = importReview(raw, report, true);
+      const pending = importReview(raw, report, true, evidenceHash);
       const oldVersion = (raw as { uncopy_version: string }).uncopy_version;
       migrationPending = undefined;
-      importVersionNotice = "Portable review import validates record indices and recorded geometry, not historical source content. Only import if you have verified that the sources and evidence correspond." +
+      importVersionNotice = (portableIdentity(raw,evidenceHash) === "exact"
+        ? "The exact report digest matches. This verifies report identity, not current local media contents."
+        : "Legacy import validates record indices and recorded geometry, not historical source content. Only import if you have verified that the sources and evidence correspond.") +
         (oldVersion === report.version ? "" : " Report producer version differs (" + oldVersion + " → " + report.version + ").");
       importPending = pending;
     } catch (e) {
@@ -588,7 +602,7 @@
     if (!report || loading || archiving || saving || importPending || discardPending) return;
     const generation = editGeneration;
     const openedKey = key;
-    const data = portableReview(snapshot(), report, source);
+    const data = portableReview(snapshot(), report, source, evidenceHash);
     loading = true;
     exporting = true;
     try {

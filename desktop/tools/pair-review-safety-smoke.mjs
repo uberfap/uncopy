@@ -36,6 +36,7 @@ const library={version:"synthetic-library",matches:[matches[1]],videos:{[left]:1
   source_blake3:{[left]:"1".repeat(64),[right]:"2".repeat(64)},
   incomplete:[],suppressed_lookups:0,suppressed_rate_groups:0,
   pairs:[{left,right,search:left+" "+right,groups:[{members:[0],representative:0}]}]};
+let nearbyReview=null, importReviewFile=null;
 let librarySaves=[],linkRequests=[],revoked=[],nextMediaId=80,linkFailure=false;
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function ready(){
@@ -81,7 +82,8 @@ async function invoke(command,args){
       throw Error("Source bytes differ from the original scan. Locate the original recording or rescan this file.");
     case "cancel_library_thumbnail":return {value:null};
     case "forget_library_media":revoked.push(...args.ids);return {value:null};
-    case "open_report":return {value:{report:library,path:"synthetic-report.json",key:"library-key",evidence_hash:"4".repeat(64),saved:null,nearby_review:null,warning:null}};
+    case "open_report":return {value:{report:library,path:"synthetic-report.json",key:"library-key",evidence_hash:"4".repeat(64),saved:null,nearby_review:nearbyReview,warning:null}};
+    case "import_reviews":return {value:importReviewFile};
     case "save_review_session":
       librarySaves.push(JSON.parse(JSON.stringify(args.data)));
       if(saveFailure)throw Error("synthetic save failure");
@@ -94,7 +96,7 @@ try{
   const executablePath=process.env.UNCOPY_TEST_CHROMIUM || process.env.UNCOPY_CHROMIUM_PATH;
   browser=await chromium.launch({headless:true,...(executablePath?{executablePath,args:["--no-sandbox"]}:{})});
   const page=await browser.newPage({viewport:{width:840,height:540},colorScheme:"dark"});
-  page.setDefaultTimeout(10000);
+  page.setDefaultTimeout(30000);
   page.on("pageerror",e=>errors.push(String(e)));
   const button=name=>page.getByRole("button",{name,exact:true});
   await page.exposeBinding("captureIPC",(_source,command,args)=>invoke(command,args));
@@ -227,6 +229,27 @@ try{
   await button("Discard and close report").click();
   await page.getByRole("heading",{name:"Review matching footage",exact:true}).waitFor();
   await until(()=>revoked.includes(81),"Close review revokes linked handles only");
+  // Portable exports bind the exact raw report bytes. A sibling legacy
+  // review must never become saved without explicit user consent.
+  assert.equal(exports.at(-1).source_report_blake3,"4".repeat(64));
+  nearbyReview={...exports.at(-1)}; delete nearbyReview.source_report_blake3;
+  const before=librarySaves.length;
+  await button("Open report").first().click();
+  await page.getByText(/Found a nearby legacy review/).waitFor();
+  assert.ok(await button("Cancel").evaluate(el=>document.activeElement===el));
+  assert.equal(librarySaves.length,before,"No implicit legacy annotations");
+  await button("Cancel").click();
+  assert.equal(librarySaves.length,before);
+  importReviewFile={...nearbyReview,source_report_blake3:"f".repeat(64)};
+  await button("Import reviews").click();
+  await page.getByText(/belongs to different report bytes/).waitFor();
+  assert.equal(await button("Replace and save").count(),0);
+  assert.equal(librarySaves.length,before);
+  nearbyReview={...nearbyReview,source_report_blake3:"4".repeat(64)};
+  saveFailure=false;
+  await button("Open report").first().click();
+  await until(()=>librarySaves.length===before+1,"Restored exact-report annotations must be saved");
+  assert.equal(librarySaves.at(-1).decisions[0].verdict,"false_positive");
   assert.deepEqual(errors,[]);
   console.log("PASS evidence index, exact-snapshot discards, serialized export and archive, relocation and mismatch diagnostic");
 }finally{

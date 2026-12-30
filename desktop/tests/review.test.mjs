@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview } from "../src/reviews.ts";
+import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, portableIdentity } from "../src/reviews.ts";
 
 function fixture() {
   const match = {
@@ -73,4 +73,19 @@ test("cross-version reviews require explicit migration and still validate every 
   const changed = {...next, matches:[{...next.matches[0],offset_seconds:99},next.matches[1]]};
   assert.throws(() => importReview(doc,changed,true), /does not match/);
   assert.throws(() => importReview(doc,{...next,matches:next.matches.slice(0,1)},true), /match count/);
+});
+
+test("new portable reviews bind all report bytes, including unannotated geometry and pair labels", () => {
+  const report=fixture(), s=emptySession(), digest="a".repeat(64);
+  s.unrelated[0]="do not group";
+  const doc=JSON.parse(JSON.stringify(portableReview(s,report,"old/path.json",digest)));
+  assert.equal(portableIdentity(doc,digest),"exact");
+  assert.equal(importReview(doc,report,false,digest).unrelated[0],"do not group");
+  for (const hash of ["", "b".repeat(64), "A".repeat(64)])
+    assert.throws(()=>importReview(doc,report,true,hash),/different report bytes/);
+  const legacy={...doc}; delete legacy.source_report_blake3;
+  assert.equal(portableIdentity(legacy,digest),"legacy");
+  assert.equal(importReview(legacy,report,false,digest).unrelated[0],"do not group");
+  for (const malformed of [null, 1, "", {}, "invalid"])
+    assert.throws(()=>importReview({...doc,source_report_blake3:malformed},report,true,digest),/different report bytes/);
 });
