@@ -92,6 +92,24 @@ single-alignment verdicts.
 Run npm run build to check the frontend and npm run tauri build -- --no-bundle
 to compile the native executable.
 
+For fast native-backend checks on systems without Tauri/WebView dependencies,
+run the separate acceptance harness from the repository root:
+
+```sh
+python desktop/native-tests/check-lock.py
+cargo test --locked --manifest-path desktop/native-tests/Cargo.toml
+# With FFmpeg and ffprobe on PATH:
+cargo test --locked --manifest-path desktop/native-tests/Cargo.toml -- --include-ignored
+```
+
+The harness imports the actual desktop native source files, including scan
+history, report/session validation, decoder, gallery and spatial replay. It
+does not build the Tauri command bridge or emulate an installed Windows app.
+Windows-specific contained-worker tests still require Windows and the
+same-version CLI. Keep its version and lockfile aligned with src-tauri when
+updating desktop dependencies: start from the desktop Cargo.lock, resolve
+the smaller harness manifest, and run check-lock.py before relying on results.
+
 ### Scan preferences
 Validated sampling, decoder and worker preferences are kept on this device
 when leaving and reopening the scan workspace. Reset settings returns to the
