@@ -8,6 +8,7 @@ mod gallery;
 mod inspection;
 mod pair_import;
 mod report_access;
+mod review_scope;
 mod scan_commands;
 mod spatial_replay;
 
@@ -67,7 +68,8 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
         } else {
             None
         };
-        let report_id = report_access::REPORTS.register(path, &evidence_hash, &key)?;
+        let scope = review_scope::ReviewScope::library(&report)?;
+        let report_id = report_access::REPORTS.register(path, &evidence_hash, &key, scope)?;
         Ok(Some(Opened {
             report,
             report_id,
@@ -112,7 +114,8 @@ async fn open_pair_report(app: tauri::AppHandle) -> Result<Option<OpenedPair>, S
     tauri::async_runtime::spawn_blocking(move || {
         let (report, key) = pair_import::load(file.path())?;
         let saved = sessions::read(&root, &key)?;
-        let report_id = report_access::REPORTS.register_pair(file.path(), &key)?;
+        let scope = review_scope::ReviewScope::pair(&report)?;
+        let report_id = report_access::REPORTS.register_pair(file.path(), &key, scope)?;
         Ok(Some(OpenedPair {
             report,
             report_id,
