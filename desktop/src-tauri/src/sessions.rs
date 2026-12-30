@@ -108,6 +108,25 @@ fn save_with_timeout(
     data: Value,
     timeout: Duration,
 ) -> Result<u64, String> {
+    save_validated(root, key, expected, data, timeout, |_| Ok(()))
+}
+pub fn save_checked(
+    root: &Path,
+    key: &str,
+    expected: u64,
+    data: Value,
+    check: impl FnOnce(&Stored) -> Result<(), String>,
+) -> Result<u64, String> {
+    save_validated(root, key, expected, data, Duration::from_secs(3), check)
+}
+fn save_validated(
+    root: &Path,
+    key: &str,
+    expected: u64,
+    data: Value,
+    timeout: Duration,
+    check: impl FnOnce(&Stored) -> Result<(), String>,
+) -> Result<u64, String> {
     let path = location(root, key)?;
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
     // Serialize writes across dev/packaged instances and reject stale edits.
@@ -131,7 +150,11 @@ fn save_with_timeout(
             Err(error)=>return Err(error.to_string())
         }
     }
-    let revision = read(root, key)?.map_or(0, |s| s.revision);
+    let saved = read(root, key)?;
+    if let Some(record) = saved.as_ref() {
+        check(record).map_err(|error|format!("Saved review became unavailable; export unsaved changes and reopen evidence. {error}"))?;
+    }
+    let revision = saved.map_or(0, |s| s.revision);
     if revision != expected {
         return Err(
             "Review changed in another instance. Export unsaved edits before reopening.".into(),

@@ -14,9 +14,10 @@
   import type {PairMergePlan} from "./pair-review-merge";
   import type {MergeSide} from "./review-merge";
 
-  let { view, review, dark, error, loading, reviewSaving, reviewDirty, reviewExported, reviewConcurrent, mergePlan, onmerge, onmergecancel, onmergeaccept, importPending, onimport, onacceptimport, oncancelimport, onreview, onretry, onexport, ondiscard, onopen, onclose, ontheme, ink, onpalette }: {
+  let { view, review, dark, error, loading, reviewSaving, reviewDirty, reviewExported, reviewConcurrent, reviewIssue, recoverySaved, onrecovery, mergePlan, onmerge, onmergecancel, onmergeaccept, importPending, onimport, onacceptimport, oncancelimport, onreview, onretry, onexport, ondiscard, onopen, onclose, ontheme, ink, onpalette }: {
     view: PairView; dark: boolean; error: string; loading: boolean;
     review:PairReview; reviewSaving:boolean; reviewDirty:boolean; reviewExported:boolean;
+    reviewIssue:string; recoverySaved:boolean; onrecovery:()=>void;
     reviewConcurrent:boolean; mergePlan:PairMergePlan|undefined;
     onmerge:()=>void; onmergecancel:()=>void; onmergeaccept:(picks:Record<number,MergeSide>)=>void;
     importPending:PairReview|undefined; onimport:()=>void; onacceptimport:()=>void; oncancelimport:()=>void;
@@ -176,14 +177,21 @@
     <button title="Toggle appearance" onclick={ontheme}>{#if dark}<Sun size={18}/>{:else}<Moon size={18}/>{/if}</button>
   </header>
   {#if error}<p role="alert">{error}</p>{/if}
+  {#if reviewIssue}
+    <section class="scope-banner recovery-banner" role="alert">
+      <Info size={20}/><div><strong>Evidence only · saved review unavailable</strong><span>{reviewIssue}</span><small>The original review is protected. Annotations are not displayed or editable.</small></div>
+      <button data-pair-recovery disabled={loading||checking||locating!==null} onclick={onrecovery}>Save recovery copy…</button>
+    </section>
+    {#if recoverySaved}<p role="status">Exact recovery copy saved; original preserved</p>{/if}
+  {/if}
   <div class="session-status" role="status">
-    {Object.values(review.decisions).filter(d=>d.verdict).length} reviewed · {reviewSaving ? "Saving…" : reviewDirty ? "Unsaved changes" : "Reviews saved locally"}
+    {#if reviewIssue}Read-only evidence{:else}{Object.values(review.decisions).filter(d=>d.verdict).length} reviewed · {reviewSaving ? "Saving…" : reviewDirty ? "Unsaved changes" : "Reviews saved locally"}{/if}
     {#if reviewDirty && !reviewSaving}
       {#if reviewConcurrent}<button disabled={loading || checking || locating!==null} data-pair-merge onclick={onmerge}>Resolve concurrent review edits</button>
       {:else}<button disabled={loading} onclick={onretry}>Retry save</button>{/if}
     {/if}
-    <button disabled={reviewSaving || loading || !!importPending} onclick={onexport}>Export review</button>
-    <button disabled={reviewSaving || reviewDirty || loading || !!importPending || checking || locating!==null} data-pair-import onclick={onimport}>Import review</button>
+    <button disabled={reviewSaving || loading || !!importPending || !!reviewIssue} onclick={onexport}>Export review</button>
+    <button disabled={reviewSaving || reviewDirty || loading || !!importPending || checking || locating!==null || !!reviewIssue} data-pair-import onclick={onimport}>Import review</button>
     {#if canDiscard}
       {#if discardTarget === review}
         <button onclick={discard}>Confirm discard &amp; close</button><button bind:this={discardCancel} onclick={cancelDiscard}>Cancel</button>
@@ -386,10 +394,10 @@
           {#if !located.left || !located.right}<small>Locate both sources before opening playback.</small>{/if}
           <div class="review-actions">
             {#each (["false_positive","uncertain","confirmed"] as const) as verdict}
-              <button class:active={review.decisions[current.index]?.verdict===verdict} aria-pressed={review.decisions[current.index]?.verdict===verdict} disabled={loading || !!importPending} onclick={() => onreview(current!.index,{verdict:review.decisions[current!.index]?.verdict===verdict ? undefined : verdict})}>{verdictLabels[verdict]}</button>
+              <button class:active={review.decisions[current.index]?.verdict===verdict} aria-pressed={review.decisions[current.index]?.verdict===verdict} disabled={loading || !!importPending || !!reviewIssue} onclick={() => onreview(current!.index,{verdict:review.decisions[current!.index]?.verdict===verdict ? undefined : verdict})}>{verdictLabels[verdict]}</button>
             {/each}
           </div>
-          <textarea aria-label="Alignment review note" placeholder="Add a review note…" maxlength="8192" rows="2" value={review.decisions[current.index]?.note ?? ""} disabled={loading || !!importPending} oninput={e=>onreview(current!.index,{note:e.currentTarget.value})}></textarea>
+          <textarea aria-label="Alignment review note" placeholder="Add a review note…" maxlength="8192" rows="2" value={review.decisions[current.index]?.note ?? ""} disabled={loading || !!importPending || !!reviewIssue} oninput={e=>onreview(current!.index,{note:e.currentTarget.value})}></textarea>
           <small class="note">Manual decisions annotate the original evidence; they do not change coverage or authorize deletion.</small>
         </div>
       {/if}

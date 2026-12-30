@@ -16,7 +16,7 @@ mod pair_import;
 #[path = "../../src-tauri/src/report_access.rs"]
 mod report_access;
 #[path = "../../src-tauri/src/review_scope.rs"]
-mod review_scope;
+pub mod review_scope;
 #[path = "../../src-tauri/src/scan_controller.rs"]
 mod scan_controller;
 #[path = "../../src-tauri/src/scan_jobs.rs"]

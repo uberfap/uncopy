@@ -32,13 +32,15 @@
   let pairReview = $state.raw<PairReview>();
   import {planPairMerge,resolvePairMerge,type PairMergePlan} from "./pair-review-merge";
   let pairHandle=$state<number>();
+  let pairReviewIssue=$state("");
+  let pairRecoverySaved=$state(false);
   let pairBase:PairReview|undefined;
   let pairConcurrent=$state(false);
   let pairMergePending=$state.raw<{plan:PairMergePlan;saved:PairReview;revision:number;local:PairReview}>();
   let pairRevision = $state(0), pairSaving = $state(false), pairDirty = $state(false);
   let pairExported = $state(false);
   let pairImportPending = $state.raw<PairReview>();
-  type OpenedPair = {report:unknown;report_id:number;key:string;saved:{revision:number;data:unknown}|null};
+  type OpenedPair = {report:unknown;report_id:number;key:string;review_issue?:string|null;saved:{revision:number;data:unknown}|null};
   import { loadVerification, type Verification } from "./verification";
   import VerificationPanel from "./VerificationPanel.svelte";
   import { nameOf, clock, sessionKey, type Report } from "./report";
@@ -85,6 +87,7 @@
     void focusAfter(".alignment-title h1");
   }
   function toggleNotes() {
+    if(libraryReviewIssue)return;
     notes = !notes;
     if (notes) void focusAfter("#alignment-note");
   }
@@ -175,11 +178,31 @@
   }
   let error = $state(""),
     key = $state("");
-  type Opened = { report: Report; report_id:number; path: string; key: string; evidence_hash: string; saved: { revision: number; data: unknown } | null; nearby_review: unknown; warning: string | null; media?: Choice[] };
+  type Opened = { report: Report; report_id:number; path: string; key: string; evidence_hash: string; review_issue?:string|null; saved: { revision: number; data: unknown } | null; nearby_review: unknown; warning: string | null; media?: Choice[] };
   let evidenceHash = $state("");
+  let libraryReviewIssue=$state("");
+  let libraryRecoverySaved=$state(false);
   let reportHandle=$state<number>();
   function forgetReport(id:number|undefined){
     if(id!==undefined)void invoke("forget_report",{reportId:id}).catch(()=>{});
+  }
+  async function saveRecovery(kind:"library"|"pair"){
+    const id=kind==="library"?reportHandle:pairHandle;
+    const issue=kind==="library"?libraryReviewIssue:pairReviewIssue;
+    if(id===undefined || !issue || loading || saving || pairSaving)return;
+    loading=true;
+    try{
+      const saved=await invoke<boolean>(kind==="library"?"export_library_recovery":"export_pair_recovery",{reportId:id});
+      if(saved){
+        if(kind==="library"&&id===reportHandle)libraryRecoverySaved=true;
+        if(kind==="pair"&&id===pairHandle)pairRecoverySaved=true;
+        error="";
+      }
+    }catch(e){error=String(e);}
+    finally{
+      loading=false;
+      void focusAfter(kind==="library"?"[data-library-recovery]":"[data-pair-recovery]");
+    }
   }
   let archiving = $state(false);
   let exporting = $state(false);
@@ -306,13 +329,14 @@
     changed();
   }
   function changed() {
+    if(libraryReviewIssue)return;
     dirty = true;
     editGeneration++;
     exportedUnsaved = false;
     void persist();
   }
   async function persist() {
-    if (saving || !key || !dirty || concurrentReview) return;
+    if (saving || !key || !dirty || concurrentReview || libraryReviewIssue) return;
     if(reportHandle===undefined){error="Reopen the evidence report before saving.";return;}
     const reportId=reportHandle;
     saving = true;
@@ -385,7 +409,7 @@
     mergeIndex=index;diffPage=0;
   }
   async function persistPair() {
-    if (pairSaving || !pairReview || !pairDirty || pairConcurrent) return;
+    if (pairSaving || !pairReview || !pairDirty || pairConcurrent || pairReviewIssue) return;
     if(pairHandle===undefined){error="Reopen the pair report before saving.";return;}
     const reportId=pairHandle;
     pairSaving = true;
@@ -445,7 +469,7 @@
     }catch(e){error=String(e);}
   }
   function changePair(i: number, patch: PairDecision) {
-    if (!pairView || !pairReview || loading || pairImportPending) return;
+    if (!pairView || !pairReview || loading || pairImportPending || pairReviewIssue) return;
     try {
       pairReview = editPairReview(pairReview,pairView,i,patch);
       pairDirty = true;
@@ -454,7 +478,7 @@
     } catch (e) { error = String(e); }
   }
   async function exportPair() {
-    if (!pairReview || pairSaving || loading) return;
+    if (!pairReview || pairSaving || loading || pairReviewIssue) return;
     const data = pairReview;
     loading = true;
     try {
@@ -463,7 +487,7 @@
     finally { loading = false; }
   }
   async function importPair() {
-    if (!pairView || !pairReview || pairSaving || pairDirty || loading || pairImportPending) return;
+    if (!pairView || !pairReview || pairSaving || pairDirty || loading || pairImportPending || pairReviewIssue) return;
     loading = true;
     try {
       const raw = await invoke<unknown>("import_reviews");
@@ -493,7 +517,7 @@
     if (loading || pairSaving || pairDirty || pairImportPending) return;
     pairView = undefined;
     pairReview = undefined;
-    forgetReport(pairHandle);pairHandle=undefined;pairBase=undefined;pairConcurrent=false;pairMergePending=undefined;
+    forgetReport(pairHandle);pairHandle=undefined;pairBase=undefined;pairConcurrent=false;pairMergePending=undefined;pairReviewIssue="";pairRecoverySaved=false;
     error = "";
     void focusAfter(".advanced-actions > summary");
   }
@@ -513,10 +537,10 @@
       pendingReport=raw.report_id;
       if(!Number.isSafeInteger(pendingReport)||pendingReport<1||pendingReport>4294967295)throw Error("Invalid native pair report handle.");
       const view = parsePairView(raw.report);
-      const review = raw.saved ? validatePairReview(raw.saved.data,raw.key,view) : emptyPairReview(raw.key);
+      const review = raw.saved && !raw.review_issue ? validatePairReview(raw.saved.data,raw.key,view) : emptyPairReview(raw.key);
       pairRevision = raw.saved?.revision ?? 0;
       forgetReport(pairHandle);pairHandle=pendingReport;pendingReport=undefined;
-      pairBase=review;pairConcurrent=false;pairMergePending=undefined;
+      pairBase=review;pairConcurrent=false;pairMergePending=undefined;pairReviewIssue=raw.review_issue??"";pairRecoverySaved=false;
       pairReview = review;
       pairView = view;
       pairDirty = false;
@@ -548,9 +572,9 @@
       let unbound: Session | null = null;
       let legacyNotice = "";
       let warning = next.warning ?? "";
-      if (next.saved) {
+      if (next.saved && !next.review_issue) {
         s = validateSession(next.saved.data, next.report);
-      } else if (jobId === undefined) {
+      } else if (jobId === undefined && !next.review_issue) {
         try {
           const oldKey = await sessionKey(next.report);
           const old = localStorage.getItem(oldKey);
@@ -600,14 +624,15 @@
       key = next.key;
       source = next.path;
       revision = next.saved?.revision ?? 0;
-      mergeBase=next.saved?validateSession(s,next.report):emptySession(next.report.pairs[0]?.groups[0]?.representative??0);
+      libraryReviewIssue=next.review_issue??"";libraryRecoverySaved=false;
+      mergeBase=next.saved&&!libraryReviewIssue?validateSession(s,next.report):emptySession(next.report.pairs[0]?.groups[0]?.representative??0);
       concurrentReview=false;
       mergePending=undefined;
       query = "";
       queueFilter="all";
       queuePageNumber=0;
       apply(s);
-      status = next.saved || migrate ? `Restored ${Object.values(s.decisions).filter(d => d.verdict).length} decisions and ${Object.keys(s.unrelated).length} pair labels` : "Reviews save automatically";
+      status = libraryReviewIssue?"Read-only evidence":next.saved || migrate ? `Restored ${Object.values(s.decisions).filter(d => d.verdict).length} decisions and ${Object.keys(s.unrelated).length} pair labels` : "Reviews save automatically";
       error = jobId === undefined ? warning : "";
       if (migrate) changed();
       if (unbound) {
@@ -624,7 +649,7 @@
     }
   }
   function save(change: Decision) {
-    if (!match || loading || importPending || discardPending) return;
+    if (!match || loading || importPending || discardPending || libraryReviewIssue) return;
     if (change.verdict === "confirmed" && currentPair in unrelated) {
       error = "Undo the unrelated-pair label before confirming an alignment.";
       return;
@@ -637,7 +662,7 @@
     changed();
   }
   function togglePair() {
-    if (!pair || currentPair < 0 || loading || importPending || discardPending) return;
+    if (!pair || currentPair < 0 || loading || importPending || discardPending || libraryReviewIssue) return;
     if (currentPair in unrelated) {
       const next = { ...unrelated };
       delete next[currentPair];
@@ -667,7 +692,7 @@
     }
   }
   async function importFile() {
-    if (!report || loading || dirty || saving || importPending) return;
+    if (!report || loading || dirty || saving || importPending || libraryReviewIssue) return;
     loading = true;
     try {
       const raw = await invoke<unknown>("import_reviews");
@@ -688,7 +713,7 @@
     }
   }
   async function importMigration() {
-    if (!report || loading || archiving || dirty || saving || importPending || discardPending) return;
+    if (!report || loading || archiving || dirty || saving || importPending || discardPending || libraryReviewIssue) return;
     if (!report.source_blake3 || !Object.keys(report.source_blake3).length) {
       error = "This report has no historical source identities. Cross-scan migration is unavailable; exact-report review restoration still works.";
       return;
@@ -705,6 +730,7 @@
       if (!previous) return;
       temporaryHandle=previous.report_id;
       if (previous.key === destinationKey) throw new Error("This is the same report. Its reviews already share the original session identity.");
+      if(previous.review_issue)throw Error(previous.review_issue);
       if (!previous.saved) throw new Error("The selected report has no saved local review. Open and save its review first.");
       if (!previous.report.source_blake3 || !Object.keys(previous.report.source_blake3).length) {
         throw new Error("The earlier report has no historical source identities; migration cannot be verified.");
@@ -773,6 +799,7 @@
     decisions = {};
     unrelated = {};
     mergeBase=emptySession();
+    libraryReviewIssue="";libraryRecoverySaved=false;
     concurrentReview=false;
     mergePending=undefined;
     key = "";
@@ -781,7 +808,7 @@
     void focusAfter("[data-library-open-report]");
   }
   async function exportFile() {
-    if (!report || loading || archiving || saving || importPending || discardPending) return;
+    if (!report || loading || archiving || saving || importPending || discardPending || libraryReviewIssue) return;
     const generation = editGeneration;
     const openedKey = key;
     const data = portableReview(snapshot(), report, source, evidenceHash,key);
@@ -805,7 +832,7 @@
 <svelte:window onkeydown={advancedEscape} />
 <div class="window" class:dark data-palette={ink?"ink":"original"} bind:this={appWindow}>
   {#if pairView && pairReview}
-    <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} reviewConcurrent={pairConcurrent} mergePlan={pairMergePending?.plan} onmerge={preparePairMerge} onmergecancel={cancelPairMerge} onmergeaccept={acceptPairMerge} importPending={pairImportPending} onimport={importPair} onacceptimport={acceptPairImport} oncancelimport={cancelPairImport} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance} {ink} onpalette={togglePalette}/>
+    <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} reviewConcurrent={pairConcurrent} reviewIssue={pairReviewIssue} recoverySaved={pairRecoverySaved} onrecovery={()=>saveRecovery("pair")} mergePlan={pairMergePending?.plan} onmerge={preparePairMerge} onmergecancel={cancelPairMerge} onmergeaccept={acceptPairMerge} importPending={pairImportPending} onimport={importPair} onacceptimport={acceptPairImport} oncancelimport={cancelPairImport} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance} {ink} onpalette={togglePalette}/>
   {:else if scanMode}
     <ScanWorkspace disabled={loading} openError={error} onopen={id=>open(id)}
       onback={leaveScan} ontheme={toggleAppearance} {ink} onpalette={togglePalette}/>
@@ -823,7 +850,7 @@
           oninput={()=>changeQueuePage(0)}
         />
       </label>
-      <div class="queue-controls">
+      {#if !libraryReviewIssue}<div class="queue-controls">
         <select aria-label="Review queue status" bind:value={queueFilter} onchange={()=>changeQueuePage(0)} disabled={loading || !!importPending || discardPending}>
           <option value="all">All pairs</option>
           <option value="needs_review">Needs review</option>
@@ -832,7 +859,7 @@
           <option value="unrelated">Marked unrelated</option>
         </select>
         <button disabled={!nextTarget || loading || !!importPending || discardPending} onclick={nextPending}>Next needs review <ChevronRight size={14}/></button>
-      </div>
+      </div>{/if}
       {#if queueWindow.pages>1}
         <div class="queue-pagination" aria-label="Review queue pages">
           <button aria-label="Previous queue page" disabled={queueWindow.current===0} onclick={()=>changeQueuePage(queueWindow.current-1)}><ChevronLeft size={16}/></button>
@@ -857,7 +884,7 @@
               <strong>{nameOf(p.left)}</strong><small>{nameOf(p.right)}</small>
             </span>
             {#if index in unrelated}<small class="pair-negative">Unrelated</small>
-            {:else if pairCounts[index]}
+            {:else if pairCounts[index] && !libraryReviewIssue}
               <small class="queue-count">{pairCounts[index].reviewed}/{pairCounts[index].total}{#if pairCounts[index].uncertain}<br/>{pairCounts[index].uncertain} unsure{/if}</small>
             {/if}
           </button>
@@ -866,7 +893,7 @@
           </small>{/each}
       </nav>
       <small>
-        {reviewed} of {report?.matches.length ?? 0} alignments reviewed · {Object.keys(unrelated).length} unrelated pairs
+        {#if libraryReviewIssue}Saved review unavailable · evidence only{:else}{reviewed} of {report?.matches.length ?? 0} alignments reviewed · {Object.keys(unrelated).length} unrelated pairs{/if}
       </small>
     </aside>
   {/if}
@@ -880,9 +907,9 @@
       </button>
       <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} data-scan-button onclick={showScan}>Scan library</button>
       <button disabled={!report?.matches.length || loading || !!importPending || discardPending} class:active={!libraryMode} onclick={() => libraryMode=!libraryMode}>{libraryMode?"Review alignments":"Media library"}</button>
-      <button disabled={!report || loading || saving || dirty || !!importPending} data-library-import onclick={importFile}>Import reviews</button>
-      <button disabled={!report || loading || archiving || saving || dirty || !!importPending || discardPending} data-library-migration onclick={importMigration}>Migrate reviews…</button>
-      <button disabled={!report || loading || archiving || saving || !!importPending || discardPending} data-library-export onclick={exportFile}>{exporting ? "Exporting…" : "Export reviews"}</button>
+      <button disabled={!report || loading || saving || dirty || !!importPending || !!libraryReviewIssue} data-library-import onclick={importFile}>Import reviews</button>
+      <button disabled={!report || loading || archiving || saving || dirty || !!importPending || discardPending || !!libraryReviewIssue} data-library-migration onclick={importMigration}>Migrate reviews…</button>
+      <button disabled={!report || loading || archiving || saving || !!importPending || discardPending || !!libraryReviewIssue} data-library-export onclick={exportFile}>{exporting ? "Exporting…" : "Export reviews"}</button>
       <details class="advanced-actions" bind:this={advancedActions} bind:open={advancedOpen}>
         <summary title="Advanced report actions">More <span aria-hidden="true">⌄</span></summary>
         <div class="advanced-menu">
@@ -907,6 +934,13 @@
       </button>
     </header>
     {#if error}<p role="alert">{error}</p>{/if}
+    {#if libraryReviewIssue}
+      <section class="scope-banner recovery-banner" role="alert">
+        <Info size={20}/><div><strong>Evidence only · saved review unavailable</strong><span>{libraryReviewIssue}</span><small>The original saved review is protected. Annotations are not displayed or editable. You can still locate media and inspect evidence.</small></div>
+        <button data-library-recovery disabled={loading} onclick={()=>saveRecovery("library")}>Save recovery copy…</button>
+      </section>
+      {#if libraryRecoverySaved}<p role="status">Exact recovery copy saved; original preserved</p>{/if}
+    {/if}
     {#if report && (jobScopeWarning || scopeSummary) && !warningHidden}
       <div class="scope-banner" role="alert">
         <Info size={20}/>
@@ -996,7 +1030,7 @@
       </div>
     {/if}
     {#if report && libraryMode}
-      <LibraryWorkspace {report} {bindings} {linkedMessage} onlink={chooseMedia} onclear={clearMedia} {decisions} {unrelated} disabled={loading || !!importPending || discardPending} onchoose={openAlignment}/>
+      <LibraryWorkspace {report} {bindings} {linkedMessage} reviewUnavailable={!!libraryReviewIssue} onlink={chooseMedia} onclear={clearMedia} {decisions} {unrelated} disabled={loading || !!importPending || discardPending} onchoose={openAlignment}/>
     {:else if report && match && pair}
       <article>
         {#if warningHidden && inspector && scopeSummary}<div class="details">{scopeSummary}</div>{/if}
@@ -1107,25 +1141,25 @@
         {#if currentPair in unrelated}
           <div class="details">
             <b>Unrelated pair</b>
-            <textarea disabled={loading || !!importPending || discardPending} aria-label="Pair review note" placeholder="Why these files are unrelated" value={unrelated[currentPair]} oninput={e => { unrelated = { ...unrelated, [currentPair]: e.currentTarget.value }; changed(); }}></textarea>
+            <textarea disabled={loading || !!importPending || discardPending || !!libraryReviewIssue} aria-label="Pair review note" placeholder="Why these files are unrelated" value={unrelated[currentPair]} oninput={e => { unrelated = { ...unrelated, [currentPair]: e.currentTarget.value }; changed(); }}></textarea>
           </div>
         {/if}
         {#if notes}<textarea
             id="alignment-note"
             aria-label="Alignment review note"
-            disabled={loading || !!importPending || discardPending}
+            disabled={loading || !!importPending || discardPending || !!libraryReviewIssue}
             placeholder="Note about this alignment"
             value={decisions[selected]?.note ?? ""}
             oninput={(e) => save({ note: e.currentTarget.value })}
           ></textarea>{/if}
       </article>
       <footer>
-        <button aria-expanded={notes} aria-controls={notes ? "alignment-note" : undefined} onclick={toggleNotes}>
+        <button disabled={!!libraryReviewIssue || loading} aria-expanded={notes} aria-controls={notes ? "alignment-note" : undefined} onclick={toggleNotes}>
           <StickyNote size={17} />{decisions[selected]?.note
             ? "View note"
             : "Add note"}
         </button>
-        <button disabled={loading || !!importPending || discardPending} onclick={togglePair}>{currentPair in unrelated ? "Undo unrelated pair" : "Mark pair unrelated"}</button>
+        <button disabled={loading || !!importPending || discardPending || !!libraryReviewIssue} onclick={togglePair}>{currentPair in unrelated ? "Undo unrelated pair" : "Mark pair unrelated"}</button>
         <div class="spacer"></div>
         {#each (["false_positive", "uncertain", "confirmed"] as Verdict[]) as verdict}
           {@const active = decisions[selected]?.verdict === verdict}
@@ -1133,7 +1167,7 @@
             class:primary={active ||
               (!decisions[selected]?.verdict && verdict === "confirmed")}
             aria-pressed={active}
-            disabled={loading || !!importPending || discardPending || (verdict === "confirmed" && currentPair in unrelated)}
+            disabled={loading || !!importPending || discardPending || !!libraryReviewIssue || (verdict === "confirmed" && currentPair in unrelated)}
             onclick={() => save({ verdict: active ? undefined : verdict })}
           >
             {#if active}<Check size={16} />{/if}{label(verdict)}

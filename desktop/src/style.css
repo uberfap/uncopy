@@ -291,3 +291,8 @@ nav button.active { box-shadow: inset 3px 0 0 var(--blue); }
 .merge-difference {display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;border-top:1px solid var(--line);padding:8px 0;}
 .merge-difference > strong {grid-column:1/-1;}
 .merge-difference > div {display:grid;gap:4px;min-width:0;white-space:pre-wrap;}
+
+.recovery-banner{flex-wrap:wrap;}
+.recovery-banner>div{flex:1;min-width:180px;}
+.recovery-banner>button{padding:7px 10px;border:1px solid var(--line);white-space:nowrap;}
+.recovery-banner small{display:block;color:var(--muted);}

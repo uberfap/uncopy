@@ -23,6 +23,7 @@
   import type { Decision } from "./reviews";
   let {
     report,
+    reviewUnavailable,
     decisions,
     unrelated,
     onchoose,
@@ -37,6 +38,7 @@
     onlink: (path?: string) => void;
     onclear: () => void;
     report: Report;
+    reviewUnavailable:boolean;
     decisions: Record<number, Decision>;
     unrelated: Record<number, string>;
     onchoose: (i: number) => void;
@@ -181,7 +183,7 @@
         value="incomplete"
       >
         Incomplete inputs
-      </option><option value="unreviewed">Review remaining</option>
+      </option>{#if !reviewUnavailable}<option value="unreviewed">Review remaining</option>{/if}
     </select>
     <select aria-label="Sort library" bind:value={sort} onchange={resetPage}>
       <option value="name">Name</option><option value="duration">
@@ -335,7 +337,7 @@
             Union of reported intervals, including ambiguous matches
           </small>
         </div>
-        {#if reviewCoverage}
+        {#if reviewCoverage && !reviewUnavailable}
           {#key asset.path}<ReviewedCoverage coverage={reviewCoverage} duration={asset.duration} limited={coverageLimited}/>{/key}
         {/if}
         <h4>Direct relationships</h4>
@@ -351,9 +353,9 @@
               <strong title={p.left === asset.path ? p.right : p.left}>
                 {nameOf(p.left === asset.path ? p.right : p.left)}
               </strong><small>
-                {c.unrelated
+                {#if reviewUnavailable}Saved review unavailable{:else}{c.unrelated
                   ? "Marked unrelated"
-                  : c.reviewed + " / " + c.total + " reviewed"} · {c.confirmed} confirmed
+                  : c.reviewed + " / " + c.total + " reviewed"} · {c.confirmed} confirmed{/if}
               </small>
             </div>
             <ArrowRight size={17} />

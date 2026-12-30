@@ -1,6 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use uncopy_desktop::{library_input, sessions, strict_json};
+use uncopy_desktop::{library_input, review_scope, sessions, strict_json};
 use uncopy_review::{frame, model};
 
 mod decoder;
@@ -8,7 +8,6 @@ mod gallery;
 mod inspection;
 mod pair_import;
 mod report_access;
-mod review_scope;
 mod scan_commands;
 mod spatial_replay;
 
@@ -25,6 +24,7 @@ struct Opened {
     key: String,
     evidence_hash: String,
     saved: Option<sessions::Stored>,
+    review_issue: Option<String>,
     nearby_review: Option<Value>,
     warning: Option<String>,
     media: Vec<gallery::Choice>,
@@ -50,9 +50,12 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = file.path();
         let (report, key, evidence_hash) = library_input::load(path)?;
-        let saved = sessions::read(&root, &key)?;
+        let scope = review_scope::ReviewScope::library(&report)?;
+        let read = scope.read_saved(&root, &key);
+        let saved = read.saved;
+        let review_issue = read.issue;
         let mut warning = None;
-        let nearby_review = if saved.is_none() {
+        let nearby_review = if saved.is_none() && review_issue.is_none() {
             let candidate = path.with_file_name("uncopy-review.json");
             if candidate != path && candidate.is_file() {
                 match sessions::read_json(&candidate) {
@@ -68,8 +71,10 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
         } else {
             None
         };
-        let scope = review_scope::ReviewScope::library(&report)?;
         let report_id = report_access::REPORTS.register(path, &evidence_hash, &key, scope)?;
+        if review_issue.is_some() {
+            report_access::REPORTS.restrict_writes(report_id)?;
+        }
         Ok(Some(Opened {
             report,
             report_id,
@@ -77,6 +82,7 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
             key,
             evidence_hash,
             saved,
+            review_issue,
             nearby_review,
             warning,
             media: Vec::new(),
@@ -92,6 +98,7 @@ struct OpenedPair {
     report_id: u32,
     key: String,
     saved: Option<sessions::Stored>,
+    review_issue: Option<String>,
 }
 
 fn pair_session_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -113,14 +120,20 @@ async fn open_pair_report(app: tauri::AppHandle) -> Result<Option<OpenedPair>, S
     let root = pair_session_root(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let (report, key) = pair_import::load(file.path())?;
-        let saved = sessions::read(&root, &key)?;
         let scope = review_scope::ReviewScope::pair(&report)?;
+        let read = scope.read_saved(&root, &key);
+        let saved = read.saved;
+        let review_issue = read.issue;
         let report_id = report_access::REPORTS.register_pair(file.path(), &key, scope)?;
+        if review_issue.is_some() {
+            report_access::REPORTS.restrict_writes(report_id)?;
+        }
         Ok(Some(OpenedPair {
             report,
             report_id,
             key,
             saved,
+            review_issue,
         }))
     })
     .await

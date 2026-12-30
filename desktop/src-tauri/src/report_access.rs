@@ -170,7 +170,9 @@ impl ReportAccess {
         // Validate every exact record identity before acquiring the disk
         // revision lock or writing anything. A stale revision still fails.
         scope.validate(&key, &data)?;
-        crate::sessions::save(root, &key, revision, data)
+        crate::sessions::save_checked(root, &key, revision, data, |stored| {
+            scope.validate(&key, &stored.data)
+        })
     }
     pub fn restrict_writes(&self, id: u32) -> Result<(), String> {
         let mut state = self
@@ -348,6 +350,34 @@ mod tests {
             1
         );
         assert_eq!(fs::read(root.join(format!("{key}.json"))).unwrap(), saved);
+    }
+    #[test]
+    fn protected_save_refuses_same_revision_content_corruption_after_open() {
+        use serde_json::json;
+        let registry = ReportAccess::default();
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("evidence.json");
+        fs::write(&source, b"evidence").unwrap();
+        let digest = blake3::hash(b"evidence").to_hex().to_string();
+        let key = "a".repeat(64);
+        let root = dir.path().join("reviews");
+        let id = registry
+            .register(&source, &digest, &key, library())
+            .unwrap();
+        let valid = json!({"schema":1,"selected":0,"decisions":{},"unrelated":{}});
+        registry
+            .save_review(&root, id, ReportKind::Library, 0, valid.clone())
+            .unwrap();
+        let path = root.join(format!("{key}.json"));
+        let corrupt =
+            json!({"revision":1,"data":{"schema":1,"selected":99,"decisions":{},"unrelated":{}}});
+        let bytes = serde_json::to_vec(&corrupt).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let error = registry
+            .save_review(&root, id, ReportKind::Library, 1, valid)
+            .unwrap_err();
+        assert!(error.contains("became unavailable"));
+        assert_eq!(fs::read(path).unwrap(), bytes);
     }
     #[test]
     fn view_only_report_cannot_overwrite_saved_review_and_recovery_key_is_scoped() {

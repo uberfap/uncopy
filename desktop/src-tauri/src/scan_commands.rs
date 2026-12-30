@@ -8,7 +8,6 @@ use uncopy_desktop::{
     scan_controller::{JobSummary, ScanController, Status, sibling_worker},
     scan_jobs::{JobDetails, JobState},
     scan_worker::{DecodeTuning, ScanOptions},
-    sessions,
 };
 
 #[derive(Default)]
@@ -124,11 +123,13 @@ pub async fn open_scan_report(app: tauri::AppHandle, id: String) -> Result<Opene
     with_controller(app, move |controller| {
         let job = controller.detail(&id)?.record;
         let (report, identity, path) = controller.open_evidence(&id)?;
-        let saved = sessions::read(&root, &identity.session_key)?;
+        let scope=crate::review_scope::ReviewScope::library(&report)?;
+        let read=scope.read_saved(&root,&identity.session_key);
+        let saved=read.saved;
+        let review_issue=read.issue;
         let warning = (job.state == JobState::Incomplete).then(|| {
             "This scan produced incomplete visual evidence. Review its diagnostics in Scan history; absence of a match is not proof of unrelated content.".into()
         });
-        let scope=crate::review_scope::ReviewScope::library(&report)?;
         let path_label=path.to_str().ok_or("Invalid report path.")?.to_owned();
         let media = crate::gallery::GALLERY.register_scan(&job.inputs, &report)?;
         let report_id=match crate::report_access::REPORTS.register(&path,&identity.evidence_hash,&identity.session_key,scope){
@@ -138,6 +139,13 @@ pub async fn open_scan_report(app: tauri::AppHandle, id: String) -> Result<Opene
                 return Err(error);
             }
         };
+        if review_issue.is_some(){
+            if let Err(error)=crate::report_access::REPORTS.restrict_writes(report_id){
+                crate::report_access::REPORTS.forget(report_id);
+                crate::gallery::GALLERY.forget(&media.iter().map(|item|item.id).collect::<Vec<_>>());
+                return Err(error);
+            }
+        }
         Ok(Opened {
             report,
             report_id,
@@ -145,6 +153,7 @@ pub async fn open_scan_report(app: tauri::AppHandle, id: String) -> Result<Opene
             key: identity.session_key,
             evidence_hash: identity.evidence_hash,
             saved,
+            review_issue,
             nearby_review: None,
             warning,
             media,
