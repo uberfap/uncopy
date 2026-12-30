@@ -116,7 +116,7 @@
     {Object.values(review.decisions).filter(d=>d.verdict).length} reviewed · {reviewSaving ? "Saving…" : reviewDirty ? "Unsaved changes" : "Reviews saved locally"}
     {#if reviewDirty && !reviewSaving}<button onclick={onretry}>Retry save</button>{/if}
     <button disabled={reviewSaving || loading || !!importPending} onclick={onexport}>Export review</button>
-    <button disabled={reviewSaving || reviewDirty || loading || !!importPending || checking || locating!==null} onclick={onimport}>Import review</button>
+    <button disabled={reviewSaving || reviewDirty || loading || !!importPending || checking || locating!==null} data-pair-import onclick={onimport}>Import review</button>
     {#if reviewDirty && reviewExported && !reviewSaving}
       <button onclick={() => confirmDiscard=true}>Discard exported changes</button>
       {#if confirmDiscard}<button onclick={ondiscard}>Confirm discard &amp; close</button><button onclick={() => confirmDiscard=false}>Cancel</button>{/if}
@@ -125,7 +125,7 @@
   {#if importPending}
     <div class="details import-confirm">
       Replace the current review with {Object.keys(importPending.decisions).length} imported annotations? The report hash and all record indices match exactly.
-      <div class="row"><button onclick={oncancelimport}>Cancel</button><button class="primary" onclick={onacceptimport}>Replace and save</button></div>
+      <div class="row"><button data-review-import-cancel onclick={oncancelimport}>Cancel</button><button class="primary" onclick={onacceptimport}>Replace and save</button></div>
     </div>
   {/if}
   <article class="pair-content">
