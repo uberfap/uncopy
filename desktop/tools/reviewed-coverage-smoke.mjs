@@ -16,7 +16,7 @@ function invoke(command,args){
  switch(command){
   case "open_report":return {value:{report,report_id:1,path:"synthetic.json",key:"a".repeat(64),evidence_hash:"b".repeat(64),
    saved:{revision:1,data:{schema:1,selected:0,unrelated:{},decisions:{0:{verdict:"confirmed"},2:{verdict:"false_positive"}}}},nearby_review:null,warning:null}};
-  case "save_review_session":return {value:args.revision+1};
+  case "save_review_session":assert.equal(args.reportId,1);assert.ok(!("key" in args));return {value:args.revision+1};
   case "forget_report":case "plugin:event|unlisten":return {value:null};
   case "plugin:event|listen":return {value:1};
   default:throw Error("Unexpected IPC "+command);

@@ -26,7 +26,7 @@ async function invoke(cmd,args){
   case "read_review_session":
    assert.deepEqual(args,{reportId:handle});reads++;return {value:clone(stored)};
   case "save_review_session":
-   assert.equal(args.key,key);
+   assert.equal(args.reportId,handle);assert.ok(!("key" in args));
    if(args.revision!==stored.revision){rejections++;throw Error("Review changed in another instance. Export unsaved edits before reopening.");}
    stored={revision:stored.revision+1,data:clone(args.data)};successes++;return {value:stored.revision};
   default:throw Error("Unexpected IPC "+cmd);

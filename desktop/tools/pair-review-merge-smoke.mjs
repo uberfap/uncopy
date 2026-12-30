@@ -33,7 +33,7 @@ async function invoke(cmd,args){
   case "read_pair_review":
    assert.deepEqual(args,{reportId:handle});reads++;return {value:clone(stored)};
   case "save_pair_review":
-   assert.equal(args.key,key);
+   assert.equal(args.reportId,handle);assert.ok(!("key" in args));
    if(args.revision!==stored.revision){rejections++;throw Error("Review changed in another instance. Export unsaved edits before reopening.");}
    stored={revision:stored.revision+1,data:clone(args.data)};successes++;return {value:stored.revision};
   default:throw Error("Unexpected IPC "+cmd);
@@ -49,8 +49,12 @@ try {
  const button=name=>page.getByRole("button",{name,exact:true});
  await page.exposeBinding("captureIPC",(_source,cmd,args)=>invoke(cmd,args));
  await page.goto(url,{waitUntil:"networkidle"});
- await page.locator(".advanced-actions > summary").click();
- await button("Open pair report").click();
+ const welcome=page.getByRole("region",{name:"Get started with Uncopy"});
+ await welcome.getByRole("button",{name:"Start a library scan",exact:true}).waitFor();
+ assert.ok(await welcome.getByRole("button",{name:"Choose JSON report",exact:true}).isVisible());
+ await welcome.getByText("How to create a pair report",{exact:true}).click();
+ assert.match(await welcome.locator("code").textContent(),/uncopy analyze-pair --visual --audio --tracks/);
+ await welcome.getByRole("button",{name:"Choose pair JSON report",exact:true}).click();
  await page.getByRole("heading",{name:"Shared content",exact:true}).waitFor().catch(async error=>{throw Error(String(error)+"\n"+await page.locator("body").innerText());});
  external({2:{note:"other instance"}});
  await button("Confirm match").click();

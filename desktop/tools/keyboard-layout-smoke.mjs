@@ -112,7 +112,7 @@ function invoke(command, args) {
     case "import_reviews": return { value: pickerCancelled ? null : pairImportMode
       ? {schema:1,report_hash:(nativePairMode?"1":"0").repeat(64),decisions:{0:{verdict:"uncertain"}}}
       : {review_schema_version:1,uncopy_version:report.version,source_match_count:report.matches.length,decisions:[]} };
-    case "save_pair_review": pairSaves.push(args.data); return { value: args.revision + 1 };
+    case "save_pair_review": assert.equal(args.reportId,nativePairMode?2002:2001);assert.ok(!("key" in args));pairSaves.push(args.data); return { value: args.revision + 1 };
     case "open_pair_report": return { value: { report: nativePairMode?nativePair:pair, report_id:nativePairMode?2002:2001, key: (nativePairMode?"1":"0").repeat(64), saved: null } };
     case "library_playback": assert.deepEqual(args.ids, [1, 2]); return { value: paths.slice(0, 2) };
     case "thumbnail": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: jpeg.toString("base64") };
@@ -132,7 +132,7 @@ function invoke(command, args) {
       if(auxFailure)throw Error("Choose this local file first.");
       return {value:{width:128,height:72,samples:3,sharpness:2,blockEdges:1,factor:null,grid:null,transitions:2,repeated:0}};
     case "audio_clip": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: Buffer.alloc(Math.max(1,Math.round(args.duration*24000*(truncateAudio&&args.sourceId===2?0.25:1)))*4).toString("base64") };
-    case "save_review_session": saves.push(args.data); return { value: args.revision + 1 };
+    case "save_review_session": assert.equal(args.reportId,1);assert.ok(!("key" in args));saves.push(args.data); return { value: args.revision + 1 };
     case "scan_status": return { value: { worker_available: true, active: null, fault: null } };
     case "scan_history": return { value: [] };
     case "stop_preview": case "cancel_library_thumbnail": case "forget_library_media": case "forget_report":

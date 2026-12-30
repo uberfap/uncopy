@@ -19,7 +19,7 @@ const saves=[];
 function invoke(command,args){
   switch(command){
     case "open_report":return {value:{report,report_id:1,path:"synthetic.json",key:"a".repeat(64),evidence_hash:"b".repeat(64),saved:null,nearby_review:null,warning:null}};
-    case "save_review_session":saves.push(args.data);return {value:args.revision+1};
+    case "save_review_session":assert.equal(args.reportId,1);assert.ok(!("key" in args));saves.push(args.data);return {value:args.revision+1};
     case "plugin:event|listen":return {value:1};
     case "forget_report":return {value:null};
     case "plugin:event|unlisten":return {value:null};

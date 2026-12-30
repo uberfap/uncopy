@@ -86,6 +86,7 @@ async function invoke(command,args){
       throw Error("Synthetic preview intentionally unavailable");
     case "stop_preview":return {value:null};
     case "save_pair_review":
+      assert.equal(args.reportId,sparseMode?1202:1201);assert.ok(!("key" in args));
       saves.push(JSON.parse(JSON.stringify(args.data)));
       if(saveFailure)throw Error("synthetic save failure");
       return {value:args.revision+1};
@@ -116,6 +117,7 @@ async function invoke(command,args){
     case "open_report":return {value:{report:library,report_id:++openedReportId,path:"synthetic-report.json",key:"5".repeat(64),evidence_hash:"4".repeat(64),saved:null,nearby_review:nearbyReview,warning:null}};
     case "import_reviews":return {value:importReviewFile};
     case "save_review_session":
+      assert.equal(args.reportId,openedReportId);assert.ok(!("key" in args));
       librarySaves.push(JSON.parse(JSON.stringify(args.data)));
       if(saveFailure)throw Error("synthetic save failure");
       return {value:args.revision+1};

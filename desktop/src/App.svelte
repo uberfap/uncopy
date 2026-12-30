@@ -313,13 +313,15 @@
   }
   async function persist() {
     if (saving || !key || !dirty || concurrentReview) return;
+    if(reportHandle===undefined){error="Reopen the evidence report before saving.";return;}
+    const reportId=reportHandle;
     saving = true;
     try {
       while (dirty) {
         const data = snapshot();
         dirty = false;
         try {
-          revision = await invoke<number>("save_review_session", { key, revision, data });
+          revision = await invoke<number>("save_review_session", { reportId, revision, data });
           mergeBase=data;
           concurrentReview=false;
           status = "Reviews saved locally";
@@ -384,13 +386,15 @@
   }
   async function persistPair() {
     if (pairSaving || !pairReview || !pairDirty || pairConcurrent) return;
+    if(pairHandle===undefined){error="Reopen the pair report before saving.";return;}
+    const reportId=pairHandle;
     pairSaving = true;
     try {
       while (pairDirty && pairReview) {
         const data = pairReview;
         pairDirty = false;
         try {
-          pairRevision = await invoke<number>("save_pair_review", {key:data.report_hash,revision:pairRevision,data});
+          pairRevision = await invoke<number>("save_pair_review", {reportId,revision:pairRevision,data});
           pairBase=data;pairConcurrent=false;
           error = "";
         } catch (e) {
@@ -507,6 +511,7 @@
       const raw = await invoke<OpenedPair | null>("open_pair_report");
       if (raw === null) return;
       pendingReport=raw.report_id;
+      if(!Number.isSafeInteger(pendingReport)||pendingReport<1||pendingReport>4294967295)throw Error("Invalid native pair report handle.");
       const view = parsePairView(raw.report);
       const review = raw.saved ? validatePairReview(raw.saved.data,raw.key,view) : emptyPairReview(raw.key);
       pairRevision = raw.saved?.revision ?? 0;
@@ -537,6 +542,7 @@
       if (!next) return;
       pendingReport=next.report_id;
       pendingMedia = next.media ?? [];
+      if(!Number.isSafeInteger(pendingReport)||pendingReport<1||pendingReport>4294967295)throw Error("Invalid native library report handle.");
       let s = emptySession(next.report.pairs[0]?.groups[0]?.representative ?? 0);
       let migrate = false;
       let unbound: Session | null = null;

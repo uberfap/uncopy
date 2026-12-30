@@ -68,7 +68,7 @@ let reportCounter=0;
 const reportHandles=new Map();
 function attachReport(opened,picked){
   const report_id=++reportCounter;
-  reportHandles.set(report_id,picked);
+  reportHandles.set(report_id,{picked,key:opened.key});
   return {...opened,report_id};
 }
 async function invoke(command,args) {
@@ -92,13 +92,16 @@ async function invoke(command,args) {
       openedKey = opened.key; openedDigest = opened.evidence_hash;
       return {value:attachReport(opened,nextPath)};
     }
-    case "save_review_session":
-      assert.equal(args.key,openedKey);
-      return {value:await backend(["save",sessions,args.key,String(args.revision)],args.data)};
+    case "save_review_session": {
+      assert.ok(!("key" in args));
+      const admitted=reportHandles.get(args.reportId);
+      assert.equal(admitted?.key,openedKey);
+      return {value:await backend(["save",sessions,admitted.key,String(args.revision)],args.data)};
+    }
     case "compress_library_report":
       archiveCalls++;
       assert.ok(!("source" in args));
-      const picked=reportHandles.get(args.reportId);
+      const picked=reportHandles.get(args.reportId)?.picked;
       assert.equal(picked,raw);
       assert.equal(args.expected,openedDigest);
       if (mode==="cancel") {

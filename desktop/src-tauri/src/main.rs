@@ -143,17 +143,22 @@ async fn read_pair_review(
 #[tauri::command]
 async fn save_pair_review(
     app: tauri::AppHandle,
-    key: String,
+    report_id: u32,
     revision: u64,
     data: Value,
 ) -> Result<u64, String> {
-    if data["schema"].as_u64() != Some(1) || data["report_hash"].as_str() != Some(key.as_str()) {
-        return Err("Pair review identity mismatch.".into());
-    }
     let root = pair_session_root(&app)?;
-    tauri::async_runtime::spawn_blocking(move || sessions::save(&root, &key, revision, data))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        report_access::REPORTS.save_review(
+            &root,
+            report_id,
+            report_access::ReportKind::Pair,
+            revision,
+            data,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -205,14 +210,22 @@ async fn read_review_session(
 #[tauri::command]
 async fn save_review_session(
     app: tauri::AppHandle,
-    key: String,
+    report_id: u32,
     revision: u64,
     data: Value,
 ) -> Result<u64, String> {
     let root = session_root(&app)?;
-    tauri::async_runtime::spawn_blocking(move || sessions::save(&root, &key, revision, data))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        report_access::REPORTS.save_review(
+            &root,
+            report_id,
+            report_access::ReportKind::Library,
+            revision,
+            data,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
