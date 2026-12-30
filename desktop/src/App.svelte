@@ -37,6 +37,7 @@
   import { nameOf, clock, sessionKey, type Report } from "./report";
   import { clusterAlignments, alignmentPositions, clusterPositions } from "./alignment-clusters";
   import { pairForRecord, reviewCounts } from "./library-index";
+  import {matchingPairs,queuePage,queuePageFor} from "./review-queue";
   import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, portableIdentity, label, type Session, type Decision, type Verdict } from "./reviews";
   let warningHidden = $state(false);
   let librarySidebar = $state(false);
@@ -179,11 +180,21 @@
   let editGeneration = 0;
   let match = $derived(report?.matches[selected]);
   let currentPair = $derived(report ? pairForRecord(report, selected) : -1);
-  let pairs = $derived(
-    report?.pairs.map((p, index) => ({ p, index })).filter(({p}) =>
-      p.search.toLowerCase().includes(query.trim().toLowerCase()),
-    ) ?? [],
-  );
+  let pairs = $derived(report ? matchingPairs(report,query) : []);
+  let queuePageNumber=$state(0);
+  let queueNav:HTMLElement;
+  let queueWindow=$derived(queuePage(pairs,queuePageNumber));
+  let currentQueuePage=$derived(queuePageFor(pairs,currentPair));
+  function changeQueuePage(next:number) {
+    queuePageNumber=next;
+    if(queueNav)queueNav.scrollTop=0;
+  }
+  async function revealCurrentPair() {
+    if(currentQueuePage===null)return;
+    changeQueuePage(currentQueuePage);
+    await tick();
+    queueNav?.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+  }
   let pair = $derived(report?.pairs[currentPair]);
   let pairCounts = $derived(report && showQueue ? reviewCounts(report, decisions, unrelated) : []);
   const pageSize = 100;
@@ -433,6 +444,7 @@
       source = next.path;
       revision = next.saved?.revision ?? 0;
       query = "";
+      queuePageNumber=0;
       apply(s);
       status = next.saved || migrate ? `Restored ${Object.values(s.decisions).filter(d => d.verdict).length} decisions and ${Object.keys(s.unrelated).length} pair labels` : "Reviews save automatically";
       error = jobId === undefined ? warning : "";
@@ -638,16 +650,28 @@
           aria-label="Search review queue"
           placeholder="Search videos"
           bind:value={query}
+          oninput={()=>changeQueuePage(0)}
         />
       </label>
-      <nav aria-label="Review queue">
-        {#each pairs as {p, index} (index)}
+      {#if queueWindow.pages>1}
+        <div class="queue-pagination" aria-label="Review queue pages">
+          <button aria-label="Previous queue page" disabled={queueWindow.current===0} onclick={()=>changeQueuePage(queueWindow.current-1)}><ChevronLeft size={16}/></button>
+          <small role="status">Page {queueWindow.current+1} of {queueWindow.pages}</small>
+          <button aria-label="Next queue page" disabled={queueWindow.current+1>=queueWindow.pages} onclick={()=>changeQueuePage(queueWindow.current+1)}><ChevronRight size={16}/></button>
+        </div>
+      {/if}
+      {#if !libraryMode && currentQueuePage!==null && currentQueuePage!==queueWindow.current}
+        <button class="queue-current" onclick={revealCurrentPair}>Show current pair</button>
+      {/if}
+      <nav aria-label="Review queue" bind:this={queueNav}>
+        {#each queueWindow.visible as {p, index} (index)}
           {@const id = p.groups[0].representative}
           <button
             class:active={p === pair}
             aria-current={p === pair && !libraryMode ? "true" : undefined}
             title={p.left + " ↔ " + p.right}
-            onclick={() => { libraryMode=false; sidebar=true; choose(id); }}
+            disabled={loading || !!importPending || discardPending}
+            onclick={() => { if(loading || importPending || discardPending)return; libraryMode=false; sidebar=true; choose(id); }}
           >
             <Film size={19} /><span>
               <strong>{nameOf(p.left)}</strong><small>{nameOf(p.right)}</small>
@@ -922,6 +946,9 @@
 </div>
 
 <style>
+  .queue-pagination {display:flex;align-items:center;justify-content:space-between;gap:4px;}
+  .queue-pagination button {padding:5px 8px;border:1px solid var(--line);}
+  .queue-current {padding:5px 8px;border:1px solid var(--line);font-size:12px;justify-content:center;}
   .alignment-title, .alignment-title > .row, .alignment-controls {flex-wrap:wrap;}
   .alignment-title > div, .alignment-controls > * {min-width:0;}
   .alignment-title select, .alignment-controls select {max-width:100%;}
