@@ -1401,6 +1401,12 @@ fn report_excerpt_diagnostics(
             report.withheld_fine_motion_runs()
         );
     }
+    if report.withheld_crop_boundary_runs > 0 {
+        eprintln!(
+            "uncopy: {} crop runs withheld after narrow-window endpoint recheck; coverage may be incomplete",
+            report.withheld_crop_boundary_runs
+        );
+    }
     if let Some(crop) = &report.crop_adaptive {
         println!(
             "  Sparse crop search: {} new alignments, {} geometry probes, {} verified candidates",
@@ -1415,7 +1421,7 @@ fn report_excerpt_diagnostics(
     }
     if report.suppressed_rate_groups > 0 {
         eprintln!(
-            "uncopy: {} rate-vote groups exceeded candidate limits; matches may be incomplete",
+            "uncopy: {} candidate search units exceeded limits; matches may be incomplete",
             report.suppressed_rate_groups
         );
     }

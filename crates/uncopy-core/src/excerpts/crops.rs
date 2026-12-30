@@ -694,7 +694,8 @@ fn search_source(
                 if midpoint && (m.left_interval.coverage < 0.5 || m.right_interval.coverage < 0.5) {
                     continue;
                 }
-                let (refined, gate) = refine_match(source, &mut reader, &indices, &view, right, m)?;
+                let (mut refined, gate) =
+                    refine_match(source, &mut reader, &indices, &view, right, m)?;
                 if !midpoint {
                     match gate {
                         CropMotionGate::Withheld => {
@@ -707,6 +708,19 @@ fn search_source(
                                 report.crop_multiscale_motion_rescues.saturating_add(1)
                         }
                         CropMotionGate::Adjacent => {}
+                    }
+                }
+                if !midpoint && uncertain_crop_endpoint(&refined) {
+                    let clip = region_clip(source, &mut reader, &indices, refined.left_region)?;
+                    let final_view = ClipView::new(&clip, hz, hz);
+                    if let Some(tightened) = tighten_crop_boundary(&refined, &final_view, right) {
+                        report.refined_crop_boundaries =
+                            report.refined_crop_boundaries.saturating_add(1);
+                        refined = tightened;
+                    } else {
+                        report.withheld_crop_boundary_runs =
+                            report.withheld_crop_boundary_runs.saturating_add(1);
+                        continue;
                     }
                 }
                 if midpoint {
@@ -845,6 +859,52 @@ fn crop_motion_gate(
     } else {
         CropMotionGate::Withheld
     }
+}
+
+// A full-step retrieval window may greedily consume a target's first
+// sample from one source cadence before a genuine excerpt begins. Only
+// endpoint residuals outside half a cadence trigger this independent
+// narrow-window recheck at the median actual offset. A tighter record
+// must preserve at least 90% of the former support, remain within each
+// old interval, improve RGB, and pass the exact same signed motion gate.
+fn uncertain_crop_endpoint(m: &IntervalMatch) -> bool {
+    let half = 0.5 / f64::from(m.sampling_hz) + 1e-9;
+    m.aligned_positions
+        .first()
+        .iter()
+        .chain(m.aligned_positions.last().iter())
+        .any(|&&(a, b)| (m.temporal.right_time(a) - b).abs() > half)
+}
+
+fn tighten_crop_boundary(
+    m: &IntervalMatch,
+    left: &ClipView<'_>,
+    right: &ClipView<'_>,
+) -> Option<IntervalMatch> {
+    let within = |new: VisualInterval, old: VisualInterval| {
+        new.start_seconds + 1e-9 >= old.start_seconds
+            && new.end_seconds <= old.end_seconds + 1e-9
+            && overlap(new, old) >= 0.9 * (old.end_seconds - old.start_seconds)
+    };
+    verify_with_window(
+        left,
+        right,
+        m.transform,
+        m.temporal.offset_seconds,
+        m.sampling_hz,
+        VerifyMode::Ordinary,
+        0.5,
+    )
+    .into_iter()
+    .filter(|n| {
+        n.aligned_positions.len() * 10 >= m.aligned_positions.len() * 9
+            && within(n.left_interval, m.left_interval)
+            && within(n.right_interval, m.right_interval)
+            && n.mean_rgb_error <= m.mean_rgb_error
+            && !uncertain_crop_endpoint(n)
+            && crop_motion_gate(n, left, right) != CropMotionGate::Withheld
+    })
+    .min_by(|a, b| a.mean_rgb_error.total_cmp(&b.mean_rgb_error))
 }
 
 fn refine_match(

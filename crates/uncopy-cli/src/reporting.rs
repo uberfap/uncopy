@@ -892,13 +892,15 @@ fn write_replay_report(
     }
     write!(
         out,
-        "]}},\"suppressed_lookups\":{},\"suppressed_rate_groups\":{},\"withheld_fine_motion_runs\":{},\"multiscale_motion_rescues\":{},\"withheld_crop_motion_runs\":{},\"crop_multiscale_motion_rescues\":{}",
+        "]}},\"suppressed_lookups\":{},\"suppressed_rate_groups\":{},\"withheld_fine_motion_runs\":{},\"multiscale_motion_rescues\":{},\"withheld_crop_motion_runs\":{},\"crop_multiscale_motion_rescues\":{},\"refined_crop_boundaries\":{},\"withheld_crop_boundary_runs\":{}",
         report.suppressed_lookups,
         report.suppressed_rate_groups,
         report.withheld_fine_motion_runs(),
         report.multiscale_motion_rescues(),
         report.withheld_crop_motion_runs,
         report.crop_multiscale_motion_rescues,
+        report.refined_crop_boundaries,
+        report.withheld_crop_boundary_runs,
     )?;
     if let Some(crop) = &report.crop_adaptive {
         write!(

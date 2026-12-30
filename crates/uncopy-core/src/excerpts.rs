@@ -287,6 +287,10 @@ pub struct ExcerptReport {
     pub withheld_crop_motion_runs: usize,
     /// Legacy fixed-crop runs retained by the multiscale signed-motion fallback.
     pub crop_multiscale_motion_rescues: usize,
+    /// Fixed crop intervals whose endpoint alignment was tightened at the final offset.
+    pub refined_crop_boundaries: usize,
+    /// Candidate fixed-crop intervals withheld because a narrow-window edge recheck failed.
+    pub withheld_crop_boundary_runs: usize,
 }
 
 impl ExcerptReport {
@@ -1518,8 +1522,9 @@ fn scan_excerpts_with_optional_replay(
             crop_sources.len(),
             execution.progress,
         );
-        let adaptive =
+        let mut adaptive =
             crops::search_adaptive(&crop_sources, &clips, decoded_hz, &mut report, &stage);
+        adaptive.unresolved |= report.withheld_crop_boundary_runs > 0;
         report.crop_adaptive = Some(adaptive);
         report.metrics.stages.push(stage.finish());
     }
@@ -1674,8 +1679,21 @@ fn verify_mode(
     sampling_hz: u32,
     mode: VerifyMode<'_>,
 ) -> Vec<IntervalMatch> {
+    verify_with_window(left, right, transform, offset, sampling_hz, mode, 1.0)
+}
+
+fn verify_with_window(
+    left: &ClipView<'_>,
+    right: &ClipView<'_>,
+    transform: VisualTransform,
+    offset: f64,
+    sampling_hz: u32,
+    mode: VerifyMode<'_>,
+    window_fraction: f64,
+) -> Vec<IntervalMatch> {
     let overlay_search = matches!(mode, VerifyMode::Overlay);
     let step = 1.0 / f64::from(sampling_hz);
+    let window = step * window_fraction;
     let mut matches = Vec::new();
     let mut run: Vec<(usize, usize)> = Vec::new();
     // Skip only frames whose exact floating-point comparison window
@@ -1686,21 +1704,21 @@ fn verify_mode(
     let last = right.samples.last().unwrap();
     let begin = left
         .samples
-        .partition_point(|s| s.time + offset + step < first.time);
+        .partition_point(|s| s.time + offset + window < first.time);
     let end = left
         .samples
-        .partition_point(|s| s.time + offset - step <= last.time);
+        .partition_point(|s| s.time + offset - window <= last.time);
     for (i, sample) in left.samples[begin..end.max(begin)].iter().enumerate() {
         let i = i + begin;
         if !left.informative[i] {
             continue;
         }
         let target = sample.time + offset;
-        let start = right.samples.partition_point(|s| s.time < target - step);
+        let start = right.samples.partition_point(|s| s.time < target - window);
         if right
             .samples
             .get(start)
-            .is_none_or(|s| s.time > target + step)
+            .is_none_or(|s| s.time > target + window)
         {
             continue;
         }
@@ -1709,7 +1727,7 @@ fn verify_mode(
         let best = right.samples[start..]
             .iter()
             .enumerate()
-            .take_while(|(_, s)| s.time <= target + step)
+            .take_while(|(_, s)| s.time <= target + window)
             .filter(|(j, _)| {
                 right.informative[start + j] && run.last().is_none_or(|&(_, prev)| start + j > prev)
             })
