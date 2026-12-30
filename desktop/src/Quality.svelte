@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { clock, times, type Match } from "./report";
+  import { sourceUnavailable } from "./playback";
 
   type Evidence = {
     width: number;
@@ -14,7 +15,7 @@
     repeated: number;
   };
   type Result = { evidence: Evidence } | { error: string };
-  let { match, sourceIds, open }: { match: Match; sourceIds:[number,number]; open: boolean } = $props();
+  let { match, sourceIds, open, onFailure }: { match: Match; sourceIds:[number,number]; open: boolean; onFailure:(error:unknown)=>void } = $props();
   let first = $derived(times(match, 0));
   let last = $derived(times(match, 1));
   let results = $state<(Result | null)[]>([null, null]);
@@ -42,7 +43,9 @@
         cache = { source, attempt: token, jobs };
       }
       cache.jobs.forEach((job, i) => void job.then(result => {
-        if (!stale) results[i] = result;
+        if(stale)return;
+        if("error" in result && sourceUnavailable(result.error)){onFailure(result.error);return;}
+        results[i]=result;
       }));
     }, 120);
     return () => { stale = true; clearTimeout(timer); };

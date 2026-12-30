@@ -2,19 +2,22 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onDestroy } from "svelte";
   import { clock, times, type Match } from "./report";
+  import { sourceUnavailable } from "./playback";
   import { audioWindow, auditionSamples } from "./audio-window";
 
-  let { match, sourceIds, position, duration, playing, speed, seek }: {
+  let { match, sourceIds, position, duration, playing, speed, seek, onFailure }: {
     match: Match; sourceIds:[number,number]; position: number; duration: number; playing: boolean;
-    speed: number; seek: (position: number) => void;
+    speed: number; seek: (position: number) => void; onFailure:(error:unknown)=>void;
   } = $props();
 
   type Pair = (AudioBuffer | null)[];
+  type Clip = {buffer:AudioBuffer|null;error?:string};
   const sampleRate = 24000;
   const context = new AudioContext();
   let selected = $state(0);
   let muted = $state(false);
   let pair = $state.raw<Pair | null>(null);
+  let clipErrors=$state<string[]>([]);
   let wave: HTMLCanvasElement;
   let ratio = $derived(Math.abs(match.rate));
   let window = $derived(audioWindow(position,duration,match.rate));
@@ -24,9 +27,9 @@
   let slot = $derived(window?.index ?? -1);
   let span = $derived(window?.span ?? 0);
 
-  async function load(source: Match, from: number, to: number, length: number): Promise<Pair> {
+  async function load(source: Match, from: number, to: number, length: number): Promise<Clip[]> {
     const a = times(source, from / length), b = times(source, to / length);
-    if(!a || !b || !(to>from)) return [null,null];
+    if(!a || !b || !(to>from)) return [{buffer:null},{buffer:null}];
     return Promise.all(sourceIds.map(async (sourceId, lane) => {
       const seconds = Math.min(a[lane], b[lane]);
       const duration = Math.abs(b[lane] - a[lane]);
@@ -37,24 +40,28 @@
         const data = buffer.getChannelData(0);
         data.set(samples);
         if (b[lane] < a[lane]) data.reverse();
-        return buffer;
-      } catch {
-        return null;
+        return {buffer};
+      } catch(e) {
+        return {buffer:null,error:String(e)};
       }
     }));
   }
 
-  let cache: { source: Match; index: number; value: Promise<Pair> } | undefined;
+  let cache: { source: Match; index: number; value: Promise<Clip[]> } | undefined;
   $effect(() => {
     const source=match, index=slot, from=start, to=end, size=span, length=duration;
     let stale = false;
     pair = null;
+    clipErrors=[];
     if(index<0) {pair=[null,null];return;}
     const timer = setTimeout(async () => {
       const ready = cache?.source === source && cache.index === index;
       const result = await (ready ? cache!.value : load(source, from, to, length));
       if (stale) return;
-      pair = result;
+      const refused=result.find(clip=>clip.error && sourceUnavailable(clip.error));
+      if(refused){onFailure(refused.error);return;}
+      pair = result.map(clip=>clip.buffer);
+      clipErrors=result.map(clip=>clip.error??"");
       cache = to < length ? { source, index: index + 1,
         value: load(source, to, Math.min(to + size, length), length) } : undefined;
     }, cache?.source === source && cache.index === index ? 0 : 100);
@@ -128,7 +135,7 @@
   <div class="channels">
     {#each ["A", "B"] as name, lane}
       <button onclick={() => listen(lane)} aria-pressed={!muted && selected === lane}
-        aria-label={"Listen to " + name}>{name}{pair && !pair[lane] ? " · unavailable" : ""}</button>
+        aria-label={"Listen to " + name} title={clipErrors[lane]||undefined}>{name}{pair && !pair[lane] ? " · unavailable" : ""}</button>
     {/each}
   </div>
   <div class="wave">

@@ -432,6 +432,10 @@ impl Gallery {
             .map_err(|_| "Gallery unavailable")?
             .active
             .remove(&job);
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(CANCELLED.into());
+        }
+        self.ensure_current(id, &file)?;
         result
     }
 

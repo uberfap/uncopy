@@ -593,7 +593,7 @@
       {#if expanded}<Minimize size={17} />{:else}<Maximize size={17} />{/if}
     </button>
   </div>
-  <Quality match={mapped} {sourceIds} open={quality} />
+  <Quality match={mapped} {sourceIds} onFailure={recordFailure} open={quality} />
   {#if precision}
     <div class="adjust">
       <button onclick={autoAlign} disabled={!visible || playing || busy} title="Pause on a detailed frame to estimate translation">Align B</button>
@@ -671,9 +671,9 @@
 {#if error}<p role="alert">{error}</p>{/if}
 {#if !start}<p>No shared playback range.</p>{:else}
   {#if audio}
-    <AudioCompare match={mapped} {sourceIds} {position} {duration} playing={playing && visible && !busy} {speed} {seek} />
+    <AudioCompare match={mapped} {sourceIds} onFailure={recordFailure} {position} {duration} playing={playing && visible && !busy} {speed} {seek} />
   {/if}
-  {#if strips}<Filmstrip match={mapped} {sourceIds} {aligned} {position} {seek} />{/if}
+  {#if strips}<Filmstrip match={mapped} {sourceIds} onFailure={recordFailure} {aligned} {position} {seek} />{/if}
   <div class="scrub">
     <button
       title="Step backward"
