@@ -291,6 +291,9 @@ async function exercise(theme, viewport) {
     await activate(page, asset);
     await focused(button("Close details"));
     await keyboard.press("Tab");
+    await focused(button("Replace selected media"));
+    await keyboard.press("Tab");
+    await focused(page.getByRole("region",{name:"Reviewed visual coverage"}).locator("summary"));
     await keyboard.press("Tab");
     const related = page.locator("button.relationship").first();
     await focused(related);

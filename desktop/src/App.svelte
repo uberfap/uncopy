@@ -14,6 +14,7 @@
     Sun,
     Moon,
     StickyNote,
+    Layers as LayersIcon,
     X,
   } from "@lucide/svelte";
   import LibraryPlayback from "./LibraryPlayback.svelte";
@@ -1134,24 +1135,58 @@
         {/each}
       </footer>
     {:else}
-      <div class="empty">
-        <Film size={48} color="var(--blue)" />
+      <section class="empty welcome" aria-label="Get started with Uncopy">
+        <Film size={44} color="var(--blue)" />
         <h1>{report ? "No visual matches" : "Review matching footage"}</h1>
-        <span>Open a local Uncopy visual report (.json or .json.gz).</span><button
-          class="primary"
-          onclick={() => open()}
-          disabled={loading || saving || dirty || !!importPending}
-        >
-          Choose JSON report
-        </button>
-        <button disabled={loading || saving || dirty || !!importPending} onclick={showScan}>Start a library scan</button>
-      </div>
+        <span>Compare media locally and inspect the evidence without modifying source files</span>
+        <div class="entrypoints">
+          <section class="entrypoint prominent">
+            <Film size={24} aria-hidden="true"/>
+            <h2>Scan a library</h2>
+            <small>Look for matching visual intervals across recordings in folders or individual files</small>
+            <button class="primary" disabled={loading || saving || dirty || !!importPending} onclick={showScan}>Start a library scan</button>
+          </section>
+          <section class="entrypoint">
+            <FolderOpen size={24} aria-hidden="true"/>
+            <h2>Open a library report</h2>
+            <small>Restore reviews and inspect an existing visual evidence file (.json or .json.gz)</small>
+            <button onclick={() => open()} disabled={loading || saving || dirty || !!importPending}>Choose JSON report</button>
+          </section>
+          <section class="entrypoint">
+            <LayersIcon size={24} aria-hidden="true"/>
+            <h2>Open a pair report</h2>
+            <small>Review two recordings, visual and acoustic timelines, track findings and retention evidence</small>
+            <button onclick={openPair} disabled={loading || saving || dirty || !!importPending}>Choose pair JSON report</button>
+          </section>
+        </div>
+        <details class="pair-guide">
+          <summary>How to create a pair report</summary>
+          <small>Run this command with the Uncopy CLI, replacing the two example filenames with your own paths. The report must use a new filename; source recordings stay read-only.</small>
+          <code>uncopy analyze-pair --visual --audio --tracks --json-report pair.json -- "first.mp4" "second.mp4"</code>
+          <small>Then choose the pair JSON report above. A candidate interval is evidence for review, not a deletion decision.</small>
+        </details>
+      </section>
     {/if}
   </main>
   {/if}
 </div>
 
 <style>
+  .welcome {min-height:0;justify-content:center;overflow:auto;padding:20px;box-sizing:border-box;gap:12px;}
+  .welcome>h1 {text-align:center;margin:0;}
+  .welcome>span {text-align:center;max-width:58ch;line-height:1.45;}
+  .entrypoints {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;width:min(100%,920px);flex-shrink:0;}
+  .entrypoint {display:flex;flex-direction:column;align-items:flex-start;gap:9px;padding:14px;min-width:0;background:var(--side);border:1px solid var(--line);border-radius:11px;}
+  .entrypoint.prominent {border-color:var(--blue);}
+  .entrypoint>svg {color:var(--blue);}
+  .entrypoint h2 {margin:0;font-size:17px;}
+  .entrypoint small {line-height:1.4;flex:1;}
+  .entrypoint button {width:100%;justify-content:center;border:1px solid var(--line);padding:8px;white-space:normal;}
+  .pair-guide {width:min(100%,920px);font-size:13px;border:1px solid var(--line);border-radius:9px;padding:9px 12px;box-sizing:border-box;flex-shrink:0;}
+  .pair-guide summary {cursor:pointer;font-weight:600;}
+  .pair-guide small {display:block;margin:7px 0;}
+  .pair-guide code {display:block;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;padding:6px;background:var(--side);border-radius:5px;}
+  @media(max-width:700px){.entrypoints{grid-template-columns:1fr;}.welcome{justify-content:flex-start;}.entrypoint{padding:10px;gap:6px;}}
   .queue-controls {display:grid;gap:6px;min-width:0;}
   .queue-controls select {width:100%;min-width:0;}
   .queue-controls button {justify-content:center;padding:6px 8px;border:1px solid var(--line);font-size:12px;}
