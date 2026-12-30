@@ -4,7 +4,7 @@ import unittest
 import tempfile
 from pathlib import Path
 
-from validate_pair_report import InvalidReport, load, validate
+from validate_pair_report import InvalidReport, load, pcm_edges, validate
 
 
 def base():
@@ -120,6 +120,33 @@ class ConsumerTest(unittest.TestCase):
             mutation(r)
             with self.assertRaises(InvalidReport):
                 validate(r)
+
+    def test_pcm_selection_uses_original_match_index_not_direct_array_order(self):
+        # The producer and desktop reader choose the first two eligible
+        # records by original match index, even if the direct array is reordered.
+        report = acoustic_edge()
+        section = report["acoustic"]
+        edge = section["pcm_edge_probes"]
+        section.pop("probe_capped_coverage")
+        template = edge["probes"][0]
+        edge.update(records_considered=2, unprobed_records=1, applied_end_caps=[])
+        records = {index: (copy.deepcopy(section["evidence"]["matches"][0]), True)
+                   for index in (2, 0, 1)}
+        def probe(index):
+            p = copy.deepcopy(template)
+            p.update(record_index=index, sample_rate=None, left_stream_index=None,
+                     right_stream_index=None, left_start_sample=None, right_start_sample=None,
+                     evidence={"status": "inconclusive", "reason": "native_pcm_probe_unavailable"})
+            return p
+        edge["probes"] = [probe(0), probe(1)]
+        pcm_edges(report, records)
+        edge["probes"] = [probe(2), probe(0)]
+        with self.assertRaises(InvalidReport):
+            pcm_edges(report, records)
+        edge["probes"] = [probe(0), probe(1)]
+        section["probe_capped_coverage"] = None
+        with self.assertRaises(InvalidReport):
+            pcm_edges(report, records)
 
     def test_invalid_cross_references(self):
         for mutation in (
