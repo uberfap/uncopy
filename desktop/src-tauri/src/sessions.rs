@@ -6,6 +6,8 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
 };
 use tempfile::NamedTempFile;
 
@@ -95,6 +97,15 @@ pub fn read(root: &Path, key: &str) -> Result<Option<Stored>, String> {
 }
 
 pub fn save(root: &Path, key: &str, expected: u64, data: Value) -> Result<u64, String> {
+    save_with_timeout(root, key, expected, data, Duration::from_secs(3))
+}
+fn save_with_timeout(
+    root: &Path,
+    key: &str,
+    expected: u64,
+    data: Value,
+    timeout: Duration,
+) -> Result<u64, String> {
     let path = location(root, key)?;
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
     // Serialize writes across dev/packaged instances and reject stale edits.
@@ -105,7 +116,19 @@ pub fn save(root: &Path, key: &str, expected: u64, data: Value) -> Result<u64, S
         .truncate(false)
         .open(path.with_extension("lock"))
         .map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
+    // A hung secondary instance must not leave the UI in an unbounded
+    // "saving" state or prevent exporting the still-local unsaved edits.
+    let started = Instant::now();
+    loop {
+        match lock.try_lock(){
+            Ok(())=>break,
+            Err(fs::TryLockError::WouldBlock) if started.elapsed()<timeout=>{
+                thread::sleep(Duration::from_millis(20).min(timeout.saturating_sub(started.elapsed())));
+            }
+            Err(fs::TryLockError::WouldBlock)=>return Err("Another instance is still saving this review. Retry or export your unsaved changes.".into()),
+            Err(error)=>return Err(error.to_string())
+        }
+    }
     let revision = read(root, key)?.map_or(0, |s| s.revision);
     if revision != expected {
         return Err(
@@ -170,6 +193,49 @@ mod tests {
                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
                 blake3::hash(b"abc").to_hex().to_string()
             )
+        );
+    }
+
+    #[test]
+    fn bounded_save_lock_contention_preserves_saved_bytes_and_allows_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "d".repeat(64);
+        assert_eq!(
+            save(dir.path(), &key, 0, json!({"note":"original"})).unwrap(),
+            1
+        );
+        let path = location(dir.path(), &key).unwrap();
+        let original = fs::read(&path).unwrap();
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path.with_extension("lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let started = Instant::now();
+        let result = save_with_timeout(
+            dir.path(),
+            &key,
+            1,
+            json!({"note":"another instance"}),
+            Duration::from_millis(60),
+        );
+        assert!(
+            result
+                .unwrap_err()
+                .contains("Another instance is still saving")
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(read(dir.path(), &key).unwrap().unwrap().revision, 1);
+        drop(lock);
+        assert_eq!(
+            save(dir.path(), &key, 1, json!({"note":"another instance"})).unwrap(),
+            2
+        );
+        assert_eq!(
+            read(dir.path(), &key).unwrap().unwrap().data["note"],
+            "another instance"
         );
     }
 
