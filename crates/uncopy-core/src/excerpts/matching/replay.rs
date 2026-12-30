@@ -3,11 +3,12 @@ use super::*;
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 
+const MIN_SHORT_SAMPLES: usize = 8;
 const MAX_SHORT_SAMPLES: usize = 64;
 const MAX_SHORT_SECONDS: f64 = 8.0;
-// The isolated target is still indexed in full (no replay-only crop of its
-// timestamps). The scan-wide conservative posting charge remains unchanged.
-const MAX_TARGET_SAMPLES: usize = 16_384;
+// Bound each temporary posting index, not the complete target. Full-cadence
+// views stay intact for timestamp verification across shard boundaries.
+const MAX_INDEX_SAMPLES: usize = 16_384;
 const MAX_BASELINE_MATCHES_PER_PAIR: usize = 256;
 const MAX_TARGETS: usize = 16;
 const MAX_TRIGGERED_QUERIES: usize = 32;
@@ -90,11 +91,22 @@ pub(super) fn recover(
     let mut recovered = Vec::new();
     let initial_verification_budget = verification_budget;
     let cadences = usize::from(report.sampling_hz >= DENSE_HZ) + 1;
-    // Fully suppressed orientations are stronger evidence of a retrieval
-    // blind spot. Do not spend their budget on partial-loss queries first.
-    // The target window remains scoped to earlier inputs for either phase.
-    for severe in [true, false] {
+    // Any larger target is unaffordable even for the smallest allowed query.
+    // Use the fixed scan cap, not the currently remaining budget, so exhausted
+    // admitted pairs still contribute to the budget-skip counter.
+    let max_target_samples =
+        MAX_POSTING_VISITS / (MIN_SHORT_SAMPLES * VisualTransform::ALL.len() * cadences);
+    // Preserve the entire old target-size pass order, including its severe
+    // then partial-loss priority, before spending any budget on large pairs.
+    // Otherwise an early expensive large pair could hide a later excerpt
+    // that the previous bounded replay already recovered.
+    let mut triggered_queries = 0;
+    for (large_only, severe) in [(false, true), (false, false), (true, true), (true, false)] {
+        if severe {
+            triggered_queries = 0;
+        }
         let mut eligible_targets = VecDeque::with_capacity(MAX_TARGETS);
+        let mut large_targets = VecDeque::with_capacity(MAX_TARGETS);
         let mut earlier_targets: usize = 0;
         for (short, lost) in clips.iter().zip(triggers.iter().copied()) {
             if !short.region.is_full_frame() || report.partial_videos.contains_key(&short.path) {
@@ -103,29 +115,47 @@ pub(super) fn recover(
             let count = short.samples.len();
             if short.duration > MAX_SHORT_SECONDS || count > MAX_SHORT_SAMPLES {
                 earlier_targets += 1;
-                if (8..=MAX_TARGET_SAMPLES).contains(&count) {
-                    if eligible_targets.len() == MAX_TARGETS {
-                        eligible_targets.pop_front();
+                if (MIN_SHORT_SAMPLES..=max_target_samples).contains(&count) {
+                    // Large targets must not evict ordinary-sized candidates
+                    // from the existing recent-target window.
+                    let window = if count <= MAX_INDEX_SAMPLES {
+                        &mut eligible_targets
+                    } else {
+                        &mut large_targets
+                    };
+                    if window.len() == MAX_TARGETS {
+                        window.pop_front();
                     }
-                    eligible_targets.push_back(short);
+                    window.push_back(short);
                 }
                 continue;
             }
-            if lost == 0 || (lost == 4) != severe || count < 8 {
+            if lost == 0 || (lost == 4) != severe || count < MIN_SHORT_SAMPLES {
                 continue;
             }
-            stats.triggered_short_clips += 1;
-            stats.partial_band_short_clips += usize::from(!severe);
-            stats.skipped_target_pairs = stats
-                .skipped_target_pairs
-                .saturating_add(earlier_targets - eligible_targets.len());
-            if stats.triggered_short_clips > MAX_TRIGGERED_QUERIES {
-                stats.skipped_budget_pairs = stats
-                    .skipped_budget_pairs
-                    .saturating_add(eligible_targets.len());
+            triggered_queries += 1;
+            let large_count = large_targets
+                .len()
+                .min(MAX_TARGETS - eligible_targets.len());
+            // Count each triggered query and excluded target only once, even
+            // when its selected pairs are distributed over two size phases.
+            if !large_only {
+                stats.triggered_short_clips += 1;
+                stats.partial_band_short_clips += usize::from(!severe);
+                stats.skipped_target_pairs = stats
+                    .skipped_target_pairs
+                    .saturating_add(earlier_targets - eligible_targets.len() - large_count);
+            }
+            let (window, pair_count) = if large_only {
+                (&large_targets, large_count)
+            } else {
+                (&eligible_targets, eligible_targets.len())
+            };
+            if triggered_queries > MAX_TRIGGERED_QUERIES {
+                stats.skipped_budget_pairs = stats.skipped_budget_pairs.saturating_add(pair_count);
                 continue;
             }
-            for target in eligible_targets.iter().rev() {
+            for target in window.iter().rev().take(pair_count) {
                 let short_path = short.path.as_path();
                 let target_path = target.path.as_path();
                 if short_path == target_path {
@@ -254,16 +284,6 @@ fn replay_pair(
         ClipView::new(target, hz, decoded_hz),
         ClipView::new(short, hz, decoded_hz),
     ];
-    let mut index = Index::new();
-    // A one-target index bounded by MAX_TARGET_SAMPLES can keep every posting.
-    // Reuse the original short-query verifier direction and voting semantics.
-    insert_limited(&mut index, 0, &views[0], MAX_TARGET_SAMPLES);
-    stats.peak_index_bytes = stats.peak_index_bytes.max(
-        index
-            .values()
-            .map(|bucket| bucket.capacity() * std::mem::size_of::<Posting>())
-            .sum(),
-    );
     stats.peak_view_bytes = stats.peak_view_bytes.max(
         views
             .iter()
@@ -274,24 +294,15 @@ fn replay_pair(
             })
             .sum(),
     );
-    let mut query = QueryIndex::new(&index, &views, 1);
-    query.limit = MAX_TARGET_SAMPLES;
     let step = 1.0 / f64::from(hz);
-    let mut votes = BTreeMap::<Vote, usize>::new();
-    let mut pass_stats = MatchingStats::default();
-    for i in 0..views[1].samples.len() {
-        if views[1].informative[i] {
-            for vote in votes_for_sample(i, 1, &views, &query, step, &mut pass_stats) {
-                if votes.len() == MAX_VOTE_BINS && !votes.contains_key(&vote) {
-                    stats.posting_visits += pass_stats.posting_candidates;
-                    return true;
-                }
-                *votes.entry(vote).or_default() += 1;
-            }
-        }
-    }
-    stats.posting_visits += pass_stats.posting_candidates;
-    let mut hypotheses: Vec<_> = votes.into_iter().filter(|(_, n)| *n >= 6).collect();
+    let Some(votes) = retrieve_votes(&views, step, MAX_INDEX_SAMPLES, stats) else {
+        return true;
+    };
+    let mut hypotheses: Vec<_> = votes
+        .into_iter()
+        .map(|(vote, samples)| (vote, samples.count_ones()))
+        .filter(|(_, n)| *n >= 6)
+        .collect();
     hypotheses.sort_unstable_by_key(|&(vote, n)| (Reverse(n), vote));
     let truncated = hypotheses.len() > MAX_VERIFICATIONS_PER_PASS;
     for ((_, transform, bin), _) in hypotheses.into_iter().take(MAX_VERIFICATIONS_PER_PASS) {
@@ -311,6 +322,58 @@ fn replay_pair(
         matches.extend(verified);
     }
     truncated
+}
+
+// Each full-target vote is a set of supporting short-sample positions.
+// A timestamp bin can occur on both sides of a shard boundary (especially
+// with equal or nonuniform PTS). Union these masks, rather than adding
+// separate shard counts, to preserve the ordinary per-sample vote rule.
+// Only the temporary index is sharded; the verifier uses the original full
+// views and therefore never crops or duplicates aligned evidence at seams.
+fn retrieve_votes(
+    views: &[ClipView<'_>; 2],
+    step: f64,
+    shard_size: usize,
+    stats: &mut SaturationReplayReport,
+) -> Option<BTreeMap<Vote, u64>> {
+    debug_assert!(views[1].samples.len() <= MAX_SHORT_SAMPLES);
+    debug_assert!(shard_size > 0);
+    let mut votes = BTreeMap::<Vote, u64>::new();
+    for begin in (0..views[0].samples.len()).step_by(shard_size) {
+        let end = (begin + shard_size).min(views[0].samples.len());
+        let mut index = Index::new();
+        // Every key contains at most one posting per informative sample.
+        // Store global sample positions into the unchanged complete view.
+        for pos in begin..end {
+            if views[0].informative[pos] {
+                for key in views[0].blocks[pos].keys() {
+                    index.entry(key).or_default().push((0, pos));
+                }
+            }
+        }
+        stats.peak_index_bytes = stats.peak_index_bytes.max(
+            index
+                .values()
+                .map(|bucket| bucket.capacity() * std::mem::size_of::<Posting>())
+                .sum(),
+        );
+        let mut query = QueryIndex::new(&index, views, 1);
+        query.limit = shard_size;
+        let mut pass_stats = MatchingStats::default();
+        for i in 0..views[1].samples.len() {
+            if views[1].informative[i] {
+                for vote in votes_for_sample(i, 1, views, &query, step, &mut pass_stats) {
+                    if votes.len() == MAX_VOTE_BINS && !votes.contains_key(&vote) {
+                        stats.posting_visits += pass_stats.posting_candidates;
+                        return None;
+                    }
+                    *votes.entry(vote).or_default() |= 1_u64 << i;
+                }
+            }
+        }
+        stats.posting_visits += pass_stats.posting_candidates;
+    }
+    Some(votes)
 }
 
 // Charge all short-sample visits and all candidate target positions in the
@@ -338,6 +401,34 @@ fn verification_charge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shards_union_support_without_double_counting_duplicate_pts() {
+        let frame = std::array::from_fn(|i| (i * 37) as u8);
+        let make = |path: &str, times: &[f64]| Clip {
+            path: path.into(),
+            duration: 10.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: times.iter().map(|&time| Sample { time, frame }).collect(),
+        };
+        let target = make("a", &[0.0, 0.0, 0.0, 0.125]);
+        let short = make("b", &[0.0, 0.125]);
+        let views = [
+            ClipView::new(&target, DENSE_HZ, DENSE_HZ),
+            ClipView::new(&short, DENSE_HZ, DENSE_HZ),
+        ];
+        let mut reference_stats = SaturationReplayReport::default();
+        let reference = retrieve_votes(&views, 0.125, 4, &mut reference_stats).unwrap();
+        for size in [1, 2, 3] {
+            let mut stats = SaturationReplayReport::default();
+            let actual = retrieve_votes(&views, 0.125, size, &mut stats).unwrap();
+            assert_eq!(actual, reference);
+            assert_eq!(actual[&(0, VisualTransform::Identity, 0)], 0b11);
+            assert_eq!(stats.posting_visits, reference_stats.posting_visits);
+            assert!(stats.peak_index_bytes <= reference_stats.peak_index_bytes);
+        }
+    }
 
     #[test]
     fn verifier_charge_counts_clustered_timestamps_in_the_actual_window() {
