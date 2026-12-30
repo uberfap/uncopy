@@ -183,21 +183,22 @@ fn unix_identity(meta: &fs::Metadata) -> (u64, u64, i64, i64) {
     (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
 }
 
+#[cfg(windows)]
 fn local_disk(path: &Path) -> bool {
     if !path.is_absolute() {
         return false;
     }
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        matches!(
-            path.components().next(),
-            Some(Component::Prefix(p))
-                if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-        )
-    }
-    #[cfg(not(windows))]
-    true
+    use std::path::{Component, Prefix};
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(p))
+            if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    )
+}
+
+#[cfg(not(windows))]
+fn local_disk(path: &Path) -> bool {
+    path.is_absolute()
 }
 
 fn cache_key(digest: blake3::Hash) -> String {
