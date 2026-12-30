@@ -18,6 +18,7 @@ const url = "http://127.0.0.1:" + port + "/screenshot.html";
 const dir = await mkdtemp(join(tmpdir(),"uncopy-archive-smoke-"));
 const raw = join(dir,"library.json"), archive = join(dir,"library.json.gz");
 const sessions = join(dir,"sessions");
+const recoveryBackup=join(dir,"review-recovery.bak");
 let browser, server, apiServer;
 const metrics = [];
 let nextPath = raw, openedKey, openedDigest, mode = "cancel", archiveCalls = 0;
@@ -96,7 +97,13 @@ async function invoke(command,args) {
       assert.ok(!("key" in args));
       const admitted=reportHandles.get(args.reportId);
       assert.equal(admitted?.key,openedKey);
-      return {value:await backend(["save",sessions,admitted.key,String(args.revision)],args.data)};
+      return {value:await backend(["save_scoped",admitted.picked,sessions,admitted.key,String(args.revision)],args.data)};
+    }
+    case "export_library_recovery": {
+      assert.ok(!("key" in args));
+      const admitted=reportHandles.get(args.reportId);
+      assert.equal(admitted?.key,openedKey);
+      return {value:await backend(["recover",admitted.picked,sessions,admitted.key,recoveryBackup])};
     }
     case "compress_library_report":
       archiveCalls++;
@@ -477,8 +484,8 @@ try {
   const oldReview={schema:1,selected:0,unrelated:{},
     decisions:{0:{verdict:"confirmed",note:"transfer this"},1:{verdict:"false_positive"}}};
   const newReview={schema:1,selected:0,unrelated:{},decisions:{0:{note:"preserve destination"}}};
-  assert.equal(await backend(["save",sessions,oldReport.key,"0"],oldReview),1);
-  assert.equal(await backend(["save",sessions,newReport.key,"0"],newReview),1);
+  assert.equal(await backend(["save_scoped",oldPath,sessions,oldReport.key,"0"],oldReview),1);
+  assert.equal(await backend(["save_scoped",newPath,sessions,newReport.key,"0"],newReview),1);
   migrationFixture=true;
   openedKey=undefined;openedDigest=undefined;nextPath=newPath;
   await openButton.click();
@@ -501,8 +508,30 @@ try {
   assert.deepEqual(applied.data.decisions,{0:{note:"preserve destination"},1:{verdict:"confirmed",note:"transfer this"}});
   assert.equal(applied.data.selected,0);
   assert.deepEqual((await backend(["open",oldPath,sessions])).saved,{revision:1,data:oldReview});
+  // Actual native invalid-session isolation and opaque recovery, not
+  // a simulated review_issue flag. Preserve the verified migration files.
+  const recoveryPath=join(dir,"recovery-evidence.json");
+  await writeFile(recoveryPath,JSON.stringify({...base,matches:[a,b]})+"\n",{flag:"wx"});
+  const recoveryReport=await backend(["open",recoveryPath,sessions]);
+  const corruptFile=join(sessions,recoveryReport.key+".json");
+  const corrupt=Buffer.from([0x7b,0x00,0xff,0x7d]);
+  await writeFile(corruptFile,corrupt,{flag:"wx"});
+  const isolated=await backend(["open",recoveryPath,sessions]);
+  assert.equal(isolated.saved,null);
+  assert.match(isolated.review_issue,/Saved review is unavailable/);
+  openedKey=undefined;openedDigest=undefined;nextPath=recoveryPath;
+  await openButton.click();
+  await page.getByText("Evidence only · saved review unavailable",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"Save recovery copy…",exact:true}).click();
+  await page.getByText("Exact recovery copy saved; original preserved",{exact:true}).waitFor();
+  assert.deepEqual(await readFile(recoveryBackup),corrupt);
+  assert.deepEqual(await readFile(corruptFile),corrupt);
+  await page.getByRole("button",{name:"Save recovery copy…",exact:true}).click();
+  await page.getByRole("alert").filter({hasText:"destination already exists"}).waitFor();
+  assert.deepEqual(await readFile(recoveryBackup),corrupt);
+  assert.deepEqual(await readFile(corruptFile),corrupt);
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({migration_contract:"passed (simulated picker; real Rust sessions)",scan_workspace_contract:"passed (simulated scan IPC; real archive/session reopen)",fixture:counts,raw_bytes:(await stat(raw)).size,archive_bytes:(await stat(archive)).size,
+  console.log(JSON.stringify({recovery_contract:"passed (simulated picker; real native invalid-state read and exact opaque copy)",migration_contract:"passed (simulated picker; real Rust sessions)",scan_workspace_contract:"passed (simulated scan IPC; real archive/session reopen)",fixture:counts,raw_bytes:(await stat(raw)).size,archive_bytes:(await stat(archive)).size,
     heap_before_bytes:heapBefore,raw_gallery:gallery,gzip_gallery:reopened,navigation,backend:metrics,
     node_max_rss_kib:process.resourceUsage().maxRSS,
     limits:"Synthetic data; browser test bridge, not native Tauri IPC or dialogs; gallery paint, not a decoded video frame."},null,2));

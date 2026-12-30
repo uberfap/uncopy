@@ -142,6 +142,36 @@ when leaving and reopening the scan workspace. Reset settings returns to the
 reference software decoder and default worker settings. Restoring settings
 does not start a scan; paths are still chosen explicitly through a native picker.
 
+The job details preserve the exact requested decoder tuning in a separate
+job-owned record. Older jobs can have unavailable tuning; this is not
+interpreted as defaults. Use **Use settings for next scan** to copy valid
+recorded settings explicitly, then select inputs yourself.
+
+### Review integrity and recovery
+
+Library and pair reviews are bound to exact admitted evidence and original
+record indices. Concurrent instance edits use an explicit three-way merge
+preview: independent changes are combined, opposing verdicts or pair labels
+need a deliberate choice, and a newer revision still rejects a stale save.
+
+If a local saved review is corrupt or incompatible, the original is preserved.
+The app opens the evidence in read-only review mode, without showing empty
+annotations as previously saved decisions. **Save recovery copy** creates an
+exact verified raw backup at a new path; it never replaces the damaged local
+review or another backup. Reopen the evidence after resolving the saved review
+to edit again.
+
+The library queue distinguishes unanswered and uncertain alignments from
+conclusive reviews and unrelated pairs. Its next-review control navigates
+original evidence indices only. Per-recording details show disjoint confirmed
+estimates, unresolved estimates, rejected-only intervals and intervals outside
+reported visual candidates, with exact timestamp range pages. None of these
+establishes unique footage, full audiovisual equivalence, or safe removal.
+
+Optional conservative fine-motion withholding and nonexhaustive adaptive
+crop search diagnostics are displayed as limited evidence. A reported absence
+of matches is not proof of unrelated or unique content.
+
 ### Directional retention review
 Unconfirmed and ambiguous ranges are paged by exact timestamps, including
 the final gap rather than only the first few entries. Bounded native raster
