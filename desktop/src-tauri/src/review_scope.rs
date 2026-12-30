@@ -1,7 +1,9 @@
 //! Native annotation schema scoped to immutable admitted evidence. A WebView
 //! bug or stale record selection cannot persist an invalid review that blocks
 //! reopening the application. This validates annotations, never source media.
+use crate::sessions::{self, MAX_SAFE_REVISION, Stored};
 use serde_json::{Map, Value};
+use std::path::Path;
 use uncopy_review::model::Evidence;
 
 #[derive(Debug)]
@@ -52,7 +54,31 @@ fn decision(value: &Value, pair: bool) -> Result<bool, String> {
     }
     Ok(confirmed)
 }
+pub struct SavedReviewRead {
+    pub saved: Option<Stored>,
+    pub issue: Option<String>,
+}
 impl ReviewScope {
+    // Invalid durable data never prevents opening the immutable evidence.
+    // Instead the caller admits a view-only handle and offers recovery copy.
+    pub fn read_saved(&self, root: &Path, key: &str) -> SavedReviewRead {
+        let result = sessions::read(root, key).and_then(|saved| {
+            if let Some(record) = saved.as_ref() {
+                if record.revision > MAX_SAFE_REVISION {
+                    return Err("Saved revision exceeds the exact review revision limit.".into());
+                }
+                self.validate(key, &record.data)?;
+            }
+            Ok(saved)
+        });
+        match result {
+            Ok(saved) => SavedReviewRead { saved, issue: None },
+            Err(error) => SavedReviewRead {
+                saved: None,
+                issue: Some(format!("Saved review is unavailable: {error}")),
+            },
+        }
+    }
     pub fn library(report: &Evidence) -> Result<Self, String> {
         let mut record_pairs = vec![u32::MAX; report.matches.len()];
         for (pair, p) in report.pairs.iter().enumerate() {
@@ -245,6 +271,33 @@ mod tests {
                 )
                 .is_ok()
         );
+    }
+    #[test]
+    fn read_saved_conflicts_and_corruption_are_recoverable_without_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "d".repeat(64);
+        let scope = ReviewScope::Library {
+            record_pairs: vec![0],
+            pair_count: 1,
+        };
+        let no_saved = scope.read_saved(dir.path(), &key);
+        assert!(no_saved.saved.is_none() && no_saved.issue.is_none());
+        let valid = json!({"schema":1,"selected":0,"decisions":{},"unrelated":{}});
+        sessions::save(dir.path(), &key, 0, valid).unwrap();
+        let admitted = scope.read_saved(dir.path(), &key);
+        assert_eq!(admitted.saved.unwrap().revision, 1);
+        assert!(admitted.issue.is_none());
+        let path = dir.path().join(format!("{key}.json"));
+        for bad in [
+            b"{broken".to_vec(),
+            serde_json::to_vec(&json!({"revision":2,"data":{"schema":1,"selected":2,"decisions":{},"unrelated":{}}})).unwrap(),
+            serde_json::to_vec(&json!({"revision":MAX_SAFE_REVISION+1,"data":{"schema":1,"selected":0,"decisions":{},"unrelated":{}}})).unwrap()
+        ]{
+            std::fs::write(&path,&bad).unwrap();
+            let bad_read=scope.read_saved(dir.path(),&key);
+            assert!(bad_read.saved.is_none()&&bad_read.issue.is_some());
+            assert_eq!(std::fs::read(&path).unwrap(),bad);
+        }
     }
     fn pair_fixture() -> Value {
         json!({"left":{"path":"a"},"right":{"path":"b"},"visual":{

@@ -16,6 +16,7 @@ struct OpenReport {
     key: String,
     kind: ReportKind,
     scope: Arc<ReviewScope>,
+    writable: bool,
 }
 #[derive(Default)]
 pub struct ReportAccess {
@@ -108,6 +109,7 @@ impl ReportAccess {
                 key: session_key.into(),
                 kind,
                 scope: Arc::new(scope),
+                writable: true,
             },
         );
         Ok(id)
@@ -160,12 +162,41 @@ impl ReportAccess {
             if opened.kind != kind {
                 return Err("Opened report kind does not match the review.".into());
             }
+            if !opened.writable {
+                return Err("This evidence has a preserved unavailable review. Save a recovery copy and reopen after resolving it.".into());
+            }
             (opened.key.clone(), Arc::clone(&opened.scope))
         };
         // Validate every exact record identity before acquiring the disk
         // revision lock or writing anything. A stale revision still fails.
         scope.validate(&key, &data)?;
         crate::sessions::save(root, &key, revision, data)
+    }
+    pub fn restrict_writes(&self, id: u32) -> Result<(), String> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "Report access unavailable.")?;
+        let opened = state
+            .opened
+            .get_mut(&id)
+            .ok_or("Open the evidence report first.")?;
+        opened.writable = false;
+        Ok(())
+    }
+    pub fn recovery_key(&self, id: u32, kind: ReportKind) -> Result<String, String> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| "Report access unavailable.")?;
+        let opened = state
+            .opened
+            .get(&id)
+            .ok_or("Open the evidence report first.")?;
+        if opened.kind != kind || opened.writable {
+            return Err("Open the evidence with an unavailable saved review first.".into());
+        }
+        Ok(opened.key.clone())
     }
     pub fn forget(&self, id: u32) {
         if let Ok(mut state) = self.state.lock() {
@@ -317,6 +348,46 @@ mod tests {
             1
         );
         assert_eq!(fs::read(root.join(format!("{key}.json"))).unwrap(), saved);
+    }
+    #[test]
+    fn view_only_report_cannot_overwrite_saved_review_and_recovery_key_is_scoped() {
+        use serde_json::json;
+        let registry = ReportAccess::default();
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("evidence.json");
+        fs::write(&source, b"evidence").unwrap();
+        let digest = blake3::hash(b"evidence").to_hex().to_string();
+        let key = "c".repeat(64);
+        let root = dir.path().join("reviews");
+        let id = registry
+            .register(&source, &digest, &key, library())
+            .unwrap();
+        let valid = json!({"schema":1,"selected":0,"decisions":{},"unrelated":{}});
+        registry
+            .save_review(&root, id, ReportKind::Library, 0, valid.clone())
+            .unwrap();
+        assert!(registry.recovery_key(id, ReportKind::Library).is_err());
+        registry.restrict_writes(id).unwrap();
+        assert!(
+            registry
+                .save_review(&root, id, ReportKind::Library, 1, valid)
+                .is_err()
+        );
+        assert_eq!(registry.recovery_key(id, ReportKind::Library).unwrap(), key);
+        assert!(registry.recovery_key(id, ReportKind::Pair).is_err());
+        assert!(
+            registry.resolve(id, &digest).is_ok(),
+            "immutable evidence can still be archived"
+        );
+        assert_eq!(
+            crate::sessions::read(&root, &key)
+                .unwrap()
+                .unwrap()
+                .revision,
+            1
+        );
+        registry.forget(id);
+        assert!(registry.recovery_key(id, ReportKind::Library).is_err());
     }
     #[test]
     fn retained_handle_limit_releases_capacity_on_close() {

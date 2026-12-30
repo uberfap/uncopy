@@ -12,6 +12,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 const MAX_SESSION_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_SAFE_REVISION: u64 = (1u64 << 53) - 1;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Stored {
@@ -137,7 +138,8 @@ fn save_with_timeout(
     }
     let revision = revision
         .checked_add(1)
-        .ok_or("Session revision overflow.")?;
+        .filter(|&n| n <= MAX_SAFE_REVISION)
+        .ok_or("Session revision exceeds the exact review revision limit.")?;
     let mut temporary = NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
     let bytes = serde_json::to_vec(&Stored { revision, data }).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_SESSION_BYTES {
