@@ -19,12 +19,25 @@ jobs:
           node-version: 22
       - run: npm ci
         working-directory: desktop
-      - run: node --experimental-strip-types --test tests/review.test.mjs tests/review-migration.test.mjs tests/playback.test.mjs tests/audio-window.test.mjs tests/review-queue.test.mjs tests/scan-settings.test.mjs tests/verification.test.mjs tests/pair-report.test.mjs tests/pair-reviews.test.mjs tests/pair-spatial.test.mjs tests/library-index.test.mjs tests/gallery.test.mjs
+      - name: Test all desktop TypeScript contracts
+        shell: pwsh
         working-directory: desktop
+        run: |
+          $tests = @(Get-ChildItem tests -Filter '*.test.mjs' -File | Sort-Object Name | ForEach-Object {$_.FullName})
+          if ($tests.Count -eq 0) { throw 'No desktop tests discovered' }
+          node --experimental-strip-types --test @tests
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop TypeScript tests failed' }
       - run: npm run build
         working-directory: desktop
       - run: cargo +stable clippy --locked --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml
+      - name: Check and test the shared native harness
+        run: |
+          python desktop/native-tests/check-lock.py
+          if ($LASTEXITCODE -ne 0) { throw 'Native dependency identities changed' }
+          cargo +stable test --locked --manifest-path desktop/native-tests/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Native harness tests failed' }
+        shell: pwsh
       - name: Exercise generated gallery and spatial playback fixtures
         shell: pwsh
         run: |
@@ -54,10 +67,22 @@ jobs:
         run: node tools/keyboard-layout-smoke.mjs
       - name: Exercise scan status recovery and review operation safety
         working-directory: desktop
+        shell: pwsh
         run: |
           node tools/scan-recovery-smoke.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop browser smoke failed' }
           node tools/pair-review-safety-smoke.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop browser smoke failed' }
           node tools/review-queue-smoke.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop browser smoke failed' }
+          node tools/review-merge-smoke.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop browser smoke failed' }
+          node tools/pair-review-merge-smoke.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop browser smoke failed' }
+          node tools/reviewed-coverage-smoke.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop browser smoke failed' }
+          node tools/review-recovery-smoke.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop browser smoke failed' }
       - name: Exercise large synthetic library archive and review navigation
         working-directory: desktop
         run: node tools/library-archive-smoke.mjs
