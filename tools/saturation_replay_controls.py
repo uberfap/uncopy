@@ -18,14 +18,14 @@ START = 931
 QUERY_FRAMES = 42
 
 
-def frames(seed, count):
+def frames(seed, count, amplitude=45):
     """Fixed per-cell band averages, independent randomized fine texture."""
     rng = random.Random(seed)
     for _ in range(count):
         grid = bytearray(256)
         for cell in range(16):
             shade = 70 + 7 * cell
-            pixels = rng.sample([shade - 45] * 8 + [shade + 45] * 8, 16)
+            pixels = rng.sample([shade - amplitude] * 8 + [shade + amplitude] * 8, 16)
             x, y = 4 * (cell % 4), 4 * (cell // 4)
             for row in range(4):
                 first = 16 * (y + row) + x

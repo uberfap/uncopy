@@ -1608,11 +1608,12 @@ fn verify(
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum VerifyMode {
+#[derive(Clone, Copy)]
+enum VerifyMode<'a> {
     Ordinary,
     Overlay,
     Micro,
+    Replay(&'a std::cell::Cell<usize>),
 }
 
 fn micro_pair(left: &ClipView<'_>, right: &ClipView<'_>) -> bool {
@@ -1625,9 +1626,9 @@ fn verify_mode(
     transform: VisualTransform,
     offset: f64,
     sampling_hz: u32,
-    mode: VerifyMode,
+    mode: VerifyMode<'_>,
 ) -> Vec<IntervalMatch> {
-    let overlay_search = mode == VerifyMode::Overlay;
+    let overlay_search = matches!(mode, VerifyMode::Overlay);
     let step = 1.0 / f64::from(sampling_hz);
     let mut matches = Vec::new();
     let mut run: Vec<(usize, usize)> = Vec::new();
@@ -1739,14 +1740,14 @@ fn finish_run(
     run: &[(usize, usize)],
     matches: &mut Vec<IntervalMatch>,
     sampling_hz: u32,
-    mode: VerifyMode,
+    mode: VerifyMode<'_>,
 ) {
-    let overlay_search = mode == VerifyMode::Overlay;
+    let overlay_search = matches!(mode, VerifyMode::Overlay);
     let step = 1.0 / f64::from(sampling_hz);
     // Require temporal change as well as spatial contrast. Repeated static
     // slides and black screens are not sufficient matching evidence.
     if run.len() < 8
-        && (mode != VerifyMode::Micro
+        && (!matches!(mode, VerifyMode::Micro)
             || sampling_hz != DENSE_HZ
             || run.len() < 4
             || !micro_pair(left, right))
@@ -1801,6 +1802,16 @@ fn finish_run(
         if motion.mean_change < 4.0 || motion.relative_error.is_none_or(|error| error > 0.25) {
             return;
         }
+    }
+    // The usual coarse-band replay may admit unrelated footage with
+    // similar low-amplitude texture. Require majority shared signed motion
+    // across the actual aligned full-thumbnail transitions in this opt-in
+    // path only. Ordinary, micro and overlay evidence remain unchanged.
+    if let VerifyMode::Replay(rejected) = mode
+        && !descriptor::shared_fine_motion(left, right, transform, run)
+    {
+        rejected.set(rejected.get().saturating_add(1));
+        return;
     }
     let mut offsets: Vec<_> = run
         .iter()

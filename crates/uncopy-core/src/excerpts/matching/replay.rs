@@ -2,6 +2,13 @@
 use super::*;
 use std::cmp::Reverse;
 use std::collections::VecDeque;
+mod anchors;
+#[cfg(test)]
+use anchors::retrieve_exact_votes_with;
+use anchors::{
+    exact_anchor_setup_charge, retrieve_exact_votes, retrieve_texture_votes,
+    texture_anchor_setup_charge,
+};
 
 const MIN_SHORT_SAMPLES: usize = 8;
 const MAX_SHORT_SAMPLES: usize = 64;
@@ -45,6 +52,32 @@ pub struct SaturationReplayReport {
     pub attempted_histogram_pairs: usize,
     /// Budget-skipped longer pairs for which a histogram was actually built.
     pub histogram_probes: usize,
+    /// Budget-skipped pairs searched using exact decoded-frame anchors
+    /// and the same verifier after the ordinary and histogram phases.
+    pub attempted_exact_anchor_pairs: usize,
+    /// Exact-anchor attempts with short queries.
+    pub attempted_short_exact_anchor_pairs: usize,
+    /// Existing scan-budget work charged for exact-anchor setup and hashing.
+    pub charged_exact_anchor_setup_work: usize,
+    /// Anchor setup work for short queries, not included in long setup work.
+    pub charged_short_anchor_setup_work: usize,
+    /// Exact-anchor target positions actually visited (included in posting_visits).
+    pub exact_anchor_posting_visits: u64,
+    /// Subsequent texture-anchor passes over pairs already attempted with
+    /// exact anchors (separate from the distinct attempted-pair count).
+    pub attempted_texture_anchor_pairs: usize,
+    /// Texture attempts whose retrieval/verification/result cap was reached.
+    pub truncated_texture_anchor_pairs: usize,
+    /// Texture anchor setup included in the existing scan-wide work budget.
+    pub charged_texture_anchor_setup_work: usize,
+    /// Texture-anchor candidate positions visited (included in posting_visits).
+    pub texture_anchor_posting_visits: u64,
+    /// Texture hypotheses whose identical complete verification already ran
+    /// in this pair's earlier exact-anchor pass.
+    pub reused_anchor_hypotheses: usize,
+    /// Replay-only ordinary-qualified runs withheld for inconsistent signed
+    /// fine temporal change, before adding any interval records.
+    pub rejected_fine_motion_runs: usize,
     /// Earlier long-target pairs outside the retained target window or size limit.
     pub skipped_target_pairs: usize,
     /// Pairs with too many baseline records for bounded comparison.
@@ -114,6 +147,7 @@ pub(super) fn recover(
     // Each admitted longer query has at most MAX_TARGETS earlier candidates.
     // Reconsider budget-skipped ones only after ALL previous replay phases.
     let mut deferred = Vec::new();
+    let mut short_anchor_deferred = Vec::new();
     let initial_verification_budget = verification_budget;
     let cadences = usize::from(report.sampling_hz >= DENSE_HZ) + 1;
     // Keep the original worst-case target ceiling, even for the final
@@ -254,6 +288,8 @@ pub(super) fn recover(
                     stats.skipped_budget_pairs += 1;
                     if long_query {
                         deferred.push((short, target, lo..hi));
+                    } else {
+                        short_anchor_deferred.push((short, target, lo..hi, false));
                     }
                     continue;
                 };
@@ -268,7 +304,11 @@ pub(super) fn recover(
                     lo..hi,
                     &mut recovered,
                     &mut stats,
-                    &mut verification_budget,
+                    &mut ReplayBudget {
+                        verification: &mut verification_budget,
+                        anchor: None,
+                        tested: None,
+                    },
                 );
             }
         }
@@ -277,6 +317,7 @@ pub(super) fn recover(
     // tighter than all query × target sample pairs at all eight orientations.
     // Pay for each probe before running it, including probes that still fail
     // admission. Never take budget away from any preceding replay attempt.
+    let mut exact_deferred = Vec::new();
     for (short, target, baseline) in deferred {
         if verification_budget == 0 || recovered.len() == MAX_RETAINED_MATCHES {
             break;
@@ -291,6 +332,7 @@ pub(super) fn recover(
         };
         // If even zero postings cannot fit, no descriptor work is justified.
         if probe.checked_add(setup).is_none_or(|cost| cost > budget) {
+            exact_deferred.push((short, target, baseline, true));
             continue;
         }
         budget -= probe;
@@ -299,9 +341,11 @@ pub(super) fn recover(
         stats.charged_histogram_probe_work += probe;
         stats.charged_long_setup_work += probe;
         let Some(posting) = histogram_posting_bound(short, target, cadences) else {
+            exact_deferred.push((short, target, baseline, true));
             continue;
         };
         let Some(charge) = posting.checked_add(setup).filter(|&cost| cost <= budget) else {
+            exact_deferred.push((short, target, baseline, true));
             continue;
         };
         budget -= charge;
@@ -317,7 +361,94 @@ pub(super) fn recover(
             baseline,
             &mut recovered,
             &mut stats,
-            &mut verification_budget,
+            &mut ReplayBudget {
+                verification: &mut verification_budget,
+                anchor: None,
+                tested: None,
+            },
+        );
+    }
+    // Last, a narrower retrieval method can still find exact decoded-frame
+    // anchors when coarse-band posting unions exceed the remaining budget.
+    // No earlier admitted pair loses any work. The original, full RGB
+    // verifier remains the only source of retained alignment evidence.
+    // Keep already validated long-anchor priority; short pairs previously
+    // skipped by the old worst-case charge use only unused residual budget.
+    exact_deferred.extend(short_anchor_deferred);
+    let mut texture_deferred = Vec::new();
+    for (short, target, baseline, long_query) in exact_deferred {
+        if verification_budget == 0 || recovered.len() == MAX_RETAINED_MATCHES {
+            break;
+        }
+        let Some(setup) =
+            exact_anchor_setup_charge(short.samples.len(), target.samples.len(), cadences)
+                .filter(|&cost| cost <= budget)
+        else {
+            continue;
+        };
+        budget -= setup;
+        stats.charged_posting_visits += setup;
+        if long_query {
+            stats.charged_long_setup_work += setup;
+        } else {
+            stats.charged_short_anchor_setup_work += setup;
+        }
+        stats.charged_exact_anchor_setup_work += setup;
+        stats.skipped_budget_pairs -= 1;
+        stats.attempted_long_pairs += usize::from(long_query);
+        stats.attempted_exact_anchor_pairs += 1;
+        stats.attempted_short_exact_anchor_pairs += usize::from(!long_query);
+        let mut tested = BTreeSet::new();
+        replay_admitted_pair(
+            short,
+            target,
+            report,
+            baseline.clone(),
+            &mut recovered,
+            &mut stats,
+            &mut ReplayBudget {
+                verification: &mut verification_budget,
+                anchor: Some((AnchorKind::Exact, &mut budget)),
+                tested: Some(&mut tested),
+            },
+        );
+        texture_deferred.push((short, target, baseline, long_query, tested));
+    }
+    // Exact equality does not survive many encodes. Only after ALL exact
+    // attempts, reconsider their pairs through an independent fine-texture
+    // index, still requiring the original ordinary RGB retrieval gates.
+    // Previously recovered evidence is never replaced by this extra pass.
+    for (short, target, baseline, long_query, mut tested) in texture_deferred {
+        if verification_budget == 0 || recovered.len() == MAX_RETAINED_MATCHES {
+            break;
+        }
+        let Some(setup) =
+            texture_anchor_setup_charge(short.samples.len(), target.samples.len(), cadences)
+                .filter(|&cost| cost <= budget)
+        else {
+            continue;
+        };
+        budget -= setup;
+        stats.charged_posting_visits += setup;
+        if long_query {
+            stats.charged_long_setup_work += setup;
+        } else {
+            stats.charged_short_anchor_setup_work += setup;
+        }
+        stats.charged_texture_anchor_setup_work += setup;
+        stats.attempted_texture_anchor_pairs += 1;
+        replay_admitted_pair(
+            short,
+            target,
+            report,
+            baseline,
+            &mut recovered,
+            &mut stats,
+            &mut ReplayBudget {
+                verification: &mut verification_budget,
+                anchor: Some((AnchorKind::Texture, &mut budget)),
+                tested: Some(&mut tested),
+            },
         );
     }
     // Preserve baseline order. Sort only the new pairs for reproducibility.
@@ -328,6 +459,18 @@ pub(super) fn recover(
     stats
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnchorKind {
+    Exact,
+    Texture,
+}
+
+struct ReplayBudget<'a> {
+    verification: &'a mut usize,
+    anchor: Option<(AnchorKind, &'a mut usize)>,
+    tested: Option<&'a mut BTreeSet<(u32, VisualTransform, i64)>>,
+}
+
 fn replay_admitted_pair(
     short: &Clip,
     target: &Clip,
@@ -335,10 +478,16 @@ fn replay_admitted_pair(
     baseline: std::ops::Range<usize>,
     recovered: &mut Vec<IntervalMatch>,
     stats: &mut SaturationReplayReport,
-    verification_budget: &mut usize,
+    limits: &mut ReplayBudget<'_>,
 ) {
-    stats.attempted_pairs += 1;
-    stats.replayed_existing_pairs += usize::from(!baseline.is_empty());
+    let texture_pass = limits
+        .anchor
+        .as_ref()
+        .is_some_and(|(kind, _)| *kind == AnchorKind::Texture);
+    if !texture_pass {
+        stats.attempted_pairs += 1;
+        stats.replayed_existing_pairs += usize::from(!baseline.is_empty());
+    }
     let mut trimmed = false;
     let mut pair_matches = Vec::new();
     // Dense first so a pathological result budget cannot discard it in
@@ -354,7 +503,7 @@ fn replay_admitted_pair(
             report.sampling_hz,
             &mut pair_matches,
             stats,
-            verification_budget,
+            limits,
         );
     }
     // Coalesce the replay passes, but not the baseline. A replay
@@ -363,10 +512,14 @@ fn replay_admitted_pair(
     let mut additions = coalesce(pair_matches);
     let before = additions.len();
     additions.retain(|m| {
-        !baseline.iter().any(|r| {
-            // Do not discard ordinary full-frame evidence on
-            // account of a crop, overlay or rate-only candidate.
-            r.spatial_match == m.spatial_match
+        !baseline.iter().chain(recovered.iter()).any(|r| {
+            // Do not discard ordinary full-frame evidence on account of a
+            // crop, overlay, rate-only candidate or different file pair.
+            // A second anchor pass must also preserve the original retained
+            // exact-anchor measurements and distinct repeat occurrences.
+            r.left == m.left
+                && r.right == m.right
+                && r.spatial_match == m.spatial_match
                 && r.left_region == m.left_region
                 && r.right_region == m.right_region
                 && r.overlay.is_none()
@@ -383,8 +536,25 @@ fn replay_admitted_pair(
     // Only retained competing records update derived ambiguity;
     // original alignments and measured evidence stay unchanged.
     mark_competitors(baseline, &mut additions);
+    // Previous recovered records were not part of the ordinary baseline
+    // slice. Only same-pair retained alternatives can mark ambiguity.
+    for new in &mut additions {
+        for existing in recovered.iter_mut() {
+            if new.left == existing.left
+                && new.right == existing.right
+                && competing_alignment(new, existing)
+            {
+                new.ambiguous = true;
+                existing.ambiguous = true;
+            }
+        }
+    }
     if trimmed {
-        stats.truncated_pairs += 1;
+        if texture_pass {
+            stats.truncated_texture_anchor_pairs += 1;
+        } else {
+            stats.truncated_pairs += 1;
+        }
     }
     recovered.extend(additions);
 }
@@ -506,7 +676,7 @@ fn replay_pair(
     decoded_hz: u32,
     matches: &mut Vec<IntervalMatch>,
     stats: &mut SaturationReplayReport,
-    verification_budget: &mut usize,
+    limits: &mut ReplayBudget<'_>,
 ) -> bool {
     let views = [
         ClipView::new(target, hz, decoded_hz),
@@ -523,26 +693,50 @@ fn replay_pair(
             .sum(),
     );
     let step = 1.0 / f64::from(hz);
-    let Some(votes) = retrieve_votes(&views, step, MAX_INDEX_SAMPLES, MAX_SHORT_SAMPLES, stats)
-    else {
+    let votes = match limits.anchor.as_mut() {
+        Some((AnchorKind::Exact, budget)) => retrieve_exact_votes(&views, step, stats, budget),
+        Some((AnchorKind::Texture, budget)) => retrieve_texture_votes(&views, step, stats, budget),
+        None => retrieve_votes(&views, step, MAX_INDEX_SAMPLES, MAX_SHORT_SAMPLES, stats),
+    };
+    let Some(votes) = votes else {
         return true;
     };
     let mut hypotheses: Vec<_> = votes.into_iter().filter(|(_, n)| *n >= 6).collect();
+    if let Some(tested) = limits.tested.as_deref() {
+        let before = hypotheses.len();
+        // Identical clips, cadence, orientation and offset imply precisely
+        // the same verifier input; no second verification can add evidence.
+        // An earlier raw-result truncation does not enter this set.
+        hypotheses.retain(|&((_, transform, bin), _)| !tested.contains(&(hz, transform, bin)));
+        stats.reused_anchor_hypotheses += before - hypotheses.len();
+    }
     hypotheses.sort_unstable_by_key(|&(vote, n)| (Reverse(n), vote));
     let truncated = hypotheses.len() > MAX_VERIFICATIONS_PER_PASS;
     for ((_, transform, bin), _) in hypotheses.into_iter().take(MAX_VERIFICATIONS_PER_PASS) {
         let offset = bin as f64 * step;
         let charge = verification_charge(&views[1], &views[0], offset, step);
-        if charge > *verification_budget {
+        if charge > *limits.verification {
             return true;
         }
-        *verification_budget -= charge;
-        let mut verified = verify(&views[1], &views[0], transform, offset, hz);
+        *limits.verification -= charge;
+        let rejected = std::cell::Cell::new(0);
+        let mut verified = verify_mode(
+            &views[1],
+            &views[0],
+            transform,
+            offset,
+            hz,
+            VerifyMode::Replay(&rejected),
+        );
+        stats.rejected_fine_motion_runs += rejected.get();
         let room = MAX_RAW_MATCHES_PER_PAIR - matches.len();
         if verified.len() > room {
             verified.truncate(room);
             matches.extend(verified);
             return true;
+        }
+        if let Some(tested) = limits.tested.as_deref_mut() {
+            tested.insert((hz, transform, bin));
         }
         matches.extend(verified);
     }
@@ -624,7 +818,10 @@ fn verification_charge(
     offset: f64,
     step: f64,
 ) -> usize {
-    short.samples.len()
+    // One additional full query traversal bounds the new signed fine-motion
+    // guard: verified runs are disjoint in query positions and therefore
+    // have at most this many transitions in total.
+    short.samples.len().saturating_mul(2)
         + short
             .samples
             .iter()
@@ -671,22 +868,198 @@ mod tests {
             },
             ..Default::default()
         };
+        let exact_setup = exact_anchor_setup_charge(128, 2048, 2).unwrap();
         let mut too_little = report();
-        let skipped = recover(&clips, &[0, 4], &mut too_little, probe + setup - 1, 750_000);
+        let skipped = recover(&clips, &[0, 4], &mut too_little, exact_setup - 1, 750_000);
         assert_eq!(skipped.histogram_probes, 0);
+        assert_eq!(skipped.attempted_exact_anchor_pairs, 0);
         assert_eq!(skipped.charged_posting_visits, 0);
         assert_eq!(skipped.skipped_budget_pairs, 1);
         let mut probed = report();
-        let rejected = recover(&clips, &[0, 4], &mut probed, probe + setup, 750_000);
+        let cap = probe + setup;
+        let rejected = recover(&clips, &[0, 4], &mut probed, cap, 750_000);
         assert_eq!(rejected.histogram_probes, 1);
         assert_eq!(rejected.attempted_histogram_pairs, 0);
-        assert_eq!(rejected.charged_posting_visits, probe);
+        assert_eq!(rejected.attempted_exact_anchor_pairs, 1);
         assert_eq!(rejected.charged_histogram_probe_work, probe);
-        assert_eq!(rejected.charged_long_setup_work, probe);
-        assert_eq!(rejected.skipped_budget_pairs, 1);
-        assert_eq!(rejected.posting_visits, 0);
+        assert_eq!(rejected.charged_exact_anchor_setup_work, exact_setup);
+        assert_eq!(
+            rejected.charged_long_setup_work,
+            probe + exact_setup + rejected.charged_texture_anchor_setup_work
+        );
+        assert_eq!(rejected.skipped_budget_pairs, 0);
+        assert_eq!(rejected.truncated_pairs, 1);
+        assert!(rejected.charged_posting_visits <= cap);
+        assert_eq!(
+            rejected.exact_anchor_posting_visits,
+            rejected.posting_visits
+        );
+        assert!(
+            rejected.posting_visits as usize
+                <= rejected.charged_posting_visits - rejected.charged_long_setup_work
+        );
         assert_eq!(rejected.verification_work, 0);
         assert!(rejected.unresolved && probed.matches.is_empty());
+    }
+
+    #[test]
+    fn exact_anchor_matches_independent_quadratic_oracle_despite_forced_digest_collisions() {
+        let make_frame = |seed: u32| {
+            let mut state = seed;
+            std::array::from_fn(|_| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                (state >> 24) as u8
+            })
+        };
+        let frames: Vec<_> = (0..23).map(|i| make_frame(73 + i * 19)).collect();
+        let target = Clip {
+            path: "target".into(),
+            duration: 10.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..91)
+                .map(|i| Sample {
+                    time: (i * 3 / 4) as f64 / 8.0,
+                    frame: if i % 13 == 0 {
+                        [0; BYTES]
+                    } else {
+                        frames[i % frames.len()]
+                    },
+                })
+                .collect(),
+        };
+        let query = Clip {
+            path: "query".into(),
+            duration: 10.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..73)
+                .map(|i| Sample {
+                    time: (i * 4 / 5) as f64 / 8.0,
+                    frame: VisualTransform::ALL[i % 8].apply(&if i % 11 == 0 {
+                        make_frame(i as u32 + 9000)
+                    } else {
+                        frames[i % frames.len()]
+                    }),
+                })
+                .collect(),
+        };
+        for hz in [DENSE_HZ, STANDARD_HZ] {
+            let step = 1.0 / f64::from(hz);
+            let views = [
+                ClipView::new(&target, hz, DENSE_HZ),
+                ClipView::new(&query, hz, DENSE_HZ),
+            ];
+            let mut oracle = BTreeMap::<Vote, usize>::new();
+            for (i, q) in views[1].samples.iter().enumerate() {
+                if !views[1].informative[i] {
+                    continue;
+                }
+                let mut supported = BTreeSet::new();
+                for transform in VisualTransform::ALL {
+                    let frame = transform.apply(&q.frame);
+                    for (j, t) in views[0].samples.iter().enumerate() {
+                        if views[0].informative[j] && t.frame == frame {
+                            supported.insert((
+                                0,
+                                transform,
+                                ((t.time - q.time) / step).round() as i64,
+                            ));
+                        }
+                    }
+                }
+                for v in supported {
+                    *oracle.entry(v).or_default() += 1;
+                }
+            }
+            assert!(!oracle.is_empty());
+            let mut stats = SaturationReplayReport::default();
+            let mut budget = 1_000_000;
+            assert_eq!(
+                retrieve_exact_votes(&views, step, &mut stats, &mut budget),
+                Some(oracle.clone())
+            );
+            assert_eq!(stats.posting_visits, stats.exact_anchor_posting_visits);
+            assert_eq!(stats.charged_posting_visits, 1_000_000 - budget);
+            assert_eq!(stats.posting_visits as usize, stats.charged_posting_visits);
+            let mut collide = SaturationReplayReport::default();
+            let mut collision_budget = 1_000_000;
+            let collision = blake3::hash(b"every entry");
+            assert_eq!(
+                retrieve_exact_votes_with(
+                    &views,
+                    step,
+                    &mut collide,
+                    &mut collision_budget,
+                    |_| collision
+                ),
+                Some(oracle.clone())
+            );
+            assert!(collide.posting_visits > stats.posting_visits);
+            assert_eq!(collide.charged_posting_visits, 1_000_000 - collision_budget);
+            // Every exact-anchor vote is also supported by unbounded ordinary
+            // band retrieval, including duplicate PTS and all orientations.
+            let mut band = SaturationReplayReport::default();
+            let votes = retrieve_votes(&views, step, 17, 7, &mut band).unwrap();
+            assert!(
+                oracle
+                    .iter()
+                    .all(|(v, n)| votes.get(v).is_some_and(|c| c >= n))
+            );
+        }
+        assert_eq!(
+            exact_anchor_setup_charge(65, 73, 2),
+            Some((25 * 65 + 3 * 73) * 2)
+        );
+        assert_eq!(exact_anchor_setup_charge(usize::MAX, 1, 2), None);
+    }
+
+    #[test]
+    fn exact_anchor_exhaustion_and_vote_cap_do_not_admit_partial_retrieval() {
+        // Eight fully symmetric orientations; informative, but static.
+        let frame = std::array::from_fn(|i| {
+            let x = i / 3 % SIDE;
+            let y = i / 3 / SIDE;
+            if (4..12).contains(&x) && (4..12).contains(&y) {
+                210
+            } else {
+                35
+            }
+        });
+        assert!(informative(&frame));
+        let make = |name: &str, count: usize| Clip {
+            path: name.into(),
+            duration: count as f64 / 8.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..count)
+                .map(|i| Sample {
+                    time: i as f64 / 8.0,
+                    frame,
+                })
+                .collect(),
+        };
+        let target = make("target", 4097);
+        let query = make("query", 1);
+        let views = [
+            ClipView::new(&target, DENSE_HZ, DENSE_HZ),
+            ClipView::new(&query, DENSE_HZ, DENSE_HZ),
+        ];
+        let mut stats = SaturationReplayReport::default();
+        let mut budget = 4096;
+        assert!(retrieve_exact_votes(&views, 0.125, &mut stats, &mut budget).is_none());
+        assert_eq!(budget, 4096);
+        assert_eq!(stats.posting_visits, 0);
+        budget = 4097;
+        assert!(retrieve_exact_votes(&views, 0.125, &mut stats, &mut budget).is_none());
+        assert_eq!(budget, 0);
+        assert_eq!(stats.posting_visits, 4097);
+        let mut stats = SaturationReplayReport::default();
+        let mut budget = 8 * 4097;
+        assert!(retrieve_exact_votes(&views, 0.125, &mut stats, &mut budget).is_none());
+        assert_eq!(stats.charged_posting_visits, 8 * 4097 - budget);
+        assert_eq!(stats.posting_visits, (MAX_VOTE_BINS + 1) as u64);
+        assert!(stats.posting_visits <= stats.charged_posting_visits as u64);
     }
 
     #[test]
@@ -819,6 +1192,6 @@ mod tests {
         let target = make([vec![0.875], vec![1.0; 100], vec![1.25, 4.0]].concat());
         let short = ClipView::new(&short, DENSE_HZ, DENSE_HZ);
         let target = ClipView::new(&target, DENSE_HZ, DENSE_HZ);
-        assert_eq!(verification_charge(&short, &target, 1.0, 0.125), 204);
+        assert_eq!(verification_charge(&short, &target, 1.0, 0.125), 206);
     }
 }
