@@ -91,7 +91,7 @@ export function pairForRecord(report: Report, id: number): number {
 export function reviewCounts(report:Report,decisions:Record<number,Decision>,unrelated:Record<number,string>){
   const {pairByRecord, totals} = reviewIndex(report);
   const counts = totals.map((total, i) => ({
-    total, reviewed: 0, confirmed: 0,
+    total, reviewed: 0, confirmed: 0, uncertain: 0, rejected: 0,
     unrelated: Object.prototype.hasOwnProperty.call(unrelated, i),
   }));
   for (const [id, decision] of Object.entries(decisions)) {
@@ -100,6 +100,8 @@ export function reviewCounts(report:Report,decisions:Record<number,Decision>,unr
     if (!pair) continue;
     pair.reviewed++;
     if (decision.verdict === "confirmed") pair.confirmed++;
+    if (decision.verdict === "uncertain") pair.uncertain++;
+    if (decision.verdict === "false_positive") pair.rejected++;
   }
   return counts;
 }

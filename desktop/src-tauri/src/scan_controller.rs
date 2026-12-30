@@ -1,6 +1,6 @@
 //! Keep the history lease alive for the entire supervised worker lifetime.
 use crate::{
-    scan_jobs::{JobRecord, JobStore, ReportIdentity},
+    scan_jobs::{JobDetails, JobRecord, JobStore, ReportIdentity},
     scan_worker::{self, ScanOptions, ScanOutput},
 };
 use serde::Serialize;
@@ -63,7 +63,7 @@ pub struct ScanController {
 #[derive(Serialize)]
 pub struct Status {
     pub worker_available: bool,
-    pub active: Option<JobRecord>,
+    pub active: Option<JobDetails>,
     pub fault: Option<String>,
 }
 
@@ -107,9 +107,8 @@ impl ScanController {
         if inner.active.is_some() || inner.fault.is_some() {
             return Err("A scan is active or history finalization needs recovery.".into());
         }
-        let job = inner.store.create(inputs, options)?;
-        let mut plan = inner.store.start(&job.id, self.cache.clone())?;
-        plan.tuning = tuning;
+        let job = inner.store.create(inputs, options, tuning)?;
+        let plan = inner.store.start(&job.id, self.cache.clone())?;
         let active = Arc::new(Active {
             id: job.id.clone(),
             cancel: AtomicBool::new(false),
@@ -172,7 +171,7 @@ impl ScanController {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
-                Some(record)
+                Some(inner.store.details(record))
             }
             None => None,
         };
@@ -193,7 +192,7 @@ impl ScanController {
             .collect())
     }
 
-    pub fn detail(&self, id: &str) -> Result<JobRecord, String> {
+    pub fn detail(&self, id: &str) -> Result<JobDetails, String> {
         let inner = self.lock()?;
         let mut record = inner.store.get(id)?;
         if let Some(active) = &inner.active
@@ -205,7 +204,7 @@ impl ScanController {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
         }
-        Ok(record)
+        Ok(inner.store.details(record))
     }
 
     pub fn open_evidence(&self, id: &str) -> Result<(Evidence, ReportIdentity, PathBuf), String> {
@@ -270,7 +269,7 @@ mod tests {
             assert!(began.elapsed() < Duration::from_secs(30));
             thread::sleep(Duration::from_millis(50));
         }
-        let record = ctl.detail(&id).unwrap();
+        let record = ctl.detail(&id).unwrap().record;
         assert_eq!(record.state, crate::scan_jobs::JobState::Completed);
         let (_, identity, _) = ctl.open_evidence(&id).unwrap();
         assert_eq!(identity.session_key, record.report.unwrap().session_key);

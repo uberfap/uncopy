@@ -10,8 +10,8 @@
     Film, Maximize, Minimize,
   } from "@lucide/svelte";
   import { nameOf, clock, times, type Match } from "./report";
-  let { match }: { match: Match } = $props();
-  import { adjacent, crop, unpack } from "./playback";
+  let { match, sourceIds }: { match: Match; sourceIds: [number,number] } = $props();
+  import { adjacent, crop, unpack, sourceUnavailable } from "./playback";
   import Filmstrip from "./Filmstrip.svelte";
   import { neutral, correctionStyle, plane, register } from "./registration";
   const fields = [
@@ -38,7 +38,7 @@
   const fps = 24;
   const width = 1920, height = 1080;
   let session = "";
-  let start = $derived(times(mapped, 0));
+  let start = $derived(times(mapped,1) ? times(mapped,0) : null);
   let duration = $derived((times(mapped, 1)?.[0] ?? 0) - (start?.[0] ?? 0));
   let position = $state(0);
   let current = $derived(times(mapped, position));
@@ -61,6 +61,16 @@
     clearTimeout(timer);
     playing = false;
     busy = false;
+  }
+  function recordFailure(reason: unknown) {
+    // Never leave an earlier frame displayed as evidence for a failed decode.
+    stop();
+    visible = false;
+    error = String(reason);
+    if(sourceUnavailable(reason)) {
+      audio = quality = strips = false;
+      detailUnavailable = false;
+    }
   }
   // Both entry points mount this component only after an explicit comparison
   // request and a fresh check of the selected local sources.
@@ -96,14 +106,14 @@
     detailUnavailable = false;
     if (nativeStill || playing || busy || !visible || error || !current) return;
     const timestamps = current;
-    const paths = [match.left, match.right];
+    const ids = sourceIds;
     const token = generation;
     // Let rapid stepping settle. Only replace the pair once both images decode.
     const delay = setTimeout(async () => {
       await active;
       if (token !== generation) return;
-      const pending = Promise.allSettled(paths.map(async (path, i) => {
-        const data = await invoke<ArrayBuffer>("still", { path, seconds: timestamps[i], transform: orientation(i), region: region(i) });
+      const pending = Promise.allSettled(ids.map(async (sourceId, i) => {
+        const data = await invoke<ArrayBuffer>("still", { sourceId, seconds: timestamps[i], transform: orientation(i), region: region(i) });
         return createImageBitmap(new Blob([data], { type: "image/png" }));
       }));
       active = pending;
@@ -111,7 +121,9 @@
       try {
         if (token !== generation) return;
         if (left.status === "rejected" || right.status === "rejected") {
-          detailUnavailable = true;
+          const unavailable=[left,right].find(r=>r.status==="rejected" && sourceUnavailable(r.reason));
+          if(unavailable?.status==="rejected") recordFailure(unavailable.reason);
+          else detailUnavailable = true;
           return;
         }
         draw(canvases[0], left.value);
@@ -133,13 +145,14 @@
     const count = continuous
       ? Math.max(1, Math.min(6, Math.floor((duration - offset) * fps)))
       : 1;
-    const first = times(mapped, offset / duration)!;
-    const last = times(mapped, (offset + (count - 1) / fps) / duration)!;
+    const first = times(mapped, offset / duration);
+    const last = times(mapped, (offset + (count - 1) / fps) / duration);
+    if(!first||!last)throw Error("Invalid shared playback range.");
     const pending = Promise.allSettled(
-      [match.left, match.right].map((path, i) =>
+      sourceIds.map((sourceId, i) =>
         invoke<ArrayBuffer>("preview", { request: {
           session, lane: i, region: region(i),
-          path,
+          source_id:sourceId,
           transform: orientation(i),
           seconds: Math.min(first[i], last[i]),
           count,
@@ -213,7 +226,7 @@
         batch = result.value;
       }
     } catch (e) {
-      if (token === generation) error = String(e);
+      if (token === generation) recordFailure(e);
     } finally {
       if (token === generation) stop();
     }
@@ -243,7 +256,7 @@
       let target = time >= frameTimes[0] ? adjacent(frameTimes, time, direction) : undefined;
       if (target === undefined) {
         const points = await invoke<number[]>("frame_times", {
-          path: match.left, seconds: Math.max(0, time - 0.75),
+          sourceId: sourceIds[0], seconds: Math.max(0, time - 0.75),
         });
         if (token !== generation) return;
         frameTimes = points;
@@ -256,7 +269,10 @@
       message = "";
       seek((target - origin) / duration, true);
     } catch (e) {
-      if (token === generation) message = String(e);
+      if (token === generation) {
+        if(sourceUnavailable(e)) recordFailure(e);
+        else message = String(e);
+      }
     } finally {
       if (token === generation) busy = false;
     }
@@ -283,8 +299,8 @@
     const pair = current;
     error = "";
     nativeStill = true;
-    const pending = Promise.allSettled([match.left, match.right].map((path, i) =>
-      invoke<ArrayBuffer>("still", { path, seconds: pair[i], transform: orientation(i), region: region(i) }),
+    const pending = Promise.allSettled(sourceIds.map((sourceId, i) =>
+      invoke<ArrayBuffer>("still", { sourceId, seconds: pair[i], transform: orientation(i), region: region(i) }),
     ));
     active = pending;
     try {
@@ -296,7 +312,7 @@
       }), token);
       if (token === generation) visible = true;
     } catch (e) {
-      if (token === generation) error = String(e);
+      if (token === generation) recordFailure(e);
     } finally {
       if (token === generation) busy = false;
     }
@@ -578,7 +594,7 @@
       {#if expanded}<Minimize size={17} />{:else}<Maximize size={17} />{/if}
     </button>
   </div>
-  <Quality match={mapped} open={quality} />
+  <Quality match={mapped} {sourceIds} onFailure={recordFailure} open={quality} />
   {#if precision}
     <div class="adjust">
       <button onclick={autoAlign} disabled={!visible || playing || busy} title="Pause on a detailed frame to estimate translation">Align B</button>
@@ -656,9 +672,9 @@
 {#if error}<p role="alert">{error}</p>{/if}
 {#if !start}<p>No shared playback range.</p>{:else}
   {#if audio}
-    <AudioCompare match={mapped} {position} {duration} playing={playing && visible && !busy} {speed} {seek} />
+    <AudioCompare match={mapped} {sourceIds} onFailure={recordFailure} {position} {duration} playing={playing && visible && !busy} {speed} {seek} />
   {/if}
-  {#if strips}<Filmstrip match={mapped} {aligned} {position} {seek} />{/if}
+  {#if strips}<Filmstrip match={mapped} {sourceIds} onFailure={recordFailure} {aligned} {position} {seek} />{/if}
   <div class="scrub">
     <button
       title="Step backward"

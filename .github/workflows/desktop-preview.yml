@@ -19,7 +19,7 @@ jobs:
           node-version: 22
       - run: npm ci
         working-directory: desktop
-      - run: node --experimental-strip-types --test tests/review.test.mjs tests/review-migration.test.mjs tests/playback.test.mjs tests/verification.test.mjs tests/pair-report.test.mjs tests/pair-reviews.test.mjs tests/pair-spatial.test.mjs tests/library-index.test.mjs tests/gallery.test.mjs
+      - run: node --experimental-strip-types --test tests/review.test.mjs tests/review-migration.test.mjs tests/playback.test.mjs tests/audio-window.test.mjs tests/review-queue.test.mjs tests/scan-settings.test.mjs tests/verification.test.mjs tests/pair-report.test.mjs tests/pair-reviews.test.mjs tests/pair-spatial.test.mjs tests/library-index.test.mjs tests/gallery.test.mjs
         working-directory: desktop
       - run: npm run build
         working-directory: desktop
@@ -32,7 +32,7 @@ jobs:
             choco install ffmpeg --no-progress -y
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml -- --ignored gallery::tests::generated_ spatial_replay::tests::generated_
+          cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml -- --ignored gallery::tests::generated_ spatial_replay::tests::generated_ decoder::tests::generated_
       - run: cargo +stable test --locked --manifest-path gui/Cargo.toml
       - name: Build the same-version scan worker
         run: cargo +stable build --locked -p uncopy
@@ -52,6 +52,12 @@ jobs:
       - name: Exercise desktop keyboard navigation and minimum-window layout
         working-directory: desktop
         run: node tools/keyboard-layout-smoke.mjs
+      - name: Exercise scan status recovery and review operation safety
+        working-directory: desktop
+        run: |
+          node tools/scan-recovery-smoke.mjs
+          node tools/pair-review-safety-smoke.mjs
+          node tools/review-queue-smoke.mjs
       - name: Exercise large synthetic library archive and review navigation
         working-directory: desktop
         run: node tools/library-archive-smoke.mjs

@@ -464,6 +464,8 @@ mod tests {
             }],
             suppressed_lookups: 0,
             suppressed_rate_groups: 0,
+            withheld_fine_motion_runs: 0,
+            crop_adaptive: None,
             group_count: 0,
         }
     }

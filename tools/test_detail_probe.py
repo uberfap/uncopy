@@ -1,10 +1,12 @@
 import unittest
+import hashlib
+import json
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
-from detail_probe import SIDE, BYTES, metrics, positions, filter_graph, selections, frame, source_path
+from detail_probe import SIDE, BYTES, metrics, positions, filter_graph, selections, frame, source_path, load_report_bytes
 
 
 class DetailTests(unittest.TestCase):
@@ -57,6 +59,28 @@ class DetailTests(unittest.TestCase):
             self.assertEqual(metrics(a, a)["rgb_mae_128"], 0)
             self.assertLess(metrics(a, b)["rgb_mae_16"], 1)
             self.assertGreater(metrics(a, b)["rgb_mae_128"], 100)
+
+    def test_bound_report_replay_hashes_and_parses_one_exact_snapshot(self):
+        report = {"schema_version":1,"visual_evidence_only":True,"matches":[]}
+        review = {"review_schema_version":1,"source_match_count":0,"decisions":[]}
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"report.json"
+            raw=json.dumps(report,indent=2).encode()+b"\n"
+            path.write_bytes(raw)
+            parsed,digest=load_report_bytes(path)
+            self.assertEqual(digest,hashlib.sha256(raw).hexdigest())
+            self.assertEqual(parsed,report)
+            bound={**review,"source_report_sha256":digest,"source_report_blake3":"a"*64}
+            self.assertEqual(list(selections(parsed,bound,digest)),[])
+            path.write_bytes(raw+b" ")
+            changed,changed_digest=load_report_bytes(path)
+            self.assertEqual(changed,parsed)
+            with self.assertRaisesRegex(ValueError,"different report bytes"):
+                list(selections(changed,bound,changed_digest))
+            with self.assertRaisesRegex(ValueError,"re-export"):
+                list(selections(parsed,{**review,"source_report_blake3":"a"*64},digest))
+            with self.assertRaisesRegex(ValueError,"different report bytes"):
+                list(selections(parsed,{**review,"source_report_sha256":None},digest))
 
     def test_review_cannot_silently_point_at_other_record(self):
         report = {"schema_version": 1, "visual_evidence_only": True, "matches": [{

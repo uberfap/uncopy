@@ -120,8 +120,24 @@ def positions(aligned, count):
     return [aligned[((2*i+1)*len(aligned))//(2*n)] for i in range(n)]
 
 
-def selections(report, review):
+def load_report_bytes(path):
+    # Parse and hash the same immutable byte snapshot; do not reopen after
+    # parsing, since the report could have changed between the two reads.
+    raw = Path(path).read_bytes()
+    return json.loads(raw), hashlib.sha256(raw).hexdigest()
+
+
+def selections(report, review, report_sha256=None):
     report_schema(report)
+    if "source_report_sha256" in review:
+        expected = review["source_report_sha256"]
+        require(isinstance(expected, str) and len(expected) == 64 and
+                all(c in "0123456789abcdef" for c in expected) and
+                expected == report_sha256, "review belongs to different report bytes")
+    elif "source_report_blake3" in review:
+        # The standard-library-only Python tool cannot verify BLAKE3.
+        raise ValueError("review has no SHA-256 identity; re-export from the current desktop reviewer")
+
     require(review["review_schema_version"] == 1, "unsupported review schema")
     require(review["source_match_count"] == len(report["matches"]), "report match count differs")
     seen = set()
@@ -210,14 +226,12 @@ def main():
     args = parser.parse_args()
     try:
         require(1 <= args.samples <= 32 and 1 <= args.jobs <= 8, "samples 1–32, jobs 1–8")
-        report = read_json(args.report)
+        report, digest = load_report_bytes(args.report)
         review = read_json(args.review)
-        items = list(selections(report, review))
+        items = list(selections(report, review, digest))
         require(bool(items), "no confirmed or false-positive decisions")
         # No filenames in stdout or exported diagnostics. The digest identifies
         # exact input report bytes, not source media.
-        with open(args.report, "rb") as f:
-            digest = hashlib.file_digest(f, "sha256").hexdigest()
         with open(args.output, "x", encoding="utf-8") as output:
             results = []
             with ThreadPoolExecutor(max_workers=args.jobs) as pool:

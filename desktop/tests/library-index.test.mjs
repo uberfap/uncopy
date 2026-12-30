@@ -20,7 +20,7 @@ test("transitive components never create new direct relationships",()=>{
 });
 test("review counts retain raw records independently of decisions",()=>{
  const rows=reviewCounts(fixture(),{0:{verdict:"confirmed"},1:{note:"check"},2:{verdict:"false_positive"}},{1:"unrelated"});
- assert.deepEqual(rows,[{total:2,reviewed:1,confirmed:1,unrelated:false},{total:1,reviewed:1,confirmed:0,unrelated:true}]);
+ assert.deepEqual(rows,[{total:2,reviewed:1,confirmed:1,uncertain:0,rejected:0,unrelated:false},{total:1,reviewed:1,confirmed:0,uncertain:0,rejected:1,unrelated:true}]);
 });
 
 import {clusterAlignments,alignmentPositions,clusterPositions} from "../src/alignment-clusters.ts";
@@ -76,9 +76,9 @@ test("sparse review summaries use original pair membership across reports",()=>{
  assert.equal(pairForRecord(b,0),1);
  assert.equal(pairForRecord(b,2),0);
  assert.deepEqual(reviewCounts(a,{1:{note:"only"},2:{verdict:"confirmed"}},{}),
-   [{total:2,reviewed:0,confirmed:0,unrelated:false},{total:1,reviewed:1,confirmed:1,unrelated:false}]);
+   [{total:2,reviewed:0,confirmed:0,uncertain:0,rejected:0,unrelated:false},{total:1,reviewed:1,confirmed:1,uncertain:0,rejected:0,unrelated:false}]);
  assert.deepEqual(reviewCounts(a,{0:{verdict:"uncertain"},1:{verdict:"false_positive"}},{1:"x"}),
-   [{total:2,reviewed:2,confirmed:0,unrelated:false},{total:1,reviewed:0,confirmed:0,unrelated:true}]);
+   [{total:2,reviewed:2,confirmed:0,uncertain:1,rejected:1,unrelated:false},{total:1,reviewed:0,confirmed:0,uncertain:0,rejected:0,unrelated:true}]);
 });
 test("indexed navigation preserves arbitrary noncontiguous original indices and order",()=>{
  const items=Array.from({length:12000},(_,i)=>({id:23998-i*2,group:1}));

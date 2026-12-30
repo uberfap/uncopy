@@ -20,7 +20,8 @@ const output = resolve(outputPath);
 await mkdir(output, { recursive: true });
 
 async function frame(request, format) {
-  const { path, seconds, transform, region } = request;
+  const { seconds, transform, region } = request;
+  const path = fixturePath(request.source_id ?? request.sourceId ?? request.id);
   if (!paths.has(path) || !Number.isFinite(seconds) || seconds < 0)
     throw Error("invalid fixture request");
   const filters = [];
@@ -55,7 +56,7 @@ async function frame(request, format) {
 async function invoke(command, args) {
   switch (command) {
     case "open_report": return { value: {
-      report, media, path: "generated-evidence.json", key: "documentation-capture",
+      report, media, report_id:1, path: "generated-evidence.json", key: "documentation-capture",
       evidence_hash: "synthetic-documentation-capture", saved: null,
       nearby_review: null, warning: null
     }};
@@ -66,11 +67,11 @@ async function invoke(command, args) {
       return { value: ids.map(fixturePath) };
     }
     case "library_thumbnail": {
-      const image = await frame({ path: fixturePath(args.id), seconds: 0, transform: "Identity" }, "thumb");
+      const image = await frame({ id:args.id, seconds: 0, transform: "Identity" }, "thumb");
       return { binary: image.toString("base64") };
     }
     case "cancel_library_thumbnail":
-    case "forget_library_media": return { value: null };
+    case "forget_library_media": case "forget_report": return { value: null };
     case "preview": {
       const r = args.request;
       if (r.count !== 1) throw Error("documentation bridge only captures paused frames");

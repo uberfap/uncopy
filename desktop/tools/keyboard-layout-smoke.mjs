@@ -74,41 +74,68 @@ const equal="samples_and_reported_layout";
 const track=(index,others)=>({index,decode:{status:"decoded",sha256:"a".repeat(64),channels:1,sample_rate:48000,channel_layout:"mono"},finding:{status:"equal_samples",counterparts:others.map(i=>({index:i,equality:equal}))}});
 pair.decoded_audio_tracks={status:"reported_profile",profile:"native_rate_channels_f64le_sha256",limit_per_side:2,
   left:[track(1,[2]),track(5,[2])],right:[track(2,[1,5])],matches:[1,5].map(i=>({left_index:i,right_index:2,equality:equal}))};
+// A native visual trailing-edge report: original estimates differ by side,
+// with one known duration and one unknown timeline. This diagnostics-only
+// view must not replace the original retention evidence or its ranges.
+const nativePair = structuredClone(pair);
+const nativeMatch = {...nativePair.visual.evidence.matches[0],left_interval:{start_seconds:0,end_seconds:7.025,coverage:.4},
+  right_interval:{start_seconds:0,end_seconds:7.125,coverage:.4},rate:1,offset_seconds:0,
+  transform:"Identity",spatial_match:"FullFrame",overlay:null,ambiguous:false,aligned_positions:[[0,0],[6.9,6.9]]};
+nativePair.visual.evidence.matches=[nativeMatch];
+const nativeCoverage=(end,duration)=>({scope:"incomplete",duration_seconds:duration,observed_seconds:end,ambiguous_seconds:0,
+  unconfirmed_seconds:duration===null?null:duration-end,spans:[{start_seconds:0,end_seconds:end,status:"observed",evidence_indices:[0]},
+    ...(duration===null?[]:[{start_seconds:end,end_seconds:duration,status:"unconfirmed",evidence_indices:[]}])]});
+nativePair.coverage.left.visual=nativeCoverage(7.025,12);
+nativePair.coverage.right.visual=nativeCoverage(7.125,null);
+nativePair.visual.native_edge_probes={profile:"native_timestamp_gray128_zero_offset_v1",scope:"bounded_probe",continuous_coverage_verified:false,
+  max_probes:2,max_records_considered:16,frames_per_side:16,probes:[{record_index:0,anchor_seconds:6.9,
+    evidence:{status:"raster_difference_observed",last_equal_seconds:6.95,first_different_seconds:7}}],applied_end_caps:[{record_index:0,end_seconds:7}]};
+nativePair.visual.probe_capped_coverage={profile:"shorten_only_on_observed_native_raster_difference_v1",continuous_coverage_verified:false,
+  left:nativeCoverage(7,12),right:nativeCoverage(7,null)};
+let nativePairMode = false;
 // Generated 32x18 solid steelblue frames (FFmpeg JPEG/PNG), not user media.
 const jpeg = Buffer.from("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYxLjE5LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABAEBAQAAAAAAAAAAAAAAAAAAAAYQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAASACADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCUBRp0AAAAAB//2Q==", "base64");
 const png = "iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAH0lEQVR4nGNwbdhMU8QwasGoBaMWjFowasGoBfSwAAC2Tk4uDOQsWwAAAABJRU5ErkJggg==";
+let sourceFailure=false, truncateAudio=false, auxFailure=false;
 let continuousRequests = 0, saves = [], pairSaves = [];
 let pairImportMode = false, migrationMode = false, pickerCancelled = false;
 function invoke(command, args) {
   switch (command) {
     case "open_report":
-      if (migrationMode) return { value: pickerCancelled ? null : { report, path: "previous-report.json",
+      if (migrationMode) return { value: pickerCancelled ? null : { report, report_id:2, path: "previous-report.json",
         key: "prior-layout-report", evidence_hash: "synthetic-prior", saved: { revision: 1,
           data: { schema: 1, selected: 0, unrelated: {}, decisions: {0:{verdict:"uncertain"}} } } } };
-      return { value: { report, path: "generated-report.json",
+      return { value: { report, report_id:1, path: "generated-report.json",
       key: "synthetic-layout-report", evidence_hash: "synthetic",
       media: paths.slice(0, 2).map((path, i) => ({ path, id: i + 1 })),
       saved: null, nearby_review: null, warning: null } };
     case "import_reviews": return { value: pickerCancelled ? null : pairImportMode
-      ? {schema:1,report_hash:"0".repeat(64),decisions:{0:{verdict:"uncertain"}}}
+      ? {schema:1,report_hash:(nativePairMode?"1":"0").repeat(64),decisions:{0:{verdict:"uncertain"}}}
       : {review_schema_version:1,uncopy_version:report.version,source_match_count:report.matches.length,decisions:[]} };
-    case "save_pair_review": pairSaves.push(args.data); return { value: args.revision + 1 };
-    case "open_pair_report": return { value: { report: pair, key: "0".repeat(64), saved: null } };
+    case "save_pair_review": assert.equal(args.reportId,nativePairMode?2002:2001);assert.ok(!("key" in args));pairSaves.push(args.data); return { value: args.revision + 1 };
+    case "open_pair_report": return { value: { report: nativePairMode?nativePair:pair, report_id:nativePairMode?2002:2001, key: (nativePairMode?"1":"0").repeat(64), saved: null } };
     case "library_playback": assert.deepEqual(args.ids, [1, 2]); return { value: paths.slice(0, 2) };
-    case "library_thumbnail": case "thumbnail": return { binary: jpeg.toString("base64") };
+    case "thumbnail": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: jpeg.toString("base64") };
+    case "library_thumbnail": return { binary: jpeg.toString("base64") };
     case "preview": {
+      if(sourceFailure) throw Error("The selected file changed. Choose it again.");
+      assert.ok([1,2].includes(args.request.source_id));assert.ok(!("path" in args.request));
       const n = args.request.count;
       if (n > 1) continuousRequests++;
       const head = Buffer.alloc(4);
       head.writeUInt32LE(jpeg.length);
       return { binary: Buffer.concat(Array.from({ length: n }, () => Buffer.concat([head, jpeg]))).toString("base64") };
     }
-    case "still": return { binary: png };
-    case "audio_clip": return { binary: Buffer.alloc(24000 * 4).toString("base64") };
-    case "save_review_session": saves.push(args.data); return { value: args.revision + 1 };
+    case "still": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: png };
+    case "quality":
+      assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));
+      if(auxFailure)throw Error("Choose this local file first.");
+      return {value:{width:128,height:72,samples:3,sharpness:2,blockEdges:1,factor:null,grid:null,transitions:2,repeated:0}};
+    case "audio_clip": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: Buffer.alloc(Math.max(1,Math.round(args.duration*24000*(truncateAudio&&args.sourceId===2?0.25:1)))*4).toString("base64") };
+    case "save_review_session": assert.equal(args.reportId,1);assert.ok(!("key" in args));saves.push(args.data); return { value: args.revision + 1 };
     case "scan_status": return { value: { worker_available: true, active: null, fault: null } };
     case "scan_history": return { value: [] };
-    case "stop_preview": case "cancel_library_thumbnail": case "forget_library_media":
+    case "stop_preview": case "cancel_library_thumbnail": case "forget_library_media": case "forget_report":
     case "plugin:event|unlisten": return { value: null };
     case "plugin:event|listen": return { value: 1 };
     default: throw Error("Unexpected synthetic IPC: " + command);
@@ -156,6 +183,21 @@ async function layout(page, context) {
   const article = page.locator("main > article");
   if (await article.count()) assert.ok(await article.evaluate(el => el.clientHeight > 70),
     context + ": content squeezed out by chrome");
+}
+async function exercisePalette(theme,viewport) {
+  const page=await browser.newPage({viewport,colorScheme:theme,deviceScaleFactor:1});
+  try {
+    await page.exposeBinding("captureIPC",(_source,command,args)=>invoke(command,args));
+    await page.goto(url,{waitUntil:"networkidle",timeout:60000});
+    const button=name=>page.getByRole("button",{name,exact:true});
+    const palette=()=>page.locator(".window").evaluate(el=>({bg:getComputedStyle(el).getPropertyValue("--bg").trim(),media:getComputedStyle(el).getPropertyValue("--media-bg").trim()}));
+    await button("Switch to Blue Ink palette").click();
+    assert.deepEqual(await palette(),{bg:theme==="dark"?"#10151d":"#f7f8fb",media:"#000000"});
+    await page.reload({waitUntil:"networkidle",timeout:60000});
+    assert.deepEqual(await palette(),{bg:theme==="dark"?"#10151d":"#f7f8fb",media:"#000000"});
+    await button("Switch to Original palette").click();
+    assert.deepEqual(await palette(),{bg:theme==="dark"?"#111111":"#ffffff",media:"#000000"});
+  }finally{await page.close();}
 }
 async function exercise(theme, viewport) {
   const page = await browser.newPage({ viewport, colorScheme: theme, deviceScaleFactor: 1 });
@@ -249,6 +291,9 @@ async function exercise(theme, viewport) {
     await activate(page, asset);
     await focused(button("Close details"));
     await keyboard.press("Tab");
+    await focused(button("Replace selected media"));
+    await keyboard.press("Tab");
+    await focused(page.getByRole("region",{name:"Reviewed visual coverage"}).locator("summary"));
     await keyboard.press("Tab");
     const related = page.locator("button.relationship").first();
     await focused(related);
@@ -291,6 +336,12 @@ async function exercise(theme, viewport) {
     await activate(page, button("Overlay"));
     await activate(page, button("Fine tune"));
     await activate(page, button("Timeline"));
+    truncateAudio=true;
+    await activate(page, button("Audio"));
+    await page.getByRole("button",{name:"Listen to B"}).filter({hasText:"unavailable"}).waitFor();
+    assert.doesNotMatch(await page.getByRole("button",{name:"Listen to A"}).innerText(),/unavailable/);
+    truncateAudio=false;
+    await activate(page, button("Audio"));
     await activate(page, button("Audio"));
     await layout(page, "Expanded comparison controls");
 
@@ -310,6 +361,22 @@ async function exercise(theme, viewport) {
     await keyboard.press("Escape");
     await page.locator(".viewer:not(.expanded)").waitFor();
     await focused(full);
+    sourceFailure=true;
+    await activate(page,button("Play both videos"));
+    await page.getByText(/The selected file changed/).waitFor();
+    assert.equal(await page.locator(".stage canvas:not([hidden])").count(),0,"No stale frames survive source refusal");
+    assert.equal(await page.locator(".audio").count(),0,"Old audio windows are cleared");
+    assert.equal(await page.locator(".filmCells").count(),0,"Old filmstrip previews are cleared");
+    sourceFailure=false;
+    await activate(page,button("Load frames"));
+    await page.waitForFunction(()=>document.querySelectorAll(".stage canvas:not([hidden])").length===2);
+    auxFailure=true;
+    await activate(page,button("Quality"));
+    await page.getByText(/Choose this local file first/).waitFor();
+    assert.equal(await page.locator(".stage canvas:not([hidden])").count(),0,"Quality source refusal also invalidates stale comparison");
+    auxFailure=false;
+    await activate(page,button("Load frames"));
+    await page.waitForFunction(()=>document.querySelectorAll(".stage canvas:not([hidden])").length===2);
     await activate(page, button("Change files"));
     await focused(button("Open comparison"));
 
@@ -328,14 +395,20 @@ async function exercise(theme, viewport) {
     await focused(page.getByRole("heading", { name: "Scan library", exact: true }));
     await page.getByRole("button", { name: "Choose folder and scan" }).waitFor();
     await layout(page, "Scan");
+    await button("Switch to Blue Ink palette").click();
+    await layout(page,"Blue Ink scan");
     await activate(page, button("Back to reviews"));
     await focused(button("Scan library"));
+    await button("Switch to Original palette").click();
 
     // Pair evidence also keeps both source actions distinct.
     await activate(page, summary);
     await activate(page, button("Open pair report"));
     await focused(page.getByRole("heading", { name: "Shared content", exact: true }));
     await layout(page, "Pair review");
+    await button("Switch to Blue Ink palette").click();
+    await layout(page,"Blue Ink pair review");
+    await button("Switch to Original palette").click();
     pairImportMode = true;
     const importReview = button("Import review");
     pickerCancelled = true;
@@ -381,6 +454,32 @@ async function exercise(theme, viewport) {
     await activate(page,keepLeft);
     assert.doesNotMatch(await retentionText(),/without a separate reported subtitle slot/);
     await layout(page,"Directional keep-one review");
+    assert.equal(await retention.getByRole("region",{name:"Probe-capped footage estimate"}).count(),0,"Old reports do not display a native cap");
+    nativePairMode = true;
+    await activate(page,button("Open pair"));
+    await focused(page.getByRole("heading", {name:"Shared content",exact:true}));
+    const cappedFootage = retention.getByRole("region",{name:"Probe-capped footage estimate"});
+    assert.match(await cappedFootage.innerText(),/Unconfirmed total unknown/);
+    assert.match(await cappedFootage.innerText(),/7 s observed, including 0 s ambiguous/);
+    assert.match(await retentionText(),/7.125 s observed, including 0 s ambiguous/);
+    await keepLeft.focus();await keyboard.press("Tab");await focused(keepRight);
+    await keyboard.press("Enter");
+    assert.match(await cappedFootage.innerText(),/5 s unconfirmed/);
+    assert.match(await cappedFootage.innerText(),/7 s observed, including 0 s ambiguous/);
+    assert.match(await retentionText(),/4.975 s unconfirmed/);
+    assert.match(await retentionText(),/7.025 s observed, including 0 s ambiguous/);
+    await cappedFootage.getByText("Inspect probe-capped footage ranges",{exact:true}).click();
+    assert.match(await cappedFootage.innerText(),/Unconfirmed: 7 s to 12 s/);
+    await retention.getByText("Inspect footage ranges",{exact:true}).click();
+    assert.match(await retentionText(),/Unconfirmed: 7.025 s to 12 s/);
+    const nativeReview=page.getByRole("region",{name:"Native visual edge review"});
+    assert.match(await nativeReview.innerText(),/First observed raster difference · 7.000000 s/);
+    assert.match(await nativeReview.innerText(),/Last equal checked timestamp · 6.950000 s/);
+    assert.equal(await nativeReview.getByRole("img",{name:"Left probe-capped visual evidence timeline"}).count(),1);
+    assert.equal(await nativeReview.getByRole("img",{name:"Right probe-capped visual evidence timeline"}).count(),1);
+    assert.equal(await page.getByRole("img",{name:"Left visual evidence timeline"}).count(),1,"Original timeline retained");
+    assert.match(await nativeReview.innerText(),/Neither view is a safe-removal determination/);
+    await layout(page,"Native visual edge and directional retention estimates");
     assert.deepEqual(errors, [], "Frontend exceptions");
     console.log(`PASS ${theme} ${viewport.width}x${viewport.height}: gallery, queue, comparison, fallback fullscreen, review, scan and pair evidence`);
   } finally { await page.close(); }
@@ -390,12 +489,13 @@ try {
   await ready();
   browser = await chromium.launch({ headless: true,
     ...(process.env.UNCOPY_TEST_CHROMIUM ? { executablePath: process.env.UNCOPY_TEST_CHROMIUM } : {}) });
-  for (const theme of ["light", "dark"]) {
-    for (const viewport of [{ width: 1280, height: 800 }, { width: 840, height: 540 }]) {
+  for (const theme of (process.env.UNCOPY_TEST_SINGLE ? ["dark"] : ["light", "dark"])) {
+    for (const viewport of (process.env.UNCOPY_TEST_SINGLE ? [{ width:840,height:540 }] : [{ width: 1280, height: 800 }, { width: 840, height: 540 }])) {
       continuousRequests = 0;
       saves = [];
       pairSaves = [];
-      pairImportMode = migrationMode = pickerCancelled = false;
+      pairImportMode = migrationMode = pickerCancelled = nativePairMode = false;
+      await exercisePalette(theme,viewport);
       await exercise(theme, viewport);
     }
   }

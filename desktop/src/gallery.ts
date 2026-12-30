@@ -43,9 +43,33 @@ export function linkMedia(
   return { bindings, unused, matched };
 }
 
+// Bind only newly selected IDs. Report paths are labels; the IPC constraint
+// carries only a native picker ID and the existing report digest.
+export function planHistoricalBindings(
+  bindings: Bindings,
+  choices: Choice[],
+  sourceHashes?: Record<string, string>,
+) {
+  const selectedIds = new Set(choices.map(c => c.id));
+  const result = new Map(bindings);
+  const identities: [number, string][] = [];
+  if (sourceHashes) {
+    for (const [label, choice] of bindings) {
+      if (!selectedIds.has(choice.id) || !Object.hasOwn(sourceHashes,label)) continue;
+      const hash = sourceHashes[label];
+      if (typeof hash !== "string" || !/^[0-9a-f]{64}$/i.test(hash)) {
+        throw Error("Invalid historical source digest in report");
+      }
+      identities.push([choice.id,hash]);
+      result.set(label,{...choice,historical_identity:true});
+    }
+  }
+  return {bindings:result, identities};
+}
+
 type Task = {
   run: (signal: AbortSignal) => Promise<ArrayBuffer>;
-  done: (value: ArrayBuffer | null) => void;
+  done: (value: ArrayBuffer | null, error?: string) => void;
   abort: AbortController;
   priority: number;
 };
@@ -83,15 +107,18 @@ export class ThumbnailQueue {
   private async execute(task: Task) {
     const signal = task.abort.signal;
     let data: ArrayBuffer | null = null;
+    let error: string | undefined;
     try {
       data = await task.run(signal);
-    } catch {
-      /* A missing or unreadable source has a per-tile fallback. */
+    } catch (e) {
+      // Preserve a bounded, actionable per-tile explanation. A canceled
+      // request is suppressed below and cannot replace a newer tile's state.
+      error = String(e).slice(0,512);
     } finally {
       this.running--;
       this.pump();
     }
-    if (!signal.aborted) task.done(data);
+    if (!signal.aborted) task.done(data,error);
   }
 }
 

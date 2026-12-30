@@ -2,8 +2,9 @@
   import { clock } from "./report";
   import { geometry,type SpatialView } from "./pair-spatial";
   import SpatialPlayer from "./SpatialPlayer.svelte";
+  import type { Choice } from "./gallery";
   import type { PairView, PairSide } from "./pair-report";
-  let { spatial, view, located }: {spatial:SpatialView; view:PairView; located:Partial<Record<PairSide,string>>}=$props();
+  let { spatial, view, located }: {spatial:SpatialView; view:PairView; located:Partial<Record<PairSide,Choice>>}=$props();
   let selected=$state(0);
   let attempt=$derived(spatial.attempts.find(a=>a.index===selected));
   $effect(()=>{selected=spatial.attempts.find(a=>a.best)?.index??0;});

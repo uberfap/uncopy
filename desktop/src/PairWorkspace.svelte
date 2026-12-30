@@ -1,28 +1,72 @@
 <script lang="ts">
   import { ArrowLeft, FolderOpen, Sun, Moon, Film, Layers, Info, CheckCircle } from "@lucide/svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { onDestroy, tick } from "svelte";
+  import type { Choice } from "./gallery";
   import { nameOf, clock, displayPath, type Match } from "./report";
   import Frames from "./Frames.svelte";
+  import PaletteButton from "./PaletteButton.svelte";
   import SpatialInspector from "./SpatialInspector.svelte";
   import RetentionPanel from "./RetentionPanel.svelte";
   import { bindPlayback } from "./pair-report";
   import type { PairView, PairCoverage, PairSide, VisualCandidate } from "./pair-report";
   import type { PairReview, PairDecision, PairVerdict } from "./pair-reviews";
+  import type {PairMergePlan} from "./pair-review-merge";
+  import type {MergeSide} from "./review-merge";
 
-  let { view, review, dark, error, loading, reviewSaving, reviewDirty, reviewExported, importPending, onimport, onacceptimport, oncancelimport, onreview, onretry, onexport, ondiscard, onopen, onclose, ontheme }: {
+  let { view, review, dark, error, loading, reviewSaving, reviewDirty, reviewExported, reviewConcurrent, reviewIssue, recoverySaved, onrecovery, mergePlan, onmerge, onmergecancel, onmergeaccept, importPending, onimport, onacceptimport, oncancelimport, onreview, onretry, onexport, ondiscard, onopen, onclose, ontheme, ink, onpalette }: {
     view: PairView; dark: boolean; error: string; loading: boolean;
     review:PairReview; reviewSaving:boolean; reviewDirty:boolean; reviewExported:boolean;
+    reviewIssue:string; recoverySaved:boolean; onrecovery:()=>void;
+    reviewConcurrent:boolean; mergePlan:PairMergePlan|undefined;
+    onmerge:()=>void; onmergecancel:()=>void; onmergeaccept:(picks:Record<number,MergeSide>)=>void;
     importPending:PairReview|undefined; onimport:()=>void; onacceptimport:()=>void; oncancelimport:()=>void;
-    onreview:(i:number,patch:PairDecision)=>void; onretry:()=>void; onexport:()=>void; ondiscard:()=>void;
-    onopen: () => void; onclose: () => void; ontheme: () => void;
+    onreview:(i:number,patch:PairDecision)=>void; onretry:()=>void; onexport:()=>void; ondiscard:(snapshot:PairReview)=>void;
+    onopen: () => void; onclose: () => void; ontheme: () => void; ink:boolean; onpalette:()=>void;
   } = $props();
-  let located = $state<Partial<Record<PairSide,string>>>({});
+  let located = $state<Partial<Record<PairSide,Choice>>>({});
+  const owned = new Set<number>();
+  let destroyed = false;
+  function forget(ids:number[]) {
+    for(const id of ids) owned.delete(id);
+    if(ids.length) void invoke("forget_library_media",{ids}).catch(()=>{});
+  }
+  onDestroy(()=>{destroyed=true;forget([...owned]);});
   let locating = $state<PairSide | null>(null);
-  let confirmDiscard = $state(false);
+  let discardTarget = $state.raw<PairReview>();
+  let discardButton = $state<HTMLButtonElement>();
+  let discardCancel = $state<HTMLButtonElement>();
   const verdictLabels: Record<PairVerdict,string> = {confirmed:"Confirm match",uncertain:"Uncertain",false_positive:"False positive"};
+  let mergePicks=$state<Record<number,MergeSide>>({});
+  let mergePosition=$state(0);
+  let conflictingAlignment=$derived(mergePlan?.conflicts[mergePosition]);
+  $effect(()=>{void mergePlan;mergePicks={};mergePosition=0;});
+  const describe=(decision?:PairDecision)=>decision?
+    (decision.verdict?verdictLabels[decision.verdict]:"Note only")+(decision.note?" · "+decision.note:""):"No annotation";
   let locateError = $state("");
   let viewerMatch = $state.raw<Match>();
+  let viewerIds = $state.raw<[number,number]>();
   let checking = $state(false);
+  let canDiscard = $derived(reviewDirty && reviewExported && !reviewSaving && !loading && !importPending &&
+    !checking && locating === null);
+  $effect(() => {
+    // A replacement or retry of the exported review invalidates the approval.
+    if (!canDiscard || discardTarget !== review) discardTarget = undefined;
+  });
+  async function armDiscard() {
+    if (!canDiscard) return;
+    discardTarget = review;
+    await tick();
+    discardCancel?.focus();
+  }
+  async function cancelDiscard() {
+    discardTarget = undefined;
+    await tick();
+    discardButton?.focus();
+  }
+  function discard() {
+    if(canDiscard && discardTarget === review) ondiscard(discardTarget);
+  }
   async function locate(side: PairSide) {
     if (locating !== null || loading || checking) return;
     viewerMatch = undefined;
@@ -30,10 +74,16 @@
     locateError = "";
     const expected = view[side];
     try {
-      const result = await invoke<string | null>("locate_pair_source", {
+      const result = await invoke<Choice | null>("locate_pair_source", {
         expectedHash: expected.blake3, expectedBytes: expected.size_bytes
       });
-      if (result !== null) located = {...located, [side]:result};
+      if (result !== null) {
+        if(destroyed){forget([result.id]);return;}
+        const old=located[side];
+        owned.add(result.id);
+        located = {...located, [side]:result};
+        if(old)forget([old.id]);
+      }
     } catch (e) {
       locateError = String(e);
     } finally {
@@ -41,42 +91,56 @@
     }
   }
   let selected = $state<number | null>(null);
-  let filter = $state<"all" | VisualCandidate["priority"]>("priority");
+  type Filter = "all" | VisualCandidate["priority"];
+  let filter = $state<Filter>("priority");
   let page = $state(0);
   const pageSize = 50;
   let candidates = $derived(view.visual.filter(c => filter === "all" || c.priority === filter));
-  let current = $derived(view.visual.find(c => c.index === selected));
+  let pages = $derived(Math.max(1, Math.ceil(candidates.length / pageSize)));
+  let visible = $derived(candidates.slice(page * pageSize, (page + 1) * pageSize));
+  let current = $derived(visible.find(c => c.index === selected));
   async function startViewer() {
     if (!current || !located.left || !located.right || checking || locating !== null || loading) return;
     const candidate = current;
-    const paths = {left:located.left,right:located.right};
+    const chosen = {left:located.left,right:located.right};
     checking = true;
     viewerMatch = undefined;
     locateError = "";
     try {
-      const confirmed = await Promise.allSettled((["left","right"] as const).map(side =>
-        invoke<string>("revalidate_pair_source", {
-          path:paths[side], expectedHash:view[side].blake3, expectedBytes:view[side].size_bytes
-        })
-      ));
-      if (confirmed[0].status !== "fulfilled" || confirmed[1].status !== "fulfilled") {
-        located = {};
-        throw Error("Source verification failed. Locate both source files again. " +
-          confirmed.map(result=>result.status==="rejected" ? String(result.reason) : "").join(" "));
-      }
-      viewerMatch = bindPlayback(candidate,{left:confirmed[0].value,right:confirmed[1].value}) ?? undefined;
+      const [left,right] = await invoke<[string,string]>("revalidate_pair_sources",{
+        sources:(["left","right"] as const).map(side=>({
+          source_id:chosen[side].id,blake3:view[side].blake3,size_bytes:view[side].size_bytes
+        }))
+      });
+      if(destroyed)return;
+      viewerIds = candidate.swapped ? [chosen.right.id,chosen.left.id] : [chosen.left.id,chosen.right.id];
+      viewerMatch = bindPlayback(candidate,{left,right}) ?? undefined;
     } catch (e) {
-      locateError = String(e);
+      forget([...owned]);
+      located={};
+      locateError="Source verification failed. Locate both source recordings again. "+String(e);
     } finally {
       checking = false;
     }
   }
-  let pages = $derived(Math.max(1, Math.ceil(candidates.length / pageSize)));
-  let visible = $derived(candidates.slice(page * pageSize, (page + 1) * pageSize));
+  function selectRecord(index:number|null) {
+    if (selected === index) return;
+    viewerMatch = undefined;
+    selected = index;
+  }
+  function changePage(nextFilter:Filter,nextPage:number) {
+    if(checking) return;
+    const records=view.visual.filter(c=>nextFilter==="all" || c.priority===nextFilter);
+    const pageRecords=records.slice(nextPage*pageSize,(nextPage+1)*pageSize);
+    filter=nextFilter;
+    page=nextPage;
+    if(!pageRecords.some(c=>c.index===selected)) selectRecord(pageRecords[0]?.index ?? null);
+  }
   $effect(() => {
     // A replacement report must not inherit an index from the last pair.
-    const first = view.visual[0];
+    const first = view.visual.find(c=>c.priority==="priority") ?? view.visual[0];
     selected = first?.index ?? null;
+    forget([...owned]);
     located = {};
     viewerMatch = undefined;
     locateError = "";
@@ -108,20 +172,57 @@
     <div class="spacer"></div>
     <span class="mode"><Layers size={15}/> Pair evidence</span>
     <div class="spacer"></div>
-    <button onclick={onopen} disabled={loading || locating !== null || checking || reviewSaving || reviewDirty || !!importPending}><FolderOpen size={17}/> {loading ? "Opening…" : "Open pair"}</button>
+    <button onclick={onopen} disabled={loading || locating !== null || checking || reviewSaving || reviewDirty || !!importPending}><FolderOpen size={17}/> {loading && !mergePlan ? "Opening…" : "Open pair"}</button>
+    <PaletteButton {ink} onchange={onpalette}/>
     <button title="Toggle appearance" onclick={ontheme}>{#if dark}<Sun size={18}/>{:else}<Moon size={18}/>{/if}</button>
   </header>
   {#if error}<p role="alert">{error}</p>{/if}
+  {#if reviewIssue}
+    <section class="scope-banner recovery-banner" role="alert">
+      <Info size={20}/><div><strong>Evidence only · saved review unavailable</strong><span>{reviewIssue}</span><small>The original review is protected. Annotations are not displayed or editable.</small></div>
+      <button data-pair-recovery disabled={loading||checking||locating!==null} onclick={onrecovery}>Save recovery copy…</button>
+    </section>
+    {#if recoverySaved}<p role="status">Exact recovery copy saved; original preserved</p>{/if}
+  {/if}
   <div class="session-status" role="status">
-    {Object.values(review.decisions).filter(d=>d.verdict).length} reviewed · {reviewSaving ? "Saving…" : reviewDirty ? "Unsaved changes" : "Reviews saved locally"}
-    {#if reviewDirty && !reviewSaving}<button onclick={onretry}>Retry save</button>{/if}
-    <button disabled={reviewSaving || loading || !!importPending} onclick={onexport}>Export review</button>
-    <button disabled={reviewSaving || reviewDirty || loading || !!importPending || checking || locating!==null} data-pair-import onclick={onimport}>Import review</button>
-    {#if reviewDirty && reviewExported && !reviewSaving}
-      <button onclick={() => confirmDiscard=true}>Discard exported changes</button>
-      {#if confirmDiscard}<button onclick={ondiscard}>Confirm discard &amp; close</button><button onclick={() => confirmDiscard=false}>Cancel</button>{/if}
+    {#if reviewIssue}Read-only evidence{:else}{Object.values(review.decisions).filter(d=>d.verdict).length} reviewed · {reviewSaving ? "Saving…" : reviewDirty ? "Unsaved changes" : "Reviews saved locally"}{/if}
+    {#if reviewDirty && !reviewSaving}
+      {#if reviewConcurrent}<button disabled={loading || checking || locating!==null} data-pair-merge onclick={onmerge}>Resolve concurrent review edits</button>
+      {:else}<button disabled={loading} onclick={onretry}>Retry save</button>{/if}
+    {/if}
+    <button disabled={reviewSaving || loading || !!importPending || !!reviewIssue} onclick={onexport}>Export review</button>
+    <button disabled={reviewSaving || reviewDirty || loading || !!importPending || checking || locating!==null || !!reviewIssue} data-pair-import onclick={onimport}>Import review</button>
+    {#if canDiscard}
+      {#if discardTarget === review}
+        <button onclick={discard}>Confirm discard &amp; close</button><button bind:this={discardCancel} onclick={cancelDiscard}>Cancel</button>
+      {:else}
+        <button bind:this={discardButton} onclick={armDiscard}>Discard exported changes</button>
+      {/if}
     {/if}
   </div>
+  {#if mergePlan}
+    <section class="details import-confirm merge-preview" aria-label="Resolve concurrent pair review edits">
+      <strong>Pair review merge preview</strong>
+      <p>Independent annotations are preserved. Nothing is saved until you confirm.</p>
+      {#if conflictingAlignment}
+        <div class="row"><strong>Conflict {mergePosition+1} of {mergePlan.conflicts.length}</strong><small>{Object.keys(mergePicks).length} resolved</small></div>
+        <div class="merge-difference">
+          <strong>Original record #{conflictingAlignment.record}</strong>
+          <div><small>My changes</small><span>{describe(conflictingAlignment.local)}</span></div>
+          <div><small>Saved changes</small><span>{describe(conflictingAlignment.saved)}</span></div>
+        </div>
+        <div class="row">
+          <button aria-pressed={mergePicks[conflictingAlignment.record]==="local"} class:primary={mergePicks[conflictingAlignment.record]==="local"} onclick={()=>{if(conflictingAlignment)mergePicks={...mergePicks,[conflictingAlignment.record]:"local"};}}>Use my choice</button>
+          <button aria-pressed={mergePicks[conflictingAlignment.record]==="saved"} class:primary={mergePicks[conflictingAlignment.record]==="saved"} onclick={()=>{if(conflictingAlignment)mergePicks={...mergePicks,[conflictingAlignment.record]:"saved"};}}>Use saved choice</button>
+        </div>
+        <div class="row">
+          <button disabled={mergePosition===0} onclick={()=>mergePosition--}>Previous conflict</button>
+          <button disabled={mergePosition+1>=mergePlan.conflicts.length} onclick={()=>mergePosition++}>Next conflict</button>
+        </div>
+      {:else}<small>No conflicting annotations; both versions' independent changes can be combined.</small>{/if}
+      <div class="row"><button data-pair-merge-cancel onclick={onmergecancel}>Cancel</button><button class="primary" disabled={Object.keys(mergePicks).length!==mergePlan.conflicts.length} onclick={()=>onmergeaccept(mergePicks)}>Merge and save</button></div>
+    </section>
+  {/if}
   {#if importPending}
     <div class="details import-confirm">
       Replace the current review with {Object.keys(importPending.decisions).length} imported annotations? The report hash and all record indices match exactly.
@@ -141,7 +242,7 @@
           <div class="source-name">
             <small>{sideLabel(side)} source</small>
             <strong title={displayPath(source.path)}>{nameOf(source.path)}</strong>
-            <small title={displayPath(located[side] ?? source.path)}>{displayPath(located[side] ?? source.path)}</small>
+            <small title={displayPath(located[side]?.path ?? source.path)}>{displayPath(located[side]?.path ?? source.path)}</small>
             {#if located[side]}<span class="verified"><CheckCircle size={13}/> Verified at selection</span>{/if}
           </div>
           <div class="source-action"><span class="size">{bytes(source.size_bytes)}</span><button disabled={locating!==null || loading || checking} aria-label={(located[side] ? "Relocate " : "Locate ")+side+" source"} onclick={() => locate(side)}>{locating===side ? "Verifying…" : located[side] ? "Relocate" : "Locate"}</button></div>
@@ -151,6 +252,9 @@
     {#key view}<RetentionPanel {view}/>{/key}
     <section class="panel">
       <div class="panel-heading"><h3>Temporal evidence</h3><span>{view.visual.length.toLocaleString()} visual records</span></div>
+      {#if view.withheldFineMotionRuns}
+        <p role="status" class="muted">{view.withheldFineMotionRuns.toLocaleString()} fine-motion candidate runs were withheld by conservative verification. The visual search is incomplete; an unreported match does not establish uniqueness.</p>
+      {/if}
       {#each (["visual","acoustic"] as const) as modality}
         <div class="modality">{modality === "visual" ? "Visual" : "Acoustic"} <small>{modality === "visual" ? "Container timeline" : "Decoded PCM timeline"}</small></div>
         {#each (["left","right"] as const) as side}
@@ -177,13 +281,60 @@
       <div class="legend"><span><i class="swatch observed"></i>Observed</span><span><i class="swatch ambiguous"></i>Ambiguous</span><span><i class="swatch gap"></i>Unconfirmed</span></div>
       <small class="note">Observed coverage includes competing records. Unknown duration is never shown as a complete timeline.</small>
     </section>
+    {#if view.visualEdgeReview}
+      {@const edge = view.visualEdgeReview}
+      <section class="panel" aria-label="Native visual edge review">
+        <div class="panel-heading"><h3>Native visual edge review</h3><span>{edge.probes.length} checked · {edge.unprobedRecords} unprobed</span></div>
+        <small class="note">Reported bounded native timestamp checks on 128-pixel grayscale rasters. Original visual records and coverage above are unchanged. These checks do not establish full-resolution color equality or continuous coverage.</small>
+        {#each edge.probes as probe (probe.recordIndex)}
+          <div class="edge-probe">
+            <strong>Visual record #{probe.recordIndex}</strong>
+            <small>Sample anchor {probe.anchor.toFixed(6)} s · Estimated ends: Left {probe.estimateEnds[0].toFixed(6)} s · Right {probe.estimateEnds[1].toFixed(6)} s</small>
+            {#if probe.firstDifference!==null}
+              <span>First observed raster difference · {probe.firstDifference.toFixed(6)} s</span>
+              <small>Last equal checked timestamp · {probe.lastEqual?.toFixed(6)} s</small>
+              <small>{edge.caps.some(c=>c.recordIndex===probe.recordIndex) ? "Estimated trailing edges shortened only where the difference lies strictly inside the original record." : "No interior cap applied; estimated coverage unchanged."}</small>
+            {:else if probe.status==="no_raster_difference_observed"}
+              <span>No raster difference observed through {probe.lastEqual?.toFixed(6)} s; coverage not extended.</span>
+            {:else}
+              <span>Inconclusive · {probe.reason?.replaceAll("_"," ")}</span>
+            {/if}
+          </div>
+        {:else}
+          <div class="no-extent">No eligible record in the bounded priority and unranked selection.</div>
+        {/each}
+        {#if edge.cappedCoverage}
+          <div class="modality">Probe-capped visual estimate <small>{edge.caps.length} shortened {edge.caps.length===1?"record":"records"}</small></div>
+          {#each (["left","right"] as const) as side}
+            {@const c = edge.cappedCoverage[side]}
+            {@const end = extent(c)}
+            <div class="timeline-row">
+              <span class="side-label">{sideLabel(side)}</span>
+              <div class="timeline-body">
+                <div class="timeline-meta"><span>{scopeLabel(c.scope)}</span><span>{c.duration===null?"Total duration unknown":seconds(c.duration)}</span></div>
+                {#if end>0}
+                  <svg class="timeline" viewBox="0 0 1000 18" preserveAspectRatio="none" role="img" aria-label={sideLabel(side)+" probe-capped visual evidence timeline"}>
+                    {#if c.duration!==null}<rect width="1000" height="18" rx="4" fill="var(--line)"/>{/if}
+                    {#each c.spans as span}
+                      <rect x={span.start/end*1000} width={(span.end-span.start)/end*1000} height="18" fill={span.status==="ambiguous"?"var(--warning)":span.status==="observed"?"var(--blue)":"var(--line)"}/>
+                    {/each}
+                  </svg>
+                {:else}<div class="no-extent">No reported temporal extent</div>{/if}
+                <div class="timeline-meta"><span>Observed {c.observed.toFixed(3)} s · Ambiguous {c.ambiguous.toFixed(3)} s</span><span>Unconfirmed {c.unconfirmed===null?"Unknown":c.unconfirmed.toFixed(3)+" s"}</span></div>
+              </div>
+            </div>
+          {/each}
+          <small class="note">This separate estimate shortens only the probed records. Other alignments can still cover those intervals. Neither view is a safe-removal determination.</small>
+        {/if}
+      </section>
+    {/if}
     {#if view.pcmEdgeReview}
       {@const edge = view.pcmEdgeReview}
       <section class="panel" aria-label="Native PCM edge review">
         <div class="panel-heading"><h3>Native PCM edge review</h3><span>{edge.probes.length} checked · {edge.unprobedRecords} unprobed</span></div>
         <small class="note">Reported bounded decoded-sample checks near estimated acoustic trailing edges. Original acoustic records and coverage above are unchanged. These checks do not establish continuous sample equality or container timing.</small>
         {#each edge.probes as probe (probe.recordIndex)}
-          <div class="pcm-probe">
+          <div class="edge-probe">
             <strong>Acoustic record #{probe.recordIndex}</strong>
             <small>Estimated ends · Left {probe.estimateEnds[0].toFixed(6)} s · Right {probe.estimateEnds[1].toFixed(6)} s</small>
             {#if probe.firstDifference && probe.firstDifferenceSamples}
@@ -228,7 +379,7 @@
       <div class="panel-heading"><h3>Visual alignments</h3><span>Original evidence indices retained</span></div>
       <div class="filters">
         {#each (["priority","competing","unranked","all"] as const) as kind}
-          <button class:active={filter===kind} aria-pressed={filter===kind} onclick={() => {filter=kind;page=0;}}>
+          <button class:active={filter===kind} aria-pressed={filter===kind} disabled={checking} onclick={() => changePage(kind,0)}>
             {kind === "all" ? "All" : kind[0].toUpperCase()+kind.slice(1)} <span>{kind === "all" ? view.visual.length : view.visual.filter(c=>c.priority===kind).length}</span>
           </button>
         {/each}
@@ -243,25 +394,25 @@
           {#if !located.left || !located.right}<small>Locate both sources before opening playback.</small>{/if}
           <div class="review-actions">
             {#each (["false_positive","uncertain","confirmed"] as const) as verdict}
-              <button class:active={review.decisions[current.index]?.verdict===verdict} aria-pressed={review.decisions[current.index]?.verdict===verdict} disabled={loading || !!importPending} onclick={() => onreview(current!.index,{verdict:review.decisions[current!.index]?.verdict===verdict ? undefined : verdict})}>{verdictLabels[verdict]}</button>
+              <button class:active={review.decisions[current.index]?.verdict===verdict} aria-pressed={review.decisions[current.index]?.verdict===verdict} disabled={loading || !!importPending || !!reviewIssue} onclick={() => onreview(current!.index,{verdict:review.decisions[current!.index]?.verdict===verdict ? undefined : verdict})}>{verdictLabels[verdict]}</button>
             {/each}
           </div>
-          <textarea aria-label="Alignment review note" placeholder="Add a review note…" maxlength="8192" rows="2" value={review.decisions[current.index]?.note ?? ""} disabled={loading || !!importPending} oninput={e=>onreview(current!.index,{note:e.currentTarget.value})}></textarea>
+          <textarea aria-label="Alignment review note" placeholder="Add a review note…" maxlength="8192" rows="2" value={review.decisions[current.index]?.note ?? ""} disabled={loading || !!importPending || !!reviewIssue} oninput={e=>onreview(current!.index,{note:e.currentTarget.value})}></textarea>
           <small class="note">Manual decisions annotate the original evidence; they do not change coverage or authorize deletion.</small>
         </div>
       {/if}
-      {#if viewerMatch}
-        <div class="viewer-heading"><small>Playback follows the original record direction. Source identities checked at opening; concurrent changes are not continuously checked.</small><button onclick={() => viewerMatch=undefined}>Close viewer</button></div>
-        {#key viewerMatch}<Frames match={viewerMatch}/>{/key}
+      {#if viewerMatch && viewerIds}
+        <div class="viewer-heading"><small>Playback follows the original record direction. Source bytes checked at opening; file metadata checked around each decode. Avoid editing media during review.</small><button onclick={() => viewerMatch=undefined}>Close viewer</button></div>
+        {#key viewerMatch}<Frames match={viewerMatch} sourceIds={viewerIds}/>{/key}
       {/if}
       <div class="candidate-list">
         {#each visible as c (c.index)}
-          <button class="candidate" class:active={selected===c.index} aria-pressed={selected===c.index} disabled={checking} onclick={() => {viewerMatch=undefined;selected=c.index;}}>
+          <button class="candidate" class:active={selected===c.index} aria-pressed={selected===c.index} disabled={checking} onclick={() => selectRecord(c.index)}>
             <span class="index">#{c.index}{review.decisions[c.index]?.verdict ? " ✓" : ""}</span><span>{clock(c.left[0])} – {clock(c.left[1])}</span><span>↔</span><span>{clock(c.right[0])} – {clock(c.right[1])}</span><small>{c.originalTransform}</small>
           </button>
         {:else}<div class="no-extent">No alignments in this category.</div>{/each}
       </div>
-      <div class="pagination"><button disabled={page===0} onclick={() => page--}>Previous</button><small>{page+1} / {pages}</small><button disabled={page+1>=pages} onclick={() => page++}>Next</button></div>
+      <div class="pagination"><button disabled={checking || page===0} onclick={() => changePage(filter,page-1)}>Previous</button><small>{page+1} / {pages}</small><button disabled={checking || page+1>=pages} onclick={() => changePage(filter,page+1)}>Next</button></div>
     </section>
     <section class="panel">
       <div class="panel-heading"><h3>Track inspection</h3><span>Decoded audio · {scopeLabel(view.audioTrackStatus)}</span></div>
@@ -311,7 +462,7 @@
   .source-action button { background:var(--bg); border:1px solid var(--line); font-size:12px; }
   .verified { display:flex; align-items:center; gap:5px; font-size:11px; color:var(--blue); margin-top:4px; }
   .size { font-variant-numeric:tabular-nums; color:var(--muted); font-size:12px; white-space:nowrap; }
-  .pcm-probe { display:grid; gap:4px; min-width:0; overflow-wrap:anywhere; border:1px solid var(--line); border-radius:10px; padding:10px; font-size:13px; }
+  .edge-probe { display:grid; gap:4px; min-width:0; overflow-wrap:anywhere; border:1px solid var(--line); border-radius:10px; padding:10px; font-size:13px; }
   .panel { border:1px solid var(--line); border-radius:15px; padding:18px; display:flex; flex-direction:column; gap:12px; background:var(--bg); }
   .panel-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; }
   h3 { margin:0; font-size:17px; letter-spacing:-.3px; }

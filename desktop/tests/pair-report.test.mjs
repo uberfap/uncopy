@@ -263,3 +263,178 @@ test("rejects forged PCM caps, provenance and coverage instead of displaying the
     assert.throws(()=>parsePairView(f),/Invalid pair report/);
   }
 });
+
+
+// A swapped direct record can have two slightly different estimated ends.
+// This mirrors the native producer's common raster-difference timestamp,
+// which may shorten one or both sides without moving either start.
+function withVisualEdges(firstDifference=7) {
+  const f=fixture(), r=f.visual.evidence.matches[0];
+  Object.assign(r,{left_interval:{start_seconds:0,end_seconds:7.125,coverage:.2},
+    right_interval:{start_seconds:0,end_seconds:7.025,coverage:.2},rate:1,offset_seconds:0,
+    transform:"Identity",spatial_match:"FullFrame",overlay:null,ambiguous:false,
+    aligned_positions:[[0,0],[6.9,6.9]]});
+  const coverage=end=>({scope:"reported_profile",duration_seconds:16,observed_seconds:end,ambiguous_seconds:0,
+    unconfirmed_seconds:16-end,observed_fraction:end/16,spans:[
+      {start_seconds:0,end_seconds:end,status:"observed",evidence_indices:[0]},
+      {start_seconds:end,end_seconds:16,status:"unconfirmed",evidence_indices:[]} ]});
+  f.visual.status="reported_profile";
+  f.coverage.left.visual=coverage(7.025);f.coverage.right.visual=coverage(7.125);
+  f.visual.native_edge_probes={profile:"native_timestamp_gray128_zero_offset_v1",scope:"bounded_probe",
+    continuous_coverage_verified:false,max_probes:2,max_records_considered:16,frames_per_side:16,
+    probes:[{record_index:0,anchor_seconds:6.9,evidence:{status:"raster_difference_observed",
+      last_equal_seconds:6.95,first_different_seconds:firstDifference}}],
+    applied_end_caps:[{record_index:0,end_seconds:firstDifference}]};
+  f.visual.probe_capped_coverage={profile:"shorten_only_on_observed_native_raster_difference_v1",continuous_coverage_verified:false,
+    left:coverage(Math.min(7.025,firstDifference)),right:coverage(Math.min(7.125,firstDifference))};
+  return f;
+}
+
+test("native visual probe estimate is separate, preserving original swapped intervals and retention",()=>{
+  const f=withVisualEdges(), view=parsePairView(f), edge=view.visualEdgeReview;
+  assert.deepEqual(edge.probes[0],{recordIndex:0,anchor:6.9,estimateEnds:[7.025,7.125],
+    status:"raster_difference_observed",lastEqual:6.95,firstDifference:7,reason:null});
+  assert.deepEqual(edge.caps,[{recordIndex:0,endSeconds:7}]);
+  assert.equal(edge.cappedCoverage.left.observed,7);
+  assert.equal(edge.cappedCoverage.right.unconfirmed,9);
+  assert.deepEqual(view.visual[0].left,[0,7.025]);assert.deepEqual(view.visual[0].right,[0,7.125]);
+  assert.equal(retention(view,"right").visual.observed,7.025);
+  assert.equal(retention(view,"left").visual.observed,7.125);
+  assert.equal(parsePairView(fixture()).visualEdgeReview,null);
+  delete f.visual.native_edge_probes;delete f.visual.probe_capped_coverage;
+  assert.deepEqual(retention(parsePairView(f),"right"),retention(view,"right"));
+});
+
+test("a native visual cap inside only one estimated extent leaves the other side unchanged",()=>{
+  const edge=parsePairView(withVisualEdges(7.05)).visualEdgeReview;
+  assert.equal(edge.cappedCoverage.left.observed,7.025);
+  assert.equal(edge.cappedCoverage.right.observed,7.05);
+  assert.equal(edge.cappedCoverage.left.duration,16);
+});
+
+test("native visual no difference, inconclusive, and out-of-interval differences never cap",()=>{
+  for(const evidence of [
+    {status:"no_raster_difference_observed",last_equal_seconds:7.3},
+    {status:"inconclusive",reason:"native_anchor_not_equal"},
+    {status:"raster_difference_observed",last_equal_seconds:7.125,first_different_seconds:7.3}
+  ]) {
+    const f=withVisualEdges();f.visual.native_edge_probes.probes[0].evidence=evidence;
+    f.visual.native_edge_probes.applied_end_caps=[];delete f.visual.probe_capped_coverage;
+    const view=parsePairView(f);assert.equal(view.visualEdgeReview.probes[0].status,evidence.status);
+    assert.deepEqual(view.visualEdgeReview.caps,[]);assert.equal(view.visualEdgeReview.cappedCoverage,null);
+    assert.equal(view.coverage.right.visual.observed,7.125);
+  }
+});
+
+test("native visual probes exclude ambiguous, shifted, transformed, crop and overlaid alignments",()=>{
+  for(const patch of [{ambiguous:true},{offset_seconds:.01},{rate:2},{transform:"Rotate180"},{spatial_match:"Crop"},{overlay:{differing_tiles:1}}]) {
+    const f=withVisualEdges();Object.assign(f.visual.evidence.matches[0],patch);
+    if(patch.ambiguous)for(const side of ["left","right"]) {
+      const c=f.coverage[side].visual;c.ambiguous_seconds=c.observed_seconds;c.spans[0].status="ambiguous";
+    }
+    const edge=f.visual.native_edge_probes;edge.scope="no_eligible_record";edge.probes=[];edge.applied_end_caps=[];
+    delete f.visual.probe_capped_coverage;
+    const view=parsePairView(f);assert.equal(view.visualEdgeReview.unprobedRecords,1);
+    assert.equal(view.visualEdgeReview.probes.length,0);assert.equal(view.visualEdgeReview.cappedCoverage,null);
+  }
+});
+
+test("native visual cap preserves the entire competing record and its original evidence index",()=>{
+  const f=withVisualEdges(), r=f.visual.evidence.matches[0];
+  const competing={...structuredClone(r),left_interval:{start_seconds:6.95,end_seconds:7.3,coverage:.2},
+    right_interval:{start_seconds:6.95,end_seconds:7.3,coverage:.2},review:{score:.5,pair_rank:2,higher_scored_overlap:true}};
+  f.visual.evidence.matches.push(competing);f.visual.direct_records.push({index:1,swapped:true});
+  f.visual.review.competing_indices=[1];
+  for (const [side,end] of [["left",7.025],["right",7.125]]) {
+    const coverage=finish=>({scope:"reported_profile",duration_seconds:16,observed_seconds:7.3,
+      ambiguous_seconds:finish-6.95,unconfirmed_seconds:8.7,observed_fraction:7.3/16,
+      spans:[{start_seconds:0,end_seconds:6.95,status:"observed",evidence_indices:[0]},
+        {start_seconds:6.95,end_seconds:finish,status:"ambiguous",evidence_indices:[0,1]},
+        {start_seconds:finish,end_seconds:7.3,status:"observed",evidence_indices:[1]},
+        {start_seconds:7.3,end_seconds:16,status:"unconfirmed",evidence_indices:[]}]});
+    f.coverage[side].visual=coverage(end);f.visual.probe_capped_coverage[side]=coverage(7);
+  }
+  const view=parsePairView(f);assert.equal(view.visualEdgeReview.unprobedRecords,1);
+  assert.equal(view.visualEdgeReview.cappedCoverage.right.observed,7.3);
+  assert.ok(view.visualEdgeReview.cappedCoverage.right.ambiguous<view.coverage.right.visual.ambiguous);
+  assert.deepEqual(view.visualEdgeReview.cappedCoverage.right.spans[2].indices,[1]);
+  assert.equal(view.visual.find(c=>c.index===1).priority,"competing");
+});
+
+test("native visual selection is rank-ordered and bounded to sixteen candidates and two probes",()=>{
+  const f=withVisualEdges(), r=f.visual.evidence.matches[0];
+  // All overlap: every direct record retains its original extent. No cap is
+  // applied in this control. The first 15 priority ranks have no eligible
+  // anchor; the sole eligible record among first 16 is #2, rank 16.
+  for(let i=1;i<18;i++) {f.visual.evidence.matches.push(structuredClone(r));f.visual.direct_records.push({index:i,swapped:true});}
+  f.visual.review.priority_indices=Array.from({length:18},(_,i)=>i);
+  const ordered=[0,1,...Array.from({length:13},(_,i)=>i+3),2,16,17];
+  ordered.forEach((i,j)=>{const hit=f.visual.evidence.matches[i];hit.review.pair_rank=j+1;
+    if(j<15)hit.transform="Rotate180";});
+  const indices=f.visual.review.priority_indices;
+  for(const side of ["left","right"]) {const c=f.coverage[side].visual;c.spans[0].status="ambiguous";
+    c.spans[0].evidence_indices=indices;c.ambiguous_seconds=c.observed_seconds;}
+  const edge=f.visual.native_edge_probes;edge.probes=[{record_index:2,anchor_seconds:6.9,evidence:{status:"inconclusive",reason:"native_anchor_not_equal"}}];edge.applied_end_caps=[];
+  delete f.visual.probe_capped_coverage;
+  assert.equal(parsePairView(f).visualEdgeReview.probes[0].recordIndex,2);
+  edge.probes[0].record_index=16;assert.throws(()=>parsePairView(f),/Invalid pair report/);
+  edge.probes[0].record_index=2;
+  // Once two eligible priority records are found, no additional one is probed.
+  f.visual.evidence.matches[0].transform=f.visual.evidence.matches[1].transform="Identity";
+  edge.probes=[0,1].map(record_index=>({record_index,anchor_seconds:6.9,evidence:{status:"inconclusive",reason:"native_anchor_not_equal"}}));
+  assert.deepEqual(parsePairView(f).visualEdgeReview.probes.map(p=>p.recordIndex),[0,1]);
+  edge.probes.push({record_index:2,anchor_seconds:6.9,evidence:{status:"inconclusive",reason:"native_anchor_not_equal"}});
+  assert.throws(()=>parsePairView(f),/Invalid pair report/);
+});
+
+test("rejects malformed or forged native visual probe selection, timestamps, caps and coverage",()=>{
+  for(const mutate of [
+    f=>delete f.visual.native_edge_probes,
+    f=>delete f.visual.probe_capped_coverage,
+    f=>delete f.visual.review,
+    f=>f.visual.native_edge_probes.profile="unknown",
+    f=>f.visual.native_edge_probes.scope="no_eligible_record",
+    f=>f.visual.native_edge_probes.continuous_coverage_verified=true,
+    f=>f.visual.native_edge_probes.frames_per_side=17,
+    f=>f.visual.native_edge_probes.max_records_considered=17,
+    f=>f.visual.native_edge_probes.max_probes=3,
+    f=>f.visual.native_edge_probes.probes[0].record_index=1,
+    f=>f.visual.native_edge_probes.probes[0].anchor_seconds=6.85,
+    f=>f.visual.evidence.matches[0].aligned_positions[1]=[6.9,6.8],
+    f=>f.visual.evidence.matches[0].aligned_positions[1]=[7.125,7.025],
+    f=>f.visual.evidence.matches[0].transform="Rotate180",
+    f=>f.visual.evidence.matches[0].offset_seconds=.01,
+    f=>f.visual.evidence.matches[0].overlay={differing_tiles:1},
+    f=>f.visual.native_edge_probes.probes[0].evidence.last_equal_seconds=6.8,
+    f=>f.visual.native_edge_probes.probes[0].evidence.first_different_seconds=6.95,
+    f=>{f.visual.native_edge_probes.probes[0].evidence={status:"no_raster_difference_observed",last_equal_seconds:6.9};
+      f.visual.native_edge_probes.applied_end_caps=[];delete f.visual.probe_capped_coverage;},
+    f=>f.visual.native_edge_probes.probes[0].evidence={status:"inconclusive",reason:"native_anchor_not_equal"},
+    f=>f.visual.native_edge_probes.applied_end_caps[0].end_seconds=6.99,
+    f=>f.visual.native_edge_probes.applied_end_caps=[],
+    f=>f.visual.native_edge_probes.applied_end_caps.push({record_index:0,end_seconds:7}),
+    f=>f.visual.probe_capped_coverage.profile="unverified",
+    f=>f.visual.probe_capped_coverage.continuous_coverage_verified=true,
+    f=>f.visual.probe_capped_coverage.left.scope="incomplete",
+    f=>f.visual.probe_capped_coverage.left.duration_seconds=17,
+    f=>f.visual.probe_capped_coverage.right.spans[0].end_seconds=7.125,
+    f=>f.visual.probe_capped_coverage.right.spans[0].evidence_indices=[99],
+  ]) {const f=withVisualEdges();mutate(f);assert.throws(()=>parsePairView(f),/Invalid pair report/);}
+});
+
+test("withheld fine-motion count is optional and requires incomplete search scope",()=>{
+  const f=fixture();
+  assert.equal(parsePairView(f).withheldFineMotionRuns,0);
+  f.visual.evidence.withheld_fine_motion_runs=14;
+  assert.equal(parsePairView(f).withheldFineMotionRuns,14);
+  assert.equal(parsePairView(f).visual.length,1);
+  f.visual.status="reported_profile";
+  f.coverage.left.visual.scope=f.coverage.right.visual.scope="reported_profile";
+  assert.throws(()=>parsePairView(f),/withheld motion requires incomplete/);
+  f.visual.status="incomplete";
+  f.coverage.left.visual.scope=f.coverage.right.visual.scope="incomplete";
+  for(const n of [-1,1.5,"14",null]){
+    f.visual.evidence.withheld_fine_motion_runs=n;
+    assert.throws(()=>parsePairView(f),/withheld fine-motion/);
+  }
+});
