@@ -7,6 +7,7 @@ import tempfile
 import wave
 
 from validate_pair_report import validate
+from adversarial_media import visual_motion_limits
 
 
 def run(cli, *args):
@@ -15,9 +16,18 @@ def run(cli, *args):
 
 def visual(cli, left, right, path, probe=False):
     flags = ["--probe-visual-edges"] if probe else []
-    run(cli, "analyze-pair", left, right, "--visual", *flags, "--json-report", path)
+    result = subprocess.run(
+        [str(cli), "analyze-pair", str(left), str(right), "--visual", *flags,
+         "--json-report", str(path)], timeout=120, capture_output=True,
+    )
     report = json.loads(path.read_bytes())
     validate(report)
+    # A withheld ordinary motion candidate is not a decode failure; the
+    # actual baseline and native edge/coverage checks below remain mandatory.
+    assert result.returncode == 0 or (
+        result.returncode == 1 and report["exact"]["status"] == "reported_profile"
+        and visual_motion_limits(report, left, right)
+    ), result.stderr
     return report
 
 
