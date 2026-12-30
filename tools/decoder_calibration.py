@@ -73,6 +73,11 @@ def validate_provenance(data):
     return p
 
 
+def count(value, expected=None):
+    """JSON booleans and non-integral numbers are not scanner counters."""
+    return type(value) is int and value >= 0 and (expected is None or value == expected)
+
+
 def check_row(row, profile, jobs, phase, role, p):
     expected_profile = profile
     if role == "reference":
@@ -83,37 +88,49 @@ def check_row(row, profile, jobs, phase, role, p):
             expected_profile = "cuda"
     hardware, scale_first, threads = profile_settings(expected_profile)
     metrics = row.get("metrics")
-    if (row.get("problems") != [] or row.get("exit_code") != 0
-            or row.get("partial_videos") != 0 or row.get("issues") != 0
-            or row.get("software_fallbacks") != 0
-            or row.get("analyzed") != len(p["inputs"])
+    if (row.get("problems") != [] or not count(row.get("exit_code"), 0)
+            or not count(row.get("partial_videos"), 0) or not count(row.get("issues"), 0)
+            or not count(row.get("software_fallbacks"), 0)
+            or not count(row.get("analyzed"), len(p["inputs"]))
             or not isinstance(metrics, dict)
-            or metrics.get("discovered_files") != len(p["inputs"])
-            or metrics.get("jobs") != jobs or metrics.get("decode_jobs", jobs) != jobs
+            or not count(metrics.get("discovered_files"), len(p["inputs"]))
+            or not count(metrics.get("jobs"), jobs)
+            or not count(metrics.get("decode_jobs", jobs), jobs)
             or row.get("executable_sha256") != p["executables_sha256"][role]
             or row.get("profile") != expected_profile
             or row.get("requested_profile") != hardware
             or row.get("requested_scale_first") is not scale_first
-            or row.get("requested_decoder_threads", 1) != threads
-            or row.get("requested_stream_grids", False) != ("-stream" in expected_profile)
-            or row.get("jobs") != jobs or not positive(row.get("wall_seconds"))):
+            or not count(row.get("requested_decoder_threads", 1), threads)
+            or row.get("requested_stream_grids", False) is not ("-stream" in expected_profile)
+            or not count(row.get("jobs"), jobs) or not positive(row.get("wall_seconds"))):
         return False
     if p["generated_controls"]:
         localization = row.get("localization")
         if (not isinstance(localization, dict)
                 or localization.get("located") != ["padded", "turn"]
                 or localization.get("missed") != []
-                or localization.get("static_negative_records") != 0):
+                or not count(localization.get("static_negative_records"), 0)):
             return False
     if phase == "cold":
-        if not positive(row.get("decode_seconds")) or not positive(metrics.get("decoded_samples")):
+        if (not positive(row.get("decode_seconds"))
+                or not count(metrics.get("decoded_samples")) or metrics["decoded_samples"] == 0
+                or not count(metrics.get("decoder_processes")) or metrics["decoder_processes"] == 0):
             return False
         if role == "candidate" and not equal(row, "software_comparison"):
             return False
     else:
-        if (row.get("zero_decode") is not True or metrics.get("decoder_processes") != 0
-                or metrics.get("decoded_samples") != 0 or not equal(row, "cold_comparison")):
+        if (row.get("zero_decode") is not True or not count(metrics.get("decoder_processes"), 0)
+                or not count(metrics.get("decoded_samples"), 0) or not equal(row, "cold_comparison")):
             return False
+        # Older reference summaries may omit spool and per-worker timings.
+        # When present, they must substantiate the claimed zero-decode pass.
+        for value in (row.get("grid_spool_bytes"), metrics.get("grid_spool_bytes")):
+            if value is not None and not count(value, 0):
+                return False
+        for key in ("decoder_worker_seconds", "fingerprint_worker_seconds"):
+            for value in (row.get(key), metrics.get(key)):
+                if value is not None and (type(value) not in (int, float) or value != 0):
+                    return False
     if role == "candidate" and "reference" in p["executables_sha256"]:
         if not equal(row, "reference_comparison"):
             return False
