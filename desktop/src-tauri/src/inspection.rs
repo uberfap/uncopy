@@ -23,12 +23,22 @@ pub fn frame_times(path: &str, seconds: f64) -> Result<Vec<f64>, String> {
     if !data.lines().any(|line| line.trim() == "#tb 0: 1/1000000") {
         return Err("Unexpected frame time base.".into());
     }
-    let times: Vec<_> = data
+    let mut times = Vec::new();
+    for line in data
         .lines()
-        .filter(|line| !line.starts_with('#'))
-        .filter_map(|line| line.split(',').nth(2)?.trim().parse::<i64>().ok())
-        .map(|pts| pts as f64 / 1_000_000.0)
-        .collect();
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+    {
+        let pts = line
+            .split(',')
+            .nth(2)
+            .and_then(|value| value.trim().parse::<i64>().ok())
+            .ok_or("Malformed native frame timestamp.")?;
+        let seconds = pts as f64 / 1_000_000.0;
+        if seconds < 0.0 || times.last().is_some_and(|last| seconds < *last) {
+            return Err("Native presentation timestamps are out of order.".into());
+        }
+        times.push(seconds);
+    }
     if times.is_empty() {
         return Err("No presentation timestamps available.".into());
     }

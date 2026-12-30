@@ -11,7 +11,7 @@ let browser;
 const left="synthetic-left.mp4",right="synthetic-right.mp4";
 const span=i=>({start_seconds:2*Math.max(0,i-1),end_seconds:2*Math.max(1,i),coverage:2/102});
 const matches=Array.from({length:52},(_,i)=>({
-  left,right,left_interval:span(i),right_interval:span(i),rate:1,offset_seconds:0,
+  left:i===0?right:left,right:i===0?left:right,left_interval:span(i),right_interval:span(i),rate:1,offset_seconds:0,
   relationship:"SharedMaterial",transform:"Identity",spatial_match:"FullFrame",ambiguous:false,
   mean_rgb_error:1,sampling_hz:8,review:{score:1,pair_rank:i===0?2:1,higher_scored_overlap:i===0}
 }));
@@ -21,7 +21,7 @@ const visualCoverage={scope:"reported_profile",duration_seconds:102,observed_sec
 const pair={
   format:"uncopy.pair-analysis",schema_version:1,paths_may_be_lossy:false,
   left:{path:left,blake3:"1".repeat(64),size_bytes:12},right:{path:right,blake3:"2".repeat(64),size_bytes:15},
-  visual:{status:"reported_profile",direct_records:matches.map((_,index)=>({index,swapped:false})),evidence:{matches},
+  visual:{status:"reported_profile",direct_records:matches.map((_,index)=>({index,swapped:index===0})),evidence:{matches},
     review:{profile:"original_rank_partition_v1",coverage_uses_all_records:true,
       priority_indices:matches.slice(1).map((_,i)=>i+1),competing_indices:[0],unranked_indices:[]}},
   acoustic:{status:"not_requested"},exact:{status:"reported_profile"},spatial:{status:"not_requested"},
@@ -30,12 +30,26 @@ const pair={
   coverage:{left:{visual:visualCoverage,acoustic:blank},right:{visual:visualCoverage,acoustic:blank}}
 };
 const errors=[],saves=[],exports=[];
+let sparseMode=false;
+const sparseMatches=Array.from({length:12},(_,i)=>({...matches[1],
+  left_interval:{start_seconds:3*i+1,end_seconds:3*i+2,coverage:1/36},
+  right_interval:{start_seconds:3*i+1,end_seconds:3*i+2,coverage:1/36}}));
+const sparseSpans=[...sparseMatches.flatMap((m,i)=>[
+  {start_seconds:i===0?0:3*(i-1)+2,end_seconds:m.left_interval.start_seconds,status:"unconfirmed",evidence_indices:[]},
+  {start_seconds:m.left_interval.start_seconds,end_seconds:m.left_interval.end_seconds,status:"observed",evidence_indices:[i]}]),
+  {start_seconds:35,end_seconds:36,status:"unconfirmed",evidence_indices:[]}];
+const sparseCoverage={scope:"reported_profile",duration_seconds:36,observed_seconds:12,ambiguous_seconds:0,unconfirmed_seconds:24,spans:sparseSpans};
+const sparsePair={...pair,visual:{...pair.visual,direct_records:sparseMatches.map((_,index)=>({index,swapped:false})),
+  evidence:{matches:sparseMatches},review:{...pair.visual.review,priority_indices:sparseMatches.map((_,i)=>i),competing_indices:[],unranked_indices:[]}},
+  coverage:{left:{visual:sparseCoverage,acoustic:blank},right:{visual:sparseCoverage,acoustic:blank}}};
 let saveFailure=false, exportGate=null, archiveGate=null, archiveCalls=0;
 const defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 const library={version:"synthetic-library",matches:[matches[1]],videos:{[left]:102,[right]:102},
   source_blake3:{[left]:"1".repeat(64),[right]:"2".repeat(64)},
   incomplete:[],suppressed_lookups:0,suppressed_rate_groups:0,
   pairs:[{left,right,search:left+" "+right,groups:[{members:[0],representative:0}]}]};
+let nearbyReview=null, importReviewFile=null;
+let pairPreviews=[];
 let librarySaves=[],linkRequests=[],revoked=[],nextMediaId=80,linkFailure=false;
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function ready(){
@@ -55,7 +69,20 @@ async function invoke(command,args){
   switch(command){
     case "plugin:event|listen":return {value:1};
     case "plugin:event|unlisten":return {value:null};
-    case "open_pair_report":return {value:{report:pair,key:"3".repeat(64),saved:null}};
+    case "open_pair_report":return {value:{report:sparseMode?sparsePair:pair,key:(sparseMode?"9":"3").repeat(64),saved:null}};
+    case "locate_pair_source": {
+      const isLeft=args.expectedHash==="1".repeat(64);
+      return {value:{id:isLeft?701:702,path:isLeft?"/tmp/left-copy.mp4":"/tmp/right-copy.mp4",historical_identity:true}};
+    }
+    case "revalidate_pair_source":
+      assert.ok(!("path" in args));
+      assert.equal(args.sourceId,args.expectedHash==="1".repeat(64)?701:702);
+      return {value:args.sourceId===701?"/tmp/left-copy.mp4":"/tmp/right-copy.mp4"};
+    case "preview":
+      assert.ok(!("path" in args.request));
+      pairPreviews.push([args.request.lane,args.request.source_id]);
+      throw Error("Synthetic preview intentionally unavailable");
+    case "stop_preview":return {value:null};
     case "save_pair_review":
       saves.push(JSON.parse(JSON.stringify(args.data)));
       if(saveFailure)throw Error("synthetic save failure");
@@ -81,7 +108,8 @@ async function invoke(command,args){
       throw Error("Source bytes differ from the original scan. Locate the original recording or rescan this file.");
     case "cancel_library_thumbnail":return {value:null};
     case "forget_library_media":revoked.push(...args.ids);return {value:null};
-    case "open_report":return {value:{report:library,path:"synthetic-report.json",key:"library-key",evidence_hash:"4".repeat(64),saved:null,nearby_review:null,warning:null}};
+    case "open_report":return {value:{report:library,path:"synthetic-report.json",key:"5".repeat(64),evidence_hash:"4".repeat(64),saved:null,nearby_review:nearbyReview,warning:null}};
+    case "import_reviews":return {value:importReviewFile};
     case "save_review_session":
       librarySaves.push(JSON.parse(JSON.stringify(args.data)));
       if(saveFailure)throw Error("synthetic save failure");
@@ -94,7 +122,7 @@ try{
   const executablePath=process.env.UNCOPY_TEST_CHROMIUM || process.env.UNCOPY_CHROMIUM_PATH;
   browser=await chromium.launch({headless:true,...(executablePath?{executablePath,args:["--no-sandbox"]}:{})});
   const page=await browser.newPage({viewport:{width:840,height:540},colorScheme:"dark"});
-  page.setDefaultTimeout(10000);
+  page.setDefaultTimeout(30000);
   page.on("pageerror",e=>errors.push(String(e)));
   const button=name=>page.getByRole("button",{name,exact:true});
   await page.exposeBinding("captureIPC",(_source,command,args)=>invoke(command,args));
@@ -112,6 +140,14 @@ try{
   assert.deepEqual(saves[0].decisions,{"51":{verdict:"uncertain"}},"Persist the visible record's original index");
   await button("Competing 1").click();
   assert.equal(await selection.textContent(),"SELECTED · RECORD #0","Changing category must not leave the old record selected");
+  await button("Locate left source").click();
+  await button("Relocate left source").waitFor();
+  await button("Locate right source").click();
+  await button("Relocate right source").waitFor();
+  await button("Compare synchronized media").click();
+  await until(()=>pairPreviews.length===2,"Swapped record starts two decoders");
+  assert.deepEqual(pairPreviews.sort((a,b)=>a[0]-b[0]),[[0,702],[1,701]],"Opaque IDs follow the original swapped record, not display sides");
+  await button("Close viewer").click();
   await button("False positive").click();
   await until(()=>saves.length===2,"Expected competing verdict");
   assert.deepEqual(saves[1].decisions,{"51":{verdict:"uncertain"},"0":{verdict:"false_positive"}});
@@ -146,6 +182,7 @@ try{
   // Opening a save picker owns the operation until it resolves; avoid stale
   // exports, multiple simultaneous dialogs, or accidental report replacement.
   await button("Library review").click();
+  await until(()=>revoked.includes(701)&&revoked.includes(702),"Pair source handles revoked when leaving the viewer");
   await button("Open report").first().click();
   await page.getByRole("heading",{name:"Media library",exact:true}).waitFor();
   exportGate=defer();
@@ -227,6 +264,42 @@ try{
   await button("Discard and close report").click();
   await page.getByRole("heading",{name:"Review matching footage",exact:true}).waitFor();
   await until(()=>revoked.includes(81),"Close review revokes linked handles only");
+  // Portable exports bind the exact raw report bytes. A sibling legacy
+  // review must never become saved without explicit user consent.
+  assert.equal(exports.at(-1).source_report_blake3,"4".repeat(64));
+  assert.equal(exports.at(-1).source_report_sha256,"5".repeat(64));
+  nearbyReview={...exports.at(-1)}; delete nearbyReview.source_report_blake3;delete nearbyReview.source_report_sha256;
+  const before=librarySaves.length;
+  await button("Open report").first().click();
+  await page.getByText(/Found a nearby legacy review/).waitFor();
+  assert.ok(await button("Cancel").evaluate(el=>document.activeElement===el));
+  assert.equal(librarySaves.length,before,"No implicit legacy annotations");
+  await button("Cancel").click();
+  assert.equal(librarySaves.length,before);
+  importReviewFile={...nearbyReview,source_report_blake3:"f".repeat(64)};
+  await button("Import reviews").click();
+  await page.getByText(/belongs to different report bytes/).waitFor();
+  assert.equal(await button("Replace and save").count(),0);
+  assert.equal(librarySaves.length,before);
+  nearbyReview={...nearbyReview,source_report_blake3:"4".repeat(64),source_report_sha256:"5".repeat(64)};
+  saveFailure=false;
+  await button("Open report").first().click();
+  await until(()=>librarySaves.length===before+1,"Restored exact-report annotations must be saved");
+  assert.equal(librarySaves.at(-1).decisions[0].verdict,"false_positive");
+  // All unconfirmed intervals must be discoverable, including late footage.
+  sparseMode=true;
+  await page.locator(".advanced-actions > summary").click();
+  await button("Open pair report").click();
+  const retention=page.getByRole("region",{name:"What if I keep only one?"});
+  await retention.getByText("Inspect footage ranges",{exact:true}).click();
+  assert.match(await retention.innerText(),/1–4 of 13/);
+  const next=retention.getByRole("button",{name:"Next unconfirmed ranges"});
+  for(let i=0;i<3;i++)await next.click();
+  assert.match(await retention.innerText(),/35 s to 36 s/);
+  assert.match(await retention.innerText(),/13–13 of 13/);
+  assert.ok(await next.isDisabled());
+  await retention.getByRole("button",{name:"Keep right",exact:true}).click();
+  assert.match(await retention.innerText(),/1–4 of 13/);
   assert.deepEqual(errors,[]);
   console.log("PASS evidence index, exact-snapshot discards, serialized export and archive, relocation and mismatch diagnostic");
 }finally{

@@ -20,7 +20,8 @@ const output = resolve(outputPath);
 await mkdir(output, { recursive: true });
 
 async function frame(request, format) {
-  const { path, seconds, transform, region } = request;
+  const { seconds, transform, region } = request;
+  const path = fixturePath(request.source_id ?? request.sourceId ?? request.id);
   if (!paths.has(path) || !Number.isFinite(seconds) || seconds < 0)
     throw Error("invalid fixture request");
   const filters = [];
@@ -66,7 +67,7 @@ async function invoke(command, args) {
       return { value: ids.map(fixturePath) };
     }
     case "library_thumbnail": {
-      const image = await frame({ path: fixturePath(args.id), seconds: 0, transform: "Identity" }, "thumb");
+      const image = await frame({ id:args.id, seconds: 0, transform: "Identity" }, "thumb");
       return { binary: image.toString("base64") };
     }
     case "cancel_library_thumbnail":

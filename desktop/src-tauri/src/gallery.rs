@@ -46,6 +46,9 @@ struct Source {
     path: String,
     len: u64,
     modified: SystemTime,
+    created: Option<SystemTime>,
+    #[cfg(unix)]
+    unix_identity: (u64, u64, i64, i64),
     digest: OnceLock<blake3::Hash>,
     expected: Option<blake3::Hash>,
 }
@@ -67,6 +70,9 @@ impl Source {
                 .map_err(|_| "Unsupported source path.")?,
             len: meta.len(),
             modified: meta.modified().map_err(|e| e.to_string())?,
+            created: meta.created().ok(),
+            #[cfg(unix)]
+            unix_identity: unix_identity(&meta),
             digest: OnceLock::new(),
             expected: None,
         })
@@ -74,10 +80,15 @@ impl Source {
 
     fn check(&self) -> Result<(), String> {
         let path = Path::new(&self.path);
-        let current = path.metadata().map_err(|e| e.to_string())?;
+        let current = path.metadata().map_err(|_| CHANGED)?;
+        #[cfg(unix)]
+        if unix_identity(&current) != self.unix_identity {
+            return Err(CHANGED.into());
+        }
         if !current.is_file()
             || current.len() != self.len
             || current.modified().ok() != Some(self.modified)
+            || current.created().ok() != self.created
             || path.canonicalize().as_deref().ok() != Some(path)
         {
             return Err(CHANGED.into());
@@ -135,6 +146,12 @@ impl Source {
         let _ = store(root, &key, &data);
         Ok(data)
     }
+}
+
+#[cfg(unix)]
+fn unix_identity(meta: &fs::Metadata) -> (u64, u64, i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
 }
 
 fn local_disk(path: &Path) -> bool {
@@ -292,7 +309,9 @@ impl Gallery {
             }
             let expected = blake3::Hash::from_hex(digest).map_err(|e| e.to_string())?;
             let source = state.files.get(id).ok_or("Choose this local file first.")?;
-            if source.expected.is_some_and(|hash| hash != expected) {
+            if source.expected.is_some_and(|hash| hash != expected)
+                || source.digest.get().is_some_and(|hash| *hash != expected)
+            {
                 return Err("Conflicting historical source identity.".into());
             }
             replacements.push((
@@ -301,6 +320,9 @@ impl Gallery {
                     path: source.path.clone(),
                     len: source.len,
                     modified: source.modified,
+                    created: source.created,
+                    #[cfg(unix)]
+                    unix_identity: source.unix_identity,
                     digest: source.digest.clone(),
                     expected: Some(expected),
                 }),
@@ -330,6 +352,57 @@ impl Gallery {
             .ok_or_else(|| "Choose this local file first.".into())
     }
 
+    /// Admit a pair-report recording only after the picker and a successful
+    /// historical byte check. No ID is allocated for a failed verification.
+    pub fn register_pair(&self, path: &Path, digest: &str, len: u64) -> Result<Choice, String> {
+        let mut source = Source::open(path)?;
+        if source.len != len {
+            return Err("Selected file size does not match the report.".into());
+        }
+        source.expected = Some(blake3::Hash::from_hex(digest).map_err(|e| e.to_string())?);
+        source.verify(&|| false)?;
+        self.register_sources(vec![source])?
+            .pop()
+            .ok_or_else(|| "No selected source.".into())
+    }
+
+    pub fn revalidate_pair(&self, id: u32, digest: &str, len: u64) -> Result<String, String> {
+        let source = self.source(id)?;
+        let expected = blake3::Hash::from_hex(digest).map_err(|e| e.to_string())?;
+        if source.expected != Some(expected) || source.len != len {
+            return Err("Selected source identity does not match this report.".into());
+        }
+        source.verify(&|| false)?;
+        self.ensure_current(id, &source)?;
+        Ok(source.path.clone())
+    }
+
+    fn ensure_current(&self, id: u32, source: &Arc<Source>) -> Result<(), String> {
+        if !Arc::ptr_eq(&self.source(id)?, source) {
+            return Err(CHANGED.into());
+        }
+        source.check()
+    }
+
+    /// The media IPC surface accepts only an admitted, already verified ID.
+    /// Check the selected file's identity/metadata before and after each
+    /// bounded decode; discard results after unlinking or file replacement.
+    /// This does not rehash the entire recording for every video frame.
+    pub fn use_verified<T>(
+        &self,
+        id: u32,
+        work: impl FnOnce(&str) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let source = self.source(id)?;
+        if source.digest.get().is_none() {
+            return Err("Verify the selected recording before playback.".into());
+        }
+        self.ensure_current(id, &source)?;
+        let result = work(&source.path);
+        self.ensure_current(id, &source)?;
+        result
+    }
+
     pub fn playback(&self, ids: [u32; 2]) -> Result<[String; 2], String> {
         let a = self.source(ids[0])?;
         let b = self.source(ids[1])?;
@@ -338,7 +411,8 @@ impl Gallery {
         }
         a.verify(&|| false)?;
         b.verify(&|| false)?;
-        a.check()?;
+        self.ensure_current(ids[0], &a)?;
+        self.ensure_current(ids[1], &b)?;
         Ok([a.path.clone(), b.path.clone()])
     }
 
@@ -358,6 +432,10 @@ impl Gallery {
             .map_err(|_| "Gallery unavailable")?
             .active
             .remove(&job);
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(CANCELLED.into());
+        }
+        self.ensure_current(id, &file)?;
         result
     }
 
@@ -373,6 +451,68 @@ impl Gallery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_decode_requires_verified_live_handles_and_discards_changed_results() {
+        let gallery = Gallery::default();
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.mp4");
+        let b = dir.path().join("b.mp4");
+        fs::write(&a, b"first").unwrap();
+        fs::write(&b, b"second").unwrap();
+        assert!(gallery.use_verified(999, |_| Ok(())).is_err());
+        let choices = gallery.register(vec![a.clone(), b.clone()]).unwrap();
+        let ids = [choices[0].id, choices[1].id];
+        assert!(gallery.use_verified(ids[0], |_| Ok(())).is_err());
+        gallery.playback(ids).unwrap();
+        assert_eq!(
+            gallery
+                .use_verified(ids[0], |p| fs::read(p).map_err(|e| e.to_string()))
+                .unwrap(),
+            b"first"
+        );
+        assert!(
+            gallery
+                .use_verified(ids[0], |_| {
+                    fs::write(&a, b"new first").unwrap();
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert!(gallery.use_verified(ids[0], |_| Ok(())).is_err());
+        assert!(
+            gallery
+                .use_verified(ids[1], |_| {
+                    gallery.forget(&[ids[1]]);
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert!(gallery.use_verified(ids[1], |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn pair_selection_allocates_verified_id_only_for_matching_bytes() {
+        let gallery = Gallery::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chosen.mp4");
+        fs::write(&path, b"expected").unwrap();
+        let digest = blake3::hash(b"expected").to_hex().to_string();
+        assert!(gallery.register_pair(&path, &digest, 3).is_err());
+        assert!(gallery.register_pair(&path, &"f".repeat(64), 8).is_err());
+        let selected = gallery.register_pair(&path, &digest, 8).unwrap();
+        assert_eq!(selected.id, 1);
+        assert!(selected.historical_identity);
+        assert!(gallery.revalidate_pair(selected.id, &digest, 8).is_ok());
+        assert!(
+            gallery
+                .revalidate_pair(selected.id, &"f".repeat(64), 8)
+                .is_err()
+        );
+        assert!(gallery.use_verified(selected.id, |_| Ok(())).is_ok());
+        fs::write(&path, b"changed!").unwrap();
+        assert!(gallery.use_verified(selected.id, |_| Ok(())).is_err());
+    }
 
     #[test]
     fn only_explicit_local_selections_survive_until_revoked_or_changed() {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
+  import PaletteButton from "./PaletteButton.svelte";
   import { displayPath } from "./report";
   import { ArrowLeft, FolderOpen, Film, RefreshCw, SunMoon } from "@lucide/svelte";
 
@@ -12,10 +13,9 @@
   type Output = {progress:Progress|null;tail:{stream:"stdout"|"stderr";text:string;truncated:boolean}[];discarded_lines:number};
   type Detail = Omit<Summary,"input_count"> & {inputs:string[];output:Output;exit_code:number|null};
   type Status = {worker_available:boolean;active:Detail|null;fault:string|null};
-  type Sampling = "adaptive"|"standard"|"dense"|"micro";
-  type Decoder = "software"|"auto"|"cuda"|"cuda-fallback"|"cuda-thumbnail"|"d3d11va"|"qsv"|"vaapi";
-  let {disabled,openError,onopen,onback,ontheme}:{
-    disabled:boolean;openError:string;onopen:(id:string)=>Promise<void>;onback:()=>void;ontheme:()=>void
+  import {defaultScanSettings,readScanSettings,scanSettingsKey,type Sampling,type Decoder} from "./scan-settings";
+  let {disabled,openError,onopen,onback,ontheme,ink,onpalette}:{
+    disabled:boolean;openError:string;onopen:(id:string)=>Promise<void>;onback:()=>void;ontheme:()=>void;ink:boolean;onpalette:()=>void
   } = $props();
 
   let status = $state.raw<Status>();
@@ -28,15 +28,28 @@
   let awaitingState = $state(false);
   let historyError = $state("");
   let busy = $state(false);
-  let sampling = $state<Sampling>("adaptive");
-  let decoder = $state<Decoder>("software");
-  let workers = $state<number | undefined>(4);
-  let recoverPartial = $state(false);
-  let decoderThreads = $state(1);
-  let streamGrids = $state(false);
-  let resume = $state(false);
+  let initial=defaultScanSettings();
+  try{initial=readScanSettings(localStorage);}catch{/* Storage unavailable. */}
+  let sampling = $state<Sampling>(initial.sampling);
+  let decoder = $state<Decoder>(initial.decoder);
+  let workers = $state<number | undefined>(initial.workers);
+  let recoverPartial = $state(initial.recoverPartial);
+  let decoderThreads = $state(initial.decoderThreads);
+  let streamGrids = $state(initial.streamGrids);
+  let resume = $state(initial.resume);
   let canResume = $derived(decoder==="software" && !recoverPartial && !streamGrids);
-  let decodeJobs = $state(0);
+  let decodeJobs = $state(initial.decodeJobs);
+  $effect(()=>{
+    const settings={schema:1,sampling,decoder,workers,recoverPartial,decoderThreads,streamGrids,decodeJobs,resume};
+    if(!Number.isInteger(workers)||(workers??0)<1||(workers??0)>32)return;
+    try{localStorage.setItem(scanSettingsKey,JSON.stringify(settings));}catch{/* Session-only. */}
+  });
+  function resetSettings(){
+    const defaults=defaultScanSettings();
+    sampling=defaults.sampling;decoder=defaults.decoder;workers=defaults.workers;
+    recoverPartial=defaults.recoverPartial;decoderThreads=defaults.decoderThreads;
+    streamGrids=defaults.streamGrids;decodeJobs=defaults.decodeJobs;resume=defaults.resume;
+  }
   let effectiveDecodeJobs = $derived(decodeJobs || (workers ?? 0));
   let requestedThreads = $derived(effectiveDecodeJobs * decoderThreads);
   let page = $state(0);
@@ -151,6 +164,7 @@
     <button onclick={onback} disabled={disabled || busy || awaitingState || !!active}><ArrowLeft size={17}/>Back to reviews</button>
     <div class="spacer"></div>
     <button onclick={()=>{actionError="";void refresh(true);}} disabled={disabled || busy} title="Refresh scan history"><RefreshCw size={17}/>Refresh</button>
+    <PaletteButton {ink} onchange={onpalette}/>
     <button onclick={ontheme} title="Toggle appearance"><SunMoon size={18}/></button>
   </header>
   <article class="scan-content">
@@ -168,22 +182,22 @@
       <section class="notice"><strong>Scan worker unavailable</strong><small>Windows scanning requires the trusted matching uncopy.exe beside the desktop executable. Existing reports remain available. If running a development build, follow the scan-worker build instructions in desktop/README.md.</small></section>
     {/if}
     <section class="panel new-scan" class:solo={!active} aria-label="New scan">
-      <div class="heading"><h2>New scan</h2><small>Strict cache validation · visual evidence only</small></div>
+      <div class="heading"><h2>New scan</h2><small>Strict cache validation · visual evidence only</small><button class="reset-settings" disabled={busy || !!active || disabled} onclick={resetSettings}>Reset settings</button></div>
       <div class="options">
-        <label>Sampling<select bind:value={sampling} disabled={busy || !!active || disabled}>
+        <label>Sampling<select aria-label="Sampling" bind:value={sampling} disabled={busy || !!active || disabled}>
           <option value="adaptive">Adaptive</option><option value="standard">Standard</option><option value="dense">Dense</option><option value="micro">Micro (experimental)</option>
         </select></label>
-        <label>Decoder<select bind:value={decoder} disabled={resume || busy || !!active || disabled}>
+        <label>Decoder<select aria-label="Decoder" bind:value={decoder} disabled={resume || busy || !!active || disabled}>
           <option value="software">Software (default)</option><option value="auto">Auto</option><option value="cuda">CUDA</option><option value="cuda-fallback">CUDA with software fallback</option><option value="cuda-thumbnail">CUDA thumbnail (experimental)</option><option value="d3d11va">D3D11VA</option><option value="qsv">Intel Quick Sync</option><option value="vaapi">VAAPI</option>
         </select></label>
-        <label>Workers<input type="number" min="1" max="32" step="1" bind:value={workers} disabled={busy || !!active || disabled}/></label>
+        <label>Workers<input aria-label="Workers" type="number" min="1" max="32" step="1" bind:value={workers} disabled={busy || !!active || disabled}/></label>
       </div>
       <label class="check"><input type="checkbox" bind:checked={recoverPartial} disabled={resume || busy || !!active || disabled}/>Retain safely paired partial decodes (incomplete evidence)</label>
       <details class="tuning">
         <summary>Decoder settings <small>{decoderThreads} {decoderThreads===1?"thread":"threads"} per worker{streamGrids?" · Streaming":""}{resume?" · Resume":""}</small></summary>
         <div class="tuning-controls">
           <label>Decode workers
-            <select bind:value={decodeJobs} disabled={busy || !!active || disabled}>
+            <select aria-label="Decode workers" bind:value={decodeJobs} disabled={busy || !!active || disabled}>
               <option value={0}>Same as workers (default)</option>
               {#each Array.from({length:32},(_,i)=>i+1) as count}
                 <option value={count}>{count}</option>
@@ -191,7 +205,7 @@
             </select>
           </label>
           <label>Threads per worker
-            <select bind:value={decoderThreads} disabled={busy || !!active || disabled}>
+            <select aria-label="Threads per worker" bind:value={decoderThreads} disabled={busy || !!active || disabled}>
               {#each [1,2,3,4,5,6,7,8] as count}
                 <option value={count}>{count===1?"1 (default)":count}</option>
               {/each}
@@ -216,7 +230,7 @@
           {/if}
         </div>
       </details>
-      <small>Software is the reference decoder. Hardware decoding is experimental. Choose a folder to scan it recursively, or select individual files.</small>
+      <small>Software is the reference decoder. Hardware decoding is experimental. Settings are saved on this device. Choose a folder to scan it recursively, or select individual files.</small>
       <div class="actions">
         <button class="primary" disabled={!canStart} onclick={()=>start("folder")}><FolderOpen size={17}/>Choose folder and scan</button>
         <button disabled={!canStart} onclick={()=>start("files")}><Film size={17}/>Choose files and scan</button>
@@ -298,6 +312,7 @@
   .options input {min-height:42px;padding:8px;}
   .options select {min-height:42px;}
   .heading,.actions,.job {display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+  .reset-settings {font-size:12px;padding:5px 8px;border:1px solid var(--line);}
   .heading h2 {font-size:22px;margin:0;margin-right:auto;padding:0;text-transform:capitalize;}
   .options,.stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;}
   .options label,.stats div {display:flex;flex-direction:column;align-items:stretch;gap:6px;}

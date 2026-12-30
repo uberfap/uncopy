@@ -133,7 +133,7 @@ async fn save_pair_review(
 async fn locate_pair_source(
     expected_hash: String,
     expected_bytes: u64,
-) -> Result<Option<String>, String> {
+) -> Result<Option<gallery::Choice>, String> {
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_title("Choose source matching the report")
         .pick_file()
@@ -142,7 +142,9 @@ async fn locate_pair_source(
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        pair_import::verify_source(file.path(), &expected_hash, expected_bytes).map(Some)
+        gallery::GALLERY
+            .register_pair(file.path(), &expected_hash, expected_bytes)
+            .map(Some)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -150,16 +152,12 @@ async fn locate_pair_source(
 
 #[tauri::command]
 async fn revalidate_pair_source(
-    path: String,
+    source_id: u32,
     expected_hash: String,
     expected_bytes: u64,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        pair_import::verify_source(
-            PathBuf::from(path).as_path(),
-            &expected_hash,
-            expected_bytes,
-        )
+        gallery::GALLERY.revalidate_pair(source_id, &expected_hash, expected_bytes)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -242,7 +240,7 @@ async fn export_reviews(data: Value) -> Result<bool, String> {
 
 #[tauri::command]
 async fn still(
-    path: String,
+    source_id: u32,
     seconds: f64,
     transform: String,
     region: Option<model::Region>,
@@ -251,24 +249,26 @@ async fn still(
         // Preserve native pixels up to 4K in either orientation.
         let filter =
             "scale='min(iw,3840)':'min(ih,3840)':force_original_aspect_ratio=decrease,setsar=1";
-        frame::decode(
-            &path,
-            seconds,
-            1,
-            &format!("{}{filter}", decoder::filters(region, &transform)?),
-            &[
-                "-c:v",
-                "png",
-                "-pix_fmt",
-                "rgb24",
-                "-compression_level",
-                "1",
-                "-f",
-                "image2pipe",
-            ],
-            48 << 20,
-            false,
-        )
+        gallery::GALLERY.use_verified(source_id, |path| {
+            frame::decode(
+                path,
+                seconds,
+                1,
+                &format!("{}{filter}", decoder::filters(region, &transform)?),
+                &[
+                    "-c:v",
+                    "png",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-compression_level",
+                    "1",
+                    "-f",
+                    "image2pipe",
+                ],
+                48 << 20,
+                false,
+            )
+        })
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -277,7 +277,7 @@ async fn still(
 
 #[tauri::command]
 async fn thumbnail(
-    path: String,
+    source_id: u32,
     seconds: f64,
     transform: String,
     region: Option<model::Region>,
@@ -285,7 +285,7 @@ async fn thumbnail(
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         let prefix = decoder::filters(region, &transform)?;
         let filter = format!("{prefix}scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2");
-        frame::decode(&path, seconds, 1, &filter, &["-c:v","mjpeg","-threads","1","-q:v","4","-f","image2pipe"], 256 << 10, false)
+        gallery::GALLERY.use_verified(source_id, |path| frame::decode(path, seconds, 1, &filter, &["-c:v","mjpeg","-threads","1","-q:v","4","-f","image2pipe"], 256 << 10, false))
     }).await.map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
 }
@@ -294,7 +294,7 @@ async fn thumbnail(
 struct Preview {
     session: String,
     lane: usize,
-    path: String,
+    source_id: u32,
     seconds: f64,
     count: usize,
     step: f64,
@@ -304,18 +304,29 @@ struct Preview {
 
 #[tauri::command]
 async fn preview(request: Preview) -> Result<tauri::ipc::Response, String> {
-    let block = decoder::Block {
-        session: request.session,
-        lane: request.lane,
-        path: request.path,
-        prefix: decoder::filters(request.region, &request.transform)?,
-        seconds: request.seconds,
-        count: request.count,
-        step: request.step,
-    };
-    let bytes = tauri::async_runtime::spawn_blocking(move || block.read())
-        .await
-        .map_err(|e| e.to_string())??;
+    let prefix = decoder::filters(request.region, &request.transform)?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let session = request.session;
+        let result = gallery::GALLERY.use_verified(request.source_id, |path| {
+            decoder::Block {
+                session: session.clone(),
+                lane: request.lane,
+                source_id: request.source_id,
+                path: path.into(),
+                prefix,
+                seconds: request.seconds,
+                count: request.count,
+                step: request.step,
+            }
+            .read()
+        });
+        if result.is_err() {
+            decoder::stop(&session);
+        }
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -325,20 +336,24 @@ fn stop_preview(session: String) {
 }
 
 #[tauri::command]
-async fn frame_times(path: String, seconds: f64) -> Result<Vec<f64>, String> {
-    tauri::async_runtime::spawn_blocking(move || inspection::frame_times(&path, seconds))
-        .await
-        .map_err(|e| e.to_string())?
+async fn frame_times(source_id: u32, seconds: f64) -> Result<Vec<f64>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        gallery::GALLERY.use_verified(source_id, |path| inspection::frame_times(path, seconds))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn audio_clip(
-    path: String,
+    source_id: u32,
     seconds: f64,
     duration: f64,
 ) -> Result<tauri::ipc::Response, String> {
     let bytes = tauri::async_runtime::spawn_blocking(move || {
-        inspection::audio_clip(&path, seconds, duration)
+        gallery::GALLERY.use_verified(source_id, |path| {
+            inspection::audio_clip(path, seconds, duration)
+        })
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -346,24 +361,26 @@ async fn audio_clip(
 }
 
 #[tauri::command]
-async fn quality(path: String, start: f64, end: f64) -> Result<Value, String> {
+async fn quality(source_id: u32, start: f64, end: f64) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let path = PathBuf::from(path);
-        if !frame::local_source(&path) {
-            return Err("Source is not an available absolute local file.".to_owned());
-        }
-        let q = uncopy_core::inspect_quality(&path, start, end).map_err(|e| e.to_string())?;
-        Ok(serde_json::json!({
-            "width": q.width,
-            "height": q.height,
-            "samples": q.sampled_frames,
-            "sharpness": q.sharpness,
-            "blockEdges": q.block_edges,
-            "factor": q.possible_upscale,
-            "grid": q.detail_grid(),
-            "transitions": q.transitions,
-            "repeated": q.repeated,
-        }))
+        gallery::GALLERY.use_verified(source_id, |path| {
+            let path = PathBuf::from(path);
+            if !frame::local_source(&path) {
+                return Err("Source is not an available absolute local file.".to_owned());
+            }
+            let q = uncopy_core::inspect_quality(&path, start, end).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "width": q.width,
+                "height": q.height,
+                "samples": q.sampled_frames,
+                "sharpness": q.sharpness,
+                "blockEdges": q.block_edges,
+                "factor": q.possible_upscale,
+                "grid": q.detail_grid(),
+                "transitions": q.transitions,
+                "repeated": q.repeated,
+            }))
+        })
     })
     .await
     .map_err(|e| e.to_string())?

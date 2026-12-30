@@ -17,6 +17,7 @@
     X,
   } from "@lucide/svelte";
   import LibraryPlayback from "./LibraryPlayback.svelte";
+  import PaletteButton from "./PaletteButton.svelte";
   import { linkMedia, planHistoricalBindings, type Bindings, type Choice } from "./gallery";
   import PairWorkspace from "./PairWorkspace.svelte";
   import LibraryWorkspace from "./LibraryWorkspace.svelte";
@@ -37,7 +38,8 @@
   import { nameOf, clock, sessionKey, type Report } from "./report";
   import { clusterAlignments, alignmentPositions, clusterPositions } from "./alignment-clusters";
   import { pairForRecord, reviewCounts } from "./library-index";
-  import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, label, type Session, type Decision, type Verdict } from "./reviews";
+  import {matchingPairs,queuePage,queuePageFor} from "./review-queue";
+  import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, portableIdentity, label, type Session, type Decision, type Verdict } from "./reviews";
   let warningHidden = $state(false);
   let librarySidebar = $state(false);
   let advancedOpen = $state(false);
@@ -128,6 +130,15 @@
     const saved = localStorage.getItem("uncopy:appearance");
     if (saved === "light" || saved === "dark") appearance = saved;
   } catch { /* System appearance remains available. */ }
+  let ink=$state(false);
+  try {ink=localStorage.getItem("uncopy:palette")==="ink";} catch { /* Original remains available. */ }
+  function togglePalette() {
+    ink=!ink;
+    try {
+      if(ink)localStorage.setItem("uncopy:palette","ink");
+      else localStorage.removeItem("uncopy:palette");
+    } catch { /* Session-only. */ }
+  }
   let systemDark = $state(themePreference.matches);
   let dark = $derived(appearance === "system" ? systemDark : appearance === "dark");
   function toggleAppearance() {
@@ -179,11 +190,21 @@
   let editGeneration = 0;
   let match = $derived(report?.matches[selected]);
   let currentPair = $derived(report ? pairForRecord(report, selected) : -1);
-  let pairs = $derived(
-    report?.pairs.map((p, index) => ({ p, index })).filter(({p}) =>
-      p.search.toLowerCase().includes(query.trim().toLowerCase()),
-    ) ?? [],
-  );
+  let pairs = $derived(report ? matchingPairs(report,query) : []);
+  let queuePageNumber=$state(0);
+  let queueNav=$state<HTMLElement>();
+  let queueWindow=$derived(queuePage(pairs,queuePageNumber));
+  let currentQueuePage=$derived(queuePageFor(pairs,currentPair));
+  function changeQueuePage(next:number) {
+    queuePageNumber=next;
+    if(queueNav)queueNav.scrollTop=0;
+  }
+  async function revealCurrentPair() {
+    if(currentQueuePage===null)return;
+    changeQueuePage(currentQueuePage);
+    await tick();
+    queueNav?.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+  }
   let pair = $derived(report?.pairs[currentPair]);
   let pairCounts = $derived(report && showQueue ? reviewCounts(report, decisions, unrelated) : []);
   const pageSize = 100;
@@ -380,6 +401,8 @@
       pendingMedia = next.media ?? [];
       let s = emptySession(next.report.pairs[0]?.groups[0]?.representative ?? 0);
       let migrate = false;
+      let unbound: Session | null = null;
+      let legacyNotice = "";
       let warning = next.warning ?? "";
       if (next.saved) {
         s = validateSession(next.saved.data, next.report);
@@ -390,17 +413,23 @@
           if (old !== null) {
             const legacy = migrateLocalStorage(JSON.parse(old), next.report);
             if (Object.keys(legacy.decisions).length) {
-              s = legacy;
-              migrate = true;
+              unbound = legacy;
+              legacyNotice = "Found older WebView annotations. Their report identity is not exact; verify that the source files and evidence correspond before restoring.";
             }
           }
         } catch (e) {
           warning = "Previous WebView reviews could not be read: " + String(e);
         }
-        if (!migrate && next.nearby_review !== null) {
+        if (!unbound && next.nearby_review !== null) {
           try {
-            s = importReview(next.nearby_review, next.report);
-            migrate = true;
+            const candidate = importReview(next.nearby_review, next.report, false, next.evidence_hash,next.key);
+            if (portableIdentity(next.nearby_review,next.evidence_hash,next.key) === "exact") {
+              s = candidate;
+              migrate = true;
+            } else {
+              unbound = candidate;
+              legacyNotice = "Found a nearby legacy review without an exact report digest. Verify that the source files and evidence correspond before restoring.";
+            }
           } catch (e) {
             warning = "Nearby review does not match this report: " + String(e);
           }
@@ -425,11 +454,16 @@
       source = next.path;
       revision = next.saved?.revision ?? 0;
       query = "";
+      queuePageNumber=0;
       apply(s);
       status = next.saved || migrate ? `Restored ${Object.values(s.decisions).filter(d => d.verdict).length} decisions and ${Object.keys(s.unrelated).length} pair labels` : "Reviews save automatically";
       error = jobId === undefined ? warning : "";
       if (migrate) changed();
-      void focusAfter(".library-workspace h1");
+      if (unbound) {
+        importPending = unbound;
+        importVersionNotice = legacyNotice;
+      }
+      void focusAfter(unbound ? "[data-review-import-cancel]" : ".library-workspace h1");
     } catch (e) {
       error = String(e);
     } finally {
@@ -486,10 +520,12 @@
     try {
       const raw = await invoke<unknown>("import_reviews");
       if (raw === null) return;
-      const pending = importReview(raw, report, true);
+      const pending = importReview(raw, report, true, evidenceHash,key);
       const oldVersion = (raw as { uncopy_version: string }).uncopy_version;
       migrationPending = undefined;
-      importVersionNotice = "Portable review import validates record indices and recorded geometry, not historical source content. Only import if you have verified that the sources and evidence correspond." +
+      importVersionNotice = (portableIdentity(raw,evidenceHash,key) === "exact"
+        ? "The exact report digest matches. This verifies report identity, not current local media contents."
+        : "Legacy import validates record indices and recorded geometry, not historical source content. Only import if you have verified that the sources and evidence correspond.") +
         (oldVersion === report.version ? "" : " Report producer version differs (" + oldVersion + " → " + report.version + ").");
       importPending = pending;
     } catch (e) {
@@ -588,7 +624,7 @@
     if (!report || loading || archiving || saving || importPending || discardPending) return;
     const generation = editGeneration;
     const openedKey = key;
-    const data = portableReview(snapshot(), report, source);
+    const data = portableReview(snapshot(), report, source, evidenceHash,key);
     loading = true;
     exporting = true;
     try {
@@ -607,12 +643,12 @@
 </script>
 
 <svelte:window onkeydown={advancedEscape} />
-<div class="window" class:dark bind:this={appWindow}>
+<div class="window" class:dark data-palette={ink?"ink":"original"} bind:this={appWindow}>
   {#if pairView && pairReview}
-    <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} importPending={pairImportPending} onimport={importPair} onacceptimport={acceptPairImport} oncancelimport={cancelPairImport} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance}/>
+    <PairWorkspace view={pairView} review={pairReview} {dark} {error} {loading} reviewSaving={pairSaving} reviewDirty={pairDirty} reviewExported={pairExported} importPending={pairImportPending} onimport={importPair} onacceptimport={acceptPairImport} oncancelimport={cancelPairImport} onreview={changePair} onretry={persistPair} onexport={exportPair} ondiscard={discardExportedPair} onopen={openPair} onclose={closePair} ontheme={toggleAppearance} {ink} onpalette={togglePalette}/>
   {:else if scanMode}
     <ScanWorkspace disabled={loading} openError={error} onopen={id=>open(id)}
-      onback={leaveScan} ontheme={toggleAppearance}/>
+      onback={leaveScan} ontheme={toggleAppearance} {ink} onpalette={togglePalette}/>
   {:else}
   {#if showQueue && report}
     <aside>
@@ -624,16 +660,28 @@
           aria-label="Search review queue"
           placeholder="Search videos"
           bind:value={query}
+          oninput={()=>changeQueuePage(0)}
         />
       </label>
-      <nav aria-label="Review queue">
-        {#each pairs as {p, index} (index)}
+      {#if queueWindow.pages>1}
+        <div class="queue-pagination" aria-label="Review queue pages">
+          <button aria-label="Previous queue page" disabled={queueWindow.current===0} onclick={()=>changeQueuePage(queueWindow.current-1)}><ChevronLeft size={16}/></button>
+          <small role="status">Page {queueWindow.current+1} of {queueWindow.pages}</small>
+          <button aria-label="Next queue page" disabled={queueWindow.current+1>=queueWindow.pages} onclick={()=>changeQueuePage(queueWindow.current+1)}><ChevronRight size={16}/></button>
+        </div>
+      {/if}
+      {#if !libraryMode && currentQueuePage!==null && currentQueuePage!==queueWindow.current}
+        <button class="queue-current" onclick={revealCurrentPair}>Show current pair</button>
+      {/if}
+      <nav aria-label="Review queue" bind:this={queueNav}>
+        {#each queueWindow.visible as {p, index} (index)}
           {@const id = p.groups[0].representative}
           <button
             class:active={p === pair}
             aria-current={p === pair && !libraryMode ? "true" : undefined}
             title={p.left + " ↔ " + p.right}
-            onclick={() => { libraryMode=false; sidebar=true; choose(id); }}
+            disabled={loading || !!importPending || discardPending}
+            onclick={() => { if(loading || importPending || discardPending)return; libraryMode=false; sidebar=true; choose(id); }}
           >
             <Film size={19} /><span>
               <strong>{nameOf(p.left)}</strong><small>{nameOf(p.right)}</small>
@@ -671,6 +719,7 @@
         </div>
       </details>
       <div class="spacer"></div>
+      <PaletteButton {ink} onchange={togglePalette}/>
       <button title="Toggle appearance" onclick={toggleAppearance}>
         {#if dark}<Sun size={18} />{:else}<Moon size={18} />{/if}
       </button>
@@ -908,6 +957,9 @@
 </div>
 
 <style>
+  .queue-pagination {display:flex;align-items:center;justify-content:space-between;gap:4px;}
+  .queue-pagination button {padding:5px 8px;border:1px solid var(--line);}
+  .queue-current {padding:5px 8px;border:1px solid var(--line);font-size:12px;justify-content:center;}
   .alignment-title, .alignment-title > .row, .alignment-controls {flex-wrap:wrap;}
   .alignment-title > div, .alignment-controls > * {min-width:0;}
   .alignment-title select, .alignment-controls select {max-width:100%;}

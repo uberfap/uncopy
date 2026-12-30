@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { FolderOpen, Play } from "@lucide/svelte";
-  import { tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import Frames from "./Frames.svelte";
   import { nameOf, displayPath, type Match } from "./report";
   import type { Bindings } from "./gallery";
@@ -18,6 +18,9 @@
     disabled: boolean;
   } = $props();
   let active = $state.raw<Match>();
+  let sourceIds = $state.raw<[number,number]>();
+  let destroyed = false;
+  onDestroy(() => { destroyed = true; });
   let compareButton = $state<HTMLButtonElement>();
   let changeFilesButton = $state<HTMLButtonElement>();
   async function closeComparison() {
@@ -39,6 +42,8 @@
       const [left, right] = await invoke<[string, string]>("library_playback", {
         ids: [a.id, b.id],
       });
+      if (destroyed || bindings.get(match.left)?.id !== a.id || bindings.get(match.right)?.id !== b.id) return;
+      sourceIds = [a.id,b.id];
       historical = !!a.historical_identity && !!b.historical_identity;
       active = { ...match, left, right };
       // The old comparison button is removed. Preserve focus unless the
@@ -54,7 +59,7 @@
   }
 </script>
 
-{#if active}
+{#if active && sourceIds}
   <div class="row playback-source-status">
     <small>{historical ? "Playing local sources · historical bytes checked" : "Playing selected local files · original bytes unverified"}</small><button
       bind:this={changeFilesButton}
@@ -63,7 +68,7 @@
       Change files
     </button>
   </div>
-  <Frames match={active} />
+  <Frames match={active} {sourceIds} />
 {:else}
   <section>
     <h3>Compare local media</h3>

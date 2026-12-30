@@ -66,24 +66,51 @@ and revision checks; a conflicting or failed write is shown as unsaved rather
 than overwriting another instance's changes. Do not edit the application data
 files manually.
 
-On first open, if no native session exists, existing decisions from the older
-desktop WebView profile are migrated when accessible. Otherwise a matching
-`uncopy-review.json` next to the report is imported after validating every
-alignment. **Import reviews** also accepts older egui review JSON from any
+On first open, if no native session exists, older WebView decisions or a nearby
+legacy `uncopy-review.json` are offered for explicit confirmation instead of silently
+restored. A nearby export carrying the exact report digest is restored automatically
+after validating the annotations. A different digest is rejected. **Import reviews** also accepts older egui review JSON from any
 folder, with confirmation before replacing the current session. **Export
 reviews** creates a portable evaluator-compatible JSON file, never overwriting
-an existing file. Export and compressed-copy save dialogs are serialized with
+an existing file. New exports carry both BLAKE3 and SHA-256 of the exact expanded report bytes,
+including unannotated records; moving or losslessly compressing the report keeps
+the same digests. The SHA-256 identity is also checked by the Python detail-probe
+tool for plain JSON evidence. Legacy files without these fields retain explicit
+import support; use the current desktop reviewer, not the old egui viewer,
+to restore exact-bound exports and note-only annotations.
+Export and compressed-copy save dialogs are serialized with
 other native picker operations. If local review saving fails, a successful
 export permits discarding only that exact unsaved snapshot after explicit
-confirmation; Cancel is focused first. If a new scan changes the report bytes or Uncopy version, import an export
-explicitly; match count, annotated indices and alignment metadata must still match.
-Cross-version migration requires explicit confirmation, not automatic sibling import.
+confirmation; Cancel is focused first. If a new scan changes the report bytes, use **Migrate reviews** from the original
+report for strictly verified correspondence. Legacy portable files can still
+be confirmed explicitly after index and geometry validation, including a version
+change. An exact-bound export never silently crosses to a different report.
 Whole-pair labels retain exact path identities; recheck them if source contents changed. No labels are
 silently transferred to changed alignments. Pair labels remain distinct from
 single-alignment verdicts.
 
 Run npm run build to check the frontend and npm run tauri build -- --no-bundle
 to compile the native executable.
+
+### Scan preferences
+Validated sampling, decoder and worker preferences are kept on this device
+when leaving and reopening the scan workspace. Reset settings returns to the
+reference software decoder and default worker settings. Restoring settings
+does not start a scan; paths are still chosen explicitly through a native picker.
+
+### Directional retention review
+Unconfirmed and ambiguous ranges are paged by exact timestamps, including
+the final gap rather than only the first few entries. Bounded native raster
+and PCM probe-capped estimates have their own range lists so shortened
+boundaries do not replace the original perceptual report. These estimates
+are review evidence, not safe-deletion decisions.
+
+### Appearance
+The original grayscale palette remains the default. The palette icon in the
+review, pair and scan toolbars switches between Original and the portfolio's
+Blue Ink colors, independently of light/dark/system appearance. The choice
+persists locally; preview surrounds stay neutral black/gray in both palettes
+to avoid introducing color bias during footage comparison.
 
 ### Keyboard and minimum-window checks
 
@@ -116,7 +143,11 @@ The recovery regressions inject temporary status/history failures, pre-command
 status replies, failed review saves, held/cancelled save pickers and relocated
 source selections. Known historical digests stay bound to newly chosen native
 source IDs, including manually relocated copies, and are checked before preview
-or playback. A mismatched recording is shown as “Original differs”; relink the
+or playback. Every comparison decoder uses a native picker-issued handle, not
+a report path. Playback first verifies whole-file digests; each subsequent decode
+checks that the same selected file remains linked and its metadata remains
+unchanged, both before and after the operation. This does not rehash the full
+recording per frame; avoid modifying files during a review. A mismatched recording is shown as “Original differs”; relink the
 original bytes or rescan instead of silently comparing different footage.
 Reports without a historical digest still require manual verification.
 

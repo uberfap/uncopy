@@ -96,6 +96,7 @@ let nativePairMode = false;
 // Generated 32x18 solid steelblue frames (FFmpeg JPEG/PNG), not user media.
 const jpeg = Buffer.from("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYxLjE5LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABAEBAQAAAAAAAAAAAAAAAAAAAAYQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAASACADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCUBRp0AAAAAB//2Q==", "base64");
 const png = "iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAH0lEQVR4nGNwbdhMU8QwasGoBaMWjFowasGoBfSwAAC2Tk4uDOQsWwAAAABJRU5ErkJggg==";
+let sourceFailure=false, truncateAudio=false, auxFailure=false;
 let continuousRequests = 0, saves = [], pairSaves = [];
 let pairImportMode = false, migrationMode = false, pickerCancelled = false;
 function invoke(command, args) {
@@ -114,16 +115,23 @@ function invoke(command, args) {
     case "save_pair_review": pairSaves.push(args.data); return { value: args.revision + 1 };
     case "open_pair_report": return { value: { report: nativePairMode?nativePair:pair, key: (nativePairMode?"1":"0").repeat(64), saved: null } };
     case "library_playback": assert.deepEqual(args.ids, [1, 2]); return { value: paths.slice(0, 2) };
-    case "library_thumbnail": case "thumbnail": return { binary: jpeg.toString("base64") };
+    case "thumbnail": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: jpeg.toString("base64") };
+    case "library_thumbnail": return { binary: jpeg.toString("base64") };
     case "preview": {
+      if(sourceFailure) throw Error("The selected file changed. Choose it again.");
+      assert.ok([1,2].includes(args.request.source_id));assert.ok(!("path" in args.request));
       const n = args.request.count;
       if (n > 1) continuousRequests++;
       const head = Buffer.alloc(4);
       head.writeUInt32LE(jpeg.length);
       return { binary: Buffer.concat(Array.from({ length: n }, () => Buffer.concat([head, jpeg]))).toString("base64") };
     }
-    case "still": return { binary: png };
-    case "audio_clip": return { binary: Buffer.alloc(24000 * 4).toString("base64") };
+    case "still": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: png };
+    case "quality":
+      assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));
+      if(auxFailure)throw Error("Choose this local file first.");
+      return {value:{width:128,height:72,samples:3,sharpness:2,blockEdges:1,factor:null,grid:null,transitions:2,repeated:0}};
+    case "audio_clip": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: Buffer.alloc(Math.max(1,Math.round(args.duration*24000*(truncateAudio&&args.sourceId===2?0.25:1)))*4).toString("base64") };
     case "save_review_session": saves.push(args.data); return { value: args.revision + 1 };
     case "scan_status": return { value: { worker_available: true, active: null, fault: null } };
     case "scan_history": return { value: [] };
@@ -175,6 +183,21 @@ async function layout(page, context) {
   const article = page.locator("main > article");
   if (await article.count()) assert.ok(await article.evaluate(el => el.clientHeight > 70),
     context + ": content squeezed out by chrome");
+}
+async function exercisePalette(theme,viewport) {
+  const page=await browser.newPage({viewport,colorScheme:theme,deviceScaleFactor:1});
+  try {
+    await page.exposeBinding("captureIPC",(_source,command,args)=>invoke(command,args));
+    await page.goto(url,{waitUntil:"networkidle",timeout:60000});
+    const button=name=>page.getByRole("button",{name,exact:true});
+    const palette=()=>page.locator(".window").evaluate(el=>({bg:getComputedStyle(el).getPropertyValue("--bg").trim(),media:getComputedStyle(el).getPropertyValue("--media-bg").trim()}));
+    await button("Switch to Blue Ink palette").click();
+    assert.deepEqual(await palette(),{bg:theme==="dark"?"#10151d":"#f7f8fb",media:"#000000"});
+    await page.reload({waitUntil:"networkidle",timeout:60000});
+    assert.deepEqual(await palette(),{bg:theme==="dark"?"#10151d":"#f7f8fb",media:"#000000"});
+    await button("Switch to Original palette").click();
+    assert.deepEqual(await palette(),{bg:theme==="dark"?"#111111":"#ffffff",media:"#000000"});
+  }finally{await page.close();}
 }
 async function exercise(theme, viewport) {
   const page = await browser.newPage({ viewport, colorScheme: theme, deviceScaleFactor: 1 });
@@ -310,6 +333,12 @@ async function exercise(theme, viewport) {
     await activate(page, button("Overlay"));
     await activate(page, button("Fine tune"));
     await activate(page, button("Timeline"));
+    truncateAudio=true;
+    await activate(page, button("Audio"));
+    await page.getByRole("button",{name:"Listen to B"}).filter({hasText:"unavailable"}).waitFor();
+    assert.doesNotMatch(await page.getByRole("button",{name:"Listen to A"}).innerText(),/unavailable/);
+    truncateAudio=false;
+    await activate(page, button("Audio"));
     await activate(page, button("Audio"));
     await layout(page, "Expanded comparison controls");
 
@@ -329,6 +358,22 @@ async function exercise(theme, viewport) {
     await keyboard.press("Escape");
     await page.locator(".viewer:not(.expanded)").waitFor();
     await focused(full);
+    sourceFailure=true;
+    await activate(page,button("Play both videos"));
+    await page.getByText(/The selected file changed/).waitFor();
+    assert.equal(await page.locator(".stage canvas:not([hidden])").count(),0,"No stale frames survive source refusal");
+    assert.equal(await page.locator(".audio").count(),0,"Old audio windows are cleared");
+    assert.equal(await page.locator(".filmCells").count(),0,"Old filmstrip previews are cleared");
+    sourceFailure=false;
+    await activate(page,button("Load frames"));
+    await page.waitForFunction(()=>document.querySelectorAll(".stage canvas:not([hidden])").length===2);
+    auxFailure=true;
+    await activate(page,button("Quality"));
+    await page.getByText(/Choose this local file first/).waitFor();
+    assert.equal(await page.locator(".stage canvas:not([hidden])").count(),0,"Quality source refusal also invalidates stale comparison");
+    auxFailure=false;
+    await activate(page,button("Load frames"));
+    await page.waitForFunction(()=>document.querySelectorAll(".stage canvas:not([hidden])").length===2);
     await activate(page, button("Change files"));
     await focused(button("Open comparison"));
 
@@ -347,14 +392,20 @@ async function exercise(theme, viewport) {
     await focused(page.getByRole("heading", { name: "Scan library", exact: true }));
     await page.getByRole("button", { name: "Choose folder and scan" }).waitFor();
     await layout(page, "Scan");
+    await button("Switch to Blue Ink palette").click();
+    await layout(page,"Blue Ink scan");
     await activate(page, button("Back to reviews"));
     await focused(button("Scan library"));
+    await button("Switch to Original palette").click();
 
     // Pair evidence also keeps both source actions distinct.
     await activate(page, summary);
     await activate(page, button("Open pair report"));
     await focused(page.getByRole("heading", { name: "Shared content", exact: true }));
     await layout(page, "Pair review");
+    await button("Switch to Blue Ink palette").click();
+    await layout(page,"Blue Ink pair review");
+    await button("Switch to Original palette").click();
     pairImportMode = true;
     const importReview = button("Import review");
     pickerCancelled = true;
@@ -414,6 +465,10 @@ async function exercise(theme, viewport) {
     assert.match(await cappedFootage.innerText(),/7 s observed, including 0 s ambiguous/);
     assert.match(await retentionText(),/4.975 s unconfirmed/);
     assert.match(await retentionText(),/7.025 s observed, including 0 s ambiguous/);
+    await cappedFootage.getByText("Inspect probe-capped footage ranges",{exact:true}).click();
+    assert.match(await cappedFootage.innerText(),/Unconfirmed: 7 s to 12 s/);
+    await retention.getByText("Inspect footage ranges",{exact:true}).click();
+    assert.match(await retentionText(),/Unconfirmed: 7.025 s to 12 s/);
     const nativeReview=page.getByRole("region",{name:"Native visual edge review"});
     assert.match(await nativeReview.innerText(),/First observed raster difference · 7.000000 s/);
     assert.match(await nativeReview.innerText(),/Last equal checked timestamp · 6.950000 s/);
@@ -431,12 +486,13 @@ try {
   await ready();
   browser = await chromium.launch({ headless: true,
     ...(process.env.UNCOPY_TEST_CHROMIUM ? { executablePath: process.env.UNCOPY_TEST_CHROMIUM } : {}) });
-  for (const theme of ["light", "dark"]) {
-    for (const viewport of [{ width: 1280, height: 800 }, { width: 840, height: 540 }]) {
+  for (const theme of (process.env.UNCOPY_TEST_SINGLE ? ["dark"] : ["light", "dark"])) {
+    for (const viewport of (process.env.UNCOPY_TEST_SINGLE ? [{ width:840,height:540 }] : [{ width: 1280, height: 800 }, { width: 840, height: 540 }])) {
       continuousRequests = 0;
       saves = [];
       pairSaves = [];
       pairImportMode = migrationMode = pickerCancelled = nativePairMode = false;
+      await exercisePalette(theme,viewport);
       await exercise(theme, viewport);
     }
   }

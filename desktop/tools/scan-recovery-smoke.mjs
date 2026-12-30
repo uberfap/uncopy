@@ -94,6 +94,32 @@ try {
   await page.getByRole("region",{name:"Active scan"}).waitFor({state:"hidden"});
   assert.equal(await back.isDisabled(),false);
   assert.equal(await start.isDisabled(),false);
+  // Preserve deliberate local tuning when switching workspaces. This never
+  // starts a scan, accesses a path or enables incompatible resume options.
+  await page.getByLabel("Sampling",{exact:true}).selectOption("dense");
+  await page.getByLabel("Decoder",{exact:true}).selectOption("qsv");
+  await page.getByLabel("Workers",{exact:true}).fill("7");
+  await page.getByText("Decoder settings",{exact:false}).first().click();
+  await page.getByLabel("Decode workers",{exact:true}).selectOption("2");
+  await page.getByLabel("Threads per worker",{exact:true}).selectOption("3");
+  await page.getByLabel("Stream fingerprints to reduce temporary file use").check();
+  await back.click();
+  await button(page,"Scan library").click();
+  assert.equal(await page.getByLabel("Sampling",{exact:true}).inputValue(),"dense");
+  assert.equal(await page.getByLabel("Decoder",{exact:true}).inputValue(),"qsv");
+  assert.equal(await page.getByLabel("Workers",{exact:true}).inputValue(),"7");
+  await page.getByText("Decoder settings",{exact:false}).first().click();
+  assert.equal(await page.getByLabel("Decode workers",{exact:true}).inputValue(),"2");
+  assert.equal(await page.getByLabel("Threads per worker",{exact:true}).inputValue(),"3");
+  assert.ok(await page.getByLabel("Stream fingerprints to reduce temporary file use").isChecked());
+  assert.equal(startCalls,1,"Restoring settings must not start another scan");
+  await button(page,"Reset settings").click();
+  assert.equal(await page.getByLabel("Sampling",{exact:true}).inputValue(),"adaptive");
+  assert.equal(await page.getByLabel("Decoder",{exact:true}).inputValue(),"software");
+  assert.equal(await page.getByLabel("Workers",{exact:true}).inputValue(),"4");
+  assert.equal(await page.getByLabel("Threads per worker",{exact:true}).inputValue(),"1");
+  assert.equal(await page.getByLabel("Decode workers",{exact:true}).inputValue(),"0");
+  assert.equal(await page.getByLabel("Stream fingerprints to reduce temporary file use").isChecked(),false);
   assert.deepEqual(errors,[]);
   console.log(`PASS transient scan status/history recovery, stale idle response, active-status failure, cancellation lifecycle (${statusCalls} status, ${historyCalls} history reads)`);
 }finally{
