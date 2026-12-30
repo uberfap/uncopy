@@ -465,6 +465,10 @@ async function exercise(theme, viewport) {
     assert.match(await cappedFootage.innerText(),/7 s observed, including 0 s ambiguous/);
     assert.match(await retentionText(),/4.975 s unconfirmed/);
     assert.match(await retentionText(),/7.025 s observed, including 0 s ambiguous/);
+    await cappedFootage.getByText("Inspect probe-capped footage ranges",{exact:true}).click();
+    assert.match(await cappedFootage.innerText(),/Unconfirmed: 7 s to 12 s/);
+    await retention.getByText("Inspect footage ranges",{exact:true}).click();
+    assert.match(await retentionText(),/Unconfirmed: 7.025 s to 12 s/);
     const nativeReview=page.getByRole("region",{name:"Native visual edge review"});
     assert.match(await nativeReview.innerText(),/First observed raster difference · 7.000000 s/);
     assert.match(await nativeReview.innerText(),/Last equal checked timestamp · 6.950000 s/);

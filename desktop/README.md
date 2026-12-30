@@ -98,6 +98,13 @@ when leaving and reopening the scan workspace. Reset settings returns to the
 reference software decoder and default worker settings. Restoring settings
 does not start a scan; paths are still chosen explicitly through a native picker.
 
+### Directional retention review
+Unconfirmed and ambiguous ranges are paged by exact timestamps, including
+the final gap rather than only the first few entries. Bounded native raster
+and PCM probe-capped estimates have their own range lists so shortened
+boundaries do not replace the original perceptual report. These estimates
+are review evidence, not safe-deletion decisions.
+
 ### Appearance
 The original grayscale palette remains the default. The palette icon in the
 review, pair and scan toolbars switches between Original and the portfolio's

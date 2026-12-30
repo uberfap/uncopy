@@ -50,17 +50,37 @@
       <h3>Probe-capped footage estimate · {summary.other}</h3>
       <p><strong>{capped.unconfirmed===null?"Unconfirmed total unknown":seconds(capped.unconfirmed)+" unconfirmed"}</strong></p>
       <p>{seconds(capped.observed)} observed, including {seconds(capped.ambiguous)} ambiguous.</p>
+      {#if capped.spans.some(span=>span.status!=="observed")}
+        <details>
+          <summary>Inspect probe-capped footage ranges</summary>
+          {#each (["Unconfirmed","Ambiguous"] as const) as label}
+            {#if capped.spans.some(span=>span.status===label.toLowerCase())}
+              <RangePager {label} spans={capped.spans}/>
+            {/if}
+          {/each}
+        </details>
+      {/if}
       <small>Bounded native grayscale raster differences shortened reported trailing edges in a separate estimate. Footage above uses the original perceptual evidence. See Native visual edge review below; neither establishes safe removal.</small>
     </section>
   {/if}
   {#if view.pcmEdgeReview?.cappedCoverage}
     {@const capped = view.pcmEdgeReview.cappedCoverage[summary.other]}
-    <div class="estimate">
+    <section class="estimate" aria-label="Probe-capped sound estimate">
       <h3>Probe-capped sound estimate · {summary.other}</h3>
       <p><strong>{capped.unconfirmed===null?"Unconfirmed total unknown":seconds(capped.unconfirmed)+" unconfirmed"}</strong></p>
       <p>{seconds(capped.observed)} observed, including {seconds(capped.ambiguous)} ambiguous.</p>
+      {#if capped.spans.some(span=>span.status!=="observed")}
+        <details>
+          <summary>Inspect probe-capped sound ranges</summary>
+          {#each (["Unconfirmed","Ambiguous"] as const) as label}
+            {#if capped.spans.some(span=>span.status===label.toLowerCase())}
+              <RangePager {label} spans={capped.spans}/>
+            {/if}
+          {/each}
+        </details>
+      {/if}
       <small>Bounded native PCM differences shortened reported trailing edges in a separate estimate. Sound intervals above use the original perceptual evidence. See Native PCM edge review below; neither establishes safe removal.</small>
-    </div>
+    </section>
   {/if}
   <div class="track-summary">
     <h3>Tracks in the {summary.other} file</h3>
