@@ -4,6 +4,54 @@ Notable user-facing changes are recorded here. Published tags are immutable.
 See [GitHub Releases](https://github.com/uberfap/uncopy/releases) for earlier releases
 and [the technical reference](docs/README.md) for algorithm history.
 
+## 0.7.0-rc.1 — Unreleased
+
+Development candidate for the proposed stable 0.7.0 release; no tag, installer
+or registry upload is implied by these notes.
+
+### Scan evidence and matching
+
+- Corroborate ordinary forward visual candidates with signed temporal motion,
+  including a bounded half-second/one-second fallback for genuine low-motion
+  clips. Inconsistent candidates are withheld and reported as incomplete, not
+  evidence of absence. Reuse existing fingerprints and exact SIMD comparisons.
+- Strengthen experimental fixed-crop verification after rectangle refinement,
+  including narrowly reverifying uncertain endpoints at the measured offset.
+  Recover additional asymmetric, reflected, rotated, eighth-second and partial
+  crops using bounded exact geometry proposals on the already-decoded grids.
+- Recover additional distinct late, repeated and re-encoded excerpts in the
+  opt-in saturated-band replay, including previously admitted but truncated
+  coarse candidates. Preserve retained measurements and use explicit residual
+  work limits. Shared or repeated material is never a deletion verdict.
+- Keep sparse, static, severe geometry, native phase and budget-limited evidence
+  explicit. Add repeatable adversarial FFmpeg and exact algorithm tests.
+
+### Desktop review and recovery
+
+- Harden report and archive admission with bounded, source-identity-aware review
+  validation. Support read-only inspection of unavailable or historic evidence,
+  recover overlaid review decisions without replacing existing work, and keep
+  exact report identity in follow-up detail probes.
+- Add validated scan preferences, keyboard-accessible review queues and reviewed
+  coverage, paired probe-capped uncertainty, paged inspection, and safe recovery
+  for interrupted/unavailable scan and archive workflows.
+- Distinguish withheld candidate and sparse-crop evidence from complete visual
+  coverage, including in scan history. No extra inference of safe removal or
+  lossless media equivalence from partial coverage.
+- Add an isolated native test harness and generated archive/browser acceptance
+  fixtures. Native Windows release acceptance remains required before publication.
+
+### Compatibility and migration
+
+- Existing CLI options and report schemas remain compatible: new diagnostics
+  and review coverage are additive; historical reports lacking them remain
+  readable. Retained visual matches may be more conservative where previously
+  ambiguous or inconsistent evidence was accepted.
+- All media operations remain read-only. Source media, audio, subtitles and
+  unmatched intervals are never authorized for deletion by these reports.
+- This candidate does not change public registry installation examples; the
+  stable release version will only be exposed after acceptance and publication.
+
 ## 0.6.6 — 2026-12-29
 
 - Expand the opt-in saturated-band replay to recover additional distinct short
