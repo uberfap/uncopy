@@ -1,0 +1,102 @@
+// Exercise actual ScanWorkspace Svelte recovery paths with a deterministic IPC bridge.
+// This does not start a native worker or read a user's media.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chromium } from "playwright";
+
+const port = Number(process.env.UNCOPY_TEST_PORT || 4181);
+const url = `http://127.0.0.1:${port}/screenshot.html`;
+const server = spawn(process.execPath, ["node_modules/vite/bin/vite.js", "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {stdio:"inherit"});
+let browser;
+const job = {id:"synthetic-job", created_unix_seconds:1700000000, updated_unix_seconds:1700000000,
+  state:"running", inputs:["synthetic-folder"], report:null, message:"Synthetic scan running", exit_code:null,
+  output:{progress:null, tail:[], discarded_lines:0}};
+const record = {...job, input_count:job.inputs.length};
+let statusFailures=1, historyFailures=1, historyCalls=0, statusCalls=0;
+let active=null, statusGate=null, blockedStatusCalls=0;
+let startCalls=0, cancelCalls=0;
+const errors=[];
+const defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
+const button=(page,name)=>page.getByRole("button",{name,exact:true});
+const eventually=(page,fn,arg)=>page.waitForFunction(fn,arg,{timeout:6000});
+async function ready() {
+  for(let n=0;n<100;n++) {
+    if(server.exitCode!==null) throw Error("Vite exited before smoke test");
+    try{if((await fetch(url)).ok)return;}catch{}
+    await new Promise(resolve=>setTimeout(resolve,200));
+  }
+  throw Error("Vite did not start");
+}
+async function until(predicate,description){
+  const deadline=Date.now()+6000;
+  while(!predicate()&&Date.now()<deadline)await new Promise(r=>setTimeout(r,25));
+  assert.ok(predicate(),description);
+}
+function snapshot(){return {worker_available:true,active,fault:null};}
+async function invoke(command,args) {
+  switch(command){
+    case "plugin:event|listen": return {value:1};
+    case "plugin:event|unlisten": return {value:null};
+    case "scan_status": {
+      statusCalls++;
+      if(statusFailures>0){statusFailures--;throw Error("synthetic status transport failure");}
+      if(statusGate){const old=snapshot();blockedStatusCalls++;await statusGate.promise;return {value:old};}
+      return {value:snapshot()};
+    }
+    case "scan_history": {
+      historyCalls++;
+      if(historyFailures>0){historyFailures--;throw Error("synthetic history transport failure");}
+      return {value:[{...record,state:active?.state??"completed"}]};
+    }
+    case "scan_detail": return {value:{...job,state:active?.state??"completed"}};
+    case "start_scan": startCalls++;active={...job};return {value:job.id};
+    case "cancel_scan": cancelCalls++;active={...job,state:"cancel_requested"};return {value:null};
+    default:throw Error(`Unexpected IPC ${command} ${JSON.stringify(args)}`);
+  }
+}
+try {
+  await ready();
+  const executablePath=process.env.UNCOPY_TEST_CHROMIUM || process.env.UNCOPY_CHROMIUM_PATH;
+  browser=await chromium.launch({headless:true,...(executablePath?{executablePath,args:["--no-sandbox"]}:{})});
+  const page=await browser.newPage({viewport:{width:840,height:540},colorScheme:"dark"});
+  page.on("pageerror",e=>errors.push(String(e)));
+  await page.exposeBinding("captureIPC",(_source,command,args)=>invoke(command,args));
+  await page.goto(url,{waitUntil:"networkidle"});
+  await button(page,"Scan library").click();
+  await page.getByText(/synthetic status transport failure/).waitFor();
+  const start=button(page,"Choose folder and scan"), back=button(page,"Back to reviews");
+  assert.equal(await start.isDisabled(),true,"Cannot start without a status snapshot");
+  await page.getByText(/synthetic history transport failure/).waitFor();
+  await until(()=>historyCalls>=2,"Transient history failure should be retried automatically, not wait for a manual refresh");
+  await page.getByText("1 jobs · page 1 of 1",{exact:true}).waitFor();
+  assert.equal(await page.getByText(/synthetic (status|history) transport failure/).count(),0,"Recovered transport alerts should clear independently");
+  // Hold a poll with an idle snapshot while the user starts a scan. Its stale
+  // completion must not expose another start or allow leaving the scan view.
+  const gate=defer();statusGate=gate;
+  await until(()=>blockedStatusCalls>0,"Expected a held idle status poll");
+  await start.click();
+  await until(()=>startCalls===1,"Scan command did not start");
+  await eventually(page,()=>document.querySelector(".new-scan button.primary")?.disabled);
+  assert.equal(await back.isDisabled(),true,"Do not leave while the new job is awaiting confirmation");
+  statusGate=null;gate.resolve();
+  await page.getByRole("region",{name:"Active scan"}).waitFor();
+  assert.equal(await start.isDisabled(),true);
+  statusFailures=1;
+  await page.getByText(/synthetic status transport failure/).waitFor();
+  assert.equal(await back.isDisabled(),true,"A failed poll must not forget a previously active job");
+  assert.equal(await button(page,"Cancel scan").isDisabled(),true,"A stale status does not authorize another cancellation");
+  await page.getByText(/synthetic status transport failure/).waitFor({state:"hidden"});
+  await button(page,"Cancel scan").click();
+  await button(page,"Cancellation requested").waitFor();
+  assert.equal(cancelCalls,1);
+  assert.equal(await back.isDisabled(),true);
+  active=null;
+  await page.getByRole("region",{name:"Active scan"}).waitFor({state:"hidden"});
+  assert.equal(await back.isDisabled(),false);
+  assert.equal(await start.isDisabled(),false);
+  assert.deepEqual(errors,[]);
+  console.log(`PASS transient scan status/history recovery, stale idle response, active-status failure, cancellation lifecycle (${statusCalls} status, ${historyCalls} history reads)`);
+}finally{
+  await browser?.close();
+  server.kill();
+}

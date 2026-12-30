@@ -3,7 +3,7 @@
 //! identities on admitted sources are checked before preview or playback.
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -279,6 +279,39 @@ impl Gallery {
         Ok(choices)
     }
 
+    /// Bind already picker-admitted IDs to reported historical content.
+    /// No report path is resolved, and the batch is atomic. Actual bytes are
+    /// verified before rendering or playback, just like auto-admitted scans.
+    pub fn constrain_historical(&self, identities: &[(u32, String)]) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(|_| "Gallery unavailable")?;
+        let mut replacements = Vec::new();
+        let mut seen = HashSet::new();
+        for (id, digest) in identities {
+            if !seen.insert(*id) {
+                return Err("Duplicate source identity.".into());
+            }
+            let expected = blake3::Hash::from_hex(digest).map_err(|e| e.to_string())?;
+            let source = state.files.get(id).ok_or("Choose this local file first.")?;
+            if source.expected.is_some_and(|hash| hash != expected) {
+                return Err("Conflicting historical source identity.".into());
+            }
+            replacements.push((
+                *id,
+                Arc::new(Source {
+                    path: source.path.clone(),
+                    len: source.len,
+                    modified: source.modified,
+                    digest: source.digest.clone(),
+                    expected: Some(expected),
+                }),
+            ));
+        }
+        for (id, source) in replacements {
+            state.files.insert(id, source);
+        }
+        Ok(())
+    }
+
     pub fn forget(&self, ids: &[u32]) {
         if let Ok(mut state) = self.state.lock() {
             for id in ids {
@@ -405,6 +438,66 @@ mod tests {
                 .source(choices[0].id)
                 .unwrap()
                 .verify(&|| false)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn picker_admitted_identity_is_atomic_and_enforced_for_previews_and_playback() {
+        let gallery = Gallery::default();
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("moved-a.mp4");
+        let b = dir.path().join("wrong-b.mp4");
+        fs::write(&a, b"one").unwrap();
+        fs::write(&b, b"wrong bytes").unwrap();
+        let choices = gallery.register(vec![a, b]).unwrap();
+        let ids = [choices[0].id, choices[1].id];
+        let expected_a = blake3::hash(b"one").to_hex().to_string();
+        let expected_b = blake3::hash(b"original b").to_hex().to_string();
+        assert!(
+            gallery
+                .constrain_historical(&[
+                    (ids[0], expected_a.clone()),
+                    (u32::MAX, expected_b.clone())
+                ])
+                .is_err()
+        );
+        assert!(gallery.source(ids[0]).unwrap().expected.is_none());
+        assert!(
+            gallery
+                .constrain_historical(&[
+                    (ids[0], expected_a.clone()),
+                    (ids[1], "invalid hash".into())
+                ])
+                .is_err()
+        );
+        assert!(gallery.source(ids[0]).unwrap().expected.is_none());
+        gallery
+            .constrain_historical(&[(ids[0], expected_a.clone()), (ids[1], expected_b)])
+            .unwrap();
+        assert!(gallery.source(ids[0]).unwrap().verify(&|| false).is_ok());
+        assert!(
+            gallery
+                .playback(ids)
+                .unwrap_err()
+                .contains("Source bytes differ")
+        );
+        assert!(
+            gallery
+                .thumbnail(ids[1], "wrong".into(), dir.path())
+                .unwrap_err()
+                .contains("Source bytes differ")
+        );
+        assert!(
+            gallery
+                .constrain_historical(&[(ids[0], blake3::hash(b"other").to_hex().to_string())])
+                .is_err()
+        );
+        assert!(gallery.source(ids[0]).unwrap().verify(&|| false).is_ok());
+        gallery.forget(&ids);
+        assert!(
+            gallery
+                .constrain_historical(&[(ids[0], expected_a)])
                 .is_err()
         );
     }

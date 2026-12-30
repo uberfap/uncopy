@@ -72,7 +72,10 @@ desktop WebView profile are migrated when accessible. Otherwise a matching
 alignment. **Import reviews** also accepts older egui review JSON from any
 folder, with confirmation before replacing the current session. **Export
 reviews** creates a portable evaluator-compatible JSON file, never overwriting
-an existing file. If a new scan changes the report bytes or Uncopy version, import an export
+an existing file. Export and compressed-copy save dialogs are serialized with
+other native picker operations. If local review saving fails, a successful
+export permits discarding only that exact unsaved snapshot after explicit
+confirmation; Cancel is focused first. If a new scan changes the report bytes or Uncopy version, import an export
 explicitly; match count, annotated indices and alignment metadata must still match.
 Cross-version migration requires explicit confirmation, not automatic sibling import.
 Whole-pair labels retain exact path identities; recheck them if source contents changed. No labels are
@@ -105,7 +108,17 @@ npm ci
 npm install --no-save --package-lock=false playwright@1.51.1
 npx playwright install chromium
 node tools/keyboard-layout-smoke.mjs
+node tools/scan-recovery-smoke.mjs
+node tools/pair-review-safety-smoke.mjs
 ```
+
+The recovery regressions inject temporary status/history failures, pre-command
+status replies, failed review saves, held/cancelled save pickers and relocated
+source selections. Known historical digests stay bound to newly chosen native
+source IDs, including manually relocated copies, and are checked before preview
+or playback. A mismatched recording is shown as “Original differs”; relink the
+original bytes or rescan instead of silently comparing different footage.
+Reports without a historical digest still require manual verification.
 
 This does not validate native Windows/WebView2 focus and title-bar behavior,
 system scaling, or a physical installed-app window. For issue #129, repeat

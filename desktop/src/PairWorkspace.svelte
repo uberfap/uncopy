@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ArrowLeft, FolderOpen, Sun, Moon, Film, Layers, Info, CheckCircle } from "@lucide/svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { tick } from "svelte";
   import { nameOf, clock, displayPath, type Match } from "./report";
   import Frames from "./Frames.svelte";
   import SpatialInspector from "./SpatialInspector.svelte";
@@ -13,16 +14,38 @@
     view: PairView; dark: boolean; error: string; loading: boolean;
     review:PairReview; reviewSaving:boolean; reviewDirty:boolean; reviewExported:boolean;
     importPending:PairReview|undefined; onimport:()=>void; onacceptimport:()=>void; oncancelimport:()=>void;
-    onreview:(i:number,patch:PairDecision)=>void; onretry:()=>void; onexport:()=>void; ondiscard:()=>void;
+    onreview:(i:number,patch:PairDecision)=>void; onretry:()=>void; onexport:()=>void; ondiscard:(snapshot:PairReview)=>void;
     onopen: () => void; onclose: () => void; ontheme: () => void;
   } = $props();
   let located = $state<Partial<Record<PairSide,string>>>({});
   let locating = $state<PairSide | null>(null);
-  let confirmDiscard = $state(false);
+  let discardTarget = $state.raw<PairReview>();
+  let discardButton = $state<HTMLButtonElement>();
+  let discardCancel = $state<HTMLButtonElement>();
   const verdictLabels: Record<PairVerdict,string> = {confirmed:"Confirm match",uncertain:"Uncertain",false_positive:"False positive"};
   let locateError = $state("");
   let viewerMatch = $state.raw<Match>();
   let checking = $state(false);
+  let canDiscard = $derived(reviewDirty && reviewExported && !reviewSaving && !loading && !importPending &&
+    !checking && locating === null);
+  $effect(() => {
+    // A replacement or retry of the exported review invalidates the approval.
+    if (!canDiscard || discardTarget !== review) discardTarget = undefined;
+  });
+  async function armDiscard() {
+    if (!canDiscard) return;
+    discardTarget = review;
+    await tick();
+    discardCancel?.focus();
+  }
+  async function cancelDiscard() {
+    discardTarget = undefined;
+    await tick();
+    discardButton?.focus();
+  }
+  function discard() {
+    if(canDiscard && discardTarget === review) ondiscard(discardTarget);
+  }
   async function locate(side: PairSide) {
     if (locating !== null || loading || checking) return;
     viewerMatch = undefined;
@@ -41,11 +64,14 @@
     }
   }
   let selected = $state<number | null>(null);
-  let filter = $state<"all" | VisualCandidate["priority"]>("priority");
+  type Filter = "all" | VisualCandidate["priority"];
+  let filter = $state<Filter>("priority");
   let page = $state(0);
   const pageSize = 50;
   let candidates = $derived(view.visual.filter(c => filter === "all" || c.priority === filter));
-  let current = $derived(view.visual.find(c => c.index === selected));
+  let pages = $derived(Math.max(1, Math.ceil(candidates.length / pageSize)));
+  let visible = $derived(candidates.slice(page * pageSize, (page + 1) * pageSize));
+  let current = $derived(visible.find(c => c.index === selected));
   async function startViewer() {
     if (!current || !located.left || !located.right || checking || locating !== null || loading) return;
     const candidate = current;
@@ -71,11 +97,22 @@
       checking = false;
     }
   }
-  let pages = $derived(Math.max(1, Math.ceil(candidates.length / pageSize)));
-  let visible = $derived(candidates.slice(page * pageSize, (page + 1) * pageSize));
+  function selectRecord(index:number|null) {
+    if (selected === index) return;
+    viewerMatch = undefined;
+    selected = index;
+  }
+  function changePage(nextFilter:Filter,nextPage:number) {
+    if(checking) return;
+    const records=view.visual.filter(c=>nextFilter==="all" || c.priority===nextFilter);
+    const pageRecords=records.slice(nextPage*pageSize,(nextPage+1)*pageSize);
+    filter=nextFilter;
+    page=nextPage;
+    if(!pageRecords.some(c=>c.index===selected)) selectRecord(pageRecords[0]?.index ?? null);
+  }
   $effect(() => {
     // A replacement report must not inherit an index from the last pair.
-    const first = view.visual[0];
+    const first = view.visual.find(c=>c.priority==="priority") ?? view.visual[0];
     selected = first?.index ?? null;
     located = {};
     viewerMatch = undefined;
@@ -114,12 +151,15 @@
   {#if error}<p role="alert">{error}</p>{/if}
   <div class="session-status" role="status">
     {Object.values(review.decisions).filter(d=>d.verdict).length} reviewed · {reviewSaving ? "Saving…" : reviewDirty ? "Unsaved changes" : "Reviews saved locally"}
-    {#if reviewDirty && !reviewSaving}<button onclick={onretry}>Retry save</button>{/if}
+    {#if reviewDirty && !reviewSaving}<button disabled={loading} onclick={onretry}>Retry save</button>{/if}
     <button disabled={reviewSaving || loading || !!importPending} onclick={onexport}>Export review</button>
     <button disabled={reviewSaving || reviewDirty || loading || !!importPending || checking || locating!==null} data-pair-import onclick={onimport}>Import review</button>
-    {#if reviewDirty && reviewExported && !reviewSaving}
-      <button onclick={() => confirmDiscard=true}>Discard exported changes</button>
-      {#if confirmDiscard}<button onclick={ondiscard}>Confirm discard &amp; close</button><button onclick={() => confirmDiscard=false}>Cancel</button>{/if}
+    {#if canDiscard}
+      {#if discardTarget === review}
+        <button onclick={discard}>Confirm discard &amp; close</button><button bind:this={discardCancel} onclick={cancelDiscard}>Cancel</button>
+      {:else}
+        <button bind:this={discardButton} onclick={armDiscard}>Discard exported changes</button>
+      {/if}
     {/if}
   </div>
   {#if importPending}
@@ -275,7 +315,7 @@
       <div class="panel-heading"><h3>Visual alignments</h3><span>Original evidence indices retained</span></div>
       <div class="filters">
         {#each (["priority","competing","unranked","all"] as const) as kind}
-          <button class:active={filter===kind} aria-pressed={filter===kind} onclick={() => {filter=kind;page=0;}}>
+          <button class:active={filter===kind} aria-pressed={filter===kind} disabled={checking} onclick={() => changePage(kind,0)}>
             {kind === "all" ? "All" : kind[0].toUpperCase()+kind.slice(1)} <span>{kind === "all" ? view.visual.length : view.visual.filter(c=>c.priority===kind).length}</span>
           </button>
         {/each}
@@ -303,12 +343,12 @@
       {/if}
       <div class="candidate-list">
         {#each visible as c (c.index)}
-          <button class="candidate" class:active={selected===c.index} aria-pressed={selected===c.index} disabled={checking} onclick={() => {viewerMatch=undefined;selected=c.index;}}>
+          <button class="candidate" class:active={selected===c.index} aria-pressed={selected===c.index} disabled={checking} onclick={() => selectRecord(c.index)}>
             <span class="index">#{c.index}{review.decisions[c.index]?.verdict ? " ✓" : ""}</span><span>{clock(c.left[0])} – {clock(c.left[1])}</span><span>↔</span><span>{clock(c.right[0])} – {clock(c.right[1])}</span><small>{c.originalTransform}</small>
           </button>
         {:else}<div class="no-extent">No alignments in this category.</div>{/each}
       </div>
-      <div class="pagination"><button disabled={page===0} onclick={() => page--}>Previous</button><small>{page+1} / {pages}</small><button disabled={page+1>=pages} onclick={() => page++}>Next</button></div>
+      <div class="pagination"><button disabled={checking || page===0} onclick={() => changePage(filter,page-1)}>Previous</button><small>{page+1} / {pages}</small><button disabled={checking || page+1>=pages} onclick={() => changePage(filter,page+1)}>Next</button></div>
     </section>
     <section class="panel">
       <div class="panel-heading"><h3>Track inspection</h3><span>Decoded audio · {scopeLabel(view.audioTrackStatus)}</span></div>
