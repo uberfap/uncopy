@@ -281,6 +281,40 @@ fn forget_report(report_id: u32) {
     report_access::REPORTS.forget(report_id);
 }
 
+async fn export_recovery(
+    app: tauri::AppHandle,
+    report_id: u32,
+    kind: report_access::ReportKind,
+) -> Result<bool, String> {
+    report_access::REPORTS.recovery_key(report_id, kind)?;
+    let root = match kind {
+        report_access::ReportKind::Library => session_root(&app)?,
+        report_access::ReportKind::Pair => pair_session_root(&app)?,
+    };
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("Save exact recovery copy of unavailable review")
+        .set_file_name("uncopy-review-recovery.bak")
+        .add_filter("Raw recovery backup", &["bak"])
+        .save_file()
+        .await
+    else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = report_access::REPORTS.recovery_key(report_id, kind)?;
+        sessions::copy_recovery(&root, &key, file.path()).map(|_| true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn export_library_recovery(app: tauri::AppHandle, report_id: u32) -> Result<bool, String> {
+    export_recovery(app, report_id, report_access::ReportKind::Library).await
+}
+#[tauri::command]
+async fn export_pair_recovery(app: tauri::AppHandle, report_id: u32) -> Result<bool, String> {
+    export_recovery(app, report_id, report_access::ReportKind::Pair).await
+}
 #[tauri::command]
 async fn export_reviews(data: Value) -> Result<bool, String> {
     let Some(file) = rfd::AsyncFileDialog::new()
@@ -566,6 +600,8 @@ fn main() {
             save_review_session,
             import_reviews,
             import_verification,
+            export_library_recovery,
+            export_pair_recovery,
             export_reviews
         ])
         .run(tauri::generate_context!())

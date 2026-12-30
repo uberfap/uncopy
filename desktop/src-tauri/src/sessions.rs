@@ -4,7 +4,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -12,6 +12,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 const MAX_SESSION_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_RECOVERY_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_SAFE_REVISION: u64 = (1u64 << 53) - 1;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -151,6 +152,61 @@ fn save_with_timeout(
     Ok(revision)
 }
 
+// Exact opaque backup, even when the saved session is not valid UTF-8 or
+// JSON. Only app-owned session keys and an explicitly chosen new destination
+// reach this function; the original file is never rewritten or removed.
+pub fn copy_recovery(root: &Path, key: &str, destination: &Path) -> Result<u64, String> {
+    if destination.try_exists().map_err(|e| e.to_string())? {
+        return Err("Choose a new recovery file; destination already exists.".into());
+    }
+    let path = location(root, key)?;
+    let named = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+    if !named.file_type().is_file() || named.len() > MAX_RECOVERY_BYTES {
+        return Err("Recovery requires a regular saved review of at most 512 MiB.".into());
+    }
+    let source = File::open(&path).map_err(|e| e.to_string())?;
+    let before = source.metadata().map_err(|e| e.to_string())?;
+    if !before.is_file()
+        || before.len() > MAX_RECOVERY_BYTES
+        || !fs::symlink_metadata(&path)
+            .map_err(|e| e.to_string())?
+            .file_type()
+            .is_file()
+    {
+        return Err("Saved review changed before recovery copy.".into());
+    }
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temporary = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    let mut reader = HashReader::new((&source).take(MAX_RECOVERY_BYTES + 1));
+    let copied = io::copy(&mut reader, temporary.as_file_mut()).map_err(|e| e.to_string())?;
+    let expected = reader.finish();
+    let after = source.metadata().map_err(|e| e.to_string())?;
+    if copied > MAX_RECOVERY_BYTES
+        || copied != before.len()
+        || before.len() != after.len()
+        || before.modified().ok() != after.modified().ok()
+    {
+        return Err("Saved review changed while copying. Retry recovery.".into());
+    }
+    temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+    temporary
+        .as_file_mut()
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| e.to_string())?;
+    let mut verifier = HashReader::new(temporary.as_file_mut());
+    let verified = io::copy(&mut verifier, &mut io::sink()).map_err(|e| e.to_string())?;
+    if verified != copied || verifier.finish() != expected {
+        return Err("Recovery copy verification failed.".into());
+    }
+    temporary
+        .persist_noclobber(destination)
+        .map_err(|e| format!("Could not create recovery file (existing files protected): {e}"))?;
+    Ok(copied)
+}
+
 pub fn export(path: &Path, data: &Value) -> Result<(), String> {
     // Only publish complete exports that the importer can reopen.
     let parent = path
@@ -198,6 +254,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn exact_recovery_copy_preserves_invalid_bytes_and_never_clobbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "e".repeat(64);
+        let source = location(dir.path(), &key).unwrap();
+        let invalid = b"{not json\x00\xff";
+        fs::write(&source, invalid).unwrap();
+        assert!(read(dir.path(), &key).is_err());
+        let target = dir.path().join("review-backup.bak");
+        assert_eq!(
+            copy_recovery(dir.path(), &key, &target).unwrap(),
+            invalid.len() as u64
+        );
+        assert_eq!(fs::read(&target).unwrap(), invalid);
+        assert_eq!(fs::read(&source).unwrap(), invalid);
+        assert!(copy_recovery(dir.path(), &key, &target).is_err());
+        assert!(copy_recovery(dir.path(), &key, &source).is_err());
+        assert!(copy_recovery(dir.path(), "../not-session", &dir.path().join("unsafe")).is_err());
+        assert!(!dir.path().join("unsafe").exists());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn recovery_refuses_session_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "f".repeat(64);
+        let data = dir.path().join("other.json");
+        fs::write(&data, b"other").unwrap();
+        std::os::unix::fs::symlink(&data, location(dir.path(), &key).unwrap()).unwrap();
+        let target = dir.path().join("copy.bak");
+        assert!(copy_recovery(dir.path(), &key, &target).is_err());
+        assert!(!target.exists());
+    }
     #[test]
     fn bounded_save_lock_contention_preserves_saved_bytes_and_allows_retry() {
         let dir = tempfile::tempdir().unwrap();
