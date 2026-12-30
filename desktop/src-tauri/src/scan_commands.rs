@@ -139,12 +139,12 @@ pub async fn open_scan_report(app: tauri::AppHandle, id: String) -> Result<Opene
                 return Err(error);
             }
         };
-        if review_issue.is_some(){
-            if let Err(error)=crate::report_access::REPORTS.restrict_writes(report_id){
-                crate::report_access::REPORTS.forget(report_id);
-                crate::gallery::GALLERY.forget(&media.iter().map(|item|item.id).collect::<Vec<_>>());
-                return Err(error);
-            }
+        if review_issue.is_some()
+            && let Err(error)=crate::report_access::REPORTS.restrict_writes(report_id)
+        {
+            crate::report_access::REPORTS.forget(report_id);
+            crate::gallery::GALLERY.forget(&media.iter().map(|item|item.id).collect::<Vec<_>>());
+            return Err(error);
         }
         Ok(Opened {
             report,
