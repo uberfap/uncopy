@@ -96,7 +96,7 @@ let nativePairMode = false;
 // Generated 32x18 solid steelblue frames (FFmpeg JPEG/PNG), not user media.
 const jpeg = Buffer.from("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYxLjE5LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABAEBAQAAAAAAAAAAAAAAAAAAAAYQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAASACADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCUBRp0AAAAAB//2Q==", "base64");
 const png = "iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAH0lEQVR4nGNwbdhMU8QwasGoBaMWjFowasGoBfSwAAC2Tk4uDOQsWwAAAABJRU5ErkJggg==";
-let sourceFailure=false;
+let sourceFailure=false, truncateAudio=false;
 let continuousRequests = 0, saves = [], pairSaves = [];
 let pairImportMode = false, migrationMode = false, pickerCancelled = false;
 function invoke(command, args) {
@@ -127,7 +127,7 @@ function invoke(command, args) {
       return { binary: Buffer.concat(Array.from({ length: n }, () => Buffer.concat([head, jpeg]))).toString("base64") };
     }
     case "still": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: png };
-    case "audio_clip": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: Buffer.alloc(24000 * 4).toString("base64") };
+    case "audio_clip": assert.ok([1,2].includes(args.sourceId));assert.ok(!("path" in args));return { binary: Buffer.alloc(Math.max(1,Math.round(args.duration*24000*(truncateAudio&&args.sourceId===2?0.25:1)))*4).toString("base64") };
     case "save_review_session": saves.push(args.data); return { value: args.revision + 1 };
     case "scan_status": return { value: { worker_available: true, active: null, fault: null } };
     case "scan_history": return { value: [] };
@@ -314,6 +314,12 @@ async function exercise(theme, viewport) {
     await activate(page, button("Overlay"));
     await activate(page, button("Fine tune"));
     await activate(page, button("Timeline"));
+    truncateAudio=true;
+    await activate(page, button("Audio"));
+    await page.getByRole("button",{name:"Listen to B"}).filter({hasText:"unavailable"}).waitFor();
+    assert.doesNotMatch(await page.getByRole("button",{name:"Listen to A"}).innerText(),/unavailable/);
+    truncateAudio=false;
+    await activate(page, button("Audio"));
     await activate(page, button("Audio"));
     await layout(page, "Expanded comparison controls");
 
