@@ -56,7 +56,7 @@ async function frame(request, format) {
 async function invoke(command, args) {
   switch (command) {
     case "open_report": return { value: {
-      report, media, path: "generated-evidence.json", key: "documentation-capture",
+      report, media, report_id:1, path: "generated-evidence.json", key: "documentation-capture",
       evidence_hash: "synthetic-documentation-capture", saved: null,
       nearby_review: null, warning: null
     }};
@@ -71,7 +71,7 @@ async function invoke(command, args) {
       return { binary: image.toString("base64") };
     }
     case "cancel_library_thumbnail":
-    case "forget_library_media": return { value: null };
+    case "forget_library_media": case "forget_report": return { value: null };
     case "preview": {
       const r = args.request;
       if (r.count !== 1) throw Error("documentation bridge only captures paused frames");

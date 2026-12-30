@@ -18,9 +18,10 @@ const report={version:"synthetic",matches,videos:Object.fromEntries(matches.flat
 const saves=[];
 function invoke(command,args){
   switch(command){
-    case "open_report":return {value:{report,path:"synthetic.json",key:"a".repeat(64),evidence_hash:"b".repeat(64),saved:null,nearby_review:null,warning:null}};
+    case "open_report":return {value:{report,report_id:1,path:"synthetic.json",key:"a".repeat(64),evidence_hash:"b".repeat(64),saved:null,nearby_review:null,warning:null}};
     case "save_review_session":saves.push(args.data);return {value:args.revision+1};
     case "plugin:event|listen":return {value:1};
+    case "forget_report":return {value:null};
     case "plugin:event|unlisten":return {value:null};
     default:throw Error("Unexpected test IPC "+command);
   }

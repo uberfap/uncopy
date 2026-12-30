@@ -63,13 +63,20 @@ async function backend(args, data) {
   return value;
 }
 
+let reportCounter=0;
+const reportHandles=new Map();
+function attachReport(opened,picked){
+  const report_id=++reportCounter;
+  reportHandles.set(report_id,picked);
+  return {...opened,report_id};
+}
 async function invoke(command,args) {
   switch(command) {
     case "open_report": {
       if (migrationPicker) {
         const picked = migrationPicker;
         migrationPicker = null;
-        return {value:await backend(["open",picked,sessions])};
+        return {value:attachReport(await backend(["open",picked,sessions]),picked)};
       }
       const opened = await backend(["open",nextPath,sessions]);
       if (!migrationFixture) {
@@ -82,20 +89,22 @@ async function invoke(command,args) {
         assert.equal(opened.evidence_hash,openedDigest);
       }
       openedKey = opened.key; openedDigest = opened.evidence_hash;
-      return {value:opened};
+      return {value:attachReport(opened,nextPath)};
     }
     case "save_review_session":
       assert.equal(args.key,openedKey);
       return {value:await backend(["save",sessions,args.key,String(args.revision)],args.data)};
     case "compress_library_report":
       archiveCalls++;
-      assert.equal(args.source,raw);
+      assert.ok(!("source" in args));
+      const picked=reportHandles.get(args.reportId);
+      assert.equal(picked,raw);
       assert.equal(args.expected,openedDigest);
       if (mode==="cancel") {
         await cancelGate;
         return {value:null};
       }
-      return {value:await backend(["compress",args.source,archive,args.expected])};
+      return {value:await backend(["compress",picked,archive,args.expected])};
     case "scan_status":
       return {value:{worker_available:workerAvailable,active:activeScan,fault:null}};
     case "scan_history":
@@ -134,9 +143,11 @@ async function invoke(command,args) {
       assert.equal(opened.key,job.report.session_key);
       assert.equal(opened.evidence_hash,job.report.evidence_hash);
       const sources=Object.keys(opened.report.videos).slice(0,2);
-      return {value:{...opened,warning:"This scan produced incomplete visual evidence.",
+      return {value:{...attachReport(opened,nextPath),warning:"This scan produced incomplete visual evidence.",
         media:sources.map((path,i)=>({path,id:i+1000,historical_identity:false}))}};
     }
+    case "forget_report":
+      reportHandles.delete(args.reportId);return {value:null};
     case "forget_library_media":
       assert.ok(args.ids.every(id=>id===1000||id===1001));
       return {value:null};

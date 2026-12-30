@@ -13,6 +13,8 @@ mod inspection;
 mod library_input;
 #[path = "../../src-tauri/src/pair_import.rs"]
 mod pair_import;
+#[path = "../../src-tauri/src/report_access.rs"]
+mod report_access;
 #[path = "../../src-tauri/src/scan_controller.rs"]
 mod scan_controller;
 #[path = "../../src-tauri/src/scan_jobs.rs"]

@@ -48,7 +48,7 @@ const library={version:"synthetic-library",matches:[matches[1]],videos:{[left]:1
   source_blake3:{[left]:"1".repeat(64),[right]:"2".repeat(64)},
   incomplete:[],suppressed_lookups:0,suppressed_rate_groups:0,
   pairs:[{left,right,search:left+" "+right,groups:[{members:[0],representative:0}]}]};
-let nearbyReview=null, importReviewFile=null;
+let nearbyReview=null, importReviewFile=null, openedReportId=1000, forgottenReports=[];
 let pairPreviews=[];
 let librarySaves=[],linkRequests=[],revoked=[],nextMediaId=80,linkFailure=false,linkGate=null;
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -103,7 +103,8 @@ async function invoke(command,args){
       return {value:null};
     case "compress_library_report":
       archiveCalls++;
-      assert.equal(args.source,"synthetic-report.json");
+      assert.equal(args.reportId,openedReportId);
+      assert.ok(!("source" in args));
       assert.equal(args.expected,"4".repeat(64));
       return {value:await archiveGate.promise};
     case "library_thumbnail":
@@ -111,7 +112,8 @@ async function invoke(command,args){
       throw Error("Source bytes differ from the original scan. Locate the original recording or rescan this file.");
     case "cancel_library_thumbnail":return {value:null};
     case "forget_library_media":revoked.push(...args.ids);return {value:null};
-    case "open_report":return {value:{report:library,path:"synthetic-report.json",key:"5".repeat(64),evidence_hash:"4".repeat(64),saved:null,nearby_review:nearbyReview,warning:null}};
+    case "forget_report":forgottenReports.push(args.reportId);return {value:null};
+    case "open_report":return {value:{report:library,report_id:++openedReportId,path:"synthetic-report.json",key:"5".repeat(64),evidence_hash:"4".repeat(64),saved:null,nearby_review:nearbyReview,warning:null}};
     case "import_reviews":return {value:importReviewFile};
     case "save_review_session":
       librarySaves.push(JSON.parse(JSON.stringify(args.data)));
@@ -272,6 +274,7 @@ try{
   await button("Discard and close report").click();
   await page.getByRole("heading",{name:"Review matching footage",exact:true}).waitFor();
   await until(()=>revoked.includes(81),"Close review revokes linked handles only");
+  await until(()=>forgottenReports.includes(openedReportId),"Close review revokes its archive source handle");
   // Portable exports bind the exact raw report bytes. A sibling legacy
   // review must never become saved without explicit user consent.
   assert.equal(exports.at(-1).source_report_blake3,"4".repeat(64));

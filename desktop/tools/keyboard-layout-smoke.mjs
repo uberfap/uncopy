@@ -102,10 +102,10 @@ let pairImportMode = false, migrationMode = false, pickerCancelled = false;
 function invoke(command, args) {
   switch (command) {
     case "open_report":
-      if (migrationMode) return { value: pickerCancelled ? null : { report, path: "previous-report.json",
+      if (migrationMode) return { value: pickerCancelled ? null : { report, report_id:2, path: "previous-report.json",
         key: "prior-layout-report", evidence_hash: "synthetic-prior", saved: { revision: 1,
           data: { schema: 1, selected: 0, unrelated: {}, decisions: {0:{verdict:"uncertain"}} } } } };
-      return { value: { report, path: "generated-report.json",
+      return { value: { report, report_id:1, path: "generated-report.json",
       key: "synthetic-layout-report", evidence_hash: "synthetic",
       media: paths.slice(0, 2).map((path, i) => ({ path, id: i + 1 })),
       saved: null, nearby_review: null, warning: null } };
@@ -135,7 +135,7 @@ function invoke(command, args) {
     case "save_review_session": saves.push(args.data); return { value: args.revision + 1 };
     case "scan_status": return { value: { worker_available: true, active: null, fault: null } };
     case "scan_history": return { value: [] };
-    case "stop_preview": case "cancel_library_thumbnail": case "forget_library_media":
+    case "stop_preview": case "cancel_library_thumbnail": case "forget_library_media": case "forget_report":
     case "plugin:event|unlisten": return { value: null };
     case "plugin:event|listen": return { value: 1 };
     default: throw Error("Unexpected synthetic IPC: " + command);

@@ -7,6 +7,7 @@ mod decoder;
 mod gallery;
 mod inspection;
 mod pair_import;
+mod report_access;
 mod scan_commands;
 mod spatial_replay;
 
@@ -18,6 +19,7 @@ use tauri::Manager;
 #[derive(Serialize)]
 struct Opened {
     report: model::Evidence,
+    report_id: u32,
     path: String,
     key: String,
     evidence_hash: String,
@@ -65,8 +67,10 @@ async fn open_report(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
         } else {
             None
         };
+        let report_id = report_access::REPORTS.register(path, &evidence_hash)?;
         Ok(Some(Opened {
             report,
+            report_id,
             path: path.to_string_lossy().into_owned(),
             key,
             evidence_hash,
@@ -203,7 +207,9 @@ async fn import_verification() -> Result<Option<Value>, String> {
 }
 
 #[tauri::command]
-async fn compress_library_report(source: String, expected: String) -> Result<Option<u64>, String> {
+async fn compress_library_report(report_id: u32, expected: String) -> Result<Option<u64>, String> {
+    // Refuse unknown/revoked handles even before the native destination picker.
+    report_access::REPORTS.resolve(report_id, &expected)?;
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_file_name("uncopy-library.json.gz")
         .add_filter("Compressed visual evidence", &["gz"])
@@ -213,10 +219,16 @@ async fn compress_library_report(source: String, expected: String) -> Result<Opt
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        library_input::compress(std::path::Path::new(&source), file.path(), &expected).map(Some)
+        let source = report_access::REPORTS.resolve(report_id, &expected)?;
+        library_input::compress(&source, file.path(), &expected).map(Some)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn forget_report(report_id: u32) {
+    report_access::REPORTS.forget(report_id);
 }
 
 #[tauri::command]
@@ -480,6 +492,7 @@ fn main() {
             scan_commands::cancel_scan,
             scan_commands::open_scan_report,
             compress_library_report,
+            forget_report,
             choose_library_media,
             require_library_identities,
             forget_library_media,

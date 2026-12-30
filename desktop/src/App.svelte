@@ -155,19 +155,23 @@
   }
   let error = $state(""),
     key = $state("");
-  type Opened = { report: Report; path: string; key: string; evidence_hash: string; saved: { revision: number; data: unknown } | null; nearby_review: unknown; warning: string | null; media?: Choice[] };
+  type Opened = { report: Report; report_id:number; path: string; key: string; evidence_hash: string; saved: { revision: number; data: unknown } | null; nearby_review: unknown; warning: string | null; media?: Choice[] };
   let evidenceHash = $state("");
+  let reportHandle=$state<number>();
+  function forgetReport(id:number|undefined){
+    if(id!==undefined)void invoke("forget_report",{reportId:id}).catch(()=>{});
+  }
   let archiving = $state(false);
   let exporting = $state(false);
   async function compressReport() {
-    if (!report || archiving || loading || dirty || saving || importPending || discardPending || !source || !evidenceHash) return;
+    if (!report || archiving || loading || dirty || saving || importPending || discardPending || reportHandle===undefined || !evidenceHash) return;
     const openedKey = key;
     archiving = true;
     loading = true;
     try {
-      // Source is the report picker result. No paths inside the JSON are used.
+      // Native picker-issued handle; the displayed path is only a label.
       const bytes = await invoke<number|null>("compress_library_report", {
-        source, expected: evidenceHash
+        reportId:reportHandle, expected: evidenceHash
       });
       if (key === openedKey && bytes !== null) {
         status = "Verified compressed copy saved · " + (bytes / (1024 * 1024)).toFixed(2) + " MiB";
@@ -397,11 +401,13 @@
     loading = true;
     error = "";
     let pendingMedia: Choice[] = [];
+    let pendingReport:number|undefined;
     try {
       const next = jobId === undefined
         ? await invoke<Opened | null>("open_report")
         : await invoke<Opened>("open_scan_report", {id: jobId});
       if (!next) return;
+      pendingReport=next.report_id;
       pendingMedia = next.media ?? [];
       let s = emptySession(next.report.pairs[0]?.groups[0]?.representative ?? 0);
       let migrate = false;
@@ -440,6 +446,9 @@
         }
       }
       clearMedia();
+      forgetReport(reportHandle);
+      reportHandle=pendingReport;
+      pendingReport=undefined;
       report = next.report;
       if (pendingMedia.length) {
         const linked = linkMedia(Object.keys(next.report.videos),bindings,pendingMedia);
@@ -472,6 +481,7 @@
       error = String(e);
     } finally {
       forget(pendingMedia.map(item=>item.id));
+      forgetReport(pendingReport);
       loading = false;
     }
   }
@@ -549,11 +559,13 @@
     const destinationKey = key;
     loading = true;
     error = "";
+    let temporaryHandle:number|undefined;
     try {
       // The native picker loads the old report and its exact-byte local
       // session. Never auto-import nearby or legacy annotations here.
       const previous = await invoke<Opened | null>("open_report");
       if (!previous) return;
+      temporaryHandle=previous.report_id;
       if (previous.key === destinationKey) throw new Error("This is the same report. Its reviews already share the original session identity.");
       if (!previous.saved) throw new Error("The selected report has no saved local review. Open and save its review first.");
       if (!previous.report.source_blake3 || !Object.keys(previous.report.source_blake3).length) {
@@ -569,6 +581,7 @@
     } catch (e) {
       error = String(e);
     } finally {
+      forgetReport(temporaryHandle);
       loading = false;
       void focusAfter(importPending ? "[data-review-import-cancel]" : "[data-library-migration]");
     }
@@ -614,6 +627,8 @@
     exportedUnsaved = false;
     dirty = false;
     clearMedia();
+    forgetReport(reportHandle);
+    reportHandle=undefined;
     report = undefined;
     verification = null;
     evidenceHash = "";

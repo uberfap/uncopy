@@ -129,8 +129,16 @@ pub async fn open_scan_report(app: tauri::AppHandle, id: String) -> Result<Opene
             "This scan produced incomplete visual evidence. Review its diagnostics in Scan history; absence of a match is not proof of unrelated content.".into()
         });
         let media = crate::gallery::GALLERY.register_scan(&job.inputs, &report)?;
+        let report_id=match crate::report_access::REPORTS.register(&path,&identity.evidence_hash){
+            Ok(id)=>id,
+            Err(error)=>{
+                crate::gallery::GALLERY.forget(&media.iter().map(|item|item.id).collect::<Vec<_>>());
+                return Err(error);
+            }
+        };
         Ok(Opened {
             report,
+            report_id,
             path: path.to_str().ok_or("Invalid report path.")?.into(),
             key: identity.session_key,
             evidence_hash: identity.evidence_hash,
