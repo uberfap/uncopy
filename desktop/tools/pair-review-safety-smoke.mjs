@@ -108,7 +108,7 @@ async function invoke(command,args){
       throw Error("Source bytes differ from the original scan. Locate the original recording or rescan this file.");
     case "cancel_library_thumbnail":return {value:null};
     case "forget_library_media":revoked.push(...args.ids);return {value:null};
-    case "open_report":return {value:{report:library,path:"synthetic-report.json",key:"library-key",evidence_hash:"4".repeat(64),saved:null,nearby_review:nearbyReview,warning:null}};
+    case "open_report":return {value:{report:library,path:"synthetic-report.json",key:"5".repeat(64),evidence_hash:"4".repeat(64),saved:null,nearby_review:nearbyReview,warning:null}};
     case "import_reviews":return {value:importReviewFile};
     case "save_review_session":
       librarySaves.push(JSON.parse(JSON.stringify(args.data)));
@@ -267,7 +267,8 @@ try{
   // Portable exports bind the exact raw report bytes. A sibling legacy
   // review must never become saved without explicit user consent.
   assert.equal(exports.at(-1).source_report_blake3,"4".repeat(64));
-  nearbyReview={...exports.at(-1)}; delete nearbyReview.source_report_blake3;
+  assert.equal(exports.at(-1).source_report_sha256,"5".repeat(64));
+  nearbyReview={...exports.at(-1)}; delete nearbyReview.source_report_blake3;delete nearbyReview.source_report_sha256;
   const before=librarySaves.length;
   await button("Open report").first().click();
   await page.getByText(/Found a nearby legacy review/).waitFor();
@@ -280,7 +281,7 @@ try{
   await page.getByText(/belongs to different report bytes/).waitFor();
   assert.equal(await button("Replace and save").count(),0);
   assert.equal(librarySaves.length,before);
-  nearbyReview={...nearbyReview,source_report_blake3:"4".repeat(64)};
+  nearbyReview={...nearbyReview,source_report_blake3:"4".repeat(64),source_report_sha256:"5".repeat(64)};
   saveFailure=false;
   await button("Open report").first().click();
   await until(()=>librarySaves.length===before+1,"Restored exact-report annotations must be saved");

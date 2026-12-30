@@ -110,3 +110,14 @@ test("large report validation and negative-pair import use exact, ordered pair i
   [swapped.pairs[0].left,swapped.pairs[0].right]=[swapped.pairs[0].right,swapped.pairs[0].left];
   assert.throws(()=>importReview(swapped,report,false,"a".repeat(64)),/Unknown or duplicate pair/);
 });
+
+test("portable identities may be verified by SHA-256, with both digests required when present",()=>{
+  const report=fixture(),s=emptySession(),b3="a".repeat(64),sha="b".repeat(64);
+  const doc=JSON.parse(JSON.stringify(portableReview(s,report,"fixture",b3,sha)));
+  assert.equal(portableIdentity(doc,b3,sha),"exact");
+  assert.throws(()=>importReview(doc,report,true,b3,"c".repeat(64)),/different report bytes/);
+  assert.throws(()=>importReview(doc,report,true,"c".repeat(64),sha),/different report bytes/);
+  delete doc.source_report_blake3;
+  assert.equal(portableIdentity(doc,b3,sha),"exact");
+  assert.throws(()=>importReview(doc,report,true,b3,"c".repeat(64)),/different report bytes/);
+});

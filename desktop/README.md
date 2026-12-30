@@ -72,9 +72,12 @@ restored. A nearby export carrying the exact report digest is restored automatic
 after validating the annotations. A different digest is rejected. **Import reviews** also accepts older egui review JSON from any
 folder, with confirmation before replacing the current session. **Export
 reviews** creates a portable evaluator-compatible JSON file, never overwriting
-an existing file. New exports carry the BLAKE3 of the exact expanded report bytes,
+an existing file. New exports carry both BLAKE3 and SHA-256 of the exact expanded report bytes,
 including unannotated records; moving or losslessly compressing the report keeps
-the same digest. Legacy files without this field retain explicit import support.
+the same digests. The SHA-256 identity is also checked by the Python detail-probe
+tool for plain JSON evidence. Legacy files without these fields retain explicit
+import support; use the current desktop reviewer, not the old egui viewer,
+to restore exact-bound exports and note-only annotations.
 Export and compressed-copy save dialogs are serialized with
 other native picker operations. If local review saving fails, a successful
 export permits discarding only that exact unsaved snapshot after explicit

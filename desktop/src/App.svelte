@@ -412,8 +412,8 @@
         }
         if (!unbound && next.nearby_review !== null) {
           try {
-            const candidate = importReview(next.nearby_review, next.report, false, next.evidence_hash);
-            if (portableIdentity(next.nearby_review,next.evidence_hash) === "exact") {
+            const candidate = importReview(next.nearby_review, next.report, false, next.evidence_hash,next.key);
+            if (portableIdentity(next.nearby_review,next.evidence_hash,next.key) === "exact") {
               s = candidate;
               migrate = true;
             } else {
@@ -510,10 +510,10 @@
     try {
       const raw = await invoke<unknown>("import_reviews");
       if (raw === null) return;
-      const pending = importReview(raw, report, true, evidenceHash);
+      const pending = importReview(raw, report, true, evidenceHash,key);
       const oldVersion = (raw as { uncopy_version: string }).uncopy_version;
       migrationPending = undefined;
-      importVersionNotice = (portableIdentity(raw,evidenceHash) === "exact"
+      importVersionNotice = (portableIdentity(raw,evidenceHash,key) === "exact"
         ? "The exact report digest matches. This verifies report identity, not current local media contents."
         : "Legacy import validates record indices and recorded geometry, not historical source content. Only import if you have verified that the sources and evidence correspond.") +
         (oldVersion === report.version ? "" : " Report producer version differs (" + oldVersion + " → " + report.version + ").");
@@ -614,7 +614,7 @@
     if (!report || loading || archiving || saving || importPending || discardPending) return;
     const generation = editGeneration;
     const openedKey = key;
-    const data = portableReview(snapshot(), report, source, evidenceHash);
+    const data = portableReview(snapshot(), report, source, evidenceHash,key);
     loading = true;
     exporting = true;
     try {
