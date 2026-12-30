@@ -88,13 +88,17 @@ In the media library, Tab to a recording and press Enter or Space to open and
 focus its details. Close details to return to the same recording. Opening
 a comparison focuses its first action; changing files returns to the
 comparison button. The expanded comparison keeps Tab and Shift+Tab within
-the viewer until Escape or the fullscreen button closes it.
+the viewer until Escape or the fullscreen button closes it. Review import and
+migration confirmations focus Cancel first. Cancelling the picker or preview
+returns focus to the initiating action; accepting the import returns focus to
+the review heading while the existing save flow runs.
 
 The synthetic browser regression mounts the same frontend through
 `screenshot.html`, with a mock local IPC bridge, 81 generated file records
 and generated still frames. It exercises keyboard focus/visibility,
-navigation, comparison controls and review saving in light and dark at
-1280×800 and the configured 840×540 minimum:
+navigation, comparison controls, review import and migration confirmations,
+and review saving in light and dark at 1280×800 and the configured 840×540
+minimum:
 
 ```sh
 npm ci

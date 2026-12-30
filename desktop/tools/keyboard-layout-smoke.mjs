@@ -28,11 +28,13 @@ const match = {
   left: paths[0], right: paths[1], left_interval: span(1), right_interval: span(2),
   rate: 1, offset_seconds: 1, relationship: "SharedMaterial", transform: "Identity",
   spatial_match: "FullFrame", ambiguous: false, mean_rgb_error: 1, sampling_hz: 8,
+  alignment_evidence_blake3: "3".repeat(64),
   review: { score: 1, pair_rank: 1, higher_scored_overlap: false }
 };
 const report = {
   version: "keyboard-fixture", matches: [match], videos: Object.fromEntries(paths.map(p => [p, 20])),
   incomplete: [], suppressed_lookups: 1, suppressed_rate_groups: 0,
+  source_blake3: { [paths[0]]: "1".repeat(64), [paths[1]]: "2".repeat(64) },
   pairs: [{ left: paths[0], right: paths[1], search: paths.slice(0, 2).join(" "),
     groups: [{ members: [0], representative: 0 }] }]
 };
@@ -75,13 +77,22 @@ pair.decoded_audio_tracks={status:"reported_profile",profile:"native_rate_channe
 // Generated 32x18 solid steelblue frames (FFmpeg JPEG/PNG), not user media.
 const jpeg = Buffer.from("/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYxLjE5LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABAEBAQAAAAAAAAAAAAAAAAAAAAYQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAASACADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCUBRp0AAAAAB//2Q==", "base64");
 const png = "iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAH0lEQVR4nGNwbdhMU8QwasGoBaMWjFowasGoBfSwAAC2Tk4uDOQsWwAAAABJRU5ErkJggg==";
-let continuousRequests = 0, saves = [];
+let continuousRequests = 0, saves = [], pairSaves = [];
+let pairImportMode = false, migrationMode = false, pickerCancelled = false;
 function invoke(command, args) {
   switch (command) {
-    case "open_report": return { value: { report, path: "generated-report.json",
+    case "open_report":
+      if (migrationMode) return { value: pickerCancelled ? null : { report, path: "previous-report.json",
+        key: "prior-layout-report", evidence_hash: "synthetic-prior", saved: { revision: 1,
+          data: { schema: 1, selected: 0, unrelated: {}, decisions: {0:{verdict:"uncertain"}} } } } };
+      return { value: { report, path: "generated-report.json",
       key: "synthetic-layout-report", evidence_hash: "synthetic",
       media: paths.slice(0, 2).map((path, i) => ({ path, id: i + 1 })),
       saved: null, nearby_review: null, warning: null } };
+    case "import_reviews": return { value: pickerCancelled ? null : pairImportMode
+      ? {schema:1,report_hash:"0".repeat(64),decisions:{0:{verdict:"uncertain"}}}
+      : {review_schema_version:1,uncopy_version:report.version,source_match_count:report.matches.length,decisions:[]} };
+    case "save_pair_review": pairSaves.push(args.data); return { value: args.revision + 1 };
     case "open_pair_report": return { value: { report: pair, key: "0".repeat(64), saved: null } };
     case "library_playback": assert.deepEqual(args.ids, [1, 2]); return { value: paths.slice(0, 2) };
     case "library_thumbnail": case "thumbnail": return { binary: jpeg.toString("base64") };
@@ -155,7 +166,7 @@ async function exercise(theme, viewport) {
   const keyboard = page.keyboard;
   try {
     await page.exposeBinding("captureIPC", (_source, command, args) => invoke(command, args));
-    await page.goto(url, { waitUntil: "networkidle" });
+    await page.goto(url, { waitUntil: "networkidle", timeout: 60000 });
     assert.equal(await page.locator(".window").evaluate(el => getComputedStyle(el).getPropertyValue("--bg").trim()),
       theme === "dark" ? "#111111" : "#ffffff");
     await keyboard.press("Tab");
@@ -169,6 +180,55 @@ async function exercise(theme, viewport) {
     await keyboard.press("Enter");
     await focused(button("Dismiss report warning"));
     assert.equal(await page.locator("button.asset").count(), 80);
+
+    // Opening a native picker disables its triggering button. Confirmations
+    // must focus the non-destructive action, while cancelling either the
+    // picker or preview returns keyboard focus to the initiating control.
+    const importReviews = button("Import reviews"), migrateReviews = button("Migrate reviews…");
+    const cancelImport = button("Cancel"), libraryHeading = page.getByRole("heading", {name:"Media library",exact:true});
+    pickerCancelled = true;
+    await activate(page,importReviews);
+    await focused(importReviews);
+    assert.equal(await page.locator(".import-confirm").count(),0);
+    pickerCancelled = false;
+    await activate(page,importReviews);
+    await focused(cancelImport);
+    await layout(page,"Portable import preview");
+    await keyboard.press("Enter");
+    await focused(importReviews);
+    assert.equal(saves.length,0,"Cancelling import must not save changes");
+
+    migrationMode = true;
+    pickerCancelled = true;
+    await activate(page,migrateReviews);
+    await focused(migrateReviews);
+    assert.equal(await page.locator(".import-confirm").count(),0);
+    pickerCancelled = false;
+    await activate(page,migrateReviews);
+    await focused(cancelImport);
+    await layout(page,"Migration preview");
+    await keyboard.press("Enter");
+    await focused(migrateReviews);
+    assert.equal(saves.length,0,"Cancelling migration must not save changes");
+    await activate(page,migrateReviews);
+    await focused(cancelImport);
+    await keyboard.press("Tab");
+    await focused(button("Apply additions and save"));
+    await keyboard.press("Enter");
+    await focused(libraryHeading);
+    await page.waitForFunction(()=>document.querySelector(".session-status")?.textContent.includes("Reviews saved locally"));
+    assert.equal(saves.length,1);
+    assert.equal(saves[0].decisions[0].verdict,"uncertain");
+    migrationMode = false;
+    await activate(page,importReviews);
+    await focused(cancelImport);
+    await keyboard.press("Tab");
+    await focused(button("Replace and save"));
+    await keyboard.press("Enter");
+    await focused(libraryHeading);
+    await page.waitForFunction(()=>document.querySelector(".session-status")?.textContent.includes("Reviews saved locally"));
+    assert.equal(saves.length,2);
+    assert.deepEqual(saves[1].decisions,{});
     await layout(page, "Gallery");
     await activate(page, button("Toggle review queue"));
     await page.locator("aside").waitFor();
@@ -276,6 +336,28 @@ async function exercise(theme, viewport) {
     await activate(page, button("Open pair report"));
     await focused(page.getByRole("heading", { name: "Shared content", exact: true }));
     await layout(page, "Pair review");
+    pairImportMode = true;
+    const importReview = button("Import review");
+    pickerCancelled = true;
+    await activate(page,importReview);
+    await focused(importReview);
+    assert.equal(await page.locator(".import-confirm").count(),0);
+    pickerCancelled = false;
+    await activate(page,importReview);
+    await focused(cancelImport);
+    await layout(page,"Pair import preview");
+    await keyboard.press("Enter");
+    await focused(importReview);
+    assert.equal(pairSaves.length,0);
+    await activate(page,importReview);
+    await focused(cancelImport);
+    await keyboard.press("Tab");
+    await focused(button("Replace and save"));
+    await keyboard.press("Enter");
+    await focused(page.getByRole("heading", {name:"Shared content",exact:true}));
+    await page.waitForFunction(()=>document.querySelector(".session-status")?.textContent.includes("Reviews saved locally"));
+    assert.equal(pairSaves.length,1);
+    assert.equal(pairSaves[0].decisions[0].verdict,"uncertain");
     assert.equal(await button("Locate left source").count(), 1);
     assert.equal(await button("Locate right source").count(), 1);
     const retention = page.getByRole("region", {name:"What if I keep only one?"});
@@ -312,6 +394,8 @@ try {
     for (const viewport of [{ width: 1280, height: 800 }, { width: 840, height: 540 }]) {
       continuousRequests = 0;
       saves = [];
+      pairSaves = [];
+      pairImportMode = migrationMode = pickerCancelled = false;
       await exercise(theme, viewport);
     }
   }
