@@ -207,9 +207,84 @@ pub(super) fn motion(
     }
 }
 
+// Signed full-thumbnail temporal residual over the exact aligned sample
+// indices (not a timestamp re-lookup). For each channel transition,
+// |a-b| <= |a|+|b|. Requiring 2*residual <= activity means at least half the
+// total change magnitude is shared in the same direction. This conservative
+// replay-only gate is not proof of content identity; strong compression
+// noise or changed motion can make genuine footage inconclusive.
+pub(super) fn shared_fine_motion(
+    left: &ClipView<'_>,
+    right: &ClipView<'_>,
+    transform: VisualTransform,
+    run: &[(usize, usize)],
+) -> bool {
+    let Some(&(i, j)) = run.first() else {
+        return false;
+    };
+    let mut previous_left = transform.apply(&left.samples[i].frame);
+    let mut previous_right = &right.samples[j].frame;
+    let mut activity = 0_u64;
+    let mut residual = 0_u64;
+    for &(i, j) in &run[1..] {
+        let next_left = transform.apply(&left.samples[i].frame);
+        let next_right = &right.samples[j].frame;
+        for k in 0..BYTES {
+            let a = i16::from(next_left[k]) - i16::from(previous_left[k]);
+            let b = i16::from(next_right[k]) - i16::from(previous_right[k]);
+            activity += u64::from(a.unsigned_abs()) + u64::from(b.unsigned_abs());
+            residual += u64::from((a - b).unsigned_abs());
+        }
+        previous_left = next_left;
+        previous_right = next_right;
+    }
+    activity != 0 && residual <= activity / 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fine_motion_majority_boundary_and_static_behavior() {
+        let clip = |a, b| Clip {
+            path: "x".into(),
+            duration: 1.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: vec![
+                Sample {
+                    time: 0.0,
+                    frame: [a; BYTES],
+                },
+                Sample {
+                    time: 0.125,
+                    frame: [b; BYTES],
+                },
+            ],
+        };
+        let left = clip(20, 50);
+        let boundary = clip(20, 30); // A=40, R=20 per channel
+        let below = clip(20, 29); // A=39, R=21
+        let opposite = clip(50, 20);
+        let static_pair = clip(20, 20);
+        let l = ClipView::new(&left, DENSE_HZ, DENSE_HZ);
+        let run = [(0, 0), (1, 1)];
+        let test = |r: &Clip| {
+            shared_fine_motion(
+                &l,
+                &ClipView::new(r, DENSE_HZ, DENSE_HZ),
+                VisualTransform::Identity,
+                &run,
+            )
+        };
+        assert!(test(&boundary));
+        assert!(!test(&below));
+        assert!(!test(&opposite));
+        assert!(test(&left));
+        let s = ClipView::new(&static_pair, DENSE_HZ, DENSE_HZ);
+        assert!(!shared_fine_motion(&s, &s, VisualTransform::Identity, &run));
+    }
 
     #[test]
     fn exact_bound_and_keys_under_all_transforms() {

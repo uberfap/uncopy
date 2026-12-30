@@ -27,7 +27,14 @@ reference must be checkpoint `2419542c`, with histogram admission):
 These stage bounded raw video on temporary disk instead of holding a 34,000-frame
 source in memory. They verify every timestamp, duplicate-location ambiguity,
 negative and unique footage, exact cache payloads and residual work accounting.
-No completeness claim is implied.
+Additional modes are `--short` (same histogram reference), `--lossy` and
+`--mixed` (exact-only reference), and `--motion-negative` (histogram reference).
+The last reproduces unrelated low-amplitude same-key footage previously
+accepted by replay and requires all old false intervals to be withheld.
+`saturation_motion_sensitivity.py` compares the prior and guarded builds on
+genuine low-amplitude and slow true cuts, static footage, and (with `--crop`)
+a direct crop/mirror plus H.264 re-encoding. No completeness or deletion-safety
+claim is implied.
 See [replay limits](../docs/saturation-replay.md).
 
 ## Exact parity between builds

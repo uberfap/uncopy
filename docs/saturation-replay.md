@@ -28,12 +28,18 @@ ceiling remain unresolved. The severe-before-partial order applies within
 the longer-query phase. Only after every preceding phase has finished, a
 final histogram-budget pass may reconsider longer pairs skipped solely for
 insufficient posting budget. It does not extend the earlier-target window or
-query ceiling. After histogram admission, still unaffordable longer pairs may use a final
-exact-anchor pass with residual budget. This is a narrower retrieval method:
-it indexes informative decoded 16×16 RGB frames by digest, checks byte
-equality of every posting, and votes using all eight ordinary orientations.
-Digest equality alone cannot produce a vote. Older, unaffordable,
-incomplete, border-normalized and unsupported inputs can remain unresolved.
+query ceiling. After histogram admission, still unaffordable longer pairs may use an
+exact-anchor pass with residual budget, followed by previously budget-skipped
+short pairs in any remaining room. This narrower retrieval method indexes
+informative decoded 16×16 RGB frames by digest, checks byte equality of
+every posting, and votes using all eight ordinary orientations. Digest
+equality alone cannot produce a vote. After every such exact attempt, a
+last fine-texture ordinal anchor pass may reconsider those pairs if budget
+remains: it requires a fine-band hit, an ordinary unsuppressed coarse-band
+hit, and the original frame-level RGB distance gate at every vote. This
+can recover mild re-encodes with no byte-identical frames. Older,
+unaffordable, incomplete, border-normalized and unsupported inputs can
+remain unresolved.
 
 Replay indexes one target in nonoverlapping shards of at most 16,384
 fingerprints, keeping all postings in a shard. Votes are unioned per
@@ -43,7 +49,15 @@ positions; each block forms its own per-bin 64-bit support mask and adds
 its popcount only after all target shards have been visited. The aggregate
 and each local vote map retain the existing 32,768-bin ceiling. The ordinary
 RGB and timestamp verifier uses the complete original query and target views,
-preserving matches across both kinds of boundary. It uses only cadences
+preserving matches across both kinds of boundary. Replay additions must also
+pass a conservative signed fine-motion gate: over actual aligned adjacent
+thumbnail transitions with signed channel changes a and b, require positive
+total activity A = sum(|a|+|b|) and 2 sum(|a-b|) <= A. Thus at least half the
+total change magnitude is shared in the same direction. This gate is
+replay-only; default, micro and overlay matching are unchanged. Genuine
+heavily altered or weakly correlated motion can be withheld, as well as
+unrelated near-threshold texture. A withheld run is inconclusive, never proof
+of absence or retention safety. It uses only cadences
 already decoded, and never launches another media decoder or changes the
 global cap, cache key, thresholds, or ordinary suppression counters. Sub-second, crop, reverse,
 and rate-change recovery are outside this experiment. Pairs with existing
@@ -72,7 +86,7 @@ orientations times `c` replaces only the `8*q*t*c` posting term; the earlier
 setup charge still applies. Lower-cadence views contain subsets of the decoded
 samples, and target shards partition positions, so this is a conservative
 upper bound across both cadences. Unsuccessful probes retain their charge.
-The final exact-anchor pass reserves `c * (3*t + 25*q)` logical work for
+The exact-anchor pass reserves `c * (3*t + 25*q)` logical work for
 full views, target hashes/index insertions and all possible query
 transforms, hashes and lookups. Each exact bucket charges its complete
 posting count before traversal; even an abandoned vote map retains that
@@ -80,9 +94,17 @@ charge. Raw frame equality implies the same ordinary band keys and zero RGB
 error, so every exact-anchor vote is a subset of unsuppressed ordinary votes.
 Each distinct query position contributes at most one vote per orientation
 and time bin, including repeated PTS. At least six votes still precede the
-same complete-view verifier and coalescing; no retrieval shortcut is
-deletion evidence. This pass is bounded by the same target/sample, vote,
-verification, raw and retained result limits. It cannot certify near-match
+same complete-view verifier and coalescing (with the replay-only fine-motion
+gate); no retrieval shortcut is deletion evidence. The final texture pass
+uses eight independent ordinal bands, each of twelve fixed luminance
+comparisons between distinct thumbnail pixels. It precharges
+`c * (11*t + 89*q)` logical setup positions and the sum of all visited
+texture bucket lengths before merging duplicate memberships. Both anchor
+methods are bounded by the same target/sample, vote, verification, raw and
+retained result limits. Prior exact-anchor hypotheses completely verified
+at the same cadence, orientation and offset are not reverified; their
+records are preserved. At most 128 hypothesis keys per attempted exact pair
+are retained (two cadences, 64 each). The final pass cannot certify near-match
 completeness or recover every re-encoded excerpt.
 No lower bound on similarity, recall, or elapsed time is implied.
 Verification charges use actual timestamp windows, including dense or
@@ -95,12 +117,20 @@ counters include `triggered_long_clips`, `partial_band_long_clips`,
 (a component of `charged_posting_visits`, not a second budget). The final pass
 adds `histogram_probes`, `attempted_histogram_pairs` and
 `charged_histogram_probe_work` (already included in `charged_long_setup_work`).
-The exact-anchor pass reports `attempted_exact_anchor_pairs`,
-`charged_exact_anchor_setup_work` (also included in
-`charged_long_setup_work`) and `exact_anchor_posting_visits` (included in
-`posting_visits`). An attempted exact-anchor pair is no longer counted
-as completely budget-skipped, but its broader coarse-band search was not
-completed; `unresolved` remains true.
+The anchor stages report `attempted_exact_anchor_pairs` (including
+`attempted_short_exact_anchor_pairs`), `attempted_texture_anchor_pairs`
+(second attempts on those same pairs, not added to distinct attempted-pair
+counts) and `truncated_texture_anchor_pairs` separately. The charged setup
+fields for exact and texture anchors are components of
+`charged_posting_visits`; long anchor setup is also included in
+`charged_long_setup_work`, and short anchor setup appears in
+`charged_short_anchor_setup_work`. Actual `exact_anchor_posting_visits`
+and `texture_anchor_posting_visits` are already included in `posting_visits`.
+`reused_anchor_hypotheses` counts identical avoided verifications and
+`rejected_fine_motion_runs` counts withheld ordinary-qualified runs.
+An attempted anchor pair is no longer counted as completely budget-skipped,
+but its broader coarse-band search was not completed; `unresolved` remains
+true.
 It also reports actual and charged posting visits and conservative peak
 posting/view-buffer estimates. These are not total RSS: the fixed 16,384-entry histogram (128 KiB on x86-64), hash tables, vote
 maps and existing fingerprints are excluded from the posting/view estimates. The retained result cap is 128 added alignments per scan.
@@ -190,7 +220,64 @@ ambiguous repeated occurrences, with identical unsuppressed-oracle evidence,
 unchanged ordinary suppression/decoded payloads, and no new warm decode.
 The work charges were 4,013,544 and 2,492,048 of 12,000,000 positions on Linux.
 The generated controls temporarily use up to about 400 MiB of raw-video disk.
-The results describe these fixtures only.
+The same driver also has a short query (17,000-frame target, exactly eight
+seconds, two reordered cuts), an H.264 CRF 18 edit and independent H.264
+negative, and an edit mixing lossless and re-encoded segments:
+
+```sh
+python tools/saturation_exact_anchor_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy --short
+python tools/saturation_exact_anchor_controls.py --uncopy target/release/uncopy --reference /path/to/exact-only-uncopy --lossy
+python tools/saturation_exact_anchor_controls.py --uncopy target/release/uncopy --reference /path/to/exact-only-uncopy --mixed
+```
+
+The exact-only build is needed for lossy/mixed comparison; it recovers zero
+and one of those two true intervals, respectively. Texture anchors restore the
+missing intervals, without replacing the existing exact evidence. The
+verification work now charges the extra fine-motion traversal and identical
+hypotheses are reused, so earlier unguarded verification counts are not
+directly comparable.
+
+A deliberately difficult negative uses independent ±15 pixel texture with
+identical coarse cell sums. Previous histogram replay produces 64 false
+intervals on these unrelated 8,200/448-frame clips, even though no footage is
+shared. This motivated the replay-only fine-motion gate, not a threshold
+change to ordinary matching. Reproduce the negative against the preceding
+histogram binary with:
+
+```sh
+python tools/saturation_exact_anchor_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy --motion-negative
+```
+
+The negative fixture asserts that the previously false intervals are withheld
+while default evidence and warm fingerprints are unchanged. In the final
+guarded Linux build all 64 retained false intervals disappear; 165 proposed
+runs are withheld and the report remains truncated/unresolved. The positive
+8 Hz exact case has unchanged two verified intervals, three avoided duplicate
+hypotheses and 4,997 charged verification positions (previously 7,754 without
+reuse or the extra guard charge); the 4 Hz and short controls remain exact.
+The H.264 and mixed edits recover both true intervals with no unique-gap
+loss or negative, equal ordinary-reference measured evidence, identical
+cold/warm fingerprint payloads and no warm decoder.
+
+Additional sensitivity controls reproduce a genuine 56 s low-amplitude excerpt
+(64 old records, one true; one true retained by the guard), a genuine eight
+second slowly changing excerpt (31 old records, one true; one true retained),
+and static identical informative captures (zero old/new evidence, unresolved).
+A known off-grid crop/mirror benchmark re-encoded with H.264 CRF18 retains one
+direct full-coverage crop record unchanged; no full-frame replay phase runs.
+A separate crop geometry can remain undetected by both builds. A unit test
+checks the precise majority boundary and an opposite-motion negative.
+
+```sh
+python tools/saturation_motion_sensitivity.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy
+python tools/saturation_motion_sensitivity.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy --crop
+```
+
+Ordinary unsuppressed matching is deliberately unchanged and can still
+produce misleading candidates for independent near-threshold textures.
+The replay motion gate can also withhold genuine footage with sufficiently
+altered motion. These controls describe their generated fixtures only;
+neither the gate nor exact anchor identity is a deletion-safety certificate.
 
 This remains a bounded opt-in experiment, not evidence that arbitrary
 long-vs-long libraries are exhaustively scanned.

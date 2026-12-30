@@ -1356,8 +1356,20 @@ fn report_excerpt_diagnostics(
         }
         if replay.attempted_exact_anchor_pairs != 0 {
             println!(
-                "  Exact-anchor replay: {} remaining longer pairs attempted with exact frame anchors (not a complete near-match search)",
-                replay.attempted_exact_anchor_pairs
+                "  Exact-anchor replay: {} remaining pairs attempted with exact frame anchors ({} short queries; not a complete near-match search)",
+                replay.attempted_exact_anchor_pairs, replay.attempted_short_exact_anchor_pairs
+            );
+        }
+        if replay.attempted_texture_anchor_pairs != 0 {
+            println!(
+                "  Texture-anchor replay: {} previously exact-searched pairs reconsidered ({} truncated; not exhaustive)",
+                replay.attempted_texture_anchor_pairs, replay.truncated_texture_anchor_pairs
+            );
+        }
+        if replay.rejected_fine_motion_runs != 0 {
+            println!(
+                "  Replay withheld {} candidate runs with inconsistent signed fine motion (inconclusive)",
+                replay.rejected_fine_motion_runs
             );
         }
         if replay.unresolved {
