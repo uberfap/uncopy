@@ -168,14 +168,16 @@ impl eframe::App for App {
                 if !e.incomplete.is_empty()
                     || e.suppressed_lookups > 0
                     || e.suppressed_rate_groups > 0
+                    || e.withheld_fine_motion_runs > 0
                 {
                     ui.colored_label(
                         crate::theme::warning(ui.visuals().dark_mode),
                         format!(
-                            "Incomplete evidence: {} affected inputs; {} suppressed lookups; {} suppressed rate groups",
+                            "Incomplete evidence: {} affected inputs; {} suppressed lookups; {} suppressed rate groups; {} fine-motion candidate runs withheld",
                             e.incomplete.len(),
                             e.suppressed_lookups,
-                            e.suppressed_rate_groups
+                            e.suppressed_rate_groups,
+                            e.withheld_fine_motion_runs
                         ),
                     );
                 }

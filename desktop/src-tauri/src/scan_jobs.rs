@@ -55,6 +55,8 @@ pub struct ReportIdentity {
     pub affected_inputs: usize,
     pub suppressed_lookups: usize,
     pub suppressed_rate_groups: usize,
+    #[serde(default)]
+    pub withheld_fine_motion_runs: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -179,6 +181,7 @@ fn inspect_report(path: &Path, engine_version: &str) -> Result<(Evidence, Report
         affected_inputs: report.incomplete.len(),
         suppressed_lookups: report.suppressed_lookups,
         suppressed_rate_groups: report.suppressed_rate_groups,
+        withheld_fine_motion_runs: report.withheld_fine_motion_runs,
     };
     Ok((report, identity))
 }
@@ -396,7 +399,8 @@ impl JobStore {
                         let complete = success
                             && identity.affected_inputs == 0
                             && identity.suppressed_lookups == 0
-                            && identity.suppressed_rate_groups == 0;
+                            && identity.suppressed_rate_groups == 0
+                            && identity.withheld_fine_motion_runs == 0;
                         job.state = if complete {
                             JobState::Completed
                         } else {
@@ -534,6 +538,52 @@ mod tests {
         drop(store);
         let reopened = JobStore::open(root).unwrap();
         assert_eq!(reopened.list().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn withheld_motion_marks_finished_search_limited_and_is_legacy_compatible() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("jobs");
+        let mut store = JobStore::open(root.clone()).unwrap();
+        let job = create(&store, dir.path());
+        let plan = store.start(&job.id, None).unwrap();
+        fixture(&plan.report, false, 0);
+        let mut raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(&plan.report).unwrap()).unwrap();
+        raw["withheld_fine_motion_runs"] = json!(5);
+        fs::write(&plan.report, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let finished = store
+            .finish(&job.id, exited(true), ScanOutput::default())
+            .unwrap();
+        assert_eq!(finished.state, JobState::Incomplete);
+        assert_eq!(
+            finished.report.as_ref().unwrap().withheld_fine_motion_runs,
+            5
+        );
+        let (_, identity, _) = store.open_evidence(&job.id).unwrap();
+        assert_eq!(identity.withheld_fine_motion_runs, 5);
+        drop(store);
+        let store = JobStore::open(root).unwrap();
+        assert_eq!(
+            store
+                .get(&job.id)
+                .unwrap()
+                .report
+                .unwrap()
+                .withheld_fine_motion_runs,
+            5
+        );
+        let mut identity = serde_json::to_value(identity).unwrap();
+        identity
+            .as_object_mut()
+            .unwrap()
+            .remove("withheld_fine_motion_runs");
+        assert_eq!(
+            serde_json::from_value::<ReportIdentity>(identity)
+                .unwrap()
+                .withheld_fine_motion_runs,
+            0
+        );
     }
 
     #[test]

@@ -38,15 +38,15 @@ const sparseSpans=[...sparseMatches.flatMap((m,i)=>[
   {start_seconds:i===0?0:3*(i-1)+2,end_seconds:m.left_interval.start_seconds,status:"unconfirmed",evidence_indices:[]},
   {start_seconds:m.left_interval.start_seconds,end_seconds:m.left_interval.end_seconds,status:"observed",evidence_indices:[i]}]),
   {start_seconds:35,end_seconds:36,status:"unconfirmed",evidence_indices:[]}];
-const sparseCoverage={scope:"reported_profile",duration_seconds:36,observed_seconds:12,ambiguous_seconds:0,unconfirmed_seconds:24,spans:sparseSpans};
-const sparsePair={...pair,visual:{...pair.visual,direct_records:sparseMatches.map((_,index)=>({index,swapped:false})),
-  evidence:{matches:sparseMatches},review:{...pair.visual.review,priority_indices:sparseMatches.map((_,i)=>i),competing_indices:[],unranked_indices:[]}},
+const sparseCoverage={scope:"incomplete",duration_seconds:36,observed_seconds:12,ambiguous_seconds:0,unconfirmed_seconds:24,spans:sparseSpans};
+const sparsePair={...pair,visual:{...pair.visual,status:"incomplete",direct_records:sparseMatches.map((_,index)=>({index,swapped:false})),
+  evidence:{matches:sparseMatches,withheld_fine_motion_runs:7},review:{...pair.visual.review,priority_indices:sparseMatches.map((_,i)=>i),competing_indices:[],unranked_indices:[]}},
   coverage:{left:{visual:sparseCoverage,acoustic:blank},right:{visual:sparseCoverage,acoustic:blank}}};
 let saveFailure=false, exportGate=null, archiveGate=null, archiveCalls=0;
 const defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 const library={version:"synthetic-library",matches:[matches[1]],videos:{[left]:102,[right]:102},
   source_blake3:{[left]:"1".repeat(64),[right]:"2".repeat(64)},
-  incomplete:[],suppressed_lookups:0,suppressed_rate_groups:0,
+  incomplete:[],suppressed_lookups:0,suppressed_rate_groups:0,withheld_fine_motion_runs:4,
   pairs:[{left,right,search:left+" "+right,groups:[{members:[0],representative:0}]}]};
 let nearbyReview=null, importReviewFile=null, openedReportId=1000, forgottenReports=[];
 let pairPreviews=[];
@@ -189,6 +189,7 @@ try{
   await button("Library review").click();
   await until(()=>revoked.includes(701)&&revoked.includes(702),"Pair source handles revoked when leaving the viewer");
   await button("Open report").first().click();
+  await page.getByText("Incomplete report · 4 fine-motion candidate runs withheld",{exact:true}).waitFor();
   await page.getByRole("heading",{name:"Media library",exact:true}).waitFor();
   exportGate=defer();
   await button("Export reviews").click();
@@ -282,6 +283,7 @@ try{
   nearbyReview={...exports.at(-1)}; delete nearbyReview.source_report_blake3;delete nearbyReview.source_report_sha256;
   const before=librarySaves.length;
   await button("Open report").first().click();
+  await page.getByText("Incomplete report · 4 fine-motion candidate runs withheld",{exact:true}).waitFor();
   await page.getByText(/Found a nearby legacy review/).waitFor();
   assert.ok(await button("Cancel").evaluate(el=>document.activeElement===el));
   assert.equal(librarySaves.length,before,"No implicit legacy annotations");
@@ -295,12 +297,14 @@ try{
   nearbyReview={...nearbyReview,source_report_blake3:"4".repeat(64),source_report_sha256:"5".repeat(64)};
   saveFailure=false;
   await button("Open report").first().click();
+  await page.getByText("Incomplete report · 4 fine-motion candidate runs withheld",{exact:true}).waitFor();
   await until(()=>librarySaves.length===before+1,"Restored exact-report annotations must be saved");
   assert.equal(librarySaves.at(-1).decisions[0].verdict,"false_positive");
   // All unconfirmed intervals must be discoverable, including late footage.
   sparseMode=true;
   await page.locator(".advanced-actions > summary").click();
   await button("Open pair report").click();
+  await page.getByText(/7 fine-motion candidate runs were withheld/).waitFor();
   const retention=page.getByRole("region",{name:"What if I keep only one?"});
   await retention.getByText("Inspect footage ranges",{exact:true}).click();
   assert.match(await retention.innerText(),/1–4 of 13/);

@@ -208,6 +208,9 @@
     {#key view}<RetentionPanel {view}/>{/key}
     <section class="panel">
       <div class="panel-heading"><h3>Temporal evidence</h3><span>{view.visual.length.toLocaleString()} visual records</span></div>
+      {#if view.withheldFineMotionRuns}
+        <p role="status" class="muted">{view.withheldFineMotionRuns.toLocaleString()} fine-motion candidate runs were withheld by conservative verification. The visual search is incomplete; an unreported match does not establish uniqueness.</p>
+      {/if}
       {#each (["visual","acoustic"] as const) as modality}
         <div class="modality">{modality === "visual" ? "Visual" : "Acoustic"} <small>{modality === "visual" ? "Container timeline" : "Decoded PCM timeline"}</small></div>
         {#each (["left","right"] as const) as side}

@@ -36,6 +36,7 @@
   import { loadVerification, type Verification } from "./verification";
   import VerificationPanel from "./VerificationPanel.svelte";
   import { nameOf, clock, sessionKey, type Report } from "./report";
+  import { evidenceScopeSummary } from "./report";
   import { clusterAlignments, alignmentPositions, clusterPositions } from "./alignment-clusters";
   import { pairForRecord, reviewCounts } from "./library-index";
   import {matchingPairs,queuePage,queuePageFor} from "./review-queue";
@@ -127,7 +128,7 @@
     notes = $state(false),
     loading = $state(false);
   let showQueue = $derived(libraryMode ? librarySidebar : sidebar);
-  let scopeSummary = $derived(report && (report.incomplete.length || report.suppressed_lookups || report.suppressed_rate_groups) ? "Incomplete report · " + report.incomplete.length + " affected inputs · " + report.suppressed_lookups.toLocaleString() + " suppressed lookups · " + report.suppressed_rate_groups.toLocaleString() + " suppressed rate groups" : "");
+  let scopeSummary = $derived(report ? evidenceScopeSummary(report) : "");
   const themePreference = matchMedia("(prefers-color-scheme: dark)");
   let appearance = $state<"light" | "dark" | "system">("system");
   try {

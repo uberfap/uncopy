@@ -6,7 +6,7 @@
   import { ArrowLeft, FolderOpen, Film, RefreshCw, SunMoon } from "@lucide/svelte";
 
   type JobState = "queued"|"running"|"cancel_requested"|"completed"|"incomplete"|"failed"|"canceled"|"interrupted";
-  type Identity = {files:number;records:number;affected_inputs:number;suppressed_lookups:number;suppressed_rate_groups:number};
+  type Identity = {files:number;records:number;affected_inputs:number;suppressed_lookups:number;suppressed_rate_groups:number;withheld_fine_motion_runs?:number};
   type Summary = {id:string;created_unix_seconds:number;updated_unix_seconds:number;input_count:number;state:JobState;report:Identity|null;message:string;exit_code?:number|null};
   type Video = {work_fraction:number;timestamp_rate:number;sampled_fps:number;complete_files:number;partial_files:number;failed_files:number};
   type Progress = {kind:"progress"|"stage_finished";stage:string;workers:number;completed:number;total:number;elapsed_seconds:number;eta_seconds:number|null;active_files:number;active_queries:number;video:Video|null};
@@ -141,7 +141,7 @@
   function stateLabel(state:JobState, job?:Summary|Detail) {
     if (state !== "incomplete" || !job?.report) return state.replaceAll("_"," ");
     if (job.report.affected_inputs > 0 || (job.exit_code != null && job.exit_code !== 0)) return "Finished with issues";
-    if (job.exit_code === 0 && (job.report.suppressed_lookups || job.report.suppressed_rate_groups)) return "Finished · limited evidence";
+    if (job.exit_code === 0 && (job.report.suppressed_lookups || job.report.suppressed_rate_groups || job.report.withheld_fine_motion_runs)) return "Finished · limited evidence";
     return "Incomplete evidence";
   }
   function scopeReasons(job:Summary|Detail): string[] {
@@ -150,6 +150,7 @@
     if (r.affected_inputs) reasons.push(number(r.affected_inputs)+" affected input(s)");
     if (r.suppressed_lookups) reasons.push(number(r.suppressed_lookups)+" candidate lookups suppressed");
     if (r.suppressed_rate_groups) reasons.push(number(r.suppressed_rate_groups)+" rate groups suppressed");
+    if (r.withheld_fine_motion_runs) reasons.push(number(r.withheld_fine_motion_runs)+" fine-motion candidate runs withheld");
     if (job.exit_code != null && job.exit_code !== 0) reasons.push("Worker exit code "+job.exit_code);
     if (!reasons.length) reasons.push("See job diagnostics for the scope limitation");
     return reasons;
@@ -277,8 +278,8 @@
       <section class="panel job-details" aria-label="Job details">
         <div class="heading"><h2>Job details · {stateLabel(shown.state,shown)}</h2><button onclick={()=>{selection="";detail=undefined;detailError="";request++;}}>Close</button></div>
         <p>{shown.message}</p>
-        {#if shown.state==="incomplete"}<div class="scope-explanation"><strong>Why the evidence is limited</strong>{#each scopeReasons(shown) as reason}<small>{reason}</small>{/each}<small>Suppressed lookups are candidate-search limits, not a count of lost matches or failed files. No reported match does not prove unique content.</small></div>{/if}
-        {#if shown.report}<small>{number(shown.report.files)} reported files · {number(shown.report.affected_inputs)} affected inputs · {number(shown.report.suppressed_lookups)} suppressed lookups · {number(shown.report.suppressed_rate_groups)} suppressed rate groups</small>{/if}
+        {#if shown.state==="incomplete"}<div class="scope-explanation"><strong>Why the evidence is limited</strong>{#each scopeReasons(shown) as reason}<small>{reason}</small>{/each}<small>Suppressed lookups or withheld candidate runs are evidence limitations, not a count of lost matches or failed files. No reported match does not prove unique content.</small></div>{/if}
+        {#if shown.report}<small>{number(shown.report.files)} reported files · {number(shown.report.affected_inputs)} affected inputs · {number(shown.report.suppressed_lookups)} suppressed lookups · {number(shown.report.suppressed_rate_groups)} suppressed rate groups{#if shown.report.withheld_fine_motion_runs} · {number(shown.report.withheld_fine_motion_runs)} fine-motion candidate runs withheld{/if}</small>{/if}
         <details><summary>Selected inputs ({shown.inputs.length})</summary>{#each shown.inputs as path}<div class="path">{displayPath(path)}</div>{/each}</details>
         <details open><summary>Diagnostic tail · {shown.output.discarded_lines} older lines discarded</summary>
           <pre>{shown.output.tail.map(line=>line.stream+": "+line.text+(line.truncated?" [truncated]":"")).join("\n") || "No diagnostics yet."}</pre>
