@@ -207,9 +207,238 @@ pub(super) fn motion(
     }
 }
 
+// Signed full-thumbnail temporal residual over the exact aligned sample
+// indices (not a timestamp re-lookup). For each channel transition,
+// |a-b| <= |a|+|b|. Requiring 2*residual <= activity means at least half the
+// total change magnitude is shared in the same direction. This conservative
+// replay-only gate is not proof of content identity; strong compression
+// noise or changed motion can make genuine footage inconclusive.
+pub(super) fn shared_fine_motion(
+    left: &ClipView<'_>,
+    right: &ClipView<'_>,
+    transform: VisualTransform,
+    run: &[(usize, usize)],
+) -> bool {
+    let Some(&(i, j)) = run.first() else {
+        return false;
+    };
+    let mut activity = 0_u64;
+    let mut residual = 0_u64;
+    if transform == VisualTransform::Identity {
+        for step in run.windows(2) {
+            let [(i, j), (k, l)] = step else {
+                unreachable!()
+            };
+            let (a, r) = simd::signed_motion(
+                &left.samples[*i].frame,
+                &left.samples[*k].frame,
+                &right.samples[*j].frame,
+                &right.samples[*l].frame,
+            );
+            activity += u64::from(a);
+            residual += u64::from(r);
+        }
+    } else {
+        let mut previous_left = transform.apply(&left.samples[i].frame);
+        let mut previous_right = &right.samples[j].frame;
+        for &(i, j) in &run[1..] {
+            let next_left = transform.apply(&left.samples[i].frame);
+            let next_right = &right.samples[j].frame;
+            let (a, r) =
+                simd::signed_motion(&previous_left, &next_left, previous_right, next_right);
+            activity += u64::from(a);
+            residual += u64::from(r);
+            previous_left = next_left;
+            previous_right = next_right;
+        }
+    }
+    activity != 0 && residual <= activity / 2
+}
+
+// Compare signed temporal changes after removing the per-channel spatial
+// mean of each stream. Multiply by the 256 pixels rather than dividing,
+// preserving exact integer decisions. Uniform additive illumination drift
+// cannot create support through this secondary motion check.
+fn centered_motion(a0: &Frame, a1: &Frame, b0: &Frame, b1: &Frame) -> (u64, u64) {
+    const PIXELS: i32 = (SIDE * SIDE) as i32;
+    let (mut ma, mut mb) = ([0_i32; 3], [0_i32; 3]);
+    for (((a0, a1), b0), b1) in a0
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(a1.as_chunks::<3>().0)
+        .zip(b0.as_chunks::<3>().0)
+        .zip(b1.as_chunks::<3>().0)
+    {
+        for c in 0..3 {
+            ma[c] += i32::from(a1[c]) - i32::from(a0[c]);
+            mb[c] += i32::from(b1[c]) - i32::from(b0[c]);
+        }
+    }
+    let (mut activity, mut residual) = (0_u64, 0_u64);
+    for (((a0, a1), b0), b1) in a0
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(a1.as_chunks::<3>().0)
+        .zip(b0.as_chunks::<3>().0)
+        .zip(b1.as_chunks::<3>().0)
+    {
+        for c in 0..3 {
+            let a = PIXELS * (i32::from(a1[c]) - i32::from(a0[c])) - ma[c];
+            let b = PIXELS * (i32::from(b1[c]) - i32::from(b0[c])) - mb[c];
+            activity += u64::from(a.unsigned_abs()) + u64::from(b.unsigned_abs());
+            residual += u64::from((a - b).unsigned_abs());
+        }
+    }
+    (activity, residual)
+}
+
+// Use real aligned mean PTS and a fixed lag; no frame-index assumption at
+// repeated/irregular timestamps. As in the existing motion diagnostic,
+// a later sample is eligible only within 25% of the requested lag.
+fn fine_lag_motion(
+    left: &ClipView<'_>,
+    right: &ClipView<'_>,
+    transform: VisualTransform,
+    run: &[(usize, usize)],
+    lag: f64,
+    centered: bool,
+) -> Option<(u64, u64)> {
+    let time = |(i, j): (usize, usize)| (left.samples[i].time + right.samples[j].time) * 0.5;
+    let mut lower = 1;
+    let mut count = 0;
+    let (mut activity, mut residual) = (0_u64, 0_u64);
+    for i in 0..run.len().saturating_sub(1) {
+        let desired = time(run[i]) + lag;
+        lower = lower.max(i + 1);
+        while lower < run.len() && time(run[lower]) < desired {
+            lower += 1;
+        }
+        let j = [
+            lower.checked_sub(1).filter(|&j| j > i),
+            (lower < run.len()).then_some(lower),
+        ]
+        .into_iter()
+        .flatten()
+        .min_by(|&a, &b| {
+            (time(run[a]) - desired)
+                .abs()
+                .total_cmp(&(time(run[b]) - desired).abs())
+        });
+        let Some(j) = j.filter(|&j| (time(run[j]) - desired).abs() <= lag * 0.25) else {
+            continue;
+        };
+        let (a0, b0) = run[i];
+        let (a1, b1) = run[j];
+        let (a0, a1) = (&left.samples[a0].frame, &left.samples[a1].frame);
+        let (b0, b1) = (&right.samples[b0].frame, &right.samples[b1].frame);
+        let measure = |a0: &Frame, a1: &Frame| {
+            if centered {
+                centered_motion(a0, a1, b0, b1)
+            } else {
+                let (a, r) = simd::signed_motion(a0, a1, b0, b1);
+                (u64::from(a), u64::from(r))
+            }
+        };
+        let (a, r) = if transform == VisualTransform::Identity {
+            measure(a0, a1)
+        } else {
+            measure(&transform.apply(a0), &transform.apply(a1))
+        };
+        activity += a;
+        residual += r;
+        count += 1;
+    }
+    // A long lag at only one or two observations is too weak to rescue a
+    // run. Require support at least half the actual aligned sample count.
+    (count >= 3 && count >= run.len().div_ceil(2)).then_some((activity, residual))
+}
+
+/// Conservative ordinary-only coarse temporal fallback. Adjacent sampled
+/// changes can disagree on genuine footage when cadence/phase shifts local
+/// transitions. Require majority shared change at BOTH existing half-second
+/// and one-second timescales, including after removing uniform illumination
+/// changes. Replay retains its adjacent-only profile.
+pub(super) fn shared_multiscale_motion(
+    left: &ClipView<'_>,
+    right: &ClipView<'_>,
+    transform: VisualTransform,
+    run: &[(usize, usize)],
+) -> bool {
+    let majority = |v: Option<(u64, u64)>| v.is_some_and(|(a, r)| a != 0 && r <= a / 2);
+    // Cheap signed SIMD checks first; independent textures typically fail
+    // here, before the more expensive illumination-centered checks.
+    [0.5, 1.0]
+        .into_iter()
+        .all(|lag| majority(fine_lag_motion(left, right, transform, run, lag, false)))
+        && [0.5, 1.0]
+            .into_iter()
+            .all(|lag| majority(fine_lag_motion(left, right, transform, run, lag, true)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centered_temporal_motion_removes_uniform_drift_without_wrapping() {
+        let a0 = [100; BYTES];
+        let b0 = [100; BYTES];
+        let a1 = std::array::from_fn(|i| if (i / 3) % 2 == 0 { 125 } else { 115 });
+        let b1 = std::array::from_fn(|i| if (i / 3) % 2 == 0 { 115 } else { 125 });
+        let (a, r) = simd::signed_motion(&a0, &a1, &b0, &b1);
+        assert!(r <= a / 2); // common +20 illumination would give agreement
+        let (a, r) = centered_motion(&a0, &a1, &b0, &b1);
+        assert!(a > 0 && r == a); // spatial changes are exactly opposite
+        let (a, r) = centered_motion(&a0, &a1, &a0, &a1);
+        assert!(a > 0 && r == 0);
+        assert_eq!(
+            centered_motion(&[0; BYTES], &[255; BYTES], &[255; BYTES], &[0; BYTES]),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn fine_motion_majority_boundary_and_static_behavior() {
+        let clip = |a, b| Clip {
+            path: "x".into(),
+            duration: 1.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: vec![
+                Sample {
+                    time: 0.0,
+                    frame: [a; BYTES],
+                },
+                Sample {
+                    time: 0.125,
+                    frame: [b; BYTES],
+                },
+            ],
+        };
+        let left = clip(20, 50);
+        let boundary = clip(20, 30); // A=40, R=20 per channel
+        let below = clip(20, 29); // A=39, R=21
+        let opposite = clip(50, 20);
+        let static_pair = clip(20, 20);
+        let l = ClipView::new(&left, DENSE_HZ, DENSE_HZ);
+        let run = [(0, 0), (1, 1)];
+        let test = |r: &Clip| {
+            shared_fine_motion(
+                &l,
+                &ClipView::new(r, DENSE_HZ, DENSE_HZ),
+                VisualTransform::Identity,
+                &run,
+            )
+        };
+        assert!(test(&boundary));
+        assert!(!test(&below));
+        assert!(!test(&opposite));
+        assert!(test(&left));
+        let s = ClipView::new(&static_pair, DENSE_HZ, DENSE_HZ);
+        assert!(!shared_fine_motion(&s, &s, VisualTransform::Identity, &run));
+    }
 
     #[test]
     fn exact_bound_and_keys_under_all_transforms() {

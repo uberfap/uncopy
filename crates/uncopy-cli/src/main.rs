@@ -59,7 +59,7 @@ enum Command {
         /// Control the target visual sampling rate across the scan.
         #[arg(long, value_enum, default_value = "adaptive")]
         sampling: SamplingArg,
-        /// Recover some short visual excerpts hidden by saturated bands (experimental).
+        /// Recover some visual excerpts hidden by saturated bands (experimental, short queries first).
         #[arg(long)]
         saturation_replay: bool,
         /// Independently search normalized luminance (experimental).
@@ -1339,20 +1339,47 @@ fn report_excerpt_diagnostics(
     }
     if let Some(replay) = replay {
         println!(
-            "Saturation replay: {} extra matches from {} attempted pairs ({} already matched, {} redundant alignments ignored; {} partial-band-loss short clips)",
+            "Saturation replay: {} extra matches from {} attempted pairs ({} longer-query pairs, {} already matched, {} redundant alignments ignored; {} partial-band-loss short clips, {} partial-band-loss longer clips)",
             replay.added_matches,
             replay.attempted_pairs,
+            replay.attempted_long_pairs,
             replay.replayed_existing_pairs,
             replay.redundant_matches,
-            replay.partial_band_short_clips
+            replay.partial_band_short_clips,
+            replay.partial_band_long_clips
         );
+        if replay.histogram_probes != 0 {
+            println!(
+                "  Histogram-bounded replay: {} previously budget-skipped longer pairs attempted from {} charged probes",
+                replay.attempted_histogram_pairs, replay.histogram_probes
+            );
+        }
+        if replay.attempted_exact_anchor_pairs != 0 {
+            println!(
+                "  Exact-anchor replay: {} remaining pairs attempted with exact frame anchors ({} short queries; not a complete near-match search)",
+                replay.attempted_exact_anchor_pairs, replay.attempted_short_exact_anchor_pairs
+            );
+        }
+        if replay.attempted_texture_anchor_pairs != 0 {
+            println!(
+                "  Texture-anchor replay: {} previously exact-searched pairs reconsidered ({} truncated; not exhaustive)",
+                replay.attempted_texture_anchor_pairs, replay.truncated_texture_anchor_pairs
+            );
+        }
+        if replay.rejected_fine_motion_runs != 0 {
+            println!(
+                "  Replay withheld {} candidate runs with inconsistent signed fine motion (inconclusive)",
+                replay.rejected_fine_motion_runs
+            );
+        }
         if replay.unresolved {
             eprintln!(
-                "uncopy: saturation replay is not exhaustive ({} target-limited, {} baseline-record-limited, {} budget-skipped, {} truncated pairs); remaining matches are unknown",
+                "uncopy: saturation replay is not exhaustive ({} target-limited, {} baseline-record-limited, {} budget/query-limited, {} truncated pairs; {} size-limited longer queries); remaining matches are unknown",
                 replay.skipped_target_pairs,
                 replay.skipped_existing_pairs,
                 replay.skipped_budget_pairs,
-                replay.truncated_pairs
+                replay.truncated_pairs,
+                replay.skipped_long_queries
             );
         }
     }
@@ -1362,9 +1389,39 @@ fn report_excerpt_diagnostics(
             report.suppressed_lookups
         );
     }
+    if report.multiscale_motion_rescues() > 0 {
+        println!(
+            "  {} fixed-rate RGB candidate runs passed the half-second and one-second temporal fallback",
+            report.multiscale_motion_rescues()
+        );
+    }
+    if report.withheld_fine_motion_runs() > 0 {
+        eprintln!(
+            "uncopy: {} qualified RGB runs withheld for inconsistent signed temporal motion; visual evidence may be incomplete",
+            report.withheld_fine_motion_runs()
+        );
+    }
+    if report.withheld_crop_boundary_runs > 0 {
+        eprintln!(
+            "uncopy: {} crop runs withheld after narrow-window endpoint recheck; coverage may be incomplete",
+            report.withheld_crop_boundary_runs
+        );
+    }
+    if let Some(crop) = &report.crop_adaptive {
+        println!(
+            "  Sparse crop search: {} new alignments, {} geometry probes, {} verified candidates",
+            crop.added_matches, crop.geometry_probes, crop.attempted_candidates
+        );
+        if crop.unresolved {
+            eprintln!(
+                "uncopy: sparse crop search is non-exhaustive; missing alignments remain unconfirmed (budget limited: {})",
+                crop.budget_limited
+            );
+        }
+    }
     if report.suppressed_rate_groups > 0 {
         eprintln!(
-            "uncopy: {} rate-vote groups exceeded candidate limits; matches may be incomplete",
+            "uncopy: {} candidate search units exceeded limits; matches may be incomplete",
             report.suppressed_rate_groups
         );
     }

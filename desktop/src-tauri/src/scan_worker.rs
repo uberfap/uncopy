@@ -108,9 +108,9 @@ pub(crate) fn validate_inputs(inputs: &[PathBuf], options: &ScanOptions) -> Resu
     Ok(())
 }
 
-/// Runtime-only knobs. Job schema 1 rejects unknown fields, so do not
-/// serialize these into history. The CLI records these in the evidence report.
-#[derive(Clone, Copy, Debug, Deserialize)]
+/// Requested decoder tuning. Persist separately from the original job schema
+/// so older app builds can still read job records. Evidence records what ran.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DecodeTuning {
     pub decoder_threads: u8,
@@ -407,6 +407,7 @@ pub enum WorkerExit {
 }
 
 #[cfg(windows)]
+#[path = "scan_worker/windows_worker.rs"]
 mod windows_worker;
 #[cfg(windows)]
 pub use windows_worker::run;
@@ -551,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    fn resume_is_runtime_only_and_requires_a_compatible_strict_plan() {
+    fn resume_requires_a_compatible_strict_plan() {
         let legacy: DecodeTuning =
             serde_json::from_str(r#"{"decoder_threads":1,"stream_grids":false}"#).unwrap();
         assert!(!legacy.resume);

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createServer } from "node:http";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,12 +13,13 @@ import { counts, writeFixture } from "./library-fixture.mjs";
 
 const bridge = resolve(process.argv[2] ?? join("src-tauri","target","debug","examples",
   "library_archive_bridge" + (process.platform === "win32" ? ".exe" : "")));
-const port = 4175;
+const port = Number(process.env.UNCOPY_TEST_PORT || 4175);
 const url = "http://127.0.0.1:" + port + "/screenshot.html";
 const dir = await mkdtemp(join(tmpdir(),"uncopy-archive-smoke-"));
 const raw = join(dir,"library.json"), archive = join(dir,"library.json.gz");
 const sessions = join(dir,"sessions");
-let browser, server;
+const recoveryBackup=join(dir,"review-recovery.bak");
+let browser, server, apiServer;
 const metrics = [];
 let nextPath = raw, openedKey, openedDigest, mode = "cancel", archiveCalls = 0;
 let migrationPicker = null, migrationFixture = false;
@@ -63,13 +65,20 @@ async function backend(args, data) {
   return value;
 }
 
+let reportCounter=0;
+const reportHandles=new Map();
+function attachReport(opened,picked){
+  const report_id=++reportCounter;
+  reportHandles.set(report_id,{picked,key:opened.key});
+  return {...opened,report_id};
+}
 async function invoke(command,args) {
   switch(command) {
     case "open_report": {
       if (migrationPicker) {
         const picked = migrationPicker;
         migrationPicker = null;
-        return {value:await backend(["open",picked,sessions])};
+        return {value:attachReport(await backend(["open",picked,sessions]),picked)};
       }
       const opened = await backend(["open",nextPath,sessions]);
       if (!migrationFixture) {
@@ -82,20 +91,31 @@ async function invoke(command,args) {
         assert.equal(opened.evidence_hash,openedDigest);
       }
       openedKey = opened.key; openedDigest = opened.evidence_hash;
-      return {value:opened};
+      return {value:attachReport(opened,nextPath)};
     }
-    case "save_review_session":
-      assert.equal(args.key,openedKey);
-      return {value:await backend(["save",sessions,args.key,String(args.revision)],args.data)};
+    case "save_review_session": {
+      assert.ok(!("key" in args));
+      const admitted=reportHandles.get(args.reportId);
+      assert.equal(admitted?.key,openedKey);
+      return {value:await backend(["save_scoped",admitted.picked,sessions,admitted.key,String(args.revision)],args.data)};
+    }
+    case "export_library_recovery": {
+      assert.ok(!("key" in args));
+      const admitted=reportHandles.get(args.reportId);
+      assert.equal(admitted?.key,openedKey);
+      return {value:await backend(["recover",admitted.picked,sessions,admitted.key,recoveryBackup])};
+    }
     case "compress_library_report":
       archiveCalls++;
-      assert.equal(args.source,raw);
+      assert.ok(!("source" in args));
+      const picked=reportHandles.get(args.reportId)?.picked;
+      assert.equal(picked,raw);
       assert.equal(args.expected,openedDigest);
       if (mode==="cancel") {
         await cancelGate;
         return {value:null};
       }
-      return {value:await backend(["compress",args.source,archive,args.expected])};
+      return {value:await backend(["compress",picked,archive,args.expected])};
     case "scan_status":
       return {value:{worker_available:workerAvailable,active:activeScan,fault:null}};
     case "scan_history":
@@ -134,9 +154,11 @@ async function invoke(command,args) {
       assert.equal(opened.key,job.report.session_key);
       assert.equal(opened.evidence_hash,job.report.evidence_hash);
       const sources=Object.keys(opened.report.videos).slice(0,2);
-      return {value:{...opened,warning:"This scan produced incomplete visual evidence.",
+      return {value:{...attachReport(opened,nextPath),warning:"This scan produced incomplete visual evidence.",
         media:sources.map((path,i)=>({path,id:i+1000,historical_identity:false}))}};
     }
+    case "forget_report":
+      reportHandles.delete(args.reportId);return {value:null};
     case "forget_library_media":
       assert.ok(args.ids.every(id=>id===1000||id===1001));
       return {value:null};
@@ -164,20 +186,63 @@ try {
   server = spawn(process.execPath,["node_modules/vite/bin/vite.js","--host","127.0.0.1","--port",String(port),"--strictPort"],
     {stdio:"inherit"});
   await ready();
-  browser = await chromium.launch({headless:true,args:["--enable-precise-memory-info"]});
+  const executablePath=process.env.UNCOPY_TEST_CHROMIUM || process.env.UNCOPY_CHROMIUM_PATH;
+  browser = await chromium.launch({headless:true,...(executablePath?{executablePath}:{}),
+    args:["--enable-precise-memory-info",...(executablePath?["--no-sandbox"]:[])]});
   const page = await browser.newPage({viewport:{width:1440,height:1000}});
   page.setDefaultTimeout(180000);
   const errors = [];
   page.on("pageerror",error=>errors.push(String(error)));
-  await page.exposeBinding("captureIPC",(_source,command,args)=>invoke(command,args));
+  // Large projections (17+ MiB) do not need to traverse Playwright's
+  // exposed-binding command protocol. The test-only loopback endpoint sends
+  // JSON directly, with no external network or production IPC changes.
+  apiServer=createServer(async(req,res)=>{
+    res.setHeader("Access-Control-Allow-Origin","http://127.0.0.1:"+port);
+    res.setHeader("Access-Control-Allow-Methods","POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers","Content-Type");
+    if(req.url!=="/ipc"){res.writeHead(404).end();return;}
+    if(req.method==="OPTIONS"){res.writeHead(204).end();return;}
+    if(req.method!=="POST"){res.writeHead(405).end();return;}
+    res.setHeader("Content-Type","application/json");
+    try {
+      const chunks=[];let total=0;
+      for await(const chunk of req){total+=chunk.length;if(total>64*1024*1024)throw Error("Bridge request too large");chunks.push(chunk);}
+      const {command,args}=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const result=await invoke(command,args);
+      const body=JSON.stringify(result);
+      res.setHeader("Content-Length",Buffer.byteLength(body));
+      res.end(body);
+    } catch(error) {
+      console.error("Archive smoke bridge: "+String(error));
+      res.statusCode=400;res.end(JSON.stringify({error:String(error)}));
+    }
+  });
+  await new Promise((resolve,reject)=>{apiServer.once("error",reject);apiServer.listen(0,"127.0.0.1",resolve);});
+  const apiUrl="http://127.0.0.1:"+apiServer.address().port+"/ipc";
+  await page.addInitScript(endpoint=>{
+    window.captureIPC=async(command,args)=>{
+      const response=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({command,args})});
+      const data=await response.json();
+      if(!response.ok)throw Error(data.error);
+      return data;
+    };
+  },apiUrl);
   await page.goto(url,{waitUntil:"networkidle"});
   const heapBefore = await page.evaluate(()=>performance.memory?.usedJSHeapSize??null);
   const openButton = page.getByRole("button",{name:"Open report",exact:true});
   async function openGallery() {
     const before = await page.evaluate(()=>performance.getEntriesByName("uncopy-test-open-report").length);
+    console.log("Opening generated archive fixture, invocation "+(before+1));
     await openButton.evaluate(el=>el.addEventListener("click",()=>performance.mark("archive-smoke-click"),{once:true,capture:true}));
     await openButton.click();
-    await page.waitForFunction(n=>performance.getEntriesByName("uncopy-test-open-report").length>n,before);
+    const settled=await page.waitForFunction(n=>{
+      const fault=document.querySelector('main > p[role="alert"]');
+      if(fault)return {error:fault.textContent};
+      if(performance.getEntriesByName("uncopy-test-open-report").length>n)return {ok:true};
+      return false;
+    },before);
+    const outcome=await settled.jsonValue();
+    assert.ok(outcome.ok,outcome.error);
     // The old gallery stays mounted during a reopen. Wait for the new
     // bridge response AND the loading state to finish before measuring.
     await openButton.waitFor();
@@ -419,8 +484,8 @@ try {
   const oldReview={schema:1,selected:0,unrelated:{},
     decisions:{0:{verdict:"confirmed",note:"transfer this"},1:{verdict:"false_positive"}}};
   const newReview={schema:1,selected:0,unrelated:{},decisions:{0:{note:"preserve destination"}}};
-  assert.equal(await backend(["save",sessions,oldReport.key,"0"],oldReview),1);
-  assert.equal(await backend(["save",sessions,newReport.key,"0"],newReview),1);
+  assert.equal(await backend(["save_scoped",oldPath,sessions,oldReport.key,"0"],oldReview),1);
+  assert.equal(await backend(["save_scoped",newPath,sessions,newReport.key,"0"],newReview),1);
   migrationFixture=true;
   openedKey=undefined;openedDigest=undefined;nextPath=newPath;
   await openButton.click();
@@ -443,14 +508,38 @@ try {
   assert.deepEqual(applied.data.decisions,{0:{note:"preserve destination"},1:{verdict:"confirmed",note:"transfer this"}});
   assert.equal(applied.data.selected,0);
   assert.deepEqual((await backend(["open",oldPath,sessions])).saved,{revision:1,data:oldReview});
+  // Actual native invalid-session isolation and opaque recovery, not
+  // a simulated review_issue flag. Preserve the verified migration files.
+  const recoveryPath=join(dir,"recovery-evidence.json");
+  await writeFile(recoveryPath,JSON.stringify({...base,matches:[a,b]})+"\n",{flag:"wx"});
+  const recoveryReport=await backend(["open",recoveryPath,sessions]);
+  const corruptFile=join(sessions,recoveryReport.key+".json");
+  const corrupt=Buffer.from([0x7b,0x00,0xff,0x7d]);
+  await writeFile(corruptFile,corrupt,{flag:"wx"});
+  const isolated=await backend(["open",recoveryPath,sessions]);
+  assert.equal(isolated.saved,null);
+  assert.match(isolated.review_issue,/Saved review is unavailable/);
+  openedKey=undefined;openedDigest=undefined;nextPath=recoveryPath;
+  await openButton.click();
+  await page.getByText("Evidence only · saved review unavailable",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"Save recovery copy…",exact:true}).click();
+  await page.getByText("Exact recovery copy saved; original preserved",{exact:true}).waitFor();
+  assert.deepEqual(await readFile(recoveryBackup),corrupt);
+  assert.deepEqual(await readFile(corruptFile),corrupt);
+  await page.getByRole("button",{name:"Save recovery copy…",exact:true}).click();
+  await page.getByRole("alert").filter({hasText:"destination already exists"}).waitFor();
+  assert.deepEqual(await readFile(recoveryBackup),corrupt);
+  assert.deepEqual(await readFile(corruptFile),corrupt);
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({migration_contract:"passed (simulated picker; real Rust sessions)",scan_workspace_contract:"passed (simulated scan IPC; real archive/session reopen)",fixture:counts,raw_bytes:(await stat(raw)).size,archive_bytes:(await stat(archive)).size,
+  console.log(JSON.stringify({recovery_contract:"passed (simulated picker; real native invalid-state read and exact opaque copy)",migration_contract:"passed (simulated picker; real Rust sessions)",scan_workspace_contract:"passed (simulated scan IPC; real archive/session reopen)",fixture:counts,raw_bytes:(await stat(raw)).size,archive_bytes:(await stat(archive)).size,
     heap_before_bytes:heapBefore,raw_gallery:gallery,gzip_gallery:reopened,navigation,backend:metrics,
     node_max_rss_kib:process.resourceUsage().maxRSS,
     limits:"Synthetic data; browser test bridge, not native Tauri IPC or dialogs; gallery paint, not a decoded video frame."},null,2));
 } finally {
   releaseCancel();
   await browser?.close();
+  apiServer?.closeAllConnections();
+  apiServer?.close();
   server?.kill();
   await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});
 }

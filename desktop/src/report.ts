@@ -31,6 +31,8 @@ export type Report = {
   incomplete: string[];
   suppressed_lookups: number;
   suppressed_rate_groups: number;
+  withheld_fine_motion_runs?: number;
+  crop_adaptive?: {unresolved:boolean;budget_limited:boolean};
   pairs: {
     left: string;
     right: string;
@@ -63,14 +65,26 @@ export function clock(seconds: number) {
   );
 }
 export function times(m: Match, fraction: number) {
-  const inverse = (t: number) => (t - m.offset_seconds) / m.rate;
-  const a = inverse(m.right_interval.start_seconds),
-    b = inverse(m.right_interval.end_seconds);
-  const start = Math.max(m.left_interval.start_seconds, Math.min(a, b));
-  const end = Math.min(m.left_interval.end_seconds, Math.max(a, b));
+  const {rate,offset_seconds:offset,left_interval:l,right_interval:r}=m;
+  if(![rate,offset,l.start_seconds,l.end_seconds,r.start_seconds,r.end_seconds,fraction].every(Number.isFinite) ||
+      rate===0 || !Number.isFinite(1/rate) || l.start_seconds<0 || r.start_seconds<0 ||
+      l.end_seconds<=l.start_seconds || r.end_seconds<=r.start_seconds ||
+      fraction < -1e-12 || fraction > 1+1e-12) return null;
+  const inverse = (t: number) => (t - offset) / rate;
+  const a = inverse(r.start_seconds), b = inverse(r.end_seconds);
+  if(!Number.isFinite(a) || !Number.isFinite(b))return null;
+  const start = Math.max(l.start_seconds, Math.min(a, b));
+  const end = Math.min(l.end_seconds, Math.max(a, b));
   if (!(start < end)) return null;
-  const left = start + (end - start) * fraction;
-  return [left, Math.max(0, left * m.rate + m.offset_seconds)];
+  const f=Math.max(0,Math.min(1,fraction));
+  const left=f===0 ? start : f===1 ? end : start+(end-start)*f;
+  const right=left*rate+offset;
+  if(!Number.isFinite(left)||!Number.isFinite(right))return null;
+  // Only roundoff at an interval endpoint is tolerated. Never send a seek
+  // outside the reported correspondence or silently clamp an invalid mapping.
+  const tolerance=Math.max(1e-9,8*Number.EPSILON*Math.max(1,Math.abs(left*rate),Math.abs(offset),r.end_seconds));
+  if(right<r.start_seconds-tolerance||right>r.end_seconds+tolerance)return null;
+  return [left,Math.max(r.start_seconds,Math.min(r.end_seconds,right))];
 }
 export async function sessionKey(report: Report) {
   const bytes = new TextEncoder().encode(JSON.stringify(report, (key, value) =>
@@ -83,4 +97,17 @@ export async function sessionKey(report: Report) {
       n.toString(16).padStart(2, "0"),
     ).join("")
   );
+}
+
+// The count is a diagnostic of rejected candidate runs, not a count of lost
+// matches or unique files. Reports from older engines omit the field.
+export function evidenceScopeSummary(report:Report):string {
+  const reasons:string[]=[];
+  if(report.incomplete.length)reasons.push(report.incomplete.length.toLocaleString()+" affected inputs");
+  if(report.suppressed_lookups)reasons.push(report.suppressed_lookups.toLocaleString()+" suppressed lookups");
+  if(report.suppressed_rate_groups)reasons.push(report.suppressed_rate_groups.toLocaleString()+" suppressed rate groups");
+  if(report.withheld_fine_motion_runs)reasons.push(report.withheld_fine_motion_runs.toLocaleString()+" fine-motion candidate runs withheld");
+  if(report.crop_adaptive?.unresolved||report.crop_adaptive?.budget_limited)reasons.push("adaptive crop search not exhaustive");
+  if(report.crop_adaptive?.budget_limited)reasons.push("crop budget reached");
+  return reasons.length?"Incomplete report · "+reasons.join(" · "):"";
 }

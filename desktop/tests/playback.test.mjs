@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { crop, unpack } from "../src/playback.ts";
+import { crop, unpack, sourceUnavailable } from "../src/playback.ts";
 import { clock, times } from "../src/report.ts";
 
 test("only valid partial regions enable cropping", () => {
@@ -65,4 +65,36 @@ test("duration labels preserve seconds across minute and hour boundaries", () =>
   assert.equal(clock(1800), "30:00.00");
   assert.equal(clock(3600), "60:00.00");
   assert.equal(clock(86399.999), "1440:00.00");
+});
+
+test("source admission failures are distinguished from ordinary decode unavailability",()=>{
+  for(const error of ["The selected file changed. Choose it again.","Choose this local file first.",
+    "Verify the selected recording before playback.","Source bytes differ from the original scan.",
+    "Selected source identity does not match this report.","Gallery unavailable"])
+    assert.equal(sourceUnavailable(Error(error)),true);
+  for(const error of ["FFmpeg reached end of source","Incomplete preview frame","Could not decode the preview pair","Native detail unavailable"])
+    assert.equal(sourceUnavailable(error),false);
+});
+
+test("invalid or overflowing temporal correspondences never produce out-of-range seeks",()=>{
+  const valid={left_interval:{start_seconds:10,end_seconds:18},
+    right_interval:{start_seconds:1,end_seconds:5},rate:-.5,offset_seconds:10};
+  assert.deepEqual(times(valid,0),[10,5]);
+  assert.deepEqual(times(valid,1),[18,1]);
+  assert.deepEqual(times(valid,1+1e-13),[18,1]);
+  for(const fraction of [-1,NaN,Infinity,1.001])assert.equal(times(valid,fraction),null);
+  for(const rate of [0,NaN,Infinity,1e-320])assert.equal(times({...valid,rate},.5),null);
+  const overflow={left_interval:{start_seconds:1,end_seconds:2},
+    right_interval:{start_seconds:0,end_seconds:1e308},rate:1.6e308,offset_seconds:-1.6e308};
+  assert.equal(times(overflow,1),null);
+  const tiny={left_interval:{start_seconds:0,end_seconds:1},right_interval:{start_seconds:0,end_seconds:1},rate:1,offset_seconds:1e-10};
+  assert.ok(times(tiny,1)[1]<=1);
+});
+
+test("native stepping skips duplicate timestamps and refuses malformed timelines",()=>{
+  assert.equal(adjacent([0,.1,.1,.2],.1,1),.2);
+  assert.equal(adjacent([0,.1,.1,.2],.1,-1),0);
+  assert.equal(adjacent([0,.2,.1],.1,1),undefined);
+  assert.equal(adjacent([0,NaN,.2],.1,1),undefined);
+  assert.equal(adjacent([0,.1,.2],.1,0),undefined);
 });

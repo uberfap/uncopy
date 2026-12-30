@@ -7,7 +7,7 @@ use std::{
     path::Path,
     time::Instant,
 };
-use uncopy_desktop::{library_input, sessions, strict_json};
+use uncopy_desktop::{library_input, review_scope::ReviewScope, sessions, strict_json};
 
 #[derive(Serialize)]
 struct Opened {
@@ -16,6 +16,7 @@ struct Opened {
     key: String,
     evidence_hash: String,
     saved: Option<sessions::Stored>,
+    review_issue: Option<String>,
     nearby_review: Option<Value>,
     warning: Option<String>,
 }
@@ -29,7 +30,10 @@ fn run() -> Result<(), String> {
             let (report, key, evidence_hash) = library_input::load(path)?;
             let load_ms = started.elapsed().as_secs_f64() * 1000.0;
             let started = Instant::now();
-            let saved = sessions::read(Path::new(&args[2]), &key)?;
+            let scope = ReviewScope::library(&report)?;
+            let read = scope.read_saved(Path::new(&args[2]), &key);
+            let saved = read.saved;
+            let review_issue = read.issue;
             let session_ms = started.elapsed().as_secs_f64() * 1000.0;
             let opened = Opened {
                 report,
@@ -37,6 +41,7 @@ fn run() -> Result<(), String> {
                 key,
                 evidence_hash,
                 saved,
+                review_issue,
                 nearby_review: None,
                 warning: None,
             };
@@ -69,9 +74,14 @@ fn run() -> Result<(), String> {
             );
             println!("{size}");
         }
-        (Some("save"), 4) => {
-            let key = args[2].to_str().ok_or("Invalid key argument.")?;
-            let revision = args[3]
+        (Some("save_scoped"), 5) => {
+            let (report, actual_key, _) = library_input::load(Path::new(&args[1]))?;
+            let key = args[3].to_str().ok_or("Invalid key argument.")?;
+            if actual_key != key {
+                return Err("Review source identity differs.".into());
+            }
+            let scope = ReviewScope::library(&report)?;
+            let revision = args[4]
                 .to_str()
                 .ok_or("Invalid revision argument.")?
                 .parse::<u64>()
@@ -85,8 +95,26 @@ fn run() -> Result<(), String> {
                 return Err("Review input exceeds limit.".into());
             }
             let data = strict_json::parse(&input)?;
-            let revision = sessions::save(Path::new(&args[1]), key, revision, data)?;
+            scope.validate(key, &data)?;
+            let revision =
+                sessions::save_checked(Path::new(&args[2]), key, revision, data, |stored| {
+                    scope.validate(key, &stored.data)
+                })?;
             println!("{revision}");
+        }
+        (Some("recover"), 5) => {
+            let (report, actual_key, _) = library_input::load(Path::new(&args[1]))?;
+            let key = args[3].to_str().ok_or("Invalid key argument.")?;
+            if actual_key != key {
+                return Err("Recovery source identity differs.".into());
+            }
+            let scope = ReviewScope::library(&report)?;
+            let root = Path::new(&args[2]);
+            if scope.read_saved(root, key).issue.is_none() {
+                return Err("Saved review is available; no recovery copy required.".into());
+            }
+            sessions::copy_recovery(root, key, Path::new(&args[4]))?;
+            println!("true");
         }
         _ => return Err("Invalid archive bridge command or argument count.".into()),
     }

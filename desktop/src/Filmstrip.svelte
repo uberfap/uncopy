@@ -1,13 +1,15 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { clock, times, type Match } from "./report";
-  import { crop } from "./playback";
+  import { crop, sourceUnavailable } from "./playback";
 
-  let { match, aligned, position, seek }: {
+  let { match, sourceIds, aligned, position, seek, onFailure }: {
     match: Match;
+    sourceIds: [number,number];
     aligned: boolean;
     position: number;
     seek: (fraction: number) => void;
+    onFailure: (error:unknown)=>void;
   } = $props();
 
   const columns = 10;
@@ -35,7 +37,7 @@
           const ctx = cells[lane * columns + column].getContext("2d")!;
           try {
             const bytes = await invoke<ArrayBuffer>("thumbnail", {
-              path: lane ? source.right : source.left,
+              sourceId: sourceIds[lane],
               seconds: pair[lane],
               region: apply ? crop(lane ? source.right_region : source.left_region) : undefined,
               transform: apply && !lane ? source.transform : "Identity",
@@ -44,8 +46,9 @@
             const image = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
             if (!cancelled) ctx.drawImage(image, 0, 0, width, height);
             image.close();
-          } catch {
+          } catch(e) {
             if (cancelled) return;
+            if(sourceUnavailable(e)){onFailure(e);return;}
             failed++;
             ctx.fillStyle = getComputedStyle(cells[lane * columns + column]).getPropertyValue("--media-muted").trim();
             ctx.font = "24px sans-serif";

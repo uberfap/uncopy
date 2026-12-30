@@ -8,6 +8,35 @@ const exec = promisify(execFile);
 const [modelPath, outputPath] = process.argv.slice(2);
 if (!modelPath || !outputPath) throw Error("usage: node tools/capture.mjs MODEL OUTPUT");
 const report = JSON.parse(await readFile(modelPath, "utf8"));
+// The watermarked generated footage can legitimately trigger candidate-run
+// withholding. The capture must show that warning, not hide it. All other
+// incomplete reasons remain failures for this deliberately ordinary fixture.
+const withheld = report.withheld_fine_motion_runs ?? 0;
+if (!Number.isSafeInteger(withheld) || withheld < 0 ||
+    report.incomplete.length || report.suppressed_lookups ||
+    report.suppressed_rate_groups || report.crop_adaptive?.unresolved ||
+    report.crop_adaptive?.budget_limited)
+  throw Error("unexpected capture fixture diagnostics");
+const expectedScope = withheld
+  ? "Incomplete report · " + withheld.toLocaleString("en-US") + " fine-motion candidate runs withheld"
+  : null;
+async function assertCaptureScope(page, errors) {
+  const alerts = page.getByRole("alert");
+  const count = await alerts.count();
+  if (errors.length || count !== (expectedScope ? 1 : 0))
+    throw Error("capture contains unexpected UI errors or warnings: " +
+      errors.join("; ") + " " + (await alerts.allTextContents()).join("; "));
+  if (!expectedScope) return;
+  const banner = alerts.first();
+  if (!await banner.isVisible() ||
+      !await banner.evaluate(el => el.classList.contains("scope-banner") &&
+        !el.classList.contains("recovery-banner")) ||
+      await banner.locator("strong").innerText() !== expectedScope ||
+      await banner.locator("span").innerText() !==
+        "Absence of a reported match does not establish uniqueness.")
+    throw Error("capture did not preserve the exact limited-evidence warning");
+}
+
 const paths = new Set(Object.keys(report.videos));
 // Only IDs issued for this generated fixture can be resolved by the bridge.
 const media = Array.from(paths, (path, i) => ({ id: i + 1, path }));
@@ -20,7 +49,8 @@ const output = resolve(outputPath);
 await mkdir(output, { recursive: true });
 
 async function frame(request, format) {
-  const { path, seconds, transform, region } = request;
+  const { seconds, transform, region } = request;
+  const path = fixturePath(request.source_id ?? request.sourceId ?? request.id);
   if (!paths.has(path) || !Number.isFinite(seconds) || seconds < 0)
     throw Error("invalid fixture request");
   const filters = [];
@@ -55,7 +85,7 @@ async function frame(request, format) {
 async function invoke(command, args) {
   switch (command) {
     case "open_report": return { value: {
-      report, media, path: "generated-evidence.json", key: "documentation-capture",
+      report, media, report_id:1, path: "generated-evidence.json", key: "documentation-capture",
       evidence_hash: "synthetic-documentation-capture", saved: null,
       nearby_review: null, warning: null
     }};
@@ -66,11 +96,11 @@ async function invoke(command, args) {
       return { value: ids.map(fixturePath) };
     }
     case "library_thumbnail": {
-      const image = await frame({ path: fixturePath(args.id), seconds: 0, transform: "Identity" }, "thumb");
+      const image = await frame({ id:args.id, seconds: 0, transform: "Identity" }, "thumb");
       return { binary: image.toString("base64") };
     }
     case "cancel_library_thumbnail":
-    case "forget_library_media": return { value: null };
+    case "forget_library_media": case "forget_report": return { value: null };
     case "preview": {
       const r = args.request;
       if (r.count !== 1) throw Error("documentation bridge only captures paused frames");
@@ -144,11 +174,12 @@ async function animate(page, name, positions, setPosition) {
   if ((await readFile(gif)).length > 8 * 1024 * 1024) throw Error("GIF exceeds size budget: " + name);
 }
 
-const browser = await chromium.launch({ headless: true });
+const executablePath = process.env.UNCOPY_TEST_CHROMIUM || process.env.UNCOPY_CHROMIUM_PATH;
+const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
 try {
   for (const theme of ["light", "dark"]) {
     const site = await browser.newPage({ viewport: { width: 1440, height: 1000 },
-      deviceScaleFactor: 1, colorScheme: theme });
+      deviceScaleFactor: 1, colorScheme: theme, locale: "en-US" });
     await site.goto("http://127.0.0.1:4174/", { waitUntil: "domcontentloaded" });
     await site.locator("html[data-theme]").waitFor();
     const themeSelect = site.getByRole("combobox", { name: "Appearance" });
@@ -174,7 +205,7 @@ try {
   }
   for (const theme of ["light", "dark"]) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 },
-      deviceScaleFactor: 1, colorScheme: theme });
+      deviceScaleFactor: 1, colorScheme: theme, locale: "en-US" });
     const errors = [];
     page.on("pageerror", e => errors.push(String(e)));
     await page.exposeBinding("captureIPC", (_source, command, args) => invoke(command, args));
@@ -200,9 +231,7 @@ try {
     }, undefined, { timeout: 60000 });
     await page.getByRole("button", { name: "Inspect alignment" }).click();
     await page.waitForTimeout(600);
-    if (errors.length || await page.getByRole("alert").count())
-      throw Error("capture contains UI errors or warnings: " + errors.join("; ") +
-        " " + (await page.getByRole("alert").allTextContents()).join("; "));
+    await assertCaptureScope(page, errors);
     await page.screenshot({ path: resolve(output, `desktop-${theme}.png`), animations: "disabled" });
     if (theme === "dark") {
       await page.getByRole("button", { name: "Wipe", exact: true }).click();
@@ -221,7 +250,7 @@ try {
       await animate(page, "desktop-overlay", [50,40,30,20,10,0,0,10,20,30,40,50,60,70,80,90,100,100,90,80,70,60,50], async position => {
         await opacity.fill(String(position));
       });
-      if (errors.length || await page.getByRole("alert").count()) throw Error("animation contains UI errors");
+      await assertCaptureScope(page, errors);
     }
     await page.close();
   }

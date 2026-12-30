@@ -3,6 +3,40 @@
 Run with Python 3 (standard library only). These developer tools do not
 change matching, thresholds, the Rust API, or the fingerprint cache.
 
+## Saturated longer-edit replay
+
+With FFmpeg and ffprobe on PATH, use the generated lossless controls to compare
+candidate binaries against independent known intervals. `saturation_histogram_controls.py`
+requires a release binary of the preceding longer-query checkpoint `f9f3d419`
+(without histogram admission):
+
+    python tools/saturation_histogram_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy
+    python tools/saturation_histogram_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy --standard
+
+The fixture is generated entirely in a temporary directory, tests both file
+orders, checks every aligned timestamp and rotation, confirms that unique and
+negative footage remain unmatched, and asserts zero warm decodes and invariant
+fingerprint payloads. The second command uses an independently generated
+native 4 Hz fixture. This is not a deletion-safety certificate.
+The exact-anchor fallback has separate stronger, lossless controls (the
+reference must be checkpoint `2419542c`, with histogram admission):
+
+    python tools/saturation_exact_anchor_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy
+    python tools/saturation_exact_anchor_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy --standard
+
+These stage bounded raw video on temporary disk instead of holding a 34,000-frame
+source in memory. They verify every timestamp, duplicate-location ambiguity,
+negative and unique footage, exact cache payloads and residual work accounting.
+Additional modes are `--short` (same histogram reference), `--lossy` and
+`--mixed` (exact-only reference), and `--motion-negative` (histogram reference).
+The last reproduces unrelated low-amplitude same-key footage previously
+accepted by replay and requires all old false intervals to be withheld.
+`saturation_motion_sensitivity.py` compares the prior and guarded builds on
+genuine low-amplitude and slow true cuts, static footage, and (with `--crop`)
+a direct crop/mirror plus H.264 re-encoding. No completeness or deletion-safety
+claim is implied.
+See [replay limits](../docs/saturation-replay.md).
+
 ## Exact parity between builds
 
 From the repository root:
@@ -1024,3 +1058,37 @@ from pair-level detection. The offset tolerance is a diagnostic matching
 criterion, not a deletion margin. Missing or partial evidence never certifies
 that material is unique or safe to remove. The nested segment results are
 diagnostic; the four existing smoke controls remain the benchmark gate.
+
+
+## Ordinary forward temporal evidence
+
+Compare a candidate forward motion gate against the replay-only checkpoint
+`ebd71d3`:
+
+    python tools/ordinary_motion_guard_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy
+    python tools/ordinary_motion_guard_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy --brightness-negative
+    python tools/ordinary_motion_guard_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy --codec-sweep
+
+The controls use generated independent negative and known source excerpts,
+including non-native temporal phase, and check full measured-record parity
+where previous true evidence exists. They verify withheld ordinary runs make
+unified pair scope incomplete, not evidence of absence. See
+[ordinary temporal evidence](../docs/ordinary-temporal-evidence.md).
+
+### Bounded adaptive crop and fixed-crop signed motion
+
+`python tools/adaptive_crop_controls.py --uncopy target/release/uncopy [--reference /path/to/prior/uncopy]` creates independent asymmetric/oriented crop+H.264, exact half-step, two-sided partial, repeated CFR, low-amplitude independent and localized unique-overlay FFmpeg fixtures. It verifies measured crop geometry/time relations, incomplete-scope telemetry, strict work ceilings and that retained repeat occurrences remain ambiguous. See `docs/adaptive-crop-recovery.md` for limits; it does not establish deletion safety.
+
+`python tools/saturation_truncated_replay_controls.py --uncopy target/release/uncopy [--reference /path/to/prior/uncopy]` tests a previously admitted but coarse-capped replay, exact later offsets, independently generated negative, mild H.264 query and competing early/late repeat. It checks budget ceilings, completed-hypothesis reuse, worker parity and exact preservation of prior measured evidence apart from derived ambiguity.
+
+`thumbnail_parity.py` defaults to strict cross-binary record and fingerprint
+parity. The matching-accuracy gate uses the explicit `--allow-motion-filtering`
+mode when comparing the signed-motion candidate to the immutable pre-feature
+baseline. This still requires exact cold/warm parity within each binary,
+identical fingerprint bytes and cache-corruption repair, unchanged retrieval
+counters and measured planted alignments, no unrelated static matches, and a
+strict decrease in off-target alternatives accompanied by withheld-motion
+telemetry whenever records change. Any reselected alternative must remain in
+an existing same-pair/orientation/region/rate and overlapping offset neighborhood
+within one quarter second. This allowance is fixture-specific, not a general
+exception to matching parity or an absence/deletion guarantee.

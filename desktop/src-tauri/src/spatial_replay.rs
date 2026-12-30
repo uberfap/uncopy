@@ -1,6 +1,6 @@
 //! Replay an existing assignment in the verifier's own coordinate system.
 //! Only the two explicitly located source paths are passed in by the viewer.
-use crate::pair_import::verify_source;
+use crate::gallery::{GALLERY, HistoricalBinding};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Mutex};
 use uncopy_core::spatial_features::{
@@ -14,19 +14,6 @@ use uncopy_core::spatial_features::{
 };
 
 static ACTIVE: Mutex<()> = Mutex::new(());
-
-#[derive(Deserialize)]
-struct Source {
-    located: String,
-    blake3: String,
-    size_bytes: u64,
-}
-
-impl Source {
-    fn check(&self) -> Result<String, String> {
-        verify_source(Path::new(&self.located), &self.blake3, self.size_bytes)
-    }
-}
 
 #[derive(Deserialize)]
 struct Time {
@@ -45,8 +32,8 @@ impl Time {
 
 #[derive(Deserialize)]
 pub struct Replay {
-    left: Source,
-    right: Source,
+    left: HistoricalBinding,
+    right: HistoricalBinding,
     edge: usize,
     query_start: f64,
     target_seek: f64,
@@ -98,8 +85,7 @@ impl Replay {
         let _slot = ACTIVE
             .try_lock()
             .map_err(|_| "A spatial comparison is already loading.")?;
-        let left = self.left.check()?;
-        let right = self.right.check()?;
+        let [left, right] = GALLERY.revalidate_pair_sources([&self.left, &self.right])?;
         let query = decode_timestamped_spatial_batch(
             Path::new(&left),
             self.query_start,
@@ -142,7 +128,7 @@ impl Replay {
                 "The selected model did not pass pixel and motion checks on replay.".into(),
             );
         }
-        if self.left.check()? != left || self.right.check()? != right {
+        if GALLERY.revalidate_pair_sources([&self.left, &self.right])? != [left, right] {
             return Err("Source binding changed while decoding.".into());
         }
         Ok(pairs
@@ -159,7 +145,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_geometry_and_assignments_before_source_access() {
-        let source = json!({"located":"unavailable","size_bytes":1,"blake3":"invalid"});
+        let source = json!({"source_id":0,"size_bytes":1,"blake3":"invalid"});
         let times = (0..5)
             .map(|pts| json!({"pts":pts,"time_base_num":1,"time_base_den":4}))
             .collect::<Vec<_>>();
@@ -244,7 +230,11 @@ mod tests {
             drop(pipe);
             assert!(child.wait().unwrap().success());
             let bytes = std::fs::read(&path).unwrap();
-            json!({"located":path,"blake3":blake3::hash(&bytes).to_hex().as_str(),"size_bytes":bytes.len()})
+            let digest = blake3::hash(&bytes).to_hex().to_string();
+            let choice = GALLERY
+                .register_pair(&path, &digest, bytes.len() as u64)
+                .unwrap();
+            json!({"located":path,"source_id":choice.id,"blake3":digest,"size_bytes":bytes.len()})
         };
         let left = make("query.mkv", "null");
         let right = make("target.mkv", "transpose=clock");

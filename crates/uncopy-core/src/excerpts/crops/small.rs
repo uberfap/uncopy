@@ -98,6 +98,40 @@ fn corroborated_with_budget(
         return false;
     }
 
+    corroborate_residuals(m, left, full, right, exceptions, false)
+}
+
+/// Stronger residual-only gate for sparse geometry proposals. A shared
+/// interval may be only part of either input; neither whole-file coverage
+/// nor a static image agreement is sufficient.
+pub(super) fn corroborated_adaptive(
+    m: &IntervalMatch,
+    left: &ClipView<'_>,
+    full: &ClipView<'_>,
+    right: &ClipView<'_>,
+) -> bool {
+    let n = m.aligned_positions.len();
+    let span = (m.left_interval.end_seconds - m.left_interval.start_seconds)
+        .max(m.right_interval.end_seconds - m.right_interval.start_seconds);
+    if n < (2 * m.sampling_hz) as usize
+        || n as f64 / f64::from(m.sampling_hz) < 0.9 * span
+        || m.mean_rgb_error > 4.0
+        || m.motion.half_second.mean_change < 4.0
+        || m.motion.half_second.relative_error.is_none_or(|e| e > 0.25)
+    {
+        return false;
+    }
+    corroborate_residuals(m, left, full, right, BYTES / 80, true)
+}
+
+fn corroborate_residuals(
+    m: &IntervalMatch,
+    left: &ClipView<'_>,
+    full: &ClipView<'_>,
+    right: &ClipView<'_>,
+    exceptions: usize,
+    unique_pts: bool,
+) -> bool {
     // A small global mean can hide a moving disagreement in just one
     // part of a nearly periodic image. Test the temporal variance of the
     // signed residual independently for each thumbnail cell and channel.
@@ -105,9 +139,18 @@ fn corroborated_with_budget(
     let mut full_error = 0_u64;
     for &(a, b) in &m.aligned_positions {
         let find = |view: &ClipView<'_>, time| {
-            view.samples
+            let i = view
+                .samples
                 .binary_search_by(|s| s.time.total_cmp(&time))
-                .ok()
+                .ok()?;
+            if unique_pts
+                && ((i > 0 && view.samples[i - 1].time == time)
+                    || (i + 1 < view.samples.len() && view.samples[i + 1].time == time))
+            {
+                None
+            } else {
+                Some(i)
+            }
         };
         let (Some(i), Some(j), Some(k)) = (find(left, a), find(right, b), find(full, a)) else {
             return false;

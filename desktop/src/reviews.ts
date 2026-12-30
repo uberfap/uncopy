@@ -26,8 +26,23 @@ function index(key: string, count: number) {
   require(Number.isSafeInteger(i) && i >= 0 && i < count && String(i) === key, "Invalid review index");
   return i;
 }
+// Exact ordered path identities from the immutable, native-validated report.
+const pairsByReport = new WeakMap<Report, Map<string, Map<string, number>>>();
+function pairIndex(report: Report, left: string, right: string) {
+  let index = pairsByReport.get(report);
+  if (!index) {
+    index = new Map();
+    report.pairs.forEach((pair, i) => {
+      let row = index!.get(pair.left);
+      if (!row) { row = new Map(); index!.set(pair.left,row); }
+      if (!row.has(pair.right)) row.set(pair.right,i);
+    });
+    pairsByReport.set(report,index);
+  }
+  return index.get(left)?.get(right) ?? -1;
+}
 export function pairFor(report: Report, m: Match) {
-  return report.pairs.findIndex(p => p.left === m.left && p.right === m.right);
+  return pairIndex(report,m.left,m.right);
 }
 export function validateSession(raw: unknown, report: Report): Session {
   require(object(raw) && raw.schema === 1 && object(raw.decisions) && object(raw.unrelated), "Unsupported review session");
@@ -76,7 +91,18 @@ function reviewedIndex(d: any, report: Report) {
     `Review does not match alignment #${i + 1}`);
   return i;
 }
-export function importReview(raw: unknown, report: Report, allowVersionChange = false): Session {
+// Exact historical report identity is optional in old evaluator-compatible
+// exports. Once provided, it must match, even on an explicit version migration.
+const exactDigest=(v:unknown,expected:string)=>typeof v==="string" && /^[0-9a-f]{64}$/.test(v) && v===expected;
+export function portableIdentity(raw: unknown, evidenceHash: string, sessionKey=""): "exact" | "legacy" {
+  if (!object(raw) || (raw.source_report_blake3 === undefined && raw.source_report_sha256 === undefined)) return "legacy";
+  require((raw.source_report_blake3 === undefined || exactDigest(raw.source_report_blake3,evidenceHash)) &&
+    (raw.source_report_sha256 === undefined || exactDigest(raw.source_report_sha256,sessionKey)),
+    "The exported review belongs to different report bytes. Open the original report or use Migrate reviews.");
+  return "exact";
+}
+export function importReview(raw: unknown, report: Report, allowVersionChange = false, evidenceHash = "", sessionKey=""): Session {
+  portableIdentity(raw,evidenceHash,sessionKey);
   require(object(raw) && raw.review_schema_version === 1 && typeof raw.uncopy_version === "string" && raw.uncopy_version.length > 0 && raw.source_match_count === report.matches.length && Array.isArray(raw.decisions), "Review schema or match count differs");
   const versionChanged = raw.uncopy_version !== report.version;
   require(!versionChanged || allowVersionChange, "Review is from another Uncopy version. Use Import reviews to validate and confirm migration.");
@@ -89,8 +115,9 @@ export function importReview(raw: unknown, report: Report, allowVersionChange = 
   }
   require(raw.pairs === undefined || Array.isArray(raw.pairs), "Invalid pair labels");
   for (const p of raw.pairs ?? []) {
-    require(object(p) && Array.isArray(p.intervals) && p.intervals.length === 0 && (p.note === undefined || typeof p.note === "string"), "Only explicit negative pair labels can be imported");
-    const i = report.pairs.findIndex(q => q.left === p.left && q.right === p.right);
+    require(object(p) && typeof p.left === "string" && typeof p.right === "string" &&
+      Array.isArray(p.intervals) && p.intervals.length === 0 && (p.note === undefined || typeof p.note === "string"), "Only explicit negative pair labels can be imported");
+    const i = pairIndex(report,p.left,p.right);
     require(i >= 0 && !(i in s.unrelated), "Unknown or duplicate pair");
     s.unrelated[i] = p.note ?? "";
   }
@@ -104,7 +131,7 @@ export function importReview(raw: unknown, report: Report, allowVersionChange = 
   }
   return validateSession(s, report);
 }
-export function portableReview(s: Session, report: Report, path: string) {
+export function portableReview(s: Session, report: Report, path: string, evidenceHash?: string, sessionKey?:string) {
   const records = Object.entries(s.decisions).map(([k, d]) => {
     const i = Number(k), m = report.matches[i];
     return {
@@ -124,6 +151,7 @@ export function portableReview(s: Session, report: Report, path: string) {
     return { left: p.left, right: p.right, intervals: [], stratum: "hard-negative", note };
   });
   return { review_schema_version: 1, schema_version: 1, source_report: path,
+    source_report_blake3: evidenceHash, source_report_sha256: sessionKey,
     uncopy_version: report.version, source_match_count: report.matches.length,
     scope: "explicit_pair_negatives_and_individual_alignments", decisions, pairs,
     unreviewed_notes: records.filter(d => !d.verdict && d.note),

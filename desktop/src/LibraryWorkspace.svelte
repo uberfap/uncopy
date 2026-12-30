@@ -10,6 +10,8 @@
     Link2,
   } from "@lucide/svelte";
   import GalleryThumbnail from "./GalleryThumbnail.svelte";
+  import ReviewedCoverage from "./ReviewedCoverage.svelte";
+  import {reviewedCoverage} from "./reviewed-coverage";
   import { tick } from "svelte";
   import type { Bindings } from "./gallery";
   import {
@@ -21,6 +23,7 @@
   import type { Decision } from "./reviews";
   let {
     report,
+    reviewUnavailable,
     decisions,
     unrelated,
     onchoose,
@@ -35,6 +38,7 @@
     onlink: (path?: string) => void;
     onclear: () => void;
     report: Report;
+    reviewUnavailable:boolean;
     decisions: Record<number, Decision>;
     unrelated: Record<number, string>;
     onchoose: (i: number) => void;
@@ -85,7 +89,7 @@
           (filter === "unreviewed" &&
             a.pairIndices.some(
               (i) =>
-                !counts[i].unrelated && counts[i].reviewed < counts[i].total,
+                !counts[i].unrelated && (counts[i].reviewed < counts[i].total || counts[i].uncertain>0),
             ))),
     );
     return rows.sort((a, b) =>
@@ -107,6 +111,8 @@
     filtered.slice(current * pageSize, (current + 1) * pageSize),
   );
   let asset = $derived(visible.find((a) => a.path === selected));
+  let reviewCoverage=$derived(asset?reviewedCoverage(report,asset,decisions,unrelated):undefined);
+  let coverageLimited=$derived(!!(report.incomplete.length||report.suppressed_lookups||report.suppressed_rate_groups||report.withheld_fine_motion_runs||report.crop_adaptive?.unresolved||report.crop_adaptive?.budget_limited));
   $effect(() => {
     page = 0;
     selected = null;
@@ -177,7 +183,7 @@
         value="incomplete"
       >
         Incomplete inputs
-      </option><option value="unreviewed">Review remaining</option>
+      </option>{#if !reviewUnavailable}<option value="unreviewed">Review remaining</option>{/if}
     </select>
     <select aria-label="Sort library" bind:value={sort} onchange={resetPage}>
       <option value="name">Name</option><option value="duration">
@@ -331,6 +337,9 @@
             Union of reported intervals, including ambiguous matches
           </small>
         </div>
+        {#if reviewCoverage && !reviewUnavailable}
+          {#key asset.path}<ReviewedCoverage coverage={reviewCoverage} duration={asset.duration} limited={coverageLimited}/>{/key}
+        {/if}
         <h4>Direct relationships</h4>
         {#each asset.pairIndices as i}
           {@const p = report.pairs[i]}
@@ -344,9 +353,9 @@
               <strong title={p.left === asset.path ? p.right : p.left}>
                 {nameOf(p.left === asset.path ? p.right : p.left)}
               </strong><small>
-                {c.unrelated
+                {#if reviewUnavailable}Saved review unavailable{:else}{c.unrelated
                   ? "Marked unrelated"
-                  : c.reviewed + " / " + c.total + " reviewed"} · {c.confirmed} confirmed
+                  : c.reviewed + " / " + c.total + " reviewed"} · {c.confirmed} confirmed{/if}
               </small>
             </div>
             <ArrowRight size={17} />
@@ -376,7 +385,10 @@
   .library-workspace {
     gap: 16px;
     min-height: 0;
-    container-type: inline-size;
+    /* The flex-sized article is the actual scrolling viewport. Using both
+       dimensions keeps the sticky details panel inside the space remaining
+       after wrapped toolbars, report warnings and session status. */
+    container-type: size;
   }
   .top,
   .actions,
@@ -599,7 +611,7 @@
     gap: 10px;
     position: sticky;
     top: 0;
-    max-height: calc(100vh - 180px);
+    max-height: 100cqh;
     overflow: auto;
   }
   .detail h3,
@@ -696,7 +708,7 @@
     .detail {
       grid-row: 1;
       position: static;
-      max-height: 300px;
+      max-height: min(300px, 100cqh);
     }
   }
 </style>

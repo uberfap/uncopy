@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { clock, times, type Match } from "./report";
+  import { sourceUnavailable } from "./playback";
 
   type Evidence = {
     width: number;
@@ -14,7 +15,7 @@
     repeated: number;
   };
   type Result = { evidence: Evidence } | { error: string };
-  let { match, open }: { match: Match; open: boolean } = $props();
+  let { match, sourceIds, open, onFailure }: { match: Match; sourceIds:[number,number]; open: boolean; onFailure:(error:unknown)=>void } = $props();
   let first = $derived(times(match, 0));
   let last = $derived(times(match, 1));
   let results = $state<(Result | null)[]>([null, null]);
@@ -30,10 +31,10 @@
       // Reopening the panel can reuse a running or completed pair. A changed
       // temporal offset changes the sampled range and invalidates both sides.
       if (cache?.source !== source || cache.attempt !== token) {
-        const jobs = [source.left, source.right].map(async (path, i): Promise<Result> => {
+        const jobs = sourceIds.map(async (sourceId, i): Promise<Result> => {
           try {
             return { evidence: await invoke<Evidence>("quality", {
-              path, start: Math.min(begin[i], finish[i]), end: Math.max(begin[i], finish[i]),
+              sourceId, start: Math.min(begin[i], finish[i]), end: Math.max(begin[i], finish[i]),
             }) };
           } catch (error) {
             return { error: String(error) };
@@ -42,7 +43,9 @@
         cache = { source, attempt: token, jobs };
       }
       cache.jobs.forEach((job, i) => void job.then(result => {
-        if (!stale) results[i] = result;
+        if(stale)return;
+        if("error" in result && sourceUnavailable(result.error)){onFailure(result.error);return;}
+        results[i]=result;
       }));
     }, 120);
     return () => { stale = true; clearTimeout(timer); };

@@ -133,6 +133,45 @@ def generate(root, ids):
     save(root / "checksums.json", manifest)
 
 
+
+def visual_motion_limits(report, left, right):
+    """Recognize only the new ordinary motion-withholding diagnostic.
+
+    A generated fixture may report valid positive records even when some
+    candidate runs were withheld. Do not equate that with exhaustive evidence,
+    forgive source/decode failures, or accept other budget-limited searches.
+    """
+    section = report["visual"]
+    evidence = section["evidence"]
+    expected = {Path(p).resolve() for p in (left, right)}
+    count = evidence.get("withheld_fine_motion_runs")
+    if (section["status"] != "incomplete" or type(count) is not int or count <= 0
+            or evidence.get("issues") != [] or evidence.get("partial_videos") != []
+            or evidence.get("timeline_recovered") != []
+            or evidence.get("paths_may_be_lossy") is not False
+            or any(type(evidence.get(k)) is not int or evidence[k] != 0
+                   for k in ("suppressed_lookups", "suppressed_rate_groups"))
+            or any(type(evidence.get(k, 0)) is not int or evidence.get(k, 0) != 0
+                   for k in ("withheld_crop_motion_runs", "withheld_crop_boundary_runs"))
+            or "crop_adaptive" in evidence or "saturation_replay" in evidence):
+        return {}
+    videos = evidence.get("videos")
+    if not isinstance(videos, list) or len(videos) != 2:
+        return {}
+    durations = {Path(v["path"]).resolve(): v["duration_seconds"] for v in videos}
+    if set(durations) != expected or any(
+            type(d) not in (int, float) or not math.isfinite(d) or d <= 0
+            for d in durations.values()):
+        return {}
+    for side, source in (("left", left), ("right", right)):
+        path = Path(source).resolve()
+        coverage = report["coverage"][side]["visual"]
+        if (Path(report[side]["path"]).resolve() != path
+                or coverage["scope"] != "incomplete"
+                or coverage["duration_seconds"] != durations[path]):
+            return {}
+    return {"withheld_fine_motion_runs": count}
+
 def score(report, pair, root):
     validate(report)
     if any(report[k]["status"] != "reported_profile" for k in ("exact", "decoded_audio_tracks")):
@@ -143,17 +182,28 @@ def score(report, pair, root):
     row = {}
     for mode in MODES:
         section = report[mode]
-        if section["status"] == "not_requested":
+        if section["status"] == "not_requested" or (
+                mode == "visual" and section["status"] == "scope_unknown"):
             raise ValueError(f"{pair}: missing or incomplete {mode}")
+        if mode == "visual" and section["status"] == "reported_profile":
+            withheld = section["evidence"].get("withheld_fine_motion_runs", 0)
+            if type(withheld) is not int or withheld != 0:
+                raise ValueError(f"{pair}: motion withheld without incomplete visual scope")
         found = bool(section["direct_records"])
         label = ("T" if found == truth(pair, mode) else "F") + ("P" if found else "N")
         row[mode] = {"classification": label, "scope": section["status"]}
         if section["status"] == "incomplete":
             evidence = section["evidence"]
-            limits = {k: v for k, v in evidence.items()
-                      if k.startswith("suppressed_") and isinstance(v, int) and v > 0}
-            if (mode != "acoustic" or evidence.get("issues") != []
-                    or evidence.get("decoded_files") != 2 or not limits):
+            if mode == "visual":
+                limits = visual_motion_limits(report, *(root / "media" / (key + ".mov")
+                                                         for key in pair))
+            else:
+                limits = {k: evidence[k] for k in ("suppressed_lookups", "suppressed_offsets",
+                                                   "suppressed_hypotheses")
+                          if type(evidence.get(k)) is int and evidence[k] > 0}
+                if evidence.get("issues") != [] or evidence.get("decoded_files") != 2:
+                    limits = {}
+            if not limits:
                 raise ValueError(f"{pair}: unexplained incomplete {mode} scan")
             row[mode]["limits"] = limits
             if not found:
@@ -214,10 +264,10 @@ def main():
                        check=False, timeout=300)
         elapsed = time.monotonic() - start
         rows[pair] = score(load(path), pair, root)
-        # A capped search still yields valid positive evidence. Accept exit 1
-        # only for verified acoustic suppression, never as evidence of absence.
+        # The checked, explicitly limited search can still yield valid positive
+        # records. Accept only the documented incomplete exit, never as absence.
         if result.returncode and not (
-                result.returncode == 1 and "limits" in rows[pair]["acoustic"]):
+                result.returncode == 1 and any("limits" in rows[pair][m] for m in MODES)):
             result.check_returncode()
         rows[pair]["exit_code"] = result.returncode
         print(pair, rows[pair], flush=True)
@@ -226,7 +276,11 @@ def main():
     totals = {m: Counter(row[m]["classification"] for row in rows.values()) for m in MODES}
     save(root / "totals.json", totals)
     print(totals)
-    if any(t["FP"] for t in totals.values()):
+    check_classifications(rows)
+
+
+def check_classifications(rows):
+    if any(row[m]["classification"] == "FP" for row in rows.values() for m in MODES):
         raise SystemExit("Unexpected cross-source evidence. Inspect pairs.json.")
     if any(truth(p, m) and rows[p][m]["classification"] != "TP" for p in SMOKE if p in rows for m in MODES):
         raise SystemExit("Missing direct control match. Inspect pairs.json.")

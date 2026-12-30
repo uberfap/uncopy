@@ -1,12 +1,12 @@
 <script lang="ts">
   import { nameOf } from "./report";
+  import RangePager from "./RangePager.svelte";
   import { retention } from "./pair-retention";
   import type { PairSide, PairView } from "./pair-report";
   let { view }: { view: PairView } = $props();
   let keep = $state<PairSide>("left");
   let summary = $derived(retention(view, keep));
   const seconds = (s: number) => s > 0 && s < 0.001 ? "<0.001 s" : Number(s.toFixed(3)) + " s";
-  const timeRange = (r:{start:number;end:number}) => seconds(r.start) + " to " + seconds(r.end);
   const scopeNames: Record<string,string> = {not_requested:"Not analyzed", scope_unknown:"Scope unknown", incomplete:"Incomplete search", reported_profile:"Reported estimates", unavailable:"Unavailable"};
 </script>
 
@@ -36,7 +36,7 @@
             <details>
               <summary>Inspect {medium==="visual"?"footage":"sound"} ranges</summary>
               {#each c.rangeGroups as group}
-                  <p>{group.label}: {group.preview.map(timeRange).join("; ")}{group.total > group.preview.length ? " (first 4 of "+group.total+")" : ""}.</p>
+                <RangePager label={group.label} spans={c.spans}/>
               {/each}
             </details>
           {/if}
@@ -44,14 +44,43 @@
       </div>
     {/each}
   </div>
+  {#if view.visualEdgeReview?.cappedCoverage}
+    {@const capped = view.visualEdgeReview.cappedCoverage[summary.other]}
+    <section class="estimate" aria-label="Probe-capped footage estimate">
+      <h3>Probe-capped footage estimate · {summary.other}</h3>
+      <p><strong>{capped.unconfirmed===null?"Unconfirmed total unknown":seconds(capped.unconfirmed)+" unconfirmed"}</strong></p>
+      <p>{seconds(capped.observed)} observed, including {seconds(capped.ambiguous)} ambiguous.</p>
+      {#if capped.spans.some(span=>span.status!=="observed")}
+        <details>
+          <summary>Inspect probe-capped footage ranges</summary>
+          {#each (["Unconfirmed","Ambiguous"] as const) as label}
+            {#if capped.spans.some(span=>span.status===label.toLowerCase())}
+              <RangePager {label} spans={capped.spans}/>
+            {/if}
+          {/each}
+        </details>
+      {/if}
+      <small>Bounded native grayscale raster differences shortened reported trailing edges in a separate estimate. Footage above uses the original perceptual evidence. See Native visual edge review below; neither establishes safe removal.</small>
+    </section>
+  {/if}
   {#if view.pcmEdgeReview?.cappedCoverage}
     {@const capped = view.pcmEdgeReview.cappedCoverage[summary.other]}
-    <div class="estimate">
+    <section class="estimate" aria-label="Probe-capped sound estimate">
       <h3>Probe-capped sound estimate · {summary.other}</h3>
       <p><strong>{capped.unconfirmed===null?"Unconfirmed total unknown":seconds(capped.unconfirmed)+" unconfirmed"}</strong></p>
       <p>{seconds(capped.observed)} observed, including {seconds(capped.ambiguous)} ambiguous.</p>
+      {#if capped.spans.some(span=>span.status!=="observed")}
+        <details>
+          <summary>Inspect probe-capped sound ranges</summary>
+          {#each (["Unconfirmed","Ambiguous"] as const) as label}
+            {#if capped.spans.some(span=>span.status===label.toLowerCase())}
+              <RangePager {label} spans={capped.spans}/>
+            {/if}
+          {/each}
+        </details>
+      {/if}
       <small>Bounded native PCM differences shortened reported trailing edges in a separate estimate. Sound intervals above use the original perceptual evidence. See Native PCM edge review below; neither establishes safe removal.</small>
-    </div>
+    </section>
   {/if}
   <div class="track-summary">
     <h3>Tracks in the {summary.other} file</h3>
@@ -86,5 +115,5 @@
   .columns {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:10px;}
   .estimate,.track-summary {display:grid;align-content:start;gap:5px;} .estimate {border:1px solid var(--line);border-radius:10px;padding:12px;}
   strong {display:inline;white-space:normal;}
-  small {white-space:normal;overflow-wrap:anywhere;font-size:12px;color:var(--muted);} summary {width:fit-content;cursor:pointer;color:var(--blue);} details p {margin-top:5px;}
+  small {white-space:normal;overflow-wrap:anywhere;font-size:12px;color:var(--muted);} summary {width:fit-content;cursor:pointer;color:var(--blue);}
 </style>

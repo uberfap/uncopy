@@ -30,6 +30,7 @@ mod rotation;
 mod simd;
 pub use cache::{CacheValidation, FingerprintCacheStats};
 pub(crate) use cache::{ContentIdentity, content_identity, content_snapshot};
+pub use crops::AdaptiveCropStats;
 use decoder::DecodeContext;
 pub use decoder::{DecodeLane, DecodeOptions, DecodePlan, HardwareAcceleration, PartialDecode};
 use descriptor::Blocks;
@@ -256,6 +257,7 @@ pub struct ExcerptReport {
     pub reverse: Option<ReverseReport>,
     pub rotation: Option<RotationReport>,
     pub local: Option<LocalReport>,
+    pub crop_adaptive: Option<AdaptiveCropStats>,
     /// Container durations of complete decodes and explicitly recovered
     /// prefixes, including files with no matching intervals.
     pub video_durations: BTreeMap<PathBuf, f64>,
@@ -281,6 +283,39 @@ pub struct ExcerptReport {
     pub suppressed_lookups: usize,
     /// Local rate-vote groups or crop geometries truncated by a candidate budget.
     pub suppressed_rate_groups: usize,
+    /// Legacy fixed-crop runs withheld after final geometry verification.
+    pub withheld_crop_motion_runs: usize,
+    /// Legacy fixed-crop runs retained by the multiscale signed-motion fallback.
+    pub crop_multiscale_motion_rescues: usize,
+    /// Fixed crop intervals whose endpoint alignment was tightened at the final offset.
+    pub refined_crop_boundaries: usize,
+    /// Candidate fixed-crop intervals withheld because a narrow-window edge recheck failed.
+    pub withheld_crop_boundary_runs: usize,
+}
+
+impl ExcerptReport {
+    /// Ordinary-qualified forward or fixed-crop RGB runs withheld for inconsistent signed
+    /// fine temporal change. Such candidates are inconclusive, not proof of
+    /// absence. Like ordinary posting suppression this is scan-wide.
+    pub fn withheld_fine_motion_runs(&self) -> usize {
+        self.metrics
+            .matching
+            .iter()
+            .fold(self.withheld_crop_motion_runs, |sum, pass| {
+                sum.saturating_add(pass.rejected_fine_motion_runs)
+            })
+    }
+
+    /// Forward or fixed-crop runs accepted by the independent half/one-second signed
+    /// motion fallback after adjacent changes were inconsistent.
+    pub fn multiscale_motion_rescues(&self) -> usize {
+        self.metrics
+            .matching
+            .iter()
+            .fold(self.crop_multiscale_motion_rescues, |sum, pass| {
+                sum.saturating_add(pass.multiscale_motion_rescues)
+            })
+    }
 }
 
 struct Sample {
@@ -1399,6 +1434,7 @@ fn scan_excerpts_with_optional_replay(
                 decoded_hz,
                 jobs,
                 micro: options.sampling == ExcerptSampling::Micro && hz == DENSE_HZ,
+                fine_motion_guard: true,
             },
             &mut report,
             &stage,
@@ -1481,6 +1517,16 @@ fn scan_excerpts_with_optional_replay(
             crops::search_fractional(&crop_sources, &clips, &mut report);
             report.metrics.stages.push(stage.finish());
         }
+        let stage = Stage::new(
+            "Crop sparse geometry",
+            crop_sources.len(),
+            execution.progress,
+        );
+        let mut adaptive =
+            crops::search_adaptive(&crop_sources, &clips, decoded_hz, &mut report, &stage);
+        adaptive.unresolved |= report.withheld_crop_boundary_runs > 0;
+        report.crop_adaptive = Some(adaptive);
+        report.metrics.stages.push(stage.finish());
     }
     if experiments.photometric {
         report.photometric = Some(photometric::search(
@@ -1608,11 +1654,17 @@ fn verify(
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum VerifyMode {
+#[derive(Clone, Copy)]
+enum VerifyMode<'a> {
     Ordinary,
     Overlay,
     Micro,
+    Forward {
+        micro: bool,
+        rejected: &'a std::cell::Cell<usize>,
+        rescued: &'a std::cell::Cell<usize>,
+    },
+    Replay(&'a std::cell::Cell<usize>),
 }
 
 fn micro_pair(left: &ClipView<'_>, right: &ClipView<'_>) -> bool {
@@ -1625,10 +1677,23 @@ fn verify_mode(
     transform: VisualTransform,
     offset: f64,
     sampling_hz: u32,
-    mode: VerifyMode,
+    mode: VerifyMode<'_>,
 ) -> Vec<IntervalMatch> {
-    let overlay_search = mode == VerifyMode::Overlay;
+    verify_with_window(left, right, transform, offset, sampling_hz, mode, 1.0)
+}
+
+fn verify_with_window(
+    left: &ClipView<'_>,
+    right: &ClipView<'_>,
+    transform: VisualTransform,
+    offset: f64,
+    sampling_hz: u32,
+    mode: VerifyMode<'_>,
+    window_fraction: f64,
+) -> Vec<IntervalMatch> {
+    let overlay_search = matches!(mode, VerifyMode::Overlay);
     let step = 1.0 / f64::from(sampling_hz);
+    let window = step * window_fraction;
     let mut matches = Vec::new();
     let mut run: Vec<(usize, usize)> = Vec::new();
     // Skip only frames whose exact floating-point comparison window
@@ -1639,21 +1704,21 @@ fn verify_mode(
     let last = right.samples.last().unwrap();
     let begin = left
         .samples
-        .partition_point(|s| s.time + offset + step < first.time);
+        .partition_point(|s| s.time + offset + window < first.time);
     let end = left
         .samples
-        .partition_point(|s| s.time + offset - step <= last.time);
+        .partition_point(|s| s.time + offset - window <= last.time);
     for (i, sample) in left.samples[begin..end.max(begin)].iter().enumerate() {
         let i = i + begin;
         if !left.informative[i] {
             continue;
         }
         let target = sample.time + offset;
-        let start = right.samples.partition_point(|s| s.time < target - step);
+        let start = right.samples.partition_point(|s| s.time < target - window);
         if right
             .samples
             .get(start)
-            .is_none_or(|s| s.time > target + step)
+            .is_none_or(|s| s.time > target + window)
         {
             continue;
         }
@@ -1662,7 +1727,7 @@ fn verify_mode(
         let best = right.samples[start..]
             .iter()
             .enumerate()
-            .take_while(|(_, s)| s.time <= target + step)
+            .take_while(|(_, s)| s.time <= target + window)
             .filter(|(j, _)| {
                 right.informative[start + j] && run.last().is_none_or(|&(_, prev)| start + j > prev)
             })
@@ -1739,15 +1804,17 @@ fn finish_run(
     run: &[(usize, usize)],
     matches: &mut Vec<IntervalMatch>,
     sampling_hz: u32,
-    mode: VerifyMode,
+    mode: VerifyMode<'_>,
 ) {
-    let overlay_search = mode == VerifyMode::Overlay;
+    let overlay_search = matches!(mode, VerifyMode::Overlay);
     let step = 1.0 / f64::from(sampling_hz);
     // Require temporal change as well as spatial contrast. Repeated static
     // slides and black screens are not sufficient matching evidence.
     if run.len() < 8
-        && (mode != VerifyMode::Micro
-            || sampling_hz != DENSE_HZ
+        && (!matches!(
+            mode,
+            VerifyMode::Micro | VerifyMode::Forward { micro: true, .. }
+        ) || sampling_hz != DENSE_HZ
             || run.len() < 4
             || !micro_pair(left, right))
     {
@@ -1801,6 +1868,32 @@ fn finish_run(
         if motion.mean_change < 4.0 || motion.relative_error.is_none_or(|error| error > 0.25) {
             return;
         }
+    }
+    // Forward RGB discovery and bounded replay both admit unrelated
+    // low-amplitude texture under framewise error alone. Require shared
+    // signed temporal changes on actual aligned thumbnail transitions.
+    // Specialized geometry/rate/photometric verifiers retain their own
+    // profiles; the underlying ordinary verifier stays available to them.
+    match mode {
+        VerifyMode::Forward {
+            rejected, rescued, ..
+        } => {
+            if !descriptor::shared_fine_motion(left, right, transform, run) {
+                if descriptor::shared_multiscale_motion(left, right, transform, run) {
+                    rescued.set(rescued.get().saturating_add(1));
+                } else {
+                    rejected.set(rejected.get().saturating_add(1));
+                    return;
+                }
+            }
+        }
+        VerifyMode::Replay(rejected)
+            if !descriptor::shared_fine_motion(left, right, transform, run) =>
+        {
+            rejected.set(rejected.get().saturating_add(1));
+            return;
+        }
+        _ => {}
     }
     let mut offsets: Vec<_> = run
         .iter()

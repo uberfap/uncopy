@@ -66,21 +66,125 @@ and revision checks; a conflicting or failed write is shown as unsaved rather
 than overwriting another instance's changes. Do not edit the application data
 files manually.
 
-On first open, if no native session exists, existing decisions from the older
-desktop WebView profile are migrated when accessible. Otherwise a matching
-`uncopy-review.json` next to the report is imported after validating every
-alignment. **Import reviews** also accepts older egui review JSON from any
+On first open, if no native session exists, older WebView decisions or a nearby
+legacy `uncopy-review.json` are offered for explicit confirmation instead of silently
+restored. A nearby export carrying the exact report digest is restored automatically
+after validating the annotations. A different digest is rejected. **Import reviews** also accepts older egui review JSON from any
 folder, with confirmation before replacing the current session. **Export
 reviews** creates a portable evaluator-compatible JSON file, never overwriting
-an existing file. If a new scan changes the report bytes or Uncopy version, import an export
-explicitly; match count, annotated indices and alignment metadata must still match.
-Cross-version migration requires explicit confirmation, not automatic sibling import.
+an existing file. New exports carry both BLAKE3 and SHA-256 of the exact expanded report bytes,
+including unannotated records; moving or losslessly compressing the report keeps
+the same digests. The SHA-256 identity is also checked by the Python detail-probe
+tool for plain JSON evidence. Legacy files without these fields retain explicit
+import support; use the current desktop reviewer, not the old egui viewer,
+to restore exact-bound exports and note-only annotations.
+Export and compressed-copy save dialogs are serialized with
+other native picker operations. If local review saving fails, a successful
+export permits discarding only that exact unsaved snapshot after explicit
+confirmation; Cancel is focused first. If a new scan changes the report bytes, use **Migrate reviews** from the original
+report for strictly verified correspondence. Legacy portable files can still
+be confirmed explicitly after index and geometry validation, including a version
+change. An exact-bound export never silently crosses to a different report.
 Whole-pair labels retain exact path identities; recheck them if source contents changed. No labels are
 silently transferred to changed alignments. Pair labels remain distinct from
 single-alignment verdicts.
 
 Run npm run build to check the frontend and npm run tauri build -- --no-bundle
 to compile the native executable.
+
+For fast native-backend checks on systems without Tauri/WebView dependencies,
+run the separate acceptance harness from the repository root:
+
+```sh
+python desktop/native-tests/check-lock.py
+cargo test --locked --manifest-path desktop/native-tests/Cargo.toml
+# With FFmpeg and ffprobe on PATH:
+cargo test --locked --manifest-path desktop/native-tests/Cargo.toml -- --include-ignored
+```
+
+The same harness can run the large-library browser acceptance test with
+real Rust archive/load/session persistence, without a WebView build:
+
+```sh
+cargo build --release --locked --manifest-path desktop/native-tests/Cargo.toml --example library_archive_bridge
+cd desktop
+npm ci
+npx playwright install chromium
+node tools/library-archive-smoke.mjs native-tests/target/release/examples/library_archive_bridge
+```
+
+Append `.exe` on Windows. Set `UNCOPY_TEST_CHROMIUM` to an explicitly chosen
+Chromium executable or `UNCOPY_TEST_PORT` when the default test port is already
+in use. The browser test generates its own report, never scans source media,
+and removes only its disposable fixture directory.
+
+The harness imports the actual desktop native source files, including scan
+history, report/session validation, decoder, gallery and spatial replay. It
+does not build the Tauri command bridge or emulate an installed Windows app.
+A cross-target type check of the actual Windows native implementation and
+its tests can be run on Linux after installing the Rust Windows GNU target:
+
+```sh
+rustup target add x86_64-pc-windows-gnu
+cargo check --locked --manifest-path desktop/native-tests/Cargo.toml --target x86_64-pc-windows-gnu --features blake3/pure --tests
+```
+
+This uses BLAKE3's portable Rust implementation to avoid needing a cross-C
+compiler; it does not produce a Windows app or exercise Windows runtime
+process containment. Windows-specific contained-worker tests still require
+Windows and the same-version CLI. Keep its version and lockfile aligned with src-tauri when
+updating desktop dependencies: start from the desktop Cargo.lock, resolve
+the smaller harness manifest, and run check-lock.py before relying on results.
+
+### Scan preferences
+Validated sampling, decoder and worker preferences are kept on this device
+when leaving and reopening the scan workspace. Reset settings returns to the
+reference software decoder and default worker settings. Restoring settings
+does not start a scan; paths are still chosen explicitly through a native picker.
+
+The job details preserve the exact requested decoder tuning in a separate
+job-owned record. Older jobs can have unavailable tuning; this is not
+interpreted as defaults. Use **Use settings for next scan** to copy valid
+recorded settings explicitly, then select inputs yourself.
+
+### Review integrity and recovery
+
+Library and pair reviews are bound to exact admitted evidence and original
+record indices. Concurrent instance edits use an explicit three-way merge
+preview: independent changes are combined, opposing verdicts or pair labels
+need a deliberate choice, and a newer revision still rejects a stale save.
+
+If a local saved review is corrupt or incompatible, the original is preserved.
+The app opens the evidence in read-only review mode, without showing empty
+annotations as previously saved decisions. **Save recovery copy** creates an
+exact verified raw backup at a new path; it never replaces the damaged local
+review or another backup. Reopen the evidence after resolving the saved review
+to edit again.
+
+The library queue distinguishes unanswered and uncertain alignments from
+conclusive reviews and unrelated pairs. Its next-review control navigates
+original evidence indices only. Per-recording details show disjoint confirmed
+estimates, unresolved estimates, rejected-only intervals and intervals outside
+reported visual candidates, with exact timestamp range pages. None of these
+establishes unique footage, full audiovisual equivalence, or safe removal.
+
+Optional conservative fine-motion withholding and nonexhaustive adaptive
+crop search diagnostics are displayed as limited evidence. A reported absence
+of matches is not proof of unrelated or unique content.
+
+### Directional retention review
+Unconfirmed and ambiguous ranges are paged by exact timestamps, including
+the final gap rather than only the first few entries. Bounded native raster
+and PCM probe-capped estimates have their own range lists so shortened
+boundaries do not replace the original perceptual report. These estimates
+are review evidence, not safe-deletion decisions.
+
+### Appearance
+The original grayscale palette remains the default. The palette icon in the
+review, pair and scan toolbars switches between Original and the portfolio's
+Blue Ink colors, independently of light/dark/system appearance. The choice
+persists locally; preview surrounds stay neutral black/gray in both palettes
+to avoid introducing color bias during footage comparison.
 
 ### Keyboard and minimum-window checks
 
@@ -105,7 +209,23 @@ npm ci
 npm install --no-save --package-lock=false playwright@1.51.1
 npx playwright install chromium
 node tools/keyboard-layout-smoke.mjs
+node tools/scan-recovery-smoke.mjs
+node tools/pair-review-safety-smoke.mjs
 ```
+
+The recovery regressions inject temporary status/history failures, pre-command
+status replies, failed review saves, held/cancelled save pickers and relocated
+source selections. Known historical digests stay bound to newly chosen native
+source IDs, including manually relocated copies, and are checked before preview
+or playback. Every comparison decoder uses a native picker-issued handle, not
+a report path. Playback first verifies whole-file digests; each subsequent decode
+checks that the same selected file remains linked and its metadata remains
+unchanged, both before and after the operation. This does not rehash the full
+recording per frame; avoid modifying files during a review. Manually linked copies with historical identities are checked before replacing
+any existing link; a failed batch keeps all previous recording selections.
+An automatically linked source that no longer matches is shown as “Original
+differs”; relink the original bytes or rescan instead of comparing different footage.
+Reports without a historical digest still require manual verification.
 
 This does not validate native Windows/WebView2 focus and title-bar behavior,
 system scaling, or a physical installed-app window. For issue #129, repeat
@@ -278,8 +398,12 @@ Open a unified `analyze-pair` JSON report in **Open pair report** and use
 right** to inspect the *other* snapshot. The choices change only the display.
 Expand the footage or sound ranges to see the first four unconfirmed or
 ambiguous spans of each kind. An unrequested analysis or an unknown duration
-does not count as zero unconfirmed time. These are the original estimated
-timelines; the view does not apply optional native edge caps.
+does not count as zero unconfirmed time. Original estimated timelines remain
+unchanged. When optional native visual or PCM edge probes have shortened an
+estimated trailing edge, the reviewer displays the probe results and separate
+probe-capped footage or sound estimates, including the chosen keep-one
+direction. These are bounded diagnostic checks, not continuous or lossless
+coverage or a removal decision.
 
 The track summary distinguishes a shortfall in separate same-role stream
 slots from a lack of unique content. Sample-equal audio tracks are counted

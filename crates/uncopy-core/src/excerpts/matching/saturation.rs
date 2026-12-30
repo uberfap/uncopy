@@ -13,6 +13,7 @@ fn search(clips: &[Clip]) -> ExcerptReport {
                 decoded_hz: DENSE_HZ,
                 jobs: 1,
                 micro: false,
+                fine_motion_guard: true,
             },
             &mut report,
             &stage,
@@ -45,10 +46,14 @@ fn replay(mut clips: Vec<Clip>) -> Option<ExcerptReport> {
 // Vary texture while preserving all coarse block sums. Neither static
 // frames nor temporal duplication are necessary to saturate these keys.
 fn texture(seed: &mut u32) -> Frame {
+    texture_amplitude(seed, 45)
+}
+
+fn texture_amplitude(seed: &mut u32, amplitude: i16) -> Frame {
     let mut rgb = [0; BYTES];
     for cell in 0..16 {
-        let mut offsets = [45_i16; 16];
-        offsets[..8].fill(-45);
+        let mut offsets = [amplitude; 16];
+        offsets[..8].fill(-amplitude);
         for i in (1..16).rev() {
             *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             offsets.swap(i, (*seed >> 8) as usize % (i + 1));
@@ -78,6 +83,82 @@ fn clip(path: &str, frames: impl Iterator<Item = Frame>) -> Clip {
         is_crop: false,
         samples,
     }
+}
+
+#[test]
+fn opt_in_replay_withholds_unrelated_near_threshold_fine_motion() {
+    // All coarse cell sums are constant; unrelated ±15 texture is close
+    // enough framewise for the ordinary threshold, but temporal changes
+    // are not shared. Ordinary behavior is deliberately unchanged.
+    let mut seed = 127;
+    let source_frames: Vec<_> = (0..256).map(|_| texture_amplitude(&mut seed, 15)).collect();
+    let target = clip("target", source_frames.iter().copied());
+    let mut negative_seed = 993;
+    let negative = clip(
+        "negative",
+        (0..256).map(|_| texture_amplitude(&mut negative_seed, 15)),
+    );
+    let rotated = clip(
+        "rotated",
+        source_frames
+            .iter()
+            .map(|f| VisualTransform::Rotate90Clockwise.apply(f)),
+    );
+    let t = ClipView::new(&target, DENSE_HZ, DENSE_HZ);
+    let n = ClipView::new(&negative, DENSE_HZ, DENSE_HZ);
+    let q = ClipView::new(&rotated, DENSE_HZ, DENSE_HZ);
+    let ordinary = verify(&n, &t, VisualTransform::Identity, 0.0, DENSE_HZ);
+    assert!(
+        !ordinary.is_empty(),
+        "negative no longer exercises original verifier"
+    );
+    let withheld = std::cell::Cell::new(0);
+    assert!(
+        verify_mode(
+            &n,
+            &t,
+            VisualTransform::Identity,
+            0.0,
+            DENSE_HZ,
+            VerifyMode::Replay(&withheld)
+        )
+        .is_empty()
+    );
+    assert!(withheld.get() > 0);
+    let checked = std::cell::Cell::new(0);
+    let rescued = std::cell::Cell::new(0);
+    assert!(
+        verify_mode(
+            &n,
+            &t,
+            VisualTransform::Identity,
+            0.0,
+            DENSE_HZ,
+            VerifyMode::Forward {
+                micro: false,
+                rejected: &checked,
+                rescued: &rescued,
+            }
+        )
+        .is_empty()
+    );
+    assert_eq!(checked.get(), withheld.get());
+    assert_eq!(rescued.get(), 0);
+    let withheld = std::cell::Cell::new(0);
+    let expected = verify(&q, &t, VisualTransform::Rotate270Clockwise, 0.0, DENSE_HZ);
+    assert!(!expected.is_empty());
+    assert_eq!(
+        verify_mode(
+            &q,
+            &t,
+            VisualTransform::Rotate270Clockwise,
+            0.0,
+            DENSE_HZ,
+            VerifyMode::Replay(&withheld)
+        ),
+        expected
+    );
+    assert_eq!(withheld.get(), 0);
 }
 
 #[test]
@@ -241,6 +322,7 @@ fn replay_targets(
                         decoded_hz: DENSE_HZ,
                         jobs: 1,
                         micro: false,
+                        fine_motion_guard: true,
                     },
                     &mut report,
                     &stage,
@@ -303,6 +385,7 @@ fn tracked_search(clips: &[Clip]) -> (ExcerptReport, Vec<u8>) {
                 decoded_hz: DENSE_HZ,
                 jobs: 2,
                 micro: false,
+                fine_motion_guard: true,
             },
             &mut report,
             &stage,
@@ -628,15 +711,287 @@ fn large_early_pairs_never_spend_budget_before_legacy_partial_loss_pairs() {
     let stats = replay::recover(&clips, &triggers, &mut baseline, budget, 750_000);
     assert_eq!(stats.triggered_short_clips, 2);
     assert_eq!(stats.partial_band_short_clips, 1);
-    assert_eq!(stats.attempted_pairs, 1);
-    assert_eq!(stats.skipped_budget_pairs, 2);
+    // Exactly one legacy pair fits; any extra attempted pairs have been
+    // admitted only by the final residual anchor phase.
+    assert_eq!(
+        stats.attempted_pairs - stats.attempted_exact_anchor_pairs,
+        1
+    );
+    assert_eq!(stats.triggered_long_clips, 1);
+    assert_eq!(
+        stats.attempted_long_pairs,
+        stats.attempted_exact_anchor_pairs - stats.attempted_short_exact_anchor_pairs
+    );
+    assert_eq!(
+        stats.skipped_budget_pairs + stats.attempted_exact_anchor_pairs,
+        3
+    );
     assert_eq!(stats.skipped_target_pairs, 0);
-    assert_eq!(stats.charged_posting_visits, ordinary_charge);
-    assert_eq!(stats.added_matches, 1);
+    assert!(
+        stats.charged_posting_visits >= ordinary_charge && stats.charged_posting_visits <= budget
+    );
     assert!(stats.unresolved);
-    let hit = &baseline.matches[0];
-    assert_eq!(hit.left, Path::new("d"));
-    assert_eq!(hit.right, Path::new("c"));
+    let hit = baseline
+        .matches
+        .iter()
+        .find(|m| m.left == Path::new("d") && m.right == Path::new("c"))
+        .unwrap();
     assert_eq!(hit.temporal.offset_seconds, 4.0);
     assert_eq!(hit.aligned_positions.len(), 20);
+    assert!(
+        baseline
+            .matches
+            .iter()
+            .all(|m| (m.left == Path::new("d") && m.right == Path::new("c"))
+                || (m.left == Path::new("b") && m.right == Path::new("a")))
+    );
+    // With only the exact old charge available, the original priority
+    // still yields that legacy record and no residual probe can steal it.
+    let (mut limited, triggers) = tracked_search(&clips);
+    let limited_stats = replay::recover(&clips, &triggers, &mut limited, ordinary_charge, 750_000);
+    assert_eq!(limited_stats.attempted_pairs, 1);
+    assert_eq!(limited_stats.attempted_exact_anchor_pairs, 0);
+    assert_eq!(limited_stats.charged_posting_visits, ordinary_charge);
+    assert_eq!(limited.matches.len(), 1);
+    assert_eq!(&limited.matches[0], hit);
+}
+
+#[test]
+fn longer_edit_replay_recovers_two_reordered_segments_and_no_negative() {
+    let mut seed = 22781;
+    let source_frames: Vec<_> = (0..2080).map(|_| texture(&mut seed)).collect();
+    let unique: Vec<_> = (0..24).map(|_| texture(&mut seed)).collect();
+    let negative_frames: Vec<_> = (0..120).map(|_| texture(&mut seed)).collect();
+    let make_source = || clip("a", source_frames.iter().copied());
+    let make_edit = || {
+        clip(
+            "b",
+            source_frames[930..978]
+                .iter()
+                .map(|f| VisualTransform::Rotate90Clockwise.apply(f))
+                .chain(unique.iter().copied())
+                .chain(source_frames[32..80].iter().copied()),
+        )
+    };
+    let make_negative = || clip("c", negative_frames.iter().copied());
+    let clips = [make_source(), make_edit(), make_negative()];
+    let (mut baseline, triggers) = tracked_search(&clips);
+    assert!(baseline.matches.is_empty());
+    assert_eq!(triggers, [0, 4, 4]);
+    let suppressed = baseline.suppressed_lookups;
+    let stats = recover_saturation(&clips, &triggers, &mut baseline);
+    assert_eq!(stats.triggered_short_clips, 0);
+    assert_eq!(stats.triggered_long_clips, 2);
+    assert_eq!(stats.partial_band_long_clips, 0);
+    assert_eq!(stats.skipped_long_queries, 0);
+    assert_eq!(stats.attempted_pairs, 3);
+    assert_eq!(stats.attempted_long_pairs, 3);
+    assert_eq!(stats.skipped_target_pairs, 0);
+    assert_eq!(stats.skipped_budget_pairs, 0);
+    assert_eq!(stats.truncated_pairs, 0);
+    assert_eq!(stats.added_matches, 2);
+    let posting_envelope = (2 * 120 * 2080 + 120 * 120) * 16;
+    assert_eq!(
+        stats.charged_posting_visits,
+        posting_envelope + stats.charged_long_setup_work
+    );
+    assert!(stats.charged_long_setup_work > 0);
+    assert!(stats.charged_posting_visits <= 12_000_000);
+    assert!(stats.posting_visits <= posting_envelope as u64);
+    assert!(stats.verification_work > 0 && stats.verification_work <= 750_000);
+    assert_eq!(baseline.metrics.decoder_processes, 0);
+    assert_eq!(baseline.suppressed_lookups, suppressed);
+    assert!(stats.unresolved);
+    let mut oracle = search(&[make_edit(), make_negative(), make_source()]);
+    assert_eq!(oracle.suppressed_lookups, 0);
+    assert_eq!(oracle.matches.len(), 2);
+    let by_start = |a: &IntervalMatch, b: &IntervalMatch| {
+        a.left_interval
+            .start_seconds
+            .total_cmp(&b.left_interval.start_seconds)
+    };
+    baseline.matches.sort_by(by_start);
+    oracle.matches.sort_by(by_start);
+    assert_eq!(baseline.matches, oracle.matches);
+    for (m, start, target, transform) in [
+        (
+            &baseline.matches[0],
+            0,
+            930,
+            VisualTransform::Rotate270Clockwise,
+        ),
+        (&baseline.matches[1], 72, 32, VisualTransform::Identity),
+    ] {
+        assert_eq!(m.left, Path::new("b"));
+        assert_eq!(m.right, Path::new("a"));
+        assert_eq!(m.transform, transform);
+        assert_eq!(m.mean_rgb_error, 0.0);
+        assert_eq!(
+            m.aligned_positions,
+            (0..48)
+                .map(|i| ((start + i) as f64 / 8.0, (target + i) as f64 / 8.0))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(m.left_interval.end_seconds, (start + 48) as f64 / 8.0);
+    }
+}
+
+#[test]
+fn histogram_bounded_phase_recovers_budget_skipped_long_edit() {
+    let mut seed = 22781;
+    let source_frames: Vec<_> = (0..4160).map(|_| texture(&mut seed)).collect();
+    let unique: Vec<_> = (0..64).map(|_| texture(&mut seed)).collect();
+    let negative_frames: Vec<_> = (0..224).map(|_| texture(&mut seed)).collect();
+    let make_source = || clip("a", source_frames.iter().copied());
+    let make_edit = || {
+        clip(
+            "b",
+            source_frames[930..1010]
+                .iter()
+                .map(|f| VisualTransform::Rotate90Clockwise.apply(f))
+                .chain(unique.iter().copied())
+                .chain(source_frames[32..112].iter().copied()),
+        )
+    };
+    let make_negative = || clip("c", negative_frames.iter().copied());
+    let clips = [make_source(), make_edit(), make_negative()];
+    let (mut baseline, triggers) = tracked_search(&clips);
+    assert!(baseline.matches.is_empty());
+    assert_eq!(triggers, [0, 4, 4]);
+    let suppressed = baseline.suppressed_lookups;
+    // Even ONE full pair exceeds the original scan-wide budget, regardless
+    // of preceding attempts. Actual bucket support is much smaller.
+    assert!(clips[1].samples.len() * clips[0].samples.len() * 8 * 2 > 12_000_000);
+    let stats = recover_saturation(&clips, &triggers, &mut baseline);
+    assert_eq!(stats.triggered_long_clips, 2);
+    assert!(stats.histogram_probes > 0 && stats.attempted_histogram_pairs > 0);
+    assert!(stats.charged_histogram_probe_work > 0);
+    assert!(stats.charged_histogram_probe_work <= stats.charged_long_setup_work);
+    assert!(stats.charged_posting_visits <= 12_000_000);
+    assert!(
+        stats.posting_visits
+            <= (stats.charged_posting_visits - stats.charged_long_setup_work) as u64
+    );
+    assert!(stats.verification_work > 0 && stats.verification_work <= 750_000);
+    assert_eq!(stats.added_matches, 2);
+    assert_eq!(baseline.suppressed_lookups, suppressed);
+    assert!(stats.unresolved);
+    let mut oracle = search(&[make_edit(), make_negative(), make_source()]);
+    assert_eq!(oracle.suppressed_lookups, 0);
+    assert_eq!(oracle.matches.len(), 2);
+    let by_start = |a: &IntervalMatch, b: &IntervalMatch| {
+        a.left_interval
+            .start_seconds
+            .total_cmp(&b.left_interval.start_seconds)
+    };
+    baseline.matches.sort_by(by_start);
+    oracle.matches.sort_by(by_start);
+    assert_eq!(baseline.matches, oracle.matches);
+    for (m, start, target, transform) in [
+        (
+            &baseline.matches[0],
+            0,
+            930,
+            VisualTransform::Rotate270Clockwise,
+        ),
+        (&baseline.matches[1], 144, 32, VisualTransform::Identity),
+    ] {
+        assert_eq!(m.left, Path::new("b"));
+        assert_eq!(m.right, Path::new("a"));
+        assert_eq!(m.transform, transform);
+        assert_eq!(m.mean_rgb_error, 0.0);
+        assert_eq!(
+            m.aligned_positions,
+            (0..80)
+                .map(|i| ((start + i) as f64 / 8.0, (target + i) as f64 / 8.0))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(m.left_interval.end_seconds, (start + 80) as f64 / 8.0);
+    }
+}
+
+#[test]
+fn longer_queries_never_spend_budget_before_legacy_sharded_pairs() {
+    let mut seed = 9179;
+    let large: Vec<_> = (0..16_448).map(|_| texture(&mut seed)).collect();
+    let ordinary: Vec<_> = (0..8_192).map(|_| texture(&mut seed)).collect();
+    let clips = [
+        clip("a", large.iter().copied()),
+        clip("b", ordinary.iter().copied()),
+        clip("c", ordinary[400..465].iter().copied()),
+        clip("d", large[16_374..16_394].iter().copied()),
+    ];
+    let (mut baseline, triggers) = tracked_search(&clips);
+    assert!(baseline.matches.is_empty());
+    assert_eq!(triggers, [0, 4, 4, 4]);
+    // Enough to admit c→b on its own, but not with the existing short
+    // replay (d→c, d→b and especially d→a across a target shard seam).
+    let budget = 10_000_000;
+    let stats = replay::recover(&clips, &triggers, &mut baseline, budget, 750_000);
+    assert_eq!(stats.triggered_short_clips, 1);
+    assert_eq!(stats.triggered_long_clips, 2);
+    // Every legacy short attempt still runs. Histogram admission happens only
+    // afterwards and may add the otherwise unaffordable c→b match.
+    eprintln!("priority control: {stats:?}");
+    assert_eq!(
+        stats.attempted_pairs
+            - stats.attempted_long_pairs
+            - stats.attempted_short_exact_anchor_pairs,
+        3
+    );
+    assert_eq!(
+        stats.attempted_long_pairs,
+        stats.attempted_histogram_pairs + stats.attempted_exact_anchor_pairs
+            - stats.attempted_short_exact_anchor_pairs
+    );
+    assert_eq!(stats.attempted_long_pairs + stats.skipped_budget_pairs, 3);
+    assert!(stats.charged_posting_visits >= 20 * (65 + 8192 + 16448) * 16);
+    assert!(stats.charged_posting_visits <= budget);
+    assert!(stats.charged_histogram_probe_work <= stats.charged_long_setup_work);
+    assert!(stats.unresolved);
+    let m = baseline
+        .matches
+        .iter()
+        .find(|m| m.left == Path::new("d"))
+        .unwrap();
+    assert_eq!(m.left, Path::new("d"));
+    assert_eq!(m.right, Path::new("a"));
+    assert_eq!(m.temporal.offset_seconds, 16_374.0 / 8.0);
+    assert_eq!(m.aligned_positions.len(), 20);
+}
+
+#[test]
+fn longer_queries_respect_shared_query_slots_and_size_limit() {
+    let mut seed = 5;
+    let frame = texture(&mut seed);
+    let make = |name: &str, count| clip(name, std::iter::repeat_n(frame, count));
+    let mut report = ExcerptReport {
+        sampling_hz: DENSE_HZ,
+        metrics: ScanMetrics {
+            matching: vec![MatchingStats {
+                suppressed_lookups: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut clips: Vec<_> = (0..32).map(|i| make(&format!("s{i:02}"), 8)).collect();
+    clips.extend([make("t", 70), make("u", 65)]);
+    let mut triggers = vec![4; clips.len()];
+    triggers[32] = 0;
+    let stats = recover_saturation(&clips, &triggers, &mut report);
+    assert_eq!(stats.triggered_short_clips, 32);
+    assert_eq!(stats.triggered_long_clips, 1);
+    assert_eq!(stats.attempted_pairs, 0);
+    assert_eq!(stats.skipped_budget_pairs, 1);
+    assert_eq!(stats.charged_posting_visits, 0);
+    let clips = [make("t", 70), make("u", 16_385)];
+    let stats = recover_saturation(&clips, &[0, 4], &mut report);
+    assert_eq!(stats.triggered_long_clips, 1);
+    assert_eq!(stats.skipped_long_queries, 1);
+    assert_eq!(stats.skipped_budget_pairs, 1);
+    assert_eq!(stats.attempted_pairs, 0);
+    assert_eq!(stats.charged_posting_visits, 0);
+    assert!(stats.unresolved);
 }

@@ -126,6 +126,7 @@ fn visual_scope(path: &Path, report: Option<&ExcerptReport>) -> Scope {
             .any(|issue| issue.path.as_path() == path)
         || report.suppressed_lookups != 0
         || report.suppressed_rate_groups != 0
+        || report.withheld_fine_motion_runs() != 0
     {
         Scope::Incomplete
     } else if report.video_durations.contains_key(path) {
@@ -524,6 +525,31 @@ mod tests {
         assert_eq!(pair.left.visual.ambiguous_seconds(), 9.0);
         let swapped = analyze_pair(a, z, None, Some(&report), None).unwrap();
         assert_eq!(swapped.visual_review(), review);
+    }
+
+    #[test]
+    fn withheld_forward_runs_make_pair_scope_inconclusive_even_without_suppression() {
+        let a = Path::new("a.mp4");
+        let b = Path::new("b.mp4");
+        let mut visual = ExcerptReport {
+            video_durations: BTreeMap::from([(a.into(), 5.0), (b.into(), 10.0)]),
+            ..Default::default()
+        };
+        let pair = analyze_pair(a, b, None, Some(&visual), None).unwrap();
+        assert_eq!(pair.left.visual_scope, Scope::ReportedProfile);
+        visual.metrics.matching.push(crate::MatchingStats {
+            rejected_fine_motion_runs: 3,
+            ..Default::default()
+        });
+        visual.metrics.matching.push(crate::MatchingStats {
+            rejected_fine_motion_runs: 5,
+            ..Default::default()
+        });
+        let pair = analyze_pair(a, b, None, Some(&visual), None).unwrap();
+        assert_eq!(visual.withheld_fine_motion_runs(), 8);
+        assert_eq!(pair.left.visual_scope, Scope::Incomplete);
+        assert_eq!(pair.right.visual_scope, Scope::Incomplete);
+        assert!(pair.visual_evidence.is_empty());
     }
 
     #[test]

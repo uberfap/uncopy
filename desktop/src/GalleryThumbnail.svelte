@@ -5,7 +5,7 @@
   let { id, priority = false }: { id?: number; priority?: boolean } = $props();
   let host: HTMLSpanElement;
   let visible = $state(false),
-    failed = $state(false);
+    failure = $state("");
   let url = $state("");
   let request = $state.raw<ReturnType<typeof thumbnailQueue.request>>();
   $effect(() => {
@@ -18,7 +18,7 @@
   $effect(() => {
     const source = id;
     url = "";
-    failed = false;
+    failure = "";
     if (source === undefined || !visible) return;
     let objectURL = "";
     const job = crypto.randomUUID();
@@ -37,9 +37,9 @@
           signal.removeEventListener("abort", cancel);
         }
       },
-      (bytes) => {
+      (bytes, error) => {
         if (!bytes) {
-          failed = true;
+          failure = error || "Preview unavailable.";
           return;
         }
         objectURL = URL.createObjectURL(
@@ -58,11 +58,12 @@
   $effect(() => request?.prioritize(priority ? 1 : 0));
 </script>
 
-<span class="still" bind:this={host}>
-  {#if failed}
-    <ImageOff size={20} /><span>Unavailable</span>
+<span class="still" bind:this={host} title={failure || undefined}>
+  {#if failure}
+    <ImageOff size={20} /><span>{failure.includes("Source bytes differ") ? "Original differs" :
+      failure.includes("selected file changed") ? "File changed" : "Unavailable"}</span>
   {:else if url}
-    <img alt="" src={url} onerror={() => (failed = true)} />
+    <img alt="" src={url} onerror={() => (failure = "Unable to display the generated preview.")} />
   {:else}
     <Film size={22} /><span>
       {id === undefined ? "Not linked" : "Loading…"}
