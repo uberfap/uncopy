@@ -96,10 +96,15 @@ pub(super) fn recover(
     // admitted pairs still contribute to the budget-skip counter.
     let max_target_samples =
         MAX_POSTING_VISITS / (MIN_SHORT_SAMPLES * VisualTransform::ALL.len() * cadences);
-    // Fully suppressed orientations are stronger evidence of a retrieval
-    // blind spot. Do not spend their budget on partial-loss queries first.
-    // The target window remains scoped to earlier inputs for either phase.
-    for severe in [true, false] {
+    // Preserve the entire old target-size pass order, including its severe
+    // then partial-loss priority, before spending any budget on large pairs.
+    // Otherwise an early expensive large pair could hide a later excerpt
+    // that the previous bounded replay already recovered.
+    let mut triggered_queries = 0;
+    for (large_only, severe) in [(false, true), (false, false), (true, true), (true, false)] {
+        if severe {
+            triggered_queries = 0;
+        }
         let mut eligible_targets = VecDeque::with_capacity(MAX_TARGETS);
         let mut large_targets = VecDeque::with_capacity(MAX_TARGETS);
         let mut earlier_targets: usize = 0;
@@ -128,22 +133,29 @@ pub(super) fn recover(
             if lost == 0 || (lost == 4) != severe || count < MIN_SHORT_SAMPLES {
                 continue;
             }
-            stats.triggered_short_clips += 1;
-            stats.partial_band_short_clips += usize::from(!severe);
-            let pair_count = (eligible_targets.len() + large_targets.len()).min(MAX_TARGETS);
-            stats.skipped_target_pairs = stats
-                .skipped_target_pairs
-                .saturating_add(earlier_targets - pair_count);
-            if stats.triggered_short_clips > MAX_TRIGGERED_QUERIES {
+            triggered_queries += 1;
+            let large_count = large_targets
+                .len()
+                .min(MAX_TARGETS - eligible_targets.len());
+            // Count each triggered query and excluded target only once, even
+            // when its selected pairs are distributed over two size phases.
+            if !large_only {
+                stats.triggered_short_clips += 1;
+                stats.partial_band_short_clips += usize::from(!severe);
+                stats.skipped_target_pairs = stats
+                    .skipped_target_pairs
+                    .saturating_add(earlier_targets - eligible_targets.len() - large_count);
+            }
+            let (window, pair_count) = if large_only {
+                (&large_targets, large_count)
+            } else {
+                (&eligible_targets, eligible_targets.len())
+            };
+            if triggered_queries > MAX_TRIGGERED_QUERIES {
                 stats.skipped_budget_pairs = stats.skipped_budget_pairs.saturating_add(pair_count);
                 continue;
             }
-            for target in eligible_targets
-                .iter()
-                .rev()
-                .chain(large_targets.iter().rev())
-                .take(MAX_TARGETS)
-            {
+            for target in window.iter().rev().take(pair_count) {
                 let short_path = short.path.as_path();
                 let target_path = target.path.as_path();
                 if short_path == target_path {

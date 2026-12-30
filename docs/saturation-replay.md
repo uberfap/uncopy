@@ -15,8 +15,10 @@ minimum eight-sample query is excluded up front (93,750 fingerprints at
 both cadences or 187,500 at standard cadence).
 Even partial loss can hide every useful posting: a surviving band may not
 occur in the true target. Clips losing all four bands in an orientation
-get priority over partially suppressed clips. Each phase considers the most
-recent earlier ordinary-sized targets first, then larger targets. Older,
+get priority over partially suppressed clips within each target-size group.
+All previously eligible ordinary-sized pairs keep their original global
+processing order and budget priority; larger targets consume only leftover
+budget. Each group considers its most recent earlier targets first. Older,
 unaffordable, incomplete, border-normalized and unsupported inputs can
 remain unresolved.
 

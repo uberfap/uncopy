@@ -604,3 +604,39 @@ fn replay_recovers_a_suppressed_excerpt_across_large_target_shard_boundary() {
     assert_eq!(baseline.matches, oracle.matches);
     eprintln!("baseline suppressed={suppressed}, replay={stats:?}, oracle={hit:?}");
 }
+
+#[test]
+fn large_early_pairs_never_spend_budget_before_legacy_partial_loss_pairs() {
+    let mut seed = 9197;
+    let large: Vec<_> = (0..16_448).map(|_| texture(&mut seed)).collect();
+    let ordinary: Vec<_> = (0..2_080).map(|_| texture(&mut seed)).collect();
+    let clips = [
+        clip("a", large.iter().copied()),
+        clip("b", large[40..60].iter().copied()),
+        clip("c", ordinary.iter().copied()),
+        clip("d", ordinary[32..52].iter().copied().map(partial_loss)),
+    ];
+    let (mut baseline, triggers) = tracked_search(&clips);
+    assert!(baseline.matches.is_empty());
+    assert_eq!(triggers[1], 4);
+    assert_eq!(triggers[3], 3);
+    // Exactly enough to admit the first large pair, or the later ordinary
+    // pair. An implementation spending budget within each query, or even
+    // just within each severity phase, would starve the old recovery.
+    let budget = 20 * large.len() * VisualTransform::ALL.len() * 2;
+    let ordinary_charge = 20 * ordinary.len() * VisualTransform::ALL.len() * 2;
+    let stats = replay::recover(&clips, &triggers, &mut baseline, budget, 750_000);
+    assert_eq!(stats.triggered_short_clips, 2);
+    assert_eq!(stats.partial_band_short_clips, 1);
+    assert_eq!(stats.attempted_pairs, 1);
+    assert_eq!(stats.skipped_budget_pairs, 2);
+    assert_eq!(stats.skipped_target_pairs, 0);
+    assert_eq!(stats.charged_posting_visits, ordinary_charge);
+    assert_eq!(stats.added_matches, 1);
+    assert!(stats.unresolved);
+    let hit = &baseline.matches[0];
+    assert_eq!(hit.left, Path::new("d"));
+    assert_eq!(hit.right, Path::new("c"));
+    assert_eq!(hit.temporal.offset_seconds, 4.0);
+    assert_eq!(hit.aligned_positions.len(), 20);
+}
