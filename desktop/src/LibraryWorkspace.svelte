@@ -85,7 +85,7 @@
           (filter === "unreviewed" &&
             a.pairIndices.some(
               (i) =>
-                !counts[i].unrelated && counts[i].reviewed < counts[i].total,
+                !counts[i].unrelated && (counts[i].reviewed < counts[i].total || counts[i].uncertain>0),
             ))),
     );
     return rows.sort((a, b) =>

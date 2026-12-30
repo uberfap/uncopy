@@ -44,7 +44,7 @@
   import { evidenceScopeSummary } from "./report";
   import { clusterAlignments, alignmentPositions, clusterPositions } from "./alignment-clusters";
   import { pairForRecord, reviewCounts } from "./library-index";
-  import {matchingPairs,queuePage,queuePageFor} from "./review-queue";
+  import {matchingPairs,queuePage,queuePageFor,filterQueue,nextReviewRecord,type QueueFilter} from "./review-queue";
   import { emptySession, validateSession, migrateLocalStorage, importReview, portableReview, portableIdentity, label, type Session, type Decision, type Verdict } from "./reviews";
   import {planReviewMerge,resolveReviewMerge,type ReviewMergePlan,type MergeSide,type MergeDifference} from "./review-merge";
   let mergeBase=emptySession();
@@ -217,7 +217,10 @@
   let editGeneration = 0;
   let match = $derived(report?.matches[selected]);
   let currentPair = $derived(report ? pairForRecord(report, selected) : -1);
-  let pairs = $derived(report ? matchingPairs(report,query) : []);
+  let queueFilter=$state<QueueFilter>("all");
+  let pairCounts = $derived(report && showQueue ? reviewCounts(report, decisions, unrelated) : []);
+  let pairs = $derived(report ? filterQueue(matchingPairs(report,query),pairCounts,queueFilter) : []);
+  let nextTarget=$derived(showQueue ? nextReviewRecord(pairs,decisions,unrelated,selected) : null);
   let queuePageNumber=$state(0);
   let queueNav=$state<HTMLElement>();
   let queueWindow=$derived(queuePage(pairs,queuePageNumber));
@@ -227,13 +230,23 @@
     if(queueNav)queueNav.scrollTop=0;
   }
   async function revealCurrentPair() {
-    if(currentQueuePage===null)return;
-    changeQueuePage(currentQueuePage);
+    if(!report || currentPair<0 || loading || importPending || discardPending)return;
+    if(currentQueuePage===null){
+      queueFilter="all";query="";
+      changeQueuePage(queuePageFor(matchingPairs(report,""),currentPair)??0);
+    }else changeQueuePage(currentQueuePage);
     await tick();
     queueNav?.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
   }
+  function nextPending(){
+    if(!nextTarget || loading || importPending || discardPending)return;
+    const target=nextTarget;
+    libraryMode=false;sidebar=true;
+    changeQueuePage(queuePageFor(pairs,target.pair)??0);
+    choose(target.record);
+    void focusAfter(".alignment-title h1");
+  }
   let pair = $derived(report?.pairs[currentPair]);
-  let pairCounts = $derived(report && showQueue ? reviewCounts(report, decisions, unrelated) : []);
   const pageSize = 100;
   let grouped = $state(false);
   let allCandidates = $derived(
@@ -584,6 +597,7 @@
       concurrentReview=false;
       mergePending=undefined;
       query = "";
+      queueFilter="all";
       queuePageNumber=0;
       apply(s);
       status = next.saved || migrate ? `Restored ${Object.values(s.decisions).filter(d => d.verdict).length} decisions and ${Object.keys(s.unrelated).length} pair labels` : "Reviews save automatically";
@@ -802,6 +816,16 @@
           oninput={()=>changeQueuePage(0)}
         />
       </label>
+      <div class="queue-controls">
+        <select aria-label="Review queue status" bind:value={queueFilter} onchange={()=>changeQueuePage(0)} disabled={loading || !!importPending || discardPending}>
+          <option value="all">All pairs</option>
+          <option value="needs_review">Needs review</option>
+          <option value="confirmed">Contains a confirmed match</option>
+          <option value="resolved">Conclusive alignment reviews</option>
+          <option value="unrelated">Marked unrelated</option>
+        </select>
+        <button disabled={!nextTarget || loading || !!importPending || discardPending} onclick={nextPending}>Next needs review <ChevronRight size={14}/></button>
+      </div>
       {#if queueWindow.pages>1}
         <div class="queue-pagination" aria-label="Review queue pages">
           <button aria-label="Previous queue page" disabled={queueWindow.current===0} onclick={()=>changeQueuePage(queueWindow.current-1)}><ChevronLeft size={16}/></button>
@@ -809,8 +833,8 @@
           <button aria-label="Next queue page" disabled={queueWindow.current+1>=queueWindow.pages} onclick={()=>changeQueuePage(queueWindow.current+1)}><ChevronRight size={16}/></button>
         </div>
       {/if}
-      {#if !libraryMode && currentQueuePage!==null && currentQueuePage!==queueWindow.current}
-        <button class="queue-current" onclick={revealCurrentPair}>Show current pair</button>
+      {#if !libraryMode && currentPair>=0 && currentQueuePage!==queueWindow.current}
+        <button class="queue-current" disabled={loading || !!importPending || discardPending} onclick={revealCurrentPair}>Show current pair</button>
       {/if}
       <nav aria-label="Review queue" bind:this={queueNav}>
         {#each queueWindow.visible as {p, index} (index)}
@@ -826,7 +850,9 @@
               <strong>{nameOf(p.left)}</strong><small>{nameOf(p.right)}</small>
             </span>
             {#if index in unrelated}<small class="pair-negative">Unrelated</small>
-            {:else if pairCounts[index]?.reviewed}<Check size={16}/>{/if}
+            {:else if pairCounts[index]}
+              <small class="queue-count">{pairCounts[index].reviewed}/{pairCounts[index].total}{#if pairCounts[index].uncertain}<br/>{pairCounts[index].uncertain} unsure{/if}</small>
+            {/if}
           </button>
         {:else}<small>
             {report ? "No matching pairs" : "Open a report to get started"}
@@ -1126,6 +1152,10 @@
 </div>
 
 <style>
+  .queue-controls {display:grid;gap:6px;min-width:0;}
+  .queue-controls select {width:100%;min-width:0;}
+  .queue-controls button {justify-content:center;padding:6px 8px;border:1px solid var(--line);font-size:12px;}
+  .queue-count {white-space:nowrap;flex-shrink:0;text-align:right;font-size:10px;}
   .queue-pagination {display:flex;align-items:center;justify-content:space-between;gap:4px;}
   .queue-pagination button {padding:5px 8px;border:1px solid var(--line);}
   .queue-current {padding:5px 8px;border:1px solid var(--line);font-size:12px;justify-content:center;}
