@@ -92,6 +92,12 @@ single-alignment verdicts.
 Run npm run build to check the frontend and npm run tauri build -- --no-bundle
 to compile the native executable.
 
+### Scan preferences
+Validated sampling, decoder and worker preferences are kept on this device
+when leaving and reopening the scan workspace. Reset settings returns to the
+reference software decoder and default worker settings. Restoring settings
+does not start a scan; paths are still chosen explicitly through a native picker.
+
 ### Appearance
 The original grayscale palette remains the default. The palette icon in the
 review, pair and scan toolbars switches between Original and the portfolio's
