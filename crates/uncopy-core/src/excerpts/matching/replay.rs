@@ -45,6 +45,13 @@ pub struct SaturationReplayReport {
     pub attempted_histogram_pairs: usize,
     /// Budget-skipped longer pairs for which a histogram was actually built.
     pub histogram_probes: usize,
+    /// Longer pairs still unaffordable after the histogram pass, searched
+    /// using only exact decoded-frame anchors and the same verifier.
+    pub attempted_exact_anchor_pairs: usize,
+    /// Existing scan-budget work charged for exact-anchor setup and hashing.
+    pub charged_exact_anchor_setup_work: usize,
+    /// Exact-anchor target positions actually visited (included in posting_visits).
+    pub exact_anchor_posting_visits: u64,
     /// Earlier long-target pairs outside the retained target window or size limit.
     pub skipped_target_pairs: usize,
     /// Pairs with too many baseline records for bounded comparison.
@@ -268,7 +275,10 @@ pub(super) fn recover(
                     lo..hi,
                     &mut recovered,
                     &mut stats,
-                    &mut verification_budget,
+                    &mut ReplayBudget {
+                        verification: &mut verification_budget,
+                        exact: None,
+                    },
                 );
             }
         }
@@ -277,6 +287,7 @@ pub(super) fn recover(
     // tighter than all query × target sample pairs at all eight orientations.
     // Pay for each probe before running it, including probes that still fail
     // admission. Never take budget away from any preceding replay attempt.
+    let mut exact_deferred = Vec::new();
     for (short, target, baseline) in deferred {
         if verification_budget == 0 || recovered.len() == MAX_RETAINED_MATCHES {
             break;
@@ -291,6 +302,7 @@ pub(super) fn recover(
         };
         // If even zero postings cannot fit, no descriptor work is justified.
         if probe.checked_add(setup).is_none_or(|cost| cost > budget) {
+            exact_deferred.push((short, target, baseline));
             continue;
         }
         budget -= probe;
@@ -299,9 +311,11 @@ pub(super) fn recover(
         stats.charged_histogram_probe_work += probe;
         stats.charged_long_setup_work += probe;
         let Some(posting) = histogram_posting_bound(short, target, cadences) else {
+            exact_deferred.push((short, target, baseline));
             continue;
         };
         let Some(charge) = posting.checked_add(setup).filter(|&cost| cost <= budget) else {
+            exact_deferred.push((short, target, baseline));
             continue;
         };
         budget -= charge;
@@ -317,7 +331,44 @@ pub(super) fn recover(
             baseline,
             &mut recovered,
             &mut stats,
-            &mut verification_budget,
+            &mut ReplayBudget {
+                verification: &mut verification_budget,
+                exact: None,
+            },
+        );
+    }
+    // Last, a narrower retrieval method can still find exact decoded-frame
+    // anchors when coarse-band posting unions exceed the remaining budget.
+    // No earlier admitted pair loses any work. The original, full RGB
+    // verifier remains the only source of retained alignment evidence.
+    for (short, target, baseline) in exact_deferred {
+        if verification_budget == 0 || recovered.len() == MAX_RETAINED_MATCHES {
+            break;
+        }
+        let Some(setup) =
+            exact_anchor_setup_charge(short.samples.len(), target.samples.len(), cadences)
+                .filter(|&cost| cost <= budget)
+        else {
+            continue;
+        };
+        budget -= setup;
+        stats.charged_posting_visits += setup;
+        stats.charged_long_setup_work += setup;
+        stats.charged_exact_anchor_setup_work += setup;
+        stats.skipped_budget_pairs -= 1;
+        stats.attempted_long_pairs += 1;
+        stats.attempted_exact_anchor_pairs += 1;
+        replay_admitted_pair(
+            short,
+            target,
+            report,
+            baseline,
+            &mut recovered,
+            &mut stats,
+            &mut ReplayBudget {
+                verification: &mut verification_budget,
+                exact: Some(&mut budget),
+            },
         );
     }
     // Preserve baseline order. Sort only the new pairs for reproducibility.
@@ -328,6 +379,11 @@ pub(super) fn recover(
     stats
 }
 
+struct ReplayBudget<'a> {
+    verification: &'a mut usize,
+    exact: Option<&'a mut usize>,
+}
+
 fn replay_admitted_pair(
     short: &Clip,
     target: &Clip,
@@ -335,7 +391,7 @@ fn replay_admitted_pair(
     baseline: std::ops::Range<usize>,
     recovered: &mut Vec<IntervalMatch>,
     stats: &mut SaturationReplayReport,
-    verification_budget: &mut usize,
+    limits: &mut ReplayBudget<'_>,
 ) {
     stats.attempted_pairs += 1;
     stats.replayed_existing_pairs += usize::from(!baseline.is_empty());
@@ -354,7 +410,7 @@ fn replay_admitted_pair(
             report.sampling_hz,
             &mut pair_matches,
             stats,
-            verification_budget,
+            limits,
         );
     }
     // Coalesce the replay passes, but not the baseline. A replay
@@ -506,7 +562,7 @@ fn replay_pair(
     decoded_hz: u32,
     matches: &mut Vec<IntervalMatch>,
     stats: &mut SaturationReplayReport,
-    verification_budget: &mut usize,
+    limits: &mut ReplayBudget<'_>,
 ) -> bool {
     let views = [
         ClipView::new(target, hz, decoded_hz),
@@ -523,8 +579,12 @@ fn replay_pair(
             .sum(),
     );
     let step = 1.0 / f64::from(hz);
-    let Some(votes) = retrieve_votes(&views, step, MAX_INDEX_SAMPLES, MAX_SHORT_SAMPLES, stats)
-    else {
+    let votes = if let Some(budget) = limits.exact.as_deref_mut() {
+        retrieve_exact_votes(&views, step, stats, budget)
+    } else {
+        retrieve_votes(&views, step, MAX_INDEX_SAMPLES, MAX_SHORT_SAMPLES, stats)
+    };
+    let Some(votes) = votes else {
         return true;
     };
     let mut hypotheses: Vec<_> = votes.into_iter().filter(|(_, n)| *n >= 6).collect();
@@ -533,10 +593,10 @@ fn replay_pair(
     for ((_, transform, bin), _) in hypotheses.into_iter().take(MAX_VERIFICATIONS_PER_PASS) {
         let offset = bin as f64 * step;
         let charge = verification_charge(&views[1], &views[0], offset, step);
-        if charge > *verification_budget {
+        if charge > *limits.verification {
             return true;
         }
-        *verification_budget -= charge;
+        *limits.verification -= charge;
         let mut verified = verify(&views[1], &views[0], transform, offset, hz);
         let room = MAX_RAW_MATCHES_PER_PAIR - matches.len();
         if verified.len() > room {
@@ -547,6 +607,100 @@ fn replay_pair(
         matches.extend(verified);
     }
     truncated
+}
+
+// Charge complete view preparation plus every possible frame transform,
+// digest and index operation at the decoded (largest) sample count for
+// each cadence. Units remain logical frame/lookup positions, not CPU ops.
+fn exact_anchor_setup_charge(
+    query_count: usize,
+    target_count: usize,
+    cadences: usize,
+) -> Option<usize> {
+    let target_work = target_count.checked_mul(3)?;
+    let query_work = query_count.checked_mul(1 + 3 * VisualTransform::ALL.len())?;
+    target_work.checked_add(query_work)?.checked_mul(cadences)
+}
+
+// Exact digest buckets are only a candidate index. Confirm every full RGB
+// frame byte-for-byte, so even a digest collision cannot manufacture a
+// vote. Such votes are a subset of the unsuppressed ordinary RGB votes:
+// equal oriented frames have equal informative status, identical band keys
+// and zero distance. The normal verifier is unchanged.
+fn retrieve_exact_votes(
+    views: &[ClipView<'_>; 2],
+    step: f64,
+    stats: &mut SaturationReplayReport,
+    budget: &mut usize,
+) -> Option<BTreeMap<Vote, usize>> {
+    retrieve_exact_votes_with(views, step, stats, budget, |frame| blake3::hash(frame))
+}
+
+fn retrieve_exact_votes_with(
+    views: &[ClipView<'_>; 2],
+    step: f64,
+    stats: &mut SaturationReplayReport,
+    budget: &mut usize,
+    digest: impl Fn(&Frame) -> blake3::Hash,
+) -> Option<BTreeMap<Vote, usize>> {
+    let mut index = HashMap::<blake3::Hash, Vec<usize>>::new();
+    for (pos, sample) in views[0].samples.iter().enumerate() {
+        if views[0].informative[pos] {
+            index.entry(digest(&sample.frame)).or_default().push(pos);
+        }
+    }
+    stats.peak_index_bytes = stats.peak_index_bytes.max(
+        index
+            .values()
+            .map(|positions| positions.capacity() * std::mem::size_of::<usize>())
+            .sum(),
+    );
+    // Store the last supporting query index as well as the count. Repeated
+    // decoded PTS or multiple equal-frame target positions within one bin
+    // cannot give a single query sample more than one vote.
+    let mut counts = BTreeMap::<Vote, (usize, usize)>::new();
+    for (i, sample) in views[1].samples.iter().enumerate() {
+        if !views[1].informative[i] {
+            continue;
+        }
+        for transform in VisualTransform::ALL {
+            let frame = transform.apply(&sample.frame);
+            let Some(positions) = index.get(&digest(&frame)) else {
+                continue;
+            };
+            // Charge the whole bucket before reading it; abandoning a capped
+            // candidate map can never give work back to a later pair.
+            *budget = budget.checked_sub(positions.len())?;
+            stats.charged_posting_visits += positions.len();
+            for &j in positions {
+                stats.posting_visits += 1;
+                stats.exact_anchor_posting_visits += 1;
+                let target = views[0].samples[j];
+                if frame != target.frame {
+                    continue;
+                }
+                let vote = (
+                    0,
+                    transform,
+                    ((target.time - sample.time) / step).round() as i64,
+                );
+                if counts.len() == MAX_VOTE_BINS && !counts.contains_key(&vote) {
+                    return None;
+                }
+                let count = counts.entry(vote).or_insert((0, usize::MAX));
+                if count.1 != i {
+                    count.0 += 1;
+                    count.1 = i;
+                }
+            }
+        }
+    }
+    Some(
+        counts
+            .into_iter()
+            .map(|(vote, (count, _))| (vote, count))
+            .collect(),
+    )
 }
 
 // For each disjoint query block, a vote records supporting query positions
@@ -671,22 +825,195 @@ mod tests {
             },
             ..Default::default()
         };
+        let exact_setup = exact_anchor_setup_charge(128, 2048, 2).unwrap();
         let mut too_little = report();
-        let skipped = recover(&clips, &[0, 4], &mut too_little, probe + setup - 1, 750_000);
+        let skipped = recover(&clips, &[0, 4], &mut too_little, exact_setup - 1, 750_000);
         assert_eq!(skipped.histogram_probes, 0);
+        assert_eq!(skipped.attempted_exact_anchor_pairs, 0);
         assert_eq!(skipped.charged_posting_visits, 0);
         assert_eq!(skipped.skipped_budget_pairs, 1);
         let mut probed = report();
-        let rejected = recover(&clips, &[0, 4], &mut probed, probe + setup, 750_000);
+        let cap = probe + setup;
+        let rejected = recover(&clips, &[0, 4], &mut probed, cap, 750_000);
         assert_eq!(rejected.histogram_probes, 1);
         assert_eq!(rejected.attempted_histogram_pairs, 0);
-        assert_eq!(rejected.charged_posting_visits, probe);
+        assert_eq!(rejected.attempted_exact_anchor_pairs, 1);
         assert_eq!(rejected.charged_histogram_probe_work, probe);
-        assert_eq!(rejected.charged_long_setup_work, probe);
-        assert_eq!(rejected.skipped_budget_pairs, 1);
-        assert_eq!(rejected.posting_visits, 0);
+        assert_eq!(rejected.charged_exact_anchor_setup_work, exact_setup);
+        assert_eq!(rejected.charged_long_setup_work, probe + exact_setup);
+        assert_eq!(rejected.skipped_budget_pairs, 0);
+        assert_eq!(rejected.truncated_pairs, 1);
+        assert!(rejected.charged_posting_visits <= cap);
+        assert_eq!(
+            rejected.exact_anchor_posting_visits,
+            rejected.posting_visits
+        );
+        assert!(
+            rejected.posting_visits as usize
+                <= rejected.charged_posting_visits - rejected.charged_long_setup_work
+        );
         assert_eq!(rejected.verification_work, 0);
         assert!(rejected.unresolved && probed.matches.is_empty());
+    }
+
+    #[test]
+    fn exact_anchor_matches_independent_quadratic_oracle_despite_forced_digest_collisions() {
+        let make_frame = |seed: u32| {
+            let mut state = seed;
+            std::array::from_fn(|_| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                (state >> 24) as u8
+            })
+        };
+        let frames: Vec<_> = (0..23).map(|i| make_frame(73 + i * 19)).collect();
+        let target = Clip {
+            path: "target".into(),
+            duration: 10.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..91)
+                .map(|i| Sample {
+                    time: (i * 3 / 4) as f64 / 8.0,
+                    frame: if i % 13 == 0 {
+                        [0; BYTES]
+                    } else {
+                        frames[i % frames.len()]
+                    },
+                })
+                .collect(),
+        };
+        let query = Clip {
+            path: "query".into(),
+            duration: 10.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..73)
+                .map(|i| Sample {
+                    time: (i * 4 / 5) as f64 / 8.0,
+                    frame: VisualTransform::ALL[i % 8].apply(&if i % 11 == 0 {
+                        make_frame(i as u32 + 9000)
+                    } else {
+                        frames[i % frames.len()]
+                    }),
+                })
+                .collect(),
+        };
+        for hz in [DENSE_HZ, STANDARD_HZ] {
+            let step = 1.0 / f64::from(hz);
+            let views = [
+                ClipView::new(&target, hz, DENSE_HZ),
+                ClipView::new(&query, hz, DENSE_HZ),
+            ];
+            let mut oracle = BTreeMap::<Vote, usize>::new();
+            for (i, q) in views[1].samples.iter().enumerate() {
+                if !views[1].informative[i] {
+                    continue;
+                }
+                let mut supported = BTreeSet::new();
+                for transform in VisualTransform::ALL {
+                    let frame = transform.apply(&q.frame);
+                    for (j, t) in views[0].samples.iter().enumerate() {
+                        if views[0].informative[j] && t.frame == frame {
+                            supported.insert((
+                                0,
+                                transform,
+                                ((t.time - q.time) / step).round() as i64,
+                            ));
+                        }
+                    }
+                }
+                for v in supported {
+                    *oracle.entry(v).or_default() += 1;
+                }
+            }
+            assert!(!oracle.is_empty());
+            let mut stats = SaturationReplayReport::default();
+            let mut budget = 1_000_000;
+            assert_eq!(
+                retrieve_exact_votes(&views, step, &mut stats, &mut budget),
+                Some(oracle.clone())
+            );
+            assert_eq!(stats.posting_visits, stats.exact_anchor_posting_visits);
+            assert_eq!(stats.charged_posting_visits, 1_000_000 - budget);
+            assert_eq!(stats.posting_visits as usize, stats.charged_posting_visits);
+            let mut collide = SaturationReplayReport::default();
+            let mut collision_budget = 1_000_000;
+            let collision = blake3::hash(b"every entry");
+            assert_eq!(
+                retrieve_exact_votes_with(
+                    &views,
+                    step,
+                    &mut collide,
+                    &mut collision_budget,
+                    |_| collision
+                ),
+                Some(oracle.clone())
+            );
+            assert!(collide.posting_visits > stats.posting_visits);
+            assert_eq!(collide.charged_posting_visits, 1_000_000 - collision_budget);
+            // Every exact-anchor vote is also supported by unbounded ordinary
+            // band retrieval, including duplicate PTS and all orientations.
+            let mut band = SaturationReplayReport::default();
+            let votes = retrieve_votes(&views, step, 17, 7, &mut band).unwrap();
+            assert!(
+                oracle
+                    .iter()
+                    .all(|(v, n)| votes.get(v).is_some_and(|c| c >= n))
+            );
+        }
+        assert_eq!(
+            exact_anchor_setup_charge(65, 73, 2),
+            Some((25 * 65 + 3 * 73) * 2)
+        );
+        assert_eq!(exact_anchor_setup_charge(usize::MAX, 1, 2), None);
+    }
+
+    #[test]
+    fn exact_anchor_exhaustion_and_vote_cap_do_not_admit_partial_retrieval() {
+        // Eight fully symmetric orientations; informative, but static.
+        let frame = std::array::from_fn(|i| {
+            let x = i / 3 % SIDE;
+            let y = i / 3 / SIDE;
+            if (4..12).contains(&x) && (4..12).contains(&y) {
+                210
+            } else {
+                35
+            }
+        });
+        assert!(informative(&frame));
+        let make = |name: &str, count: usize| Clip {
+            path: name.into(),
+            duration: count as f64 / 8.0,
+            region: VisualRegion::FULL,
+            is_crop: false,
+            samples: (0..count)
+                .map(|i| Sample {
+                    time: i as f64 / 8.0,
+                    frame,
+                })
+                .collect(),
+        };
+        let target = make("target", 4097);
+        let query = make("query", 1);
+        let views = [
+            ClipView::new(&target, DENSE_HZ, DENSE_HZ),
+            ClipView::new(&query, DENSE_HZ, DENSE_HZ),
+        ];
+        let mut stats = SaturationReplayReport::default();
+        let mut budget = 4096;
+        assert!(retrieve_exact_votes(&views, 0.125, &mut stats, &mut budget).is_none());
+        assert_eq!(budget, 4096);
+        assert_eq!(stats.posting_visits, 0);
+        budget = 4097;
+        assert!(retrieve_exact_votes(&views, 0.125, &mut stats, &mut budget).is_none());
+        assert_eq!(budget, 0);
+        assert_eq!(stats.posting_visits, 4097);
+        let mut stats = SaturationReplayReport::default();
+        let mut budget = 8 * 4097;
+        assert!(retrieve_exact_votes(&views, 0.125, &mut stats, &mut budget).is_none());
+        assert_eq!(stats.charged_posting_visits, 8 * 4097 - budget);
+        assert_eq!(stats.posting_visits, (MAX_VOTE_BINS + 1) as u64);
+        assert!(stats.posting_visits <= stats.charged_posting_visits as u64);
     }
 
     #[test]

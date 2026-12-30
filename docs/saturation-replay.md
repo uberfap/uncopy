@@ -28,8 +28,12 @@ ceiling remain unresolved. The severe-before-partial order applies within
 the longer-query phase. Only after every preceding phase has finished, a
 final histogram-budget pass may reconsider longer pairs skipped solely for
 insufficient posting budget. It does not extend the earlier-target window or
-query ceiling. Older, unaffordable, incomplete, border-normalized and
-unsupported inputs can remain unresolved.
+query ceiling. After histogram admission, still unaffordable longer pairs may use a final
+exact-anchor pass with residual budget. This is a narrower retrieval method:
+it indexes informative decoded 16×16 RGB frames by digest, checks byte
+equality of every posting, and votes using all eight ordinary orientations.
+Digest equality alone cannot produce a vote. Older, unaffordable,
+incomplete, border-normalized and unsupported inputs can remain unresolved.
 
 Replay indexes one target in nonoverlapping shards of at most 16,384
 fingerprints, keeping all postings in a shard. Votes are unioned per
@@ -68,6 +72,18 @@ orientations times `c` replaces only the `8*q*t*c` posting term; the earlier
 setup charge still applies. Lower-cadence views contain subsets of the decoded
 samples, and target shards partition positions, so this is a conservative
 upper bound across both cadences. Unsuccessful probes retain their charge.
+The final exact-anchor pass reserves `c * (3*t + 25*q)` logical work for
+full views, target hashes/index insertions and all possible query
+transforms, hashes and lookups. Each exact bucket charges its complete
+posting count before traversal; even an abandoned vote map retains that
+charge. Raw frame equality implies the same ordinary band keys and zero RGB
+error, so every exact-anchor vote is a subset of unsuppressed ordinary votes.
+Each distinct query position contributes at most one vote per orientation
+and time bin, including repeated PTS. At least six votes still precede the
+same complete-view verifier and coalescing; no retrieval shortcut is
+deletion evidence. This pass is bounded by the same target/sample, vote,
+verification, raw and retained result limits. It cannot certify near-match
+completeness or recover every re-encoded excerpt.
 No lower bound on similarity, recall, or elapsed time is implied.
 Verification charges use actual timestamp windows, including dense or
 irregular clusters. These are work limits, not guaranteed runtime or RSS.
@@ -79,6 +95,12 @@ counters include `triggered_long_clips`, `partial_band_long_clips`,
 (a component of `charged_posting_visits`, not a second budget). The final pass
 adds `histogram_probes`, `attempted_histogram_pairs` and
 `charged_histogram_probe_work` (already included in `charged_long_setup_work`).
+The exact-anchor pass reports `attempted_exact_anchor_pairs`,
+`charged_exact_anchor_setup_work` (also included in
+`charged_long_setup_work`) and `exact_anchor_posting_visits` (included in
+`posting_visits`). An attempted exact-anchor pair is no longer counted
+as completely budget-skipped, but its broader coarse-band search was not
+completed; `unresolved` remains true.
 It also reports actual and charged posting visits and conservative peak
 posting/view-buffer estimates. These are not total RSS: the fixed 16,384-entry histogram (128 KiB on x86-64), hash tables, vote
 maps and existing fingerprints are excluded from the posting/view estimates. The retained result cap is 128 added alignments per scan.
@@ -149,6 +171,26 @@ general recall or runtime improvement; the opted-in scanner does more useful
 work. Two experiments reducing target index constructions were rejected
 because counterbalanced wall and child CPU timings failed to establish a
 consistent benefit across cadences. They are not included here.
+
+Two further controls exceed even the histogram budget. Compare the candidate
+to the histogram checkpoint `2419542c`:
+
+```sh
+python tools/saturation_exact_anchor_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy
+python tools/saturation_exact_anchor_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy --standard
+```
+
+The 8 Hz case plants two reordered 22 s intervals in an 8,200-frame target,
+one rotated, with a 12 s unique gap. The 4 Hz case uses a 34,000-frame target,
+two occurrences of the same rotated 44 s interval (one across the old
+16,384-frame shard seam) and another reordered 44 s interval. Both have an
+independent same-key negative. The preceding histogram replay finds none of
+these five intervals. The exact-anchor pass finds all five, including both
+ambiguous repeated occurrences, with identical unsuppressed-oracle evidence,
+unchanged ordinary suppression/decoded payloads, and no new warm decode.
+The work charges were 4,013,544 and 2,492,048 of 12,000,000 positions on Linux.
+The generated controls temporarily use up to about 400 MiB of raw-video disk.
+The results describe these fixtures only.
 
 This remains a bounded opt-in experiment, not evidence that arbitrary
 long-vs-long libraries are exhaustively scanned.

@@ -902,6 +902,7 @@ fn write_replay_report(
                 "\"skipped_target_pairs\":{},\"skipped_existing_pairs\":{},\"replayed_existing_pairs\":{},\"redundant_matches\":{},\"skipped_budget_pairs\":{},",
                 "\"truncated_pairs\":{},\"posting_visits\":{},\"charged_posting_visits\":{},\"charged_long_setup_work\":{},",
                 "\"histogram_probes\":{},\"attempted_histogram_pairs\":{},\"charged_histogram_probe_work\":{},",
+                "\"attempted_exact_anchor_pairs\":{},\"charged_exact_anchor_setup_work\":{},\"exact_anchor_posting_visits\":{},",
                 "\"peak_index_bytes\":{},\"peak_view_bytes\":{},\"verification_work\":{},\"added_matches\":{},\"unresolved\":{}}}"
             ),
             replay.triggered_short_clips,
@@ -923,6 +924,9 @@ fn write_replay_report(
             replay.histogram_probes,
             replay.attempted_histogram_pairs,
             replay.charged_histogram_probe_work,
+            replay.attempted_exact_anchor_pairs,
+            replay.charged_exact_anchor_setup_work,
+            replay.exact_anchor_posting_visits,
             replay.peak_index_bytes,
             replay.peak_view_bytes,
             replay.verification_work,

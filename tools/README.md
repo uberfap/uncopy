@@ -18,6 +18,16 @@ orders, checks every aligned timestamp and rotation, confirms that unique and
 negative footage remain unmatched, and asserts zero warm decodes and invariant
 fingerprint payloads. The second command uses an independently generated
 native 4 Hz fixture. This is not a deletion-safety certificate.
+The exact-anchor fallback has separate stronger, lossless controls (the
+reference must be checkpoint `2419542c`, with histogram admission):
+
+    python tools/saturation_exact_anchor_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy
+    python tools/saturation_exact_anchor_controls.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy --standard
+
+These stage bounded raw video on temporary disk instead of holding a 34,000-frame
+source in memory. They verify every timestamp, duplicate-location ambiguity,
+negative and unique footage, exact cache payloads and residual work accounting.
+No completeness claim is implied.
 See [replay limits](../docs/saturation-replay.md).
 
 ## Exact parity between builds

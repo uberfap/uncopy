@@ -1354,6 +1354,12 @@ fn report_excerpt_diagnostics(
                 replay.attempted_histogram_pairs, replay.histogram_probes
             );
         }
+        if replay.attempted_exact_anchor_pairs != 0 {
+            println!(
+                "  Exact-anchor replay: {} remaining longer pairs attempted with exact frame anchors (not a complete near-match search)",
+                replay.attempted_exact_anchor_pairs
+            );
+        }
         if replay.unresolved {
             eprintln!(
                 "uncopy: saturation replay is not exhaustive ({} target-limited, {} baseline-record-limited, {} budget/query-limited, {} truncated pairs; {} size-limited longer queries); remaining matches are unknown",
