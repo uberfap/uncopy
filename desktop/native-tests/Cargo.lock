@@ -367,6 +367,7 @@ version = "0.6.6"
 dependencies = [
  "blake3",
  "flate2",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",

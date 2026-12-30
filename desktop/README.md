@@ -165,8 +165,10 @@ or playback. Every comparison decoder uses a native picker-issued handle, not
 a report path. Playback first verifies whole-file digests; each subsequent decode
 checks that the same selected file remains linked and its metadata remains
 unchanged, both before and after the operation. This does not rehash the full
-recording per frame; avoid modifying files during a review. A mismatched recording is shown as “Original differs”; relink the
-original bytes or rescan instead of silently comparing different footage.
+recording per frame; avoid modifying files during a review. Manually linked copies with historical identities are checked before replacing
+any existing link; a failed batch keeps all previous recording selections.
+An automatically linked source that no longer matches is shown as “Original
+differs”; relink the original bytes or rescan instead of comparing different footage.
 Reports without a historical digest still require manual verification.
 
 This does not validate native Windows/WebView2 focus and title-bar behavior,

@@ -50,7 +50,7 @@ const library={version:"synthetic-library",matches:[matches[1]],videos:{[left]:1
   pairs:[{left,right,search:left+" "+right,groups:[{members:[0],representative:0}]}]};
 let nearbyReview=null, importReviewFile=null;
 let pairPreviews=[];
-let librarySaves=[],linkRequests=[],revoked=[],nextMediaId=80,linkFailure=false;
+let librarySaves=[],linkRequests=[],revoked=[],nextMediaId=80,linkFailure=false,linkGate=null;
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function ready(){
   for(let n=0;n<100;n++){
@@ -96,7 +96,8 @@ async function invoke(command,args){
       return {value:[{id:nextMediaId,path:`/relocated/recording-${nextMediaId}.mp4`,historical_identity:false}]};
     case "require_library_identities":
       linkRequests.push(args.identities);
-      if(linkFailure)throw Error("synthetic linkage failure");
+      if(linkGate)await linkGate.promise;
+      if(linkFailure)throw Error("synthetic linkage failure: Source bytes differ from the original scan.");
       return {value:null};
     case "compress_library_report":
       archiveCalls++;
@@ -214,7 +215,12 @@ try{
   await page.locator(".session-status").filter({hasText:"Reviews saved locally"}).waitFor();
   // Relocation must retain a recorded digest; the native boundary gets only
   // a picker-issued ID, never a path taken from report contents.
+  linkGate=defer();
   await button("Choose A file").click();
+  await page.getByText("Checking selected recording bytes…",{exact:true}).waitFor();
+  assert.ok(await button("Choose A file").isDisabled());
+  assert.equal(await page.getByText("/relocated/recording-81.mp4",{exact:true}).count(),0,"Do not publish an unverified replacement");
+  linkGate.resolve();linkGate=null;
   await button("Change A file").waitFor();
   assert.deepEqual(linkRequests,[[[81,"1".repeat(64)]]]);
   await page.getByText("/relocated/recording-81.mp4",{exact:true}).waitFor();

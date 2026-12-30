@@ -83,6 +83,8 @@
   let report = $state.raw<Report>();
   let bindings = $state.raw<Bindings>(new Map());
   let linkedMessage = $state("");
+  let linking = $state(false);
+  let linkVerifying = $state(false);
   function forget(ids: number[]) {
     if (ids.length) void invoke("forget_library_media",{ids}).catch(() => {});
   }
@@ -94,6 +96,7 @@
   async function chooseMedia(path?: string) {
     if (!report || loading || importPending || discardPending) return;
     loading = true;
+    linking = true;
     let pendingIds: number[] = [];
     try {
       const choices = await invoke<Choice[]>("choose_library_media",{single:path !== undefined});
@@ -105,6 +108,7 @@
       if (constrained.identities.length) {
         // Native gallery owns file paths and enforces the bound digest for
         // every later thumbnail and playback. Do not expose new links early.
+        linkVerifying = true;
         await invoke("require_library_identities",{identities:constrained.identities});
       }
       bindings = constrained.bindings;
@@ -114,7 +118,7 @@
       linkedMessage = skipped ? skipped+" selections had no exact path match. Select a recording to link it manually." : "";
       error = "";
     } catch(e) { error = String(e); }
-    finally { forget(pendingIds); loading = false; }
+    finally { forget(pendingIds); linking=false;linkVerifying=false;loading = false; }
   }
   let selected = $state(0),
     query = $state("");
@@ -704,7 +708,7 @@
         <PanelLeft size={18} />
       </button>
       <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} data-library-open-report onclick={() => open()}>
-        <FolderOpen size={18} />{loading && !exporting && !archiving ? "Opening…" : "Open report"}
+        <FolderOpen size={18} />{loading && !exporting && !archiving && !linking ? "Opening…" : "Open report"}
       </button>
       <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} data-scan-button onclick={showScan}>Scan library</button>
       <button disabled={!report?.matches.length || loading || !!importPending || discardPending} class:active={!libraryMode} onclick={() => libraryMode=!libraryMode}>{libraryMode?"Review alignments":"Media library"}</button>
@@ -744,7 +748,7 @@
     {/if}
     {#if report}
       <div class="session-status" role="status">
-        {saving ? "Saving review…" : dirty ? "Unsaved review" : status}
+        {linkVerifying ? "Checking selected recording bytes…" : linking ? "Choosing media…" : saving ? "Saving review…" : dirty ? "Unsaved review" : status}
         {#if warningHidden && (jobScopeWarning || scopeSummary)}<button class="scope-reopen" onclick={()=>toggleScopeWarning(false)}>Show report warning</button>{/if}
         {#if libraryMode && !dirty && !saving && !importPending}
           <button style="margin-left:auto;padding:3px 7px;color:var(--blue)" data-library-archive onclick={compressReport} disabled={loading || archiving} title="Save a lossless .json.gz copy of this report. Your reviews stay separate.">

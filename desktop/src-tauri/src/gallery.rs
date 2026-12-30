@@ -78,33 +78,55 @@ impl Source {
         })
     }
 
-    fn check(&self) -> Result<(), String> {
-        let path = Path::new(&self.path);
-        let current = path.metadata().map_err(|_| CHANGED)?;
+    fn check_metadata(&self, current: &fs::Metadata) -> Result<(), String> {
         #[cfg(unix)]
-        if unix_identity(&current) != self.unix_identity {
+        if unix_identity(current) != self.unix_identity {
             return Err(CHANGED.into());
         }
         if !current.is_file()
             || current.len() != self.len
             || current.modified().ok() != Some(self.modified)
             || current.created().ok() != self.created
-            || path.canonicalize().as_deref().ok() != Some(path)
         {
             return Err(CHANGED.into());
         }
         Ok(())
     }
 
+    fn check(&self) -> Result<(), String> {
+        let path = Path::new(&self.path);
+        let current = path.metadata().map_err(|_| CHANGED)?;
+        self.check_metadata(&current)?;
+        if path.canonicalize().as_deref().ok() != Some(path) {
+            return Err(CHANGED.into());
+        }
+        Ok(())
+    }
+
+    /// Check the *opened file handle*, not just the current pathname. This
+    /// detects replacement between open and verification, including aliases
+    /// on Windows where the standard metadata fields alone are insufficient.
+    fn check_opened(&self, file: &File) -> Result<(), String> {
+        self.check_metadata(&file.metadata().map_err(|_| CHANGED)?)?;
+        let opened = same_file::Handle::from_file(file.try_clone().map_err(|_| CHANGED)?)
+            .map_err(|_| CHANGED)?;
+        let current = same_file::Handle::from_path(&self.path).map_err(|_| CHANGED)?;
+        if opened != current {
+            return Err(CHANGED.into());
+        }
+        self.check()
+    }
+
     fn verify(&self, cancelled: &impl Fn() -> bool) -> Result<blake3::Hash, String> {
         self.check()?;
         let mut file = File::open(&self.path).map_err(|e| e.to_string())?;
+        self.check_opened(&file)?;
         let mut hasher = blake3::Hasher::new();
         let mut buf = vec![0u8; 1024 * 1024];
         while !cancelled() {
             let n = file.read(&mut buf).map_err(|e| e.to_string())?;
             if n == 0 {
-                self.check()?;
+                self.check_opened(&file)?;
                 let hash = hasher.finalize();
                 if self.expected.is_some_and(|expected| expected != hash) {
                     return Err("Source bytes differ from the original scan. Locate the original recording or rescan this file.".into());
@@ -297,38 +319,58 @@ impl Gallery {
     }
 
     /// Bind already picker-admitted IDs to reported historical content.
-    /// No report path is resolved, and the batch is atomic. Actual bytes are
-    /// verified before rendering or playback, just like auto-admitted scans.
+    /// Verify every replacement before publishing any of them, so an incorrect
+    /// relocation cannot discard a user's earlier working recording. Hashing
+    /// runs outside the registry lock; revocation/rebinding during the hash
+    /// invalidates the batch.
     pub fn constrain_historical(&self, identities: &[(u32, String)]) -> Result<(), String> {
-        let mut state = self.state.lock().map_err(|_| "Gallery unavailable")?;
-        let mut replacements = Vec::new();
-        let mut seen = HashSet::new();
-        for (id, digest) in identities {
-            if !seen.insert(*id) {
-                return Err("Duplicate source identity.".into());
+        let replacements = {
+            let state = self.state.lock().map_err(|_| "Gallery unavailable")?;
+            let mut replacements = Vec::new();
+            let mut seen = HashSet::new();
+            for (id, digest) in identities {
+                if !seen.insert(*id) {
+                    return Err("Duplicate source identity.".into());
+                }
+                let expected = blake3::Hash::from_hex(digest).map_err(|e| e.to_string())?;
+                let source = state.files.get(id).ok_or("Choose this local file first.")?;
+                if source.expected.is_some_and(|hash| hash != expected)
+                    || source.digest.get().is_some_and(|hash| *hash != expected)
+                {
+                    return Err("Conflicting historical source identity.".into());
+                }
+                replacements.push((
+                    *id,
+                    source.clone(),
+                    Arc::new(Source {
+                        path: source.path.clone(),
+                        len: source.len,
+                        modified: source.modified,
+                        created: source.created,
+                        #[cfg(unix)]
+                        unix_identity: source.unix_identity,
+                        digest: source.digest.clone(),
+                        expected: Some(expected),
+                    }),
+                ));
             }
-            let expected = blake3::Hash::from_hex(digest).map_err(|e| e.to_string())?;
-            let source = state.files.get(id).ok_or("Choose this local file first.")?;
-            if source.expected.is_some_and(|hash| hash != expected)
-                || source.digest.get().is_some_and(|hash| *hash != expected)
-            {
-                return Err("Conflicting historical source identity.".into());
-            }
-            replacements.push((
-                *id,
-                Arc::new(Source {
-                    path: source.path.clone(),
-                    len: source.len,
-                    modified: source.modified,
-                    created: source.created,
-                    #[cfg(unix)]
-                    unix_identity: source.unix_identity,
-                    digest: source.digest.clone(),
-                    expected: Some(expected),
-                }),
-            ));
+            replacements
+        };
+        for (_, _, source) in &replacements {
+            source.verify(&|| false)?;
         }
-        for (id, source) in replacements {
+        let mut state = self.state.lock().map_err(|_| "Gallery unavailable")?;
+        for (id, previous, source) in &replacements {
+            if !state
+                .files
+                .get(id)
+                .is_some_and(|current| Arc::ptr_eq(current, previous))
+            {
+                return Err(CHANGED.into());
+            }
+            source.check()?;
+        }
+        for (id, _, source) in replacements {
             state.files.insert(id, source);
         }
         Ok(())
@@ -406,8 +448,8 @@ impl Gallery {
     pub fn playback(&self, ids: [u32; 2]) -> Result<[String; 2], String> {
         let a = self.source(ids[0])?;
         let b = self.source(ids[1])?;
-        if a.path == b.path {
-            return Err("Choose two distinct sources.".into());
+        if a.path == b.path || same_file::is_same_file(&a.path, &b.path).map_err(|_| CHANGED)? {
+            return Err("Choose two distinct source recordings, not two paths to one file.".into());
         }
         a.verify(&|| false)?;
         b.verify(&|| false)?;
@@ -515,6 +557,31 @@ mod tests {
     }
 
     #[test]
+    fn opened_handle_must_identify_the_selected_path_not_identical_bytes_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("selected-a.mp4");
+        let b = dir.path().join("selected-b.mp4");
+        fs::write(&a, b"identical").unwrap();
+        fs::write(&b, b"identical").unwrap();
+        let source = Source::open(&a).unwrap();
+        assert!(source.check_opened(&File::open(&a).unwrap()).is_ok());
+        assert!(source.check_opened(&File::open(&b).unwrap()).is_err());
+    }
+
+    #[test]
+    fn two_hardlinks_are_not_two_distinct_playback_sources() {
+        let gallery = Gallery::default();
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("first.mp4");
+        let b = dir.path().join("alias.mp4");
+        fs::write(&a, b"same object").unwrap();
+        fs::hard_link(&a, &b).unwrap();
+        let chosen = gallery.register(vec![a, b]).unwrap();
+        let ids = [chosen[0].id, chosen[1].id];
+        assert!(gallery.playback(ids).unwrap_err().contains("one file"));
+    }
+
+    #[test]
     fn only_explicit_local_selections_survive_until_revoked_or_changed() {
         let gallery = Gallery::default();
         let dir = tempfile::tempdir().unwrap();
@@ -612,22 +679,26 @@ mod tests {
                 .is_err()
         );
         assert!(gallery.source(ids[0]).unwrap().expected.is_none());
+        let before = gallery.source(ids[0]).unwrap();
+        assert!(
+            gallery
+                .constrain_historical(&[(ids[0], expected_a.clone()), (ids[1], expected_b)])
+                .unwrap_err()
+                .contains("Source bytes differ")
+        );
+        // Correct first selection must not be published if the second fails.
+        assert!(Arc::ptr_eq(&before, &gallery.source(ids[0]).unwrap()));
+        assert!(gallery.source(ids[0]).unwrap().expected.is_none());
+        assert!(gallery.source(ids[0]).unwrap().digest.get().is_none());
+        assert!(gallery.source(ids[1]).unwrap().expected.is_none());
         gallery
-            .constrain_historical(&[(ids[0], expected_a.clone()), (ids[1], expected_b)])
+            .constrain_historical(&[
+                (ids[0], expected_a.clone()),
+                (ids[1], blake3::hash(b"wrong bytes").to_hex().to_string()),
+            ])
             .unwrap();
-        assert!(gallery.source(ids[0]).unwrap().verify(&|| false).is_ok());
-        assert!(
-            gallery
-                .playback(ids)
-                .unwrap_err()
-                .contains("Source bytes differ")
-        );
-        assert!(
-            gallery
-                .thumbnail(ids[1], "wrong".into(), dir.path())
-                .unwrap_err()
-                .contains("Source bytes differ")
-        );
+        assert!(gallery.source(ids[0]).unwrap().digest.get().is_some());
+        assert!(gallery.playback(ids).is_ok());
         assert!(
             gallery
                 .constrain_historical(&[(ids[0], blake3::hash(b"other").to_hex().to_string())])

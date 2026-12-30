@@ -405,8 +405,10 @@ async fn choose_library_media(single: bool) -> Result<Vec<gallery::Choice>, Stri
 }
 
 #[tauri::command]
-fn require_library_identities(identities: Vec<(u32, String)>) -> Result<(), String> {
-    gallery::GALLERY.constrain_historical(&identities)
+async fn require_library_identities(identities: Vec<(u32, String)>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || gallery::GALLERY.constrain_historical(&identities))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
