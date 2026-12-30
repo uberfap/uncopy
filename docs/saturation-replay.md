@@ -8,17 +8,25 @@ This opt-in CLI experiment starts with the normal scan. When a complete,
 full-frame clip of at most eight seconds and 8–64 fingerprints loses
 at least one band for a sample orientation, replay considers up to 16
 earlier, complete full-frame targets longer than eight seconds or containing
-more than 64 fingerprints, capped at 16,384 fingerprints per target.
+more than 64 fingerprints, subject to the scan-wide work budget. Targets
+through 16,384 fingerprints retain their priority; larger targets can use
+unused places in the 16-target window. A target too large for even the
+minimum eight-sample query is excluded up front (93,750 fingerprints at
+both cadences or 187,500 at standard cadence).
 Even partial loss can hide every useful posting: a surviving band may not
 occur in the true target. Clips losing all four bands in an orientation
-get priority over partially suppressed clips. Each phase uses the most
-recent earlier targets first; older, larger, incomplete, border-normalized
-and unsupported inputs can remain unresolved.
+get priority over partially suppressed clips. Each phase considers the most
+recent earlier ordinary-sized targets first, then larger targets. Older,
+unaffordable, incomplete, border-normalized and unsupported inputs can
+remain unresolved.
 
-Replay builds a temporary index for one target, keeps all its postings,
-and applies the ordinary short-query RGB and timestamp verifier to
-existing fingerprints. It uses only cadences already decoded, and never
-launches another media decoder or changes the global cap, cache key,
+Replay indexes one target in nonoverlapping shards of at most 16,384
+fingerprints, keeping all postings in a shard. Votes are unioned per
+short-sample position and timestamp bin across shards, including repeated
+PTS. The ordinary short-query RGB and timestamp verifier uses the complete
+target view, preserving matches across shard boundaries. It uses only
+cadences already decoded, and never launches another media decoder or
+changes the global cap, cache key,
 thresholds, or ordinary suppression counters. Sub-second, crop, reverse,
 and rate-change recovery are outside this experiment. Pairs with existing
 baseline matches are revisited unless more than 256 baseline records
@@ -52,7 +60,16 @@ An expanded control plants two occurrences in a 4,200-fingerprint target.
 A small luminance change preserves three saturated bands while the fourth
 admits only the modified occurrence. Replay should recover the other
 occurrence without modifying the original measurement and match the
-unsuppressed short-first oracle on all aligned timestamps. Run it with
+unsuppressed short-first oracle on all aligned timestamps. A separate
+16,448-fingerprint control plants a lossless rotated 2.5-second excerpt
+across the 16,384-sample boundary and an independent negative. The old
+opt-in replay skips both pairs; the deterministic sharded-replay regression
+recovers exactly the oracle interval at 2046.75–2049.25 seconds, with every
+aligned timestamp and no negative. In that fingerprint-only regression,
+240 ordinary lookups are suppressed in both passes; replay visits 822,400
+postings (10,526,720 charged), with peak index/view estimates 1,048,576 and
+1,729,140 bytes on x86-64, respectively, and no new decoder process. Run the
+expanded generated-media controls with
 `python tools/saturation_replay_controls.py --uncopy target/release/uncopy --replay-flag=--saturation-replay --check-default --expanded`.
 
 ## Windows real-video smoke check (0.6.2)
