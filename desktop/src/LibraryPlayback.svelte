@@ -56,7 +56,7 @@
 
 {#if active}
   <div class="row playback-source-status">
-    <small>{historical ? "Playing scan sources · historical bytes checked" : "Playing selected local files · original bytes unverified"}</small><button
+    <small>{historical ? "Playing local sources · historical bytes checked" : "Playing selected local files · original bytes unverified"}</small><button
       bind:this={changeFilesButton}
       onclick={closeComparison}
     >
@@ -68,7 +68,7 @@
   <section>
     <h3>Compare local media</h3>
     <div>
-      Original scan files are linked automatically when available. Files without a historical digest or manually selected replacements need your verification.
+      Original scan files are linked automatically when available. Choose original or relocated recordings. When the report has a historical digest, source bytes are checked before preview or playback. Otherwise, verify the selected files yourself.
     </div>
     {#each [match.left, match.right] as path, i}
       {@const linked = bindings.get(path)}

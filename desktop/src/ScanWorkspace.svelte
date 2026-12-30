@@ -22,7 +22,10 @@
   let history = $state.raw<Summary[]>([]);
   let detail = $state.raw<Detail>();
   let selection = $state("");
-  let error = $state("");
+  let actionError = $state("");
+  let statusError = $state("");
+  let detailError = $state("");
+  let awaitingState = $state(false);
   let historyError = $state("");
   let busy = $state(false);
   let sampling = $state<Sampling>("adaptive");
@@ -42,23 +45,28 @@
   let progress = $derived(active?.output.progress);
   let fraction = $derived(progress?.video?.work_fraction ??
     (progress && progress.total > 0 ? Math.min(1,progress.completed/progress.total) : null));
-  let canStart = $derived(!!status?.worker_available && !status.active && !status.fault &&
-    !disabled && !busy && Number.isInteger(workers) && (workers ?? 0)>=1 && (workers ?? 0)<=32);
+  let verifiedState = $derived(!!status && !statusError && !awaitingState && !busy);
+  let canStart = $derived(verifiedState && !!status?.worker_available && !status.active && !status.fault &&
+    !disabled && Number.isInteger(workers) && (workers ?? 0)>=1 && (workers ?? 0)<=32);
   let pages = $derived(Math.max(1,Math.ceil(history.length/pageSize)));
   let visible = $derived(history.slice(page*pageSize,(page+1)*pageSize));
   let shown = $derived(selection===active?.id ? active : detail?.id===selection ? detail : undefined);
-  let stopped = false, polling = false, needsHistory = true, request = 0;
+  let stopped = false, polling = false, needsHistory = true, request = 0, mutation = 0;
   let previousActive = "";
   let previousState = "";
 
   async function refresh(force = false) {
     if (force) needsHistory = true;
-    if (stopped || polling) return;
+    if (stopped || polling || busy) return;
     polling = true;
+    const generation = mutation;
+    const currentRequest = () => !stopped && generation === mutation;
     try {
       const current = await invoke<Status>("scan_status");
-      if (stopped) return;
+      if (!currentRequest()) return;
       status = current;
+      statusError = "";
+      awaitingState = false;
       const id = current.active?.id ?? "";
       const state = current.active?.state ?? "";
       if (id !== previousActive || state !== previousState) needsHistory = true;
@@ -67,15 +75,21 @@
         needsHistory = false;
         try {
           const records = await invoke<Summary[]>("scan_history");
-          if (stopped) return;
+          if (!currentRequest()) return;
           history = records;
           page = Math.min(page,Math.max(0,Math.ceil(records.length/pageSize)-1));
           historyError = "";
           if (selection && selection!==id) void select(selection);
-        } catch(e) { if (!stopped) historyError = String(e); }
+        } catch(e) {
+          if (currentRequest()) {historyError = String(e);needsHistory = true;}
+        }
       }
-    } catch(e) { if (!stopped) {status=undefined;error=String(e);} }
-    finally {polling=false;}
+    } catch(e) { if (currentRequest()) statusError=String(e); }
+    finally {
+      polling=false;
+      // A mutation can finish while this poll is awaiting a pre-mutation reply.
+      if (!stopped && generation !== mutation && !busy) void refresh(true);
+    }
   }
   onMount(()=>{
     void refresh(true);
@@ -86,29 +100,29 @@
   async function select(id:string) {
     selection=id;
     const generation=++request;
-    detail=undefined;
+    detail=undefined;detailError="";
     try {
       const next=await invoke<Detail>("scan_detail",{id});
       if (!stopped && generation===request) detail=next;
-    } catch(e) {if (!stopped && generation===request) error=String(e);}
+    } catch(e) {if (!stopped && generation===request) detailError=String(e);}
   }
   async function start(kind:"files"|"folder") {
     if (!canStart || workers===undefined) return;
-    busy=true;error="";
+    busy=true;awaitingState=true;mutation++;needsHistory=true;actionError="";
     try {
       const id=await invoke<string|null>("start_scan",{kind,options:{
         sampling,decoder,workers,recover_partial:recoverPartial
       },tuning:{decoder_threads:decoderThreads,stream_grids:streamGrids,decode_jobs:decodeJobs || null,resume}});
-      if (!stopped && id) {selection=id;detail=undefined;request++;page=0;}
-    } catch(e) {if (!stopped) error=String(e);}
+      if (!stopped && id) {selection=id;detail=undefined;detailError="";request++;page=0;}
+    } catch(e) {if (!stopped) actionError=String(e);}
     finally {busy=false;void refresh(true);}
   }
   async function cancel() {
-    if (!active || active.state!=="running" || busy || disabled) return;
+    if (!active || active.state!=="running" || !verifiedState || disabled) return;
     const id=active.id;
-    busy=true;error="";
+    busy=true;awaitingState=true;mutation++;needsHistory=true;actionError="";
     try {await invoke("cancel_scan",{id});}
-    catch(e) {if (!stopped) error=String(e);}
+    catch(e) {if (!stopped) actionError=String(e);}
     finally {busy=false;void refresh(true);}
   }
   function stateLabel(state:JobState, job?:Summary|Detail) {
@@ -134,9 +148,9 @@
 
 <main class="scan-workspace">
   <header>
-    <button onclick={onback} disabled={disabled || busy || !!active}><ArrowLeft size={17}/>Back to reviews</button>
+    <button onclick={onback} disabled={disabled || busy || awaitingState || !!active}><ArrowLeft size={17}/>Back to reviews</button>
     <div class="spacer"></div>
-    <button onclick={()=>{error="";void refresh(true);}} disabled={disabled || busy} title="Refresh scan history"><RefreshCw size={17}/>Refresh</button>
+    <button onclick={()=>{actionError="";void refresh(true);}} disabled={disabled || busy} title="Refresh scan history"><RefreshCw size={17}/>Refresh</button>
     <button onclick={ontheme} title="Toggle appearance"><SunMoon size={18}/></button>
   </header>
   <article class="scan-content">
@@ -145,7 +159,10 @@
       <h1 tabindex="-1">Scan library</h1>
       <p>Choose media, run a visual scan and review the resulting relationships. Your source files are read-only.</p>
     </div>
-    {#if error || openError || historyError}<p role="alert">{error || openError || historyError}</p>{/if}
+    {#if actionError}<p role="alert">Scan command: {actionError}</p>{/if}
+    {#if statusError}<p role="alert">Unable to refresh scan status: {statusError}{status ? " · Showing last known status.":""} Retrying automatically.</p>{/if}
+    {#if awaitingState && !statusError}<p role="status">Waiting for the updated scan status…</p>{/if}
+    {#if openError}<p role="alert">{openError}</p>{/if}
     {#if status?.fault}<p role="alert">{status.fault}. Restart Uncopy before starting another scan.</p>{/if}
     {#if status && !status.worker_available}
       <section class="notice"><strong>Scan worker unavailable</strong><small>Windows scanning requires the trusted matching uncopy.exe beside the desktop executable. Existing reports remain available. If running a development build, follow the scan-worker build instructions in desktop/README.md.</small></section>
@@ -224,25 +241,27 @@
           </div>
         {/if}
         <small>Finish or cancel the scan before closing the application or returning to reviews.</small>
-        <div class="actions"><button disabled={disabled || busy || active.state!=="running"} onclick={cancel}>{active.state==="cancel_requested"?"Cancellation requested":"Cancel scan"}</button><button onclick={()=>{if(active)void select(active.id);}}>View diagnostics</button></div>
+        <div class="actions"><button disabled={disabled || !verifiedState || active.state!=="running"} onclick={cancel}>{active.state==="cancel_requested"?"Cancellation requested":"Cancel scan"}</button><button onclick={()=>{if(active)void select(active.id);}}>View diagnostics</button></div>
       </section>
     {/if}
     <section class="panel history-panel" aria-label="Scan history">
       <div class="heading"><h2>Scan history</h2><small>{history.length} jobs · page {page+1} of {pages}</small></div>
+      {#if historyError}<p role="alert">Unable to refresh scan history: {historyError}. Retrying automatically.</p>{/if}
       {#each visible as job (job.id)}
         <div class="job">
           <button class="job-main" aria-pressed={selection===job.id} onclick={()=>select(job.id)}>
             <span><strong>{stateLabel(job.state,job)}</strong><small>{date(job.created_unix_seconds)} · {job.input_count} selected {job.input_count===1?"input":"inputs"}</small>{#if scopeReasons(job).length}<small class="scope-reasons">{scopeReasons(job).join(" · ")}</small>{/if}</span>
             <span class="job-count">{job.report ? number(job.report.records)+" records" : "No admitted report"}</span>
           </button>
-          {#if job.report}<button disabled={disabled || busy || !!active} onclick={()=>onopen(job.id)}>Open results</button>{/if}
+          {#if job.report}<button disabled={disabled || !verifiedState || !!active} onclick={()=>onopen(job.id)}>Open results</button>{/if}
         </div>
-      {:else}<p class="muted">No scan jobs yet.</p>{/each}
+      {:else}<p class="muted">{historyError ? "No scan history currently available." : "No scan jobs yet."}</p>{/each}
       {#if pages>1}<div class="actions"><button disabled={page===0} onclick={()=>page--}>Previous</button><button disabled={page+1>=pages} onclick={()=>page++}>Next</button></div>{/if}
     </section>
+    {#if detailError}<p role="alert">Unable to load scan details: {detailError}</p>{/if}
     {#if shown}
       <section class="panel job-details" aria-label="Job details">
-        <div class="heading"><h2>Job details · {stateLabel(shown.state,shown)}</h2><button onclick={()=>{selection="";detail=undefined;request++;}}>Close</button></div>
+        <div class="heading"><h2>Job details · {stateLabel(shown.state,shown)}</h2><button onclick={()=>{selection="";detail=undefined;detailError="";request++;}}>Close</button></div>
         <p>{shown.message}</p>
         {#if shown.state==="incomplete"}<div class="scope-explanation"><strong>Why the evidence is limited</strong>{#each scopeReasons(shown) as reason}<small>{reason}</small>{/each}<small>Suppressed lookups are candidate-search limits, not a count of lost matches or failed files. No reported match does not prove unique content.</small></div>{/if}
         {#if shown.report}<small>{number(shown.report.files)} reported files · {number(shown.report.affected_inputs)} affected inputs · {number(shown.report.suppressed_lookups)} suppressed lookups · {number(shown.report.suppressed_rate_groups)} suppressed rate groups</small>{/if}

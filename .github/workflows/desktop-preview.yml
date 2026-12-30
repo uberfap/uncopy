@@ -52,6 +52,11 @@ jobs:
       - name: Exercise desktop keyboard navigation and minimum-window layout
         working-directory: desktop
         run: node tools/keyboard-layout-smoke.mjs
+      - name: Exercise scan status recovery and review operation safety
+        working-directory: desktop
+        run: |
+          node tools/scan-recovery-smoke.mjs
+          node tools/pair-review-safety-smoke.mjs
       - name: Exercise large synthetic library archive and review navigation
         working-directory: desktop
         run: node tools/library-archive-smoke.mjs

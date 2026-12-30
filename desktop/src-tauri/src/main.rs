@@ -371,9 +371,8 @@ async fn quality(path: String, start: f64, end: f64) -> Result<Value, String> {
 
 #[tauri::command]
 async fn choose_library_media(single: bool) -> Result<Vec<gallery::Choice>, String> {
-    let picker = rfd::AsyncFileDialog::new().set_title(
-        "Choose local videos for previews. Legacy reports cannot verify the original bytes.",
-    );
+    let picker =
+        rfd::AsyncFileDialog::new().set_title("Choose the original local recordings for previews.");
     let files = if single {
         picker.pick_file().await.into_iter().collect()
     } else {
@@ -386,6 +385,11 @@ async fn choose_library_media(single: bool) -> Result<Vec<gallery::Choice>, Stri
     tauri::async_runtime::spawn_blocking(move || gallery::GALLERY.register(paths))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn require_library_identities(identities: Vec<(u32, String)>) -> Result<(), String> {
+    gallery::GALLERY.constrain_historical(&identities)
 }
 
 #[tauri::command]
@@ -460,6 +464,7 @@ fn main() {
             scan_commands::open_scan_report,
             compress_library_report,
             choose_library_media,
+            require_library_identities,
             forget_library_media,
             library_playback,
             library_thumbnail,

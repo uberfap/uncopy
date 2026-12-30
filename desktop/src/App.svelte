@@ -17,7 +17,7 @@
     X,
   } from "@lucide/svelte";
   import LibraryPlayback from "./LibraryPlayback.svelte";
-  import { linkMedia, type Bindings, type Choice } from "./gallery";
+  import { linkMedia, planHistoricalBindings, type Bindings, type Choice } from "./gallery";
   import PairWorkspace from "./PairWorkspace.svelte";
   import LibraryWorkspace from "./LibraryWorkspace.svelte";
   import ScanWorkspace from "./ScanWorkspace.svelte";
@@ -92,18 +92,27 @@
   async function chooseMedia(path?: string) {
     if (!report || loading || importPending || discardPending) return;
     loading = true;
+    let pendingIds: number[] = [];
     try {
       const choices = await invoke<Choice[]>("choose_library_media",{single:path !== undefined});
+      pendingIds = choices.map(item=>item.id);
       if (!choices.length) return;
       const paths = new Set([...Object.keys(report.videos),...report.incomplete]);
       const result = linkMedia(paths,bindings,choices,path);
-      bindings = result.bindings;
+      const constrained = planHistoricalBindings(result.bindings,choices,report.source_blake3);
+      if (constrained.identities.length) {
+        // Native gallery owns file paths and enforces the bound digest for
+        // every later thumbnail and playback. Do not expose new links early.
+        await invoke("require_library_identities",{identities:constrained.identities});
+      }
+      bindings = constrained.bindings;
+      pendingIds = [];
       forget(result.unused);
       const skipped = choices.length - result.matched;
       linkedMessage = skipped ? skipped+" selections had no exact path match. Select a recording to link it manually." : "";
       error = "";
     } catch(e) { error = String(e); }
-    finally { loading = false; }
+    finally { forget(pendingIds); loading = false; }
   }
   let selected = $state(0),
     query = $state("");
@@ -134,10 +143,12 @@
   type Opened = { report: Report; path: string; key: string; evidence_hash: string; saved: { revision: number; data: unknown } | null; nearby_review: unknown; warning: string | null; media?: Choice[] };
   let evidenceHash = $state("");
   let archiving = $state(false);
+  let exporting = $state(false);
   async function compressReport() {
-    if (!report || archiving || loading || !source || !evidenceHash) return;
+    if (!report || archiving || loading || dirty || saving || importPending || discardPending || !source || !evidenceHash) return;
     const openedKey = key;
     archiving = true;
+    loading = true;
     try {
       // Source is the report picker result. No paths inside the JSON are used.
       const bytes = await invoke<number|null>("compress_library_report", {
@@ -150,6 +161,8 @@
       if (key === openedKey) error = String(e);
     } finally {
       archiving = false;
+      loading = false;
+      if (key === openedKey) void focusAfter("[data-library-archive]");
     }
   }
   let verification = $state.raw<Map<number, Verification> | null>(null);
@@ -328,8 +341,8 @@
     error = "";
     void focusAfter(".advanced-actions > summary");
   }
-  function discardExportedPair() {
-    if (!pairExported || pairSaving || loading) return;
+  function discardExportedPair(snapshot:PairReview) {
+    if (snapshot !== pairReview || !pairDirty || !pairExported || pairSaving || loading || pairImportPending) return;
     pairDirty = false;
     closePair();
   }
@@ -538,16 +551,57 @@
     changed();
     void focusAfter(libraryMode ? ".library-workspace h1" : ".alignment-title h1");
   }
+  let discardSnapshot: {key:string;generation:number} | undefined;
+  function beginExportedDiscard() {
+    if (!report || !dirty || !exportedUnsaved || saving || loading || importPending || discardPending) return;
+    discardSnapshot = {key,generation:editGeneration};
+    discardPending = true;
+    void focusAfter("[data-discard-cancel]");
+  }
+  function cancelExportedDiscard() {
+    discardPending = false;
+    discardSnapshot = undefined;
+    void focusAfter("[data-library-discard]");
+  }
+  function confirmExportedDiscard() {
+    if (!discardPending || !report || !dirty || !exportedUnsaved || saving || loading || importPending ||
+        discardSnapshot?.key !== key || discardSnapshot.generation !== editGeneration) {
+      cancelExportedDiscard();
+      return;
+    }
+    discardSnapshot = undefined;
+    discardPending = false;
+    exportedUnsaved = false;
+    dirty = false;
+    clearMedia();
+    report = undefined;
+    verification = null;
+    evidenceHash = "";
+    decisions = {};
+    unrelated = {};
+    key = "";
+    status = "";
+    error = "";
+    void focusAfter("[data-library-open-report]");
+  }
   async function exportFile() {
-    if (!report) return;
+    if (!report || loading || archiving || saving || importPending || discardPending) return;
     const generation = editGeneration;
+    const openedKey = key;
+    const data = portableReview(snapshot(), report, source);
+    loading = true;
+    exporting = true;
     try {
-      if (await invoke<boolean>("export_reviews", { data: portableReview(snapshot(), report, source) })) {
+      if (await invoke<boolean>("export_reviews", { data }) && key === openedKey) {
         status = "Portable review exported";
         if (dirty && !saving && generation === editGeneration) exportedUnsaved = true;
       }
     } catch (e) {
-      error = String(e);
+      if (key === openedKey) error = String(e);
+    } finally {
+      exporting = false;
+      loading = false;
+      void focusAfter("[data-library-export]");
     }
   }
 </script>
@@ -601,14 +655,14 @@
       <button title="Toggle queue" aria-label="Toggle review queue" aria-pressed={showQueue} disabled={!report} class:active={showQueue} onclick={() => {if(libraryMode)librarySidebar=!librarySidebar;else sidebar=!sidebar;}}>
         <PanelLeft size={18} />
       </button>
-      <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} onclick={() => open()}>
-        <FolderOpen size={18} />{loading ? "Opening…" : "Open report"}
+      <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} data-library-open-report onclick={() => open()}>
+        <FolderOpen size={18} />{loading && !exporting && !archiving ? "Opening…" : "Open report"}
       </button>
       <button disabled={loading || archiving || saving || dirty || !!importPending || discardPending} data-scan-button onclick={showScan}>Scan library</button>
       <button disabled={!report?.matches.length || loading || !!importPending || discardPending} class:active={!libraryMode} onclick={() => libraryMode=!libraryMode}>{libraryMode?"Review alignments":"Media library"}</button>
       <button disabled={!report || loading || saving || dirty || !!importPending} data-library-import onclick={importFile}>Import reviews</button>
       <button disabled={!report || loading || archiving || saving || dirty || !!importPending || discardPending} data-library-migration onclick={importMigration}>Migrate reviews…</button>
-      <button disabled={!report || loading || !!importPending} onclick={exportFile}>Export reviews</button>
+      <button disabled={!report || loading || archiving || saving || !!importPending || discardPending} data-library-export onclick={exportFile}>{exporting ? "Exporting…" : "Export reviews"}</button>
       <details class="advanced-actions" bind:this={advancedActions} bind:open={advancedOpen}>
         <summary title="Advanced report actions">More <span aria-hidden="true">⌄</span></summary>
         <div class="advanced-menu">
@@ -644,19 +698,19 @@
         {saving ? "Saving review…" : dirty ? "Unsaved review" : status}
         {#if warningHidden && (jobScopeWarning || scopeSummary)}<button class="scope-reopen" onclick={()=>toggleScopeWarning(false)}>Show report warning</button>{/if}
         {#if libraryMode && !dirty && !saving && !importPending}
-          <button style="margin-left:auto;padding:3px 7px;color:var(--blue)" onclick={compressReport} disabled={loading || archiving} title="Save a lossless .json.gz copy of this report. Your reviews stay separate.">
+          <button style="margin-left:auto;padding:3px 7px;color:var(--blue)" data-library-archive onclick={compressReport} disabled={loading || archiving} title="Save a lossless .json.gz copy of this report. Your reviews stay separate.">
             {archiving ? "Compressing…" : "Save compressed copy…"}
           </button>
         {/if}
-        {#if dirty && !saving && !discardPending}<button onclick={persist}>Retry save</button>
-          {#if exportedUnsaved}<button onclick={() => discardPending = true}>Discard exported unsaved changes</button>{/if}
+        {#if dirty && !saving && !discardPending}<button disabled={loading} onclick={persist}>Retry save</button>
+          {#if exportedUnsaved}<button disabled={loading} data-library-discard onclick={beginExportedDiscard}>Discard exported unsaved changes</button>{/if}
         {/if}
       </div>
     {/if}
     {#if discardPending}
       <div class="details import-confirm">
         Close this review without saving its exported changes to local session storage? The export remains intact.
-        <div class="row"><button onclick={() => discardPending = false}>Cancel</button><button onclick={() => { discardPending = false; dirty = false; clearMedia(); report = undefined; verification = null; evidenceHash = ""; decisions = {}; unrelated = {}; key = ""; status = ""; error = ""; }}>Discard and close report</button></div>
+        <div class="row"><button data-discard-cancel onclick={cancelExportedDiscard}>Cancel</button><button onclick={confirmExportedDiscard}>Discard and close report</button></div>
       </div>
     {/if}
     {#if importPending}
