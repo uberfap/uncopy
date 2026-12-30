@@ -54,7 +54,10 @@ pass a conservative signed fine-motion gate: over actual aligned adjacent
 thumbnail transitions with signed channel changes a and b, require positive
 total activity A = sum(|a|+|b|) and 2 sum(|a-b|) <= A. Thus at least half the
 total change magnitude is shared in the same direction. This gate is
-replay-only; default, micro and overlay matching are unchanged. Genuine
+adjacent-only for replay. The ordinary forward RGB matcher now has the
+same adjacent check plus a conservative independent multiscale rescue;
+other specialized geometry/rate/photometric/overlay profiles retain their
+own verifier. See [ordinary temporal evidence](ordinary-temporal-evidence.md). Genuine
 heavily altered or weakly correlated motion can be withheld, as well as
 unrelated near-threshold texture. A withheld run is inconclusive, never proof
 of absence or retention safety. It uses only cadences
@@ -134,8 +137,8 @@ true.
 It also reports actual and charged posting visits and conservative peak
 posting/view-buffer estimates. These are not total RSS: the fixed 16,384-entry histogram (128 KiB on x86-64), hash tables, vote
 maps and existing fingerprints are excluded from the posting/view estimates. The retained result cap is 128 added alignments per scan.
-`unresolved` remains true after any ordinary RGB suppression, even if replay
-recovered a real excerpt. Missing matches never establish absence or retention
+`unresolved` remains true after any ordinary RGB suppression or withheld
+forward candidate runs, even if replay recovered a real excerpt. Missing matches never establish absence or retention
 safety.
 
 The offline short-first reference tests use the same seeded, repetitive
@@ -273,10 +276,12 @@ python tools/saturation_motion_sensitivity.py --uncopy target/release/uncopy --r
 python tools/saturation_motion_sensitivity.py --uncopy target/release/uncopy --reference /path/to/preceding-uncopy --crop
 ```
 
-Ordinary unsuppressed matching is deliberately unchanged and can still
-produce misleading candidates for independent near-threshold textures.
-The replay motion gate can also withhold genuine footage with sufficiently
-altered motion. These controls describe their generated fixtures only;
+At the earlier replay-only checkpoint ordinary unsuppressed matching was
+unchanged and still produced misleading candidates for independent
+near-threshold textures. The later ordinary forward motion gate addresses
+the observed failure separately, without changing replay's adjacent-only
+criterion. Both can still withhold genuine footage with sufficiently
+altered motion or produce misleading candidates on other inputs. These controls describe their generated fixtures only;
 neither the gate nor exact anchor identity is a deletion-safety certificate.
 
 This remains a bounded opt-in experiment, not evidence that arbitrary

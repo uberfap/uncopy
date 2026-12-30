@@ -37,6 +37,10 @@ pub struct MatchingStats {
     pub suppressed_band_histogram: [u64; 5],
     /// Informative sample positions for which every orientation lost all bands.
     pub fully_suppressed_samples: u64,
+    /// Ordinary-qualified forward RGB runs withheld for inconsistent fine motion.
+    pub rejected_fine_motion_runs: usize,
+    /// Ordinary-qualified runs accepted by fixed half/one-second motion.
+    pub multiscale_motion_rescues: usize,
 }
 
 impl MatchingStats {
@@ -63,6 +67,12 @@ impl MatchingStats {
             *total += count;
         }
         self.fully_suppressed_samples += other.fully_suppressed_samples;
+        self.rejected_fine_motion_runs = self
+            .rejected_fine_motion_runs
+            .saturating_add(other.rejected_fine_motion_runs);
+        self.multiscale_motion_rescues = self
+            .multiscale_motion_rescues
+            .saturating_add(other.multiscale_motion_rescues);
     }
 }
 
@@ -188,6 +198,7 @@ pub(super) struct SearchPass {
     pub decoded_hz: u32,
     pub jobs: usize,
     pub micro: bool,
+    pub fine_motion_guard: bool,
 }
 
 pub(super) fn search(
@@ -214,6 +225,7 @@ fn search_refs<'a>(
         decoded_hz,
         jobs,
         micro,
+        fine_motion_guard,
     } = pass;
     let step = 1.0 / f64::from(hz);
     let began = Instant::now();
@@ -273,7 +285,23 @@ fn search_refs<'a>(
             .enumerate()
         {
             stats.offset_candidates += 1;
-            let verified = if micro && micro_pair(clip, &views[other]) {
+            let micro_candidate = micro && micro_pair(clip, &views[other]);
+            let rejected = std::cell::Cell::new(0);
+            let rescued = std::cell::Cell::new(0);
+            let verified = if fine_motion_guard {
+                verify_mode(
+                    clip,
+                    &views[other],
+                    transform,
+                    bin as f64 * step,
+                    hz,
+                    VerifyMode::Forward {
+                        micro: micro_candidate,
+                        rejected: &rejected,
+                        rescued: &rescued,
+                    },
+                )
+            } else if micro_candidate {
                 verify_mode(
                     clip,
                     &views[other],
@@ -285,6 +313,12 @@ fn search_refs<'a>(
             } else {
                 verify(clip, &views[other], transform, bin as f64 * step, hz)
             };
+            stats.rejected_fine_motion_runs = stats
+                .rejected_fine_motion_runs
+                .saturating_add(rejected.get());
+            stats.multiscale_motion_rescues = stats
+                .multiscale_motion_rescues
+                .saturating_add(rescued.get());
             candidates.extend(
                 verified
                     .into_iter()
@@ -516,6 +550,7 @@ mod tests {
                     decoded_hz: 4,
                     jobs,
                     micro: false,
+                    fine_motion_guard: false,
                 },
                 &mut report,
                 &stage,

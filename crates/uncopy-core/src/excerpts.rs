@@ -283,6 +283,25 @@ pub struct ExcerptReport {
     pub suppressed_rate_groups: usize,
 }
 
+impl ExcerptReport {
+    /// Ordinary-qualified forward RGB runs withheld for inconsistent signed
+    /// fine temporal change. Such candidates are inconclusive, not proof of
+    /// absence. Like ordinary posting suppression this is scan-wide.
+    pub fn withheld_fine_motion_runs(&self) -> usize {
+        self.metrics.matching.iter().fold(0_usize, |sum, pass| {
+            sum.saturating_add(pass.rejected_fine_motion_runs)
+        })
+    }
+
+    /// Ordinary runs accepted by the independent half/one-second signed
+    /// motion fallback after adjacent changes were inconsistent.
+    pub fn multiscale_motion_rescues(&self) -> usize {
+        self.metrics.matching.iter().fold(0_usize, |sum, pass| {
+            sum.saturating_add(pass.multiscale_motion_rescues)
+        })
+    }
+}
+
 struct Sample {
     time: f64,
     frame: Frame,
@@ -1399,6 +1418,7 @@ fn scan_excerpts_with_optional_replay(
                 decoded_hz,
                 jobs,
                 micro: options.sampling == ExcerptSampling::Micro && hz == DENSE_HZ,
+                fine_motion_guard: true,
             },
             &mut report,
             &stage,
@@ -1613,6 +1633,11 @@ enum VerifyMode<'a> {
     Ordinary,
     Overlay,
     Micro,
+    Forward {
+        micro: bool,
+        rejected: &'a std::cell::Cell<usize>,
+        rescued: &'a std::cell::Cell<usize>,
+    },
     Replay(&'a std::cell::Cell<usize>),
 }
 
@@ -1747,8 +1772,10 @@ fn finish_run(
     // Require temporal change as well as spatial contrast. Repeated static
     // slides and black screens are not sufficient matching evidence.
     if run.len() < 8
-        && (!matches!(mode, VerifyMode::Micro)
-            || sampling_hz != DENSE_HZ
+        && (!matches!(
+            mode,
+            VerifyMode::Micro | VerifyMode::Forward { micro: true, .. }
+        ) || sampling_hz != DENSE_HZ
             || run.len() < 4
             || !micro_pair(left, right))
     {
@@ -1803,15 +1830,31 @@ fn finish_run(
             return;
         }
     }
-    // The usual coarse-band replay may admit unrelated footage with
-    // similar low-amplitude texture. Require majority shared signed motion
-    // across the actual aligned full-thumbnail transitions in this opt-in
-    // path only. Ordinary, micro and overlay evidence remain unchanged.
-    if let VerifyMode::Replay(rejected) = mode
-        && !descriptor::shared_fine_motion(left, right, transform, run)
-    {
-        rejected.set(rejected.get().saturating_add(1));
-        return;
+    // Forward RGB discovery and bounded replay both admit unrelated
+    // low-amplitude texture under framewise error alone. Require shared
+    // signed temporal changes on actual aligned thumbnail transitions.
+    // Specialized geometry/rate/photometric verifiers retain their own
+    // profiles; the underlying ordinary verifier stays available to them.
+    match mode {
+        VerifyMode::Forward {
+            rejected, rescued, ..
+        } => {
+            if !descriptor::shared_fine_motion(left, right, transform, run) {
+                if descriptor::shared_multiscale_motion(left, right, transform, run) {
+                    rescued.set(rescued.get().saturating_add(1));
+                } else {
+                    rejected.set(rejected.get().saturating_add(1));
+                    return;
+                }
+            }
+        }
+        VerifyMode::Replay(rejected)
+            if !descriptor::shared_fine_motion(left, right, transform, run) =>
+        {
+            rejected.set(rejected.get().saturating_add(1));
+            return;
+        }
+        _ => {}
     }
     let mut offsets: Vec<_> = run
         .iter()

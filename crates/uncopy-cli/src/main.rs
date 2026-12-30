@@ -1389,6 +1389,18 @@ fn report_excerpt_diagnostics(
             report.suppressed_lookups
         );
     }
+    if report.multiscale_motion_rescues() > 0 {
+        println!(
+            "  {} ordinary candidate runs passed the fixed half-second and one-second temporal fallback",
+            report.multiscale_motion_rescues()
+        );
+    }
+    if report.withheld_fine_motion_runs() > 0 {
+        eprintln!(
+            "uncopy: {} ordinary-qualified runs withheld for inconsistent signed temporal motion; visual evidence may be incomplete",
+            report.withheld_fine_motion_runs()
+        );
+    }
     if report.suppressed_rate_groups > 0 {
         eprintln!(
             "uncopy: {} rate-vote groups exceeded candidate limits; matches may be incomplete",

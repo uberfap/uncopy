@@ -136,7 +136,7 @@ pub(super) fn recover(
             .metrics
             .matching
             .iter()
-            .any(|m| m.suppressed_lookups != 0),
+            .any(|m| m.suppressed_lookups != 0 || m.rejected_fine_motion_runs != 0),
         ..Default::default()
     };
     if !triggers.iter().any(|&lost| lost != 0) {

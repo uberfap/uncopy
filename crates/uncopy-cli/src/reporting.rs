@@ -864,7 +864,7 @@ fn write_replay_report(
         }
         write!(
             out,
-            "{{\"sampling_hz\":{},\"index_seconds\":{},\"query_seconds\":{},\"retrieve_worker_seconds\":{},\"verify_worker_seconds\":{},\"coalesce_worker_seconds\":{},\"max_clip_worker_seconds\":{},\"query_samples\":{},\"posting_candidates\":{},\"tree_nodes_tested\":{},\"tree_nodes_pruned\":{},\"tree_pruned_memberships\":{},\"tree_leaf_memberships\":{},\"index_bytes\":{},\"view_bytes\":{},\"lower_bound_rejections\":{},\"rgb_comparisons\":{},\"offset_candidates\":{},\"suppressed_lookups\":{},\"suppressed_band_histogram\":{:?},\"fully_suppressed_samples\":{}}}",
+            "{{\"sampling_hz\":{},\"index_seconds\":{},\"query_seconds\":{},\"retrieve_worker_seconds\":{},\"verify_worker_seconds\":{},\"coalesce_worker_seconds\":{},\"max_clip_worker_seconds\":{},\"query_samples\":{},\"posting_candidates\":{},\"tree_nodes_tested\":{},\"tree_nodes_pruned\":{},\"tree_pruned_memberships\":{},\"tree_leaf_memberships\":{},\"index_bytes\":{},\"view_bytes\":{},\"lower_bound_rejections\":{},\"rgb_comparisons\":{},\"offset_candidates\":{},\"suppressed_lookups\":{},\"suppressed_band_histogram\":{:?},\"fully_suppressed_samples\":{},\"rejected_fine_motion_runs\":{},\"multiscale_motion_rescues\":{}}}",
             pass.sampling_hz,
             number(pass.index_time.as_secs_f64()),
             number(pass.query_time.as_secs_f64()),
@@ -885,13 +885,18 @@ fn write_replay_report(
             pass.offset_candidates,
             pass.suppressed_lookups,
             pass.suppressed_band_histogram,
-            pass.fully_suppressed_samples
+            pass.fully_suppressed_samples,
+            pass.rejected_fine_motion_runs,
+            pass.multiscale_motion_rescues
         )?;
     }
     write!(
         out,
-        "]}},\"suppressed_lookups\":{},\"suppressed_rate_groups\":{}",
-        report.suppressed_lookups, report.suppressed_rate_groups
+        "]}},\"suppressed_lookups\":{},\"suppressed_rate_groups\":{},\"withheld_fine_motion_runs\":{},\"multiscale_motion_rescues\":{}",
+        report.suppressed_lookups,
+        report.suppressed_rate_groups,
+        report.withheld_fine_motion_runs(),
+        report.multiscale_motion_rescues()
     )?;
     if let Some(replay) = replay {
         write!(

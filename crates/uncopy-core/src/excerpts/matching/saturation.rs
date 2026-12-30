@@ -13,6 +13,7 @@ fn search(clips: &[Clip]) -> ExcerptReport {
                 decoded_hz: DENSE_HZ,
                 jobs: 1,
                 micro: false,
+                fine_motion_guard: true,
             },
             &mut report,
             &stage,
@@ -124,6 +125,25 @@ fn opt_in_replay_withholds_unrelated_near_threshold_fine_motion() {
         .is_empty()
     );
     assert!(withheld.get() > 0);
+    let checked = std::cell::Cell::new(0);
+    let rescued = std::cell::Cell::new(0);
+    assert!(
+        verify_mode(
+            &n,
+            &t,
+            VisualTransform::Identity,
+            0.0,
+            DENSE_HZ,
+            VerifyMode::Forward {
+                micro: false,
+                rejected: &checked,
+                rescued: &rescued,
+            }
+        )
+        .is_empty()
+    );
+    assert_eq!(checked.get(), withheld.get());
+    assert_eq!(rescued.get(), 0);
     let withheld = std::cell::Cell::new(0);
     let expected = verify(&q, &t, VisualTransform::Rotate270Clockwise, 0.0, DENSE_HZ);
     assert!(!expected.is_empty());
@@ -302,6 +322,7 @@ fn replay_targets(
                         decoded_hz: DENSE_HZ,
                         jobs: 1,
                         micro: false,
+                        fine_motion_guard: true,
                     },
                     &mut report,
                     &stage,
@@ -364,6 +385,7 @@ fn tracked_search(clips: &[Clip]) -> (ExcerptReport, Vec<u8>) {
                 decoded_hz: DENSE_HZ,
                 jobs: 2,
                 micro: false,
+                fine_motion_guard: true,
             },
             &mut report,
             &stage,
