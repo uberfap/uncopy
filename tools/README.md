@@ -881,10 +881,14 @@ adjacent per-pass JSON reports must be retained):
 python tools/checkpoint_compare.py path/to/baseline/summary.json path/to/candidate/summary.json
 ```
 
-The comparator requires identical input hashes and sizes, tool versions,
-platform, checkpoint settings, repeat count and complete profile matrices.
-It compares each pair of evidence reports, invariant counters and recorded
-fingerprint payload digests before showing timing comparisons. Generated
+The comparator requires identical input hashes and sizes, tool versions and
+pinned FFmpeg/ffprobe binary hashes, platform, checkpoint settings, repeat count
+and complete profile matrices. Legacy summaries lacking exact binary hashes
+must be regenerated. It independently checks each suite against its first
+ordinary cold pass, then compares each cross-build pair, invariant counters
+and complete recorded fingerprint payload digest multisets. It also checks
+report/summary decode counters and rejects zero-decode cold or fresh-decode
+warm claims before showing timing comparisons. Generated
 controls use their known fixture names rather than their temporary directory
 paths. Exit 2 means incomparable or incomplete input; exit 1 means parity
 failed; exit 0 means the compared evidence and recorded payload digests agree.
