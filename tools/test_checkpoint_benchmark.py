@@ -214,7 +214,7 @@ class ResumeBenchmarkTests(unittest.TestCase):
         with (redirect_stdout(StringIO()), redirect_stderr(StringIO()),
               patch.object(benchmark, "tool_version", return_value="fixed version"),
               patch.object(benchmark.platform, "platform", return_value="fixed platform"),
-              patch.object(benchmark, "media_tool_hashes", return_value={"ffmpeg": "fixed sha"}),
+              patch.object(benchmark, "media_tool_hashes", return_value={"ffmpeg": "a" * 64, "ffprobe": "b" * 64}),
               patch.object(benchmark.subprocess, "run", self.fake_cli)):
             self.assertEqual(main([*self.base, *extra, *options, *map(str, self.sources)]), 0)
         return next(iter(set(self.root.glob("checkpoint-*")) - old))
@@ -233,6 +233,7 @@ class ResumeBenchmarkTests(unittest.TestCase):
         data = benchmark.read_json(resumed / "summary.json")
         self.assertEqual(data["resumed_passes"], 2)
         self.assertTrue(data["valid"])
+        self.assertEqual(data["tool_sha256"], {"ffmpeg": "a" * 64, "ffprobe": "b" * 64})
         self.assertEqual(len(data["rows"]), 4)
         self.assertTrue(all(row["payload_equal"] and row["evidence_equal"] for row in data["rows"][1:]))
         self.assertEqual((original / "resume.json").read_bytes(), original_state)
@@ -243,6 +244,34 @@ class ResumeBenchmarkTests(unittest.TestCase):
         data = benchmark.read_json(resumed_again / "summary.json")
         self.assertEqual(data["resumed_passes"], 4)
         self.assertEqual(len(data["aggregates"]), 2)
+
+    def test_missing_tool_identity_is_rejected_before_output(self):
+        for invalid in ({"ffmpeg": "a" * 64}, {"ffmpeg": None, "ffprobe": "b" * 64},
+                        {"ffmpeg": "broken", "ffprobe": "b" * 64}):
+            with self.subTest(invalid=invalid), redirect_stderr(StringIO()), \
+                    patch.object(benchmark, "tool_version", return_value="fixed version"), \
+                    patch.object(benchmark, "media_tool_hashes", return_value=invalid):
+                with self.assertRaises(SystemExit) as error:
+                    main([*self.base, *map(str, self.sources)])
+                self.assertEqual(error.exception.code, 2)
+                self.assertFalse(list(self.root.glob("checkpoint-*")))
+
+    def test_binary_drift_during_first_pass_stops_before_warm_reuse(self):
+        initial = {"ffmpeg": "a" * 64, "ffprobe": "b" * 64}
+        changed = {**initial, "ffmpeg": "c" * 64}
+        def identity():
+            return changed if self.scans else initial
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()), \
+                patch.object(benchmark, "tool_version", return_value="fixed version"), \
+                patch.object(benchmark.platform, "platform", return_value="fixed platform"), \
+                patch.object(benchmark, "media_tool_hashes", side_effect=identity), \
+                patch.object(benchmark.subprocess, "run", self.fake_cli):
+            with self.assertRaisesRegex(ValueError, "changed during"):
+                main([*self.base, *map(str, self.sources)])
+        self.assertEqual(len(self.scans), 1)
+        root, = self.root.glob("checkpoint-*")
+        self.assertEqual(benchmark.read_json(root / "resume.json")["completed_profiles"], [])
+        self.assertFalse(benchmark.read_json(root / "summary.json")["valid"])
 
     def test_global_reference_rejects_agreeing_second_trial_drift(self):
         def drift(command, **kwargs):
@@ -255,7 +284,7 @@ class ResumeBenchmarkTests(unittest.TestCase):
         with (redirect_stdout(StringIO()), redirect_stderr(StringIO()),
               patch.object(benchmark, "tool_version", return_value="fixed version"),
               patch.object(benchmark.platform, "platform", return_value="fixed platform"),
-              patch.object(benchmark, "media_tool_hashes", return_value={"ffmpeg": "fixed sha"}),
+              patch.object(benchmark, "media_tool_hashes", return_value={"ffmpeg": "a" * 64, "ffprobe": "b" * 64}),
               patch.object(benchmark.subprocess, "run", drift)):
             code = main([*self.base, "--repeat", "2", *map(str, self.sources)])
         self.assertEqual(code, 1)

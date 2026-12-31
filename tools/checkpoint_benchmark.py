@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import platform
 import random
+import re
 from statistics import median
 import subprocess
 import tempfile
@@ -431,6 +432,21 @@ def media_tool_hashes():
     return hashes
 
 
+def validate_tool_identity(versions, hashes):
+    names = {"ffmpeg", "ffprobe"}
+    if (not isinstance(hashes, dict) or set(hashes) != names
+            or any(not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                   for digest in hashes.values())
+            or any(not isinstance(versions.get(name), str) or not versions[name].strip()
+                   for name in names)):
+        raise ValueError("could not establish FFmpeg and ffprobe identities")
+
+
+def require_tool_identity(expected, when):
+    if media_tool_hashes() != expected:
+        raise ValueError(f"FFmpeg or ffprobe binary changed {when} benchmark pass")
+
+
 def require_run_identity(exe, files, identity, when):
     if identity != [fingerprint(p) for p in (exe, *files)]:
         raise ValueError(f"executable or input changed {when} benchmark pass")
@@ -476,7 +492,11 @@ def main(argv=None):
     plan = benchmark_plan(args, candidates)
     tools = dict(platform=platform.platform(), ffmpeg=tool_version("ffmpeg"),
                  ffprobe=tool_version("ffprobe"))
-    tool_hashes = media_tool_hashes()
+    try:
+        tool_hashes = media_tool_hashes()
+        validate_tool_identity(tools, tool_hashes)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     prior_root = None
     prior_profiles = []
     if args.resume is not None:
@@ -526,7 +546,7 @@ def main(argv=None):
     result = dict(schema_version=1, executable_sha256=identity[0],
                   inputs=[dict(sha256=digest, bytes=p.stat().st_size)
                           for digest, p in zip(identity[1:], files)],
-                  **tools, seconds=args.seconds, jobs=args.jobs,
+                  **tools, tool_sha256=tool_hashes, seconds=args.seconds, jobs=args.jobs,
                   repeats=args.repeat, generated=args.generated, decoder_threads=args.decoder_threads,
                   rows=[], valid=False)
     journal = dict(schema_version=1, plan=plan, tools=tools, files=list(map(str, files)),
@@ -578,6 +598,7 @@ def main(argv=None):
                     print(f"[{len(result['rows']) + 1}/{total}] {action} trial {trial} {mode} {phase}",
                           file=sys.stderr, flush=True)
                 require_run_identity(exe, files, identity, "before")
+                require_tool_identity(tool_hashes, "before")
                 if reuse:
                     row, report = restored[index]
                 else:
@@ -586,6 +607,7 @@ def main(argv=None):
                                            args.decoder_threads)
                     row["trial"] = trial
                 require_run_identity(exe, files, identity, "during")
+                require_tool_identity(tool_hashes, "during")
                 validate_complete_payloads(row, expected_payloads)
                 # The first successful ordinary cold pass is the evidence
                 # reference for the entire sweep, not just one trial.
@@ -633,6 +655,8 @@ def main(argv=None):
                          artifacts=completed_profile_artifacts(directory)))
                 save_json(root / "resume.json", journal)
             profile_i += 1
+    require_run_identity(exe, files, identity, "after")
+    require_tool_identity(tool_hashes, "after")
     result["valid"] = len(result["rows"]) == total and all(not row["problems"] for row in result["rows"])
     result["status"] = "complete"
     if result["valid"]:
