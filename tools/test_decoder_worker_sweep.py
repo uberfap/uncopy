@@ -1,11 +1,12 @@
 """Local worker sweep contract controls without actual media scanning."""
+import hashlib
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from decoder_benchmark import fingerprint, planned_combinations
+from decoder_benchmark import fingerprint, planned_combinations, summarize
 import decoder_worker_sweep as sweep
 from test_decoder_calibration import fixture
 
@@ -43,7 +44,7 @@ class DecoderWorkerSweepTests(unittest.TestCase):
         data["runs"] = rows
         return data
 
-    def run_fake(self, data, code=0):
+    def run_fake(self, data, code=0, artifact_fault=None):
         def process(command, check):
             self.assertFalse(check)
             self.assertEqual(command[command.index("--") + 1:], list(map(str, self.files)))
@@ -54,6 +55,32 @@ class DecoderWorkerSweepTests(unittest.TestCase):
             self.assertEqual(command[command.index("--cpu-thread-budget") + 1], "8")
             folder = Path(command[command.index("--output-dir") + 1]) / "decoder-fixture"
             folder.mkdir()
+            for row in data["runs"]:
+                run_dir = folder / f'{row["comparison_profile"]}-j{row["jobs"]}-r{row["trial"]}'
+                cache = run_dir / "cache"
+                cache.mkdir(parents=True, exist_ok=True)
+                payload_values = []
+                for i, contents in enumerate((b"one", b"two")):
+                    (cache / f"{i}.ucfp").write_bytes(b"UNCPFP01" + bytes(32) + contents + bytes(32))
+                    payload_values.append(hashlib.sha256(contents).hexdigest())
+                # Preserve a deliberately changed summary digest.
+                row["fingerprint_payload_sha256"] = [dict(zip(("e" * 64, "f" * 64), sorted(payload_values))).get(x, x)
+                                                     for x in row["fingerprint_payload_sha256"]]
+                metrics = row["metrics"]
+                metrics.update(matching=[], stages=[{"stage": "Load/decode fingerprints", "seconds": row["decode_seconds"]}])
+                report = dict(visual_evidence_only=True, schema_version=1, uncopy_version="fixture",
+                              metrics=metrics, matches=[], issues=[], videos=[{"path": str(p)} for p in self.files],
+                              timeline_recovered=[], partial_videos=[], sampling_hz=8, suppressed_lookups=0,
+                              decoder=dict(hardware_requested=row["requested_profile"],
+                                           scale_first=row["requested_scale_first"],
+                                           decoder_threads=row["requested_decoder_threads"],
+                                           stream_grids=row["requested_stream_grids"]))
+                row.update(summarize(report), matches=0)
+                relative = Path(run_dir.name) / f'{row["phase"]}.json'
+                row["report"] = str(relative)
+                (folder / relative).write_text(json.dumps(report), encoding="utf-8")
+            if artifact_fault:
+                artifact_fault(folder, data)
             (folder / "summary.json").write_text(json.dumps(data), encoding="utf-8")
             return unittest.mock.Mock(returncode=code)
 
@@ -123,6 +150,26 @@ class DecoderWorkerSweepTests(unittest.TestCase):
             row = next(r for r in data["runs"] if r["profile"] != "software" and r["phase"] == phase)
             row["fingerprint_payload_sha256"][0] = "d" * 64
             code, result = self.run_fake(data)
+            self.assertEqual(code, 1)
+            self.assertEqual(result["status"], "invalid_sweep")
+            self.assertIsNone(result["recommendation"])
+
+    def test_replay_rejects_artifact_drift_despite_matching_summary_flags(self):
+        def modify_report(folder, data, change):
+            path = folder / data["runs"][-1]["report"]
+            report = json.loads(path.read_text(encoding="utf-8"))
+            change(report)
+            path.write_text(json.dumps(report), encoding="utf-8")
+        for fault in (
+            lambda folder, data: (folder / data["runs"][-1]["report"]).unlink(),
+            lambda folder, data: data["runs"][-1].update(report=data["runs"][0]["report"]),
+            lambda folder, data: modify_report(folder, data, lambda r: r["metrics"].update(decoded_samples=1)),
+            lambda folder, data: modify_report(folder, data, lambda r: r.update(withheld_fine_motion_runs=1)),
+            lambda folder, data: modify_report(folder, data, lambda r: r["videos"][0].update(path="wrong")),
+            lambda folder, data: next((folder / data["runs"][-1]["report"]).parent.glob("cache/*.ucfp")).write_bytes(
+                b"UNCPFP01" + bytes(32) + b"bad" + bytes(32)),
+        ):
+            code, result = self.run_fake(self.data(), artifact_fault=fault)
             self.assertEqual(code, 1)
             self.assertEqual(result["status"], "invalid_sweep")
             self.assertIsNone(result["recommendation"])

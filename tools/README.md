@@ -1113,3 +1113,14 @@ inventory is reported, concrete edge observations must refer to its sole audio
 stream on each side, exactly matching mono PCM s16le at the reported native
 rate. Missing/unavailable inventory is not promoted to independent evidence,
 and this check does not replay audio or prove continuous coverage.
+
+### Local worker-sweep artifact replay
+
+Before emitting an advisory recommendation, `decoder_worker_sweep.py`
+now reopens every exact cold/warm scanner report and retained fingerprint
+cache from the fresh sweep directory. It verifies source identity, actual
+scanner counters, completed payload multiset and evidence/scope parity
+against the ordinary software reference and corresponding cold pass.
+Missing, aliased or inconsistent artifacts invalidate the sweep even when
+the summary claims success. This is post-run artifact validation, not an
+independent media decode or validation of a native Windows workflow.

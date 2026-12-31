@@ -14,8 +14,9 @@ import sys
 import tempfile
 
 from decoder_benchmark import (PROFILES, fingerprint, media_tool_identities,
-                               planned_combinations)
-from decoder_calibration import MAX_SUMMARY_BYTES, recommend
+                               planned_combinations, payloads, summarize)
+from decoder_calibration import MAX_SUMMARY_BYTES, digest, integer, recommend
+from evidence import compare, report_schema
 from stable_decoder_validation import load_inputs
 
 
@@ -37,7 +38,12 @@ def input_identities(files):
 
 
 def recorded_inputs(data):
-    return Counter((row["sha256"], row["bytes"]) for row in data["provenance"]["inputs"])
+    rows = data["provenance"]["inputs"]
+    if (not isinstance(rows, list) or len(rows) < 2 or any(
+            not isinstance(row, dict) or not digest(row.get("sha256"))
+            or not integer(row.get("bytes"), 1, 2**64 - 1) for row in rows)):
+        raise ValueError("invalid input provenance")
+    return Counter((row["sha256"], row["bytes"]) for row in rows)
 
 
 def resolve_inputs(files, previous_summary, generated):
@@ -103,6 +109,57 @@ def validate_sweep(data, *, candidate, tool_ids, expected_inputs, profiles, jobs
         raise ValueError("missing, extra or incorrectly ordered sweep pass")
 
 
+def replay_artifacts(data, directory, files):
+    """Revalidate the local artifacts; a summary's parity flags are not proof."""
+    directory = directory.resolve(strict=True)
+    expected_paths = {str(p) for p in files} if files else None
+    baseline = cold = None
+    for row in data["runs"]:
+        run_dir = f'{row["comparison_profile"]}-j{row["jobs"]}-r{row["trial"]}'
+        relative = Path(run_dir) / (row["phase"] + ".json")
+        if Path(row["report"]) != relative:
+            raise ValueError("wrong report path for measured pass")
+        path = directory / relative
+        if path.resolve(strict=True) != path:
+            raise ValueError("unexpected report path alias")
+        report = report_schema(load_summary(path))
+        observed_paths = [v["path"] for v in report["videos"]]
+        if len(set(observed_paths)) != len(observed_paths):
+            raise ValueError("duplicate report source")
+        if expected_paths is None:
+            generated = directory / "generated"
+            sources = [Path(p).resolve(strict=True) for p in observed_paths]
+            if (any(not p.is_relative_to(generated) or not p.is_file() for p in sources)
+                    or input_identities(sources) != recorded_inputs(data)):
+                raise ValueError("generated source provenance mismatch")
+            expected_paths = set(observed_paths)
+        if set(observed_paths) != expected_paths:
+            raise ValueError("report source set differs from measured inputs")
+        actual = dict(analyzed=len(report["videos"]), issues=len(report["issues"]),
+                      partial_videos=len(report["partial_videos"]),
+                      matches=len(report["matches"]), metrics=report["metrics"], **summarize(report))
+        # Compare actual scanner observations, not the wall time measured by
+        # the parent process, which is not a scanner-report field.
+        if any(row.get(key) != actual[key] for key in actual):
+            raise ValueError("report observations disagree with summary")
+        cache = directory / run_dir / "cache"
+        if cache.resolve(strict=True) != cache or any(
+                p.is_symlink() for p in cache.glob("*.ucfp")):
+            raise ValueError("unexpected cache path alias")
+        if payloads(cache) != row["fingerprint_payload_sha256"]:
+            raise ValueError("retained fingerprint payload differs from summary")
+        if row["phase"] == "cold":
+            if baseline is None:
+                baseline = report
+            reference, cold = baseline, report
+        else:
+            reference = cold
+        parity = compare(reference, report)
+        if (not parity["evidence_equal"] or parity["diagnostic_changes"]
+                or parity["invariant_counter_changes"]):
+            raise ValueError("retained report evidence differs from comparison reference")
+
+
 def run_sweep(exe, output, files, expected_inputs, *, profiles, jobs, baseline_jobs,
               cpu_budget, repeat, minimum_gain, generated=False, resources=False):
     exe = exe.resolve(strict=True)
@@ -143,6 +200,7 @@ def run_sweep(exe, output, files, expected_inputs, *, profiles, jobs, baseline_j
         validate_sweep(data, candidate=candidate, tool_ids=tool_ids, expected_inputs=expected_inputs,
                        profiles=profiles, jobs=jobs, cpu_budget=cpu_budget, repeat=repeat,
                        generated=generated)
+        replay_artifacts(data, summaries[0].parent, files)
         if fingerprint(exe) != candidate or media_tool_identities() != tool_ids:
             raise ValueError("candidate executable or media tools changed during sweep")
         if expected_inputs is not None and input_identities(files) != expected_inputs:
