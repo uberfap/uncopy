@@ -69,7 +69,8 @@ def verify_motion_filtering(reference, candidate):
     parity = compare(reference, candidate)
     verify(not parity["diagnostic_changes"] and not parity["invariant_counter_changes"],
            "diagnostics or retrieval counters changed")
-    verify(not set(parity["evidence_changes"]) - {"matches"},
+    verify(not set(parity["evidence_changes"]) - {"matches", "withheld_fine_motion_runs",
+                                                "multiscale_motion_rescues"},
            "evidence other than visual alignment records changed")
     before, after = localization(reference), localization(candidate)
     verify(not before["missed"] and not after["missed"] and not after["static_negative_records"],
@@ -79,6 +80,7 @@ def verify_motion_filtering(reference, candidate):
     verify(after["off_target_records"] <= before["off_target_records"],
            "more off-target alternatives than reference")
     if not parity["evidence_equal"]:
+        verify("matches" in parity["evidence_changes"], "motion telemetry changed without measured record change")
         verify(candidate.get("withheld_fine_motion_runs", 0) > 0,
                "changed matching without withheld-motion diagnostics")
         verify(after["off_target_records"] < before["off_target_records"],

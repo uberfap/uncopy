@@ -50,7 +50,9 @@ aligned positions and spatial evidence must agree exactly. Array ordering of
 matches and input records is ignored, but multiplicity is not. Affected issue paths and recovered prefix boundaries must also agree.
 Local, photometric, rotation and reverse matches are checked separately, including pass presence,
 profile, cadence, skips and suppression counters. Elapsed time and allocated
-thumbnail capacity are ignored.
+thumbnail capacity are ignored. Ordinary withheld-motion/edge counters and
+optional saturation-replay/adaptive-crop presence and coverage limits are also
+compared, while their work counters remain diagnostic only.
 Diagnostic strings (which may contain changing FFmpeg process addresses and
 elapsed times) are reported separately. Add --require-diagnostics if exact
 diagnostic text is required. A changed input/decoder can cause differences
@@ -62,6 +64,12 @@ alpha.9 counts reached unique eligible postings, whereas alpha.8 and alpha.10 on
 counted candidates before group pruning. The tree-pruned fraction is based
 on visited/pruned band memberships, including future and duplicate entries,
 not the fraction of unique candidates eliminated.
+
+A globally limited ordinary search (suppressed, withheld, unresolved replay or
+crop, or lossy paths) cannot establish complete recall or cleared negative
+pairs. The label evaluator still reports returned prediction precision and
+unmatched expected records, with a separate observed recall lower bound and
+unresolved counts; it exits nonzero and withholds completed recall in that case.
 
 ## SubRip packet review
 

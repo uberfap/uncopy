@@ -86,6 +86,62 @@ def independent_pass(report, key):
     return metadata, matches
 
 
+# These counters change what may be inferred from absent ordinary records.
+# Work counters such as posting visits, pruning and elapsed time remain
+# diagnostic only. Treat an absent new optional top-level counter as zero
+# for older exports; an explicit invalid value is never treated as zero.
+LIMIT_COUNTERS = ("suppressed_lookups", "suppressed_rate_groups", "withheld_fine_motion_runs",
+                  "withheld_crop_motion_runs", "withheld_crop_boundary_runs")
+OUTCOME_COUNTERS = ("multiscale_motion_rescues", "crop_multiscale_motion_rescues",
+                    "refined_crop_boundaries")
+BOUNDED_SECTIONS = {
+    "saturation_replay": {
+        "flags": ("unresolved",),
+        "limits": ("skipped_long_queries", "skipped_target_pairs", "skipped_existing_pairs",
+                   "skipped_budget_pairs", "truncated_pairs", "truncated_texture_anchor_pairs",
+                   "truncated_residual_anchor_passes", "rejected_fine_motion_runs"),
+        "outcomes": ("added_matches", "redundant_matches", "triggered_short_clips", "triggered_long_clips"),
+    },
+    "crop_adaptive": {
+        "flags": ("unresolved", "budget_limited"),
+        "limits": ("uninspected_sources", "uninspected_target_clips", "truncated_matches", "skipped_pairs",
+                   "suppressed_lookups", "truncated_regions", "skipped_seeds", "rejected_motion_runs"),
+        "outcomes": ("added_matches", "sampling_hz"),
+    },
+}
+
+
+def scope_metadata(report):
+    values, limits = {}, {}
+
+    def counter(key, value, limited=False):
+        require(type(value) is int and value >= 0, f"invalid scope counter: {key}")
+        values[key] = value
+        if limited and value:
+            limits[key] = value
+
+    def flag(key, value):
+        require(type(value) is bool, f"invalid scope flag: {key}")
+        values[key] = value
+        if value:
+            limits[key] = value
+
+    for key in LIMIT_COUNTERS + OUTCOME_COUNTERS:
+        counter(key, report.get(key, 0), key in LIMIT_COUNTERS)
+    flag("paths_may_be_lossy", report.get("paths_may_be_lossy", False))
+    for key, fields in BOUNDED_SECTIONS.items():
+        if key not in report:
+            continue
+        data = report[key]
+        require(isinstance(data, dict), f"invalid {key} evidence")
+        values[key + ".present"] = True
+        for name in fields["flags"]:
+            flag(key + "." + name, data.get(name))
+        for name in fields["limits"] + fields["outcomes"]:
+            counter(key + "." + name, data.get(name, 0), name in fields["limits"])
+    return values, limits
+
+
 def compare(old, new):
     """Compare evidence as multisets; never compare changed pruning counters as invariants."""
     old, new = map(report_schema, (old, new))
@@ -122,9 +178,13 @@ def compare(old, new):
             changes[key] = {"before": before[0], "after": after[0]}
         compare_records(key + ".matches", before[1], after[1])
 
-    for key in ("sampling_hz", "suppressed_lookups", "suppressed_rate_groups"):
-        if old[key] != new[key]:
-            changes[key] = {"before": old[key], "after": new[key]}
+    if old["sampling_hz"] != new["sampling_hz"]:
+        changes["sampling_hz"] = {"before": old["sampling_hz"], "after": new["sampling_hz"]}
+    scope_a, _ = scope_metadata(old)
+    scope_b, _ = scope_metadata(new)
+    for key in sorted(scope_a.keys() | scope_b.keys()):
+        if scope_a.get(key) != scope_b.get(key):
+            changes[key] = {"before": scope_a.get(key), "after": scope_b.get(key)}
     fields = ("query_samples", "rgb_comparisons", "offset_candidates", "suppressed_lookups")
     passes = []
     invariant_changes = []
@@ -346,6 +406,7 @@ def evaluate(report, manifest, thresholds, minimum_iou=0.5, tolerance=0.5):
     thresholds = sorted(set(map(finite, thresholds)))
     require(thresholds, "at least one score threshold is required")
     labels = load_labels(manifest)
+    _, scope_limits = scope_metadata(report)
     available = {v["path"] for v in report["videos"]}
     incomplete = {v["path"] for v in report["partial_videos"] + report["issues"]}
     excluded = [{"pair": key, "unavailable_paths": [p for p in key
@@ -378,14 +439,26 @@ def evaluate(report, manifest, thresholds, minimum_iou=0.5, tolerance=0.5):
                 groups[stratum][i] += value
         curve.append({"minimum_review_score": threshold, **measures(totals),
                       "strata": {k: measures(v) for k, v in sorted(groups.items())}})
-    return {"version": report["uncopy_version"], "complete": not excluded,
+    if scope_limits:
+        # Returned predictions and their labels are still factual. Missing
+        # results under a globally limited search are unresolved; refuse to
+        # present them as a completed recall or cleared-negative result.
+        for row in [item for point in curve for item in (point, *point["strata"].values())]:
+            row["observed_recall_lower_bound"] = row["recall"]
+            row["recall"] = None
+            row["unresolved_unmatched_truths"] = row["fn"]
+            row["unresolved_negative_pairs"] = row["negative_pairs"] - row["negative_pairs_alerted"]
+    return {"version": report["uncopy_version"], "complete": not excluded and not scope_limits,
+            "scope_limits": scope_limits,
             "labeled_pairs": len(labels), "scored_pairs": len(prepared),
             "excluded_pairs": excluded,
             "unlabeled_predictions": sum(len(v) for k, v in predictions.items() if k not in labels),
             "excluded_predictions": sum(len(predictions[k]) for k in excluded_keys),
             "minimum_iou_each_side": minimum_iou, "time_tolerance_seconds": tolerance,
             "curve": curve,
-            "note": "Only exhaustively labeled pairs are scored. Review score is not a probability."}
+            "note": ("Only exhaustively labeled pairs are scored. Review score is not a probability. "
+                     "Under global search limits, fn counts unmatched expected records, not conclusive "
+                     "negative evidence; scored recall is withheld and the observed bound is shown.")}
 
 
 def main():

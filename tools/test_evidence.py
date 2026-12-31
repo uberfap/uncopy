@@ -178,6 +178,52 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(result["evidence_changes"]["matches"]["removed"], 1)
         self.assertEqual(len(result["invariant_counter_changes"]), 1)
 
+    def test_scope_comparison_detects_withheld_and_replay_changes(self):
+        original = report([])
+        changed = copy.deepcopy(original)
+        changed["withheld_fine_motion_runs"] = 1
+        self.assertIn("withheld_fine_motion_runs", compare(original, changed)["evidence_changes"])
+        for key, data in (("saturation_replay", {"unresolved": True, "skipped_budget_pairs": 1}),
+                          ("crop_adaptive", {"unresolved": False, "budget_limited": True,
+                                             "uninspected_sources": 2})):
+            with self.subTest(key=key):
+                changed = copy.deepcopy(original)
+                changed[key] = data
+                self.assertIn(key + ".present", compare(original, changed)["evidence_changes"])
+                updated = copy.deepcopy(changed)
+                updated[key]["posting_visits"] = 200
+                self.assertTrue(compare(changed, updated)["evidence_equal"])
+                updated[key]["unresolved"] = not data["unresolved"]
+                self.assertIn(key + ".unresolved", compare(changed, updated)["evidence_changes"])
+
+    def test_globally_limited_search_cannot_report_absence_or_completed_recall(self):
+        for change in ({"suppressed_lookups": 1}, {"withheld_fine_motion_runs": 2},
+                       {"saturation_replay": {"unresolved": True}},
+                       {"crop_adaptive": {"unresolved": True, "budget_limited": True}},
+                       {"paths_may_be_lossy": True}):
+            with self.subTest(change=change):
+                result = evaluate({**report([]), **change}, labels(), [0])
+                self.assertFalse(result["complete"])
+                self.assertTrue(result["scope_limits"])
+                row = result["curve"][0]
+                self.assertIsNone(row["recall"])
+                self.assertEqual(row["observed_recall_lower_bound"], 0)
+                self.assertEqual(row["unresolved_unmatched_truths"], 1)
+                self.assertEqual(row["unresolved_negative_pairs"], 1)
+        result = evaluate({**report([candidate(), candidate(right="c")]),
+                           "withheld_fine_motion_runs": 1}, labels(), [0])
+        self.assertEqual(result["curve"][0]["precision"], 0.5)
+        self.assertEqual(result["curve"][0]["fp"], 1)
+        self.assertEqual(result["curve"][0]["unresolved_negative_pairs"], 0)
+
+    def test_malformed_scope_is_refused_even_when_equal_in_both_reports(self):
+        for change in ({"withheld_fine_motion_runs": True}, {"suppressed_lookups": -1},
+                       {"saturation_replay": {"unresolved": "false"}},
+                       {"crop_adaptive": {"unresolved": False, "budget_limited": None}}):
+            r = {**report([]), **change}
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                compare(r, r)
+
 
 if __name__ == "__main__":
     unittest.main()

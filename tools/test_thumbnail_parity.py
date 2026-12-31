@@ -59,4 +59,8 @@ class MotionFilterParity(unittest.TestCase):
         self.b["metrics"]["matching"][0]["offset_candidates"] += 1
         with self.assertRaises(ValueError): verify_motion_filtering(self.a, self.b)
 
+    def test_fixture_allowance_does_not_ignore_other_scope_changes(self):
+        self.b["saturation_replay"] = {"unresolved": True}
+        with self.assertRaises(ValueError): verify_motion_filtering(self.a, self.b)
+
 if __name__ == "__main__": unittest.main()
