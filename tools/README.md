@@ -1104,3 +1104,12 @@ telemetry whenever records change. Any reselected alternative must remain in
 an existing same-pair/orientation/region/rate and overlapping offset neighborhood
 within one quarter second. This allowance is fixture-specific, not a general
 exception to matching parity or an absence/deletion guarantee.
+
+### Independent PCM pair-report provenance
+
+The structural consumer `validate_pair_report.py` rejects native PCM probes
+that disagree about a pair's rate or selected stream indices. When a track
+inventory is reported, concrete edge observations must refer to its sole audio
+stream on each side, exactly matching mono PCM s16le at the reported native
+rate. Missing/unavailable inventory is not promoted to independent evidence,
+and this check does not replay audio or prove continuous coverage.

@@ -209,6 +209,7 @@ def pcm_edges(report, records):
     # at one interior position in each estimated record.
     permitted = {}
     seen = set()
+    native_identity = None
     for probe in probes:
         index = integer(probe["record_index"], where)
         require(index in [i for i, _ in ordered_records[:considered]] and index not in seen,
@@ -234,8 +235,24 @@ def pcm_edges(report, records):
                     where + ": missing native provenance")
         else:
             require(8000 <= integer(rate, where) <= 192000, where + ": sample rate")
-            for side in ("left", "right"):
-                integer(probe[side + "_stream_index"], where)
+            identity = (rate, *(integer(probe[side + "_stream_index"], where)
+                                for side in ("left", "right")))
+            require(native_identity is None or native_identity == identity,
+                    where + ": inconsistent native stream identity across probes")
+            native_identity = identity
+            for side, stream_index in zip(("left", "right"), identity[1:]):
+                inventory = report["track_inventory"][side]
+                if inventory["status"] != "reported_profile":
+                    continue
+                audio = [stream for stream in inventory["streams"]
+                         if stream["kind"] == "audio"]
+                require(len(audio) == 1, where + ": requires one audio stream")
+                stream = audio[0]
+                require(integer(stream["index"], where) == stream_index
+                        and stream["codec"] == "pcm_s16le"
+                        and integer(stream["channels"], where) == 1
+                        and integer(stream["sample_rate"], where) == rate,
+                        where + ": inconsistent native stream inventory")
         if samples == [None, None]:
             require(kind == "inconclusive", where + ": missing window")
         else:

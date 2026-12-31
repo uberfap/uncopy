@@ -121,6 +121,52 @@ class ConsumerTest(unittest.TestCase):
             with self.assertRaises(InvalidReport):
                 validate(r)
 
+    def test_pcm_inventory_binds_native_edge_stream_when_available(self):
+        r = acoustic_edge()
+        for side, index in (("left", 1), ("right", 2)):
+            r["track_inventory"][side] = dict(status="reported_profile", streams=[
+                dict(index=0, kind="video", attached_picture=False),
+                dict(index=index, kind="audio", attached_picture=False,
+                     codec="pcm_s16le", channels=1, sample_rate=48000),
+            ])
+        validate(r)
+        for side in ("left", "right"):
+            for key, value in (("index", 5), ("codec", "aac"), ("channels", 2),
+                               ("channels", True), ("sample_rate", 44100)):
+                candidate = copy.deepcopy(r)
+                candidate["track_inventory"][side]["streams"][1][key] = value
+                with self.subTest(side=side, key=key, value=value):
+                    with self.assertRaises(InvalidReport):
+                        validate(candidate)
+            candidate = copy.deepcopy(r)
+            extra = dict(candidate["track_inventory"][side]["streams"][1], index=7)
+            candidate["track_inventory"][side]["streams"].append(extra)
+            with self.assertRaises(InvalidReport):
+                validate(candidate)
+        r["track_inventory"]["left"] = dict(status="unavailable")
+        validate(r)
+
+    def test_pcm_concrete_probes_cannot_switch_native_streams_or_sample_rates(self):
+        report = acoustic_edge()
+        section = report["acoustic"]
+        edge = section["pcm_edge_probes"]
+        section.pop("probe_capped_coverage")
+        template = copy.deepcopy(edge["probes"][0])
+        template.update(left_start_sample=None, right_start_sample=None,
+                        evidence=dict(status="inconclusive", reason="offset_not_exact_native_samples"))
+        edge.update(records_considered=2, unprobed_records=0, applied_end_caps=[],
+                    probes=[template, dict(template, record_index=1)])
+        records = {index: (copy.deepcopy(section["evidence"]["matches"][0]), True)
+                   for index in range(2)}
+        pcm_edges(report, records)
+        for key, value in (("left_stream_index", 3), ("right_stream_index", 4),
+                           ("sample_rate", 44100)):
+            candidate = copy.deepcopy(report)
+            candidate["acoustic"]["pcm_edge_probes"]["probes"][1][key] = value
+            with self.subTest(key=key):
+                with self.assertRaises(InvalidReport):
+                    pcm_edges(candidate, records)
+
     def test_pcm_selection_uses_original_match_index_not_direct_array_order(self):
         # The producer and desktop reader choose the first two eligible
         # records by original match index, even if the direct array is reordered.
